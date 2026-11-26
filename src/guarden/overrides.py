@@ -9,7 +9,9 @@ knowing anything about video; `[mounts] allow` is the only way a host path
 outside the service's own volumes and `/etc/guarden` becomes bind-mountable;
 `[firewall] allow` names the requested firewall rules the admin agreed to
 install; `[expose] tunnel` names route LABELS published through the tunnel
-INSTEAD of the edge; `[basicauth] required` is the operator's per-service
+INSTEAD of the edge, and `[expose] tunnel_only` names a subset of them that
+renders on the `cloudflared` entrypoint alone; `[basicauth] required` is the
+operator's per-service
 opt-out from the default basic-auth middleware (ADR-0024); and `[ownership]
 volumes` names the host uid that owns a volume's tree ON THE HOST (ADR-0021).
 There is deliberately no `[expose] edge` because
@@ -72,7 +74,7 @@ RETENTION_KEYS = {"keep_last", "free_limit", "weekly", "monthly", "quarterly"}
 GROUP_KEYS = {"add"}
 MOUNT_KEYS = {"allow"}
 FIREWALL_KEYS = {"allow"}
-EXPOSE_KEYS = {"tunnel"}
+EXPOSE_KEYS = {"tunnel", "tunnel_only"}
 BASICAUTH_KEYS = {"required"}
 OWNERSHIP_KEYS = {"volumes"}
 
@@ -93,6 +95,7 @@ class Overrides:
     mounts: list[str] = field(default_factory=list)
     firewall: list[str] = field(default_factory=list)
     expose_tunnel: list[str] = field(default_factory=list)
+    expose_tunnel_only: list[str] = field(default_factory=list)
     basicauth_required: bool | None = None
     volume_owners: dict[str, int] = field(default_factory=dict)
 
@@ -119,8 +122,13 @@ class Overrides:
             document["mounts"] = {"allow": list(self.mounts)}
         if self.firewall:
             document["firewall"] = {"allow": list(self.firewall)}
+        expose: dict[str, Any] = {}
         if self.expose_tunnel:
-            document["expose"] = {"tunnel": list(self.expose_tunnel)}
+            expose["tunnel"] = list(self.expose_tunnel)
+        if self.expose_tunnel_only:
+            expose["tunnel_only"] = list(self.expose_tunnel_only)
+        if expose:
+            document["expose"] = expose
         if self.basicauth_required is not None:
             document["basicauth"] = {"required": self.basicauth_required}
         if self.volume_owners:
@@ -281,6 +289,9 @@ def load(service: str) -> Overrides:
         ),
         expose_tunnel=_string_list(
             document.get("expose", {}), "tunnel", EXPOSE_KEYS, f"{where} [expose]"
+        ),
+        expose_tunnel_only=_string_list(
+            document.get("expose", {}), "tunnel_only", EXPOSE_KEYS, f"{where} [expose]"
         ),
         basicauth_required=_bool(
             document.get("basicauth", {}), "required", f"{where} [basicauth]"
