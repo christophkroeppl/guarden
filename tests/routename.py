@@ -48,7 +48,7 @@ from guarden import (
 )
 from guarden import service as service_mod  # noqa: E402
 
-TUNNEL_DOMAIN = "tunnel.example.net"
+TUNNEL_DOMAIN = "test.guarden"
 
 NOT_IN_A_NAME = re.compile(r"\b(?:not\s+in|in\s+no)\b", re.IGNORECASE)
 CONTAINED = re.compile(
@@ -142,9 +142,9 @@ def main(argv: list[str]) -> int:
     #    §3.4's registry record is the production track, whose prefix is
     #    empty, so its tunnel name carries no prefix.
     check(
-        tunnel == "web.tunnel.example.net",
+        tunnel == "web.test.guarden",
         f"the allocator computes {tunnel!r} for a tunnel route; "
-        f"the expected name is `web.tunnel.example.net`",
+        f"the expected name is `web.test.guarden`",
     )
     check(
         instance == "preview.web",
@@ -153,7 +153,7 @@ def main(argv: list[str]) -> int:
     )
     for example, where, name in (
         ("staging.web", four, "§4"),
-        ("web.tunnel.example.net", three, "§3.4"),
+        ("web.test.guarden", three, "§3.4"),
         ("preview.web", nine, "§9"),
     ):
         check(

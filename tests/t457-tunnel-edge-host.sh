@@ -76,7 +76,7 @@ admin_user = "operator"
 
 [ingress]
 alias = "10.0.2.2"
-tunnel_domain = "tunnel.example.net"
+tunnel_domain = "test.guarden"
 publication_range = [20000, 32767]
 
 [network]
@@ -141,7 +141,7 @@ tree=/var/lib/guarden/staging/tunneled/9f2c1ab
 mkdir -p "$tree/.guarden/quadlet"
 seed "$tree/.guarden/service.yml" "project: tunneled" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
-    "    auth: secret" "    via: tunnel" "    hostname: orders.tunnel.example.net"
+    "    auth: secret" "    via: tunnel" "    hostname: orders.test.guarden"
 seed "$tree/.guarden/quadlet/web.container" "[Container]" \
     "Image=docker.io/library/nginx:1.27" "Volume=data:/var/lib/app"
 
@@ -150,7 +150,7 @@ assert_exit 0
 
 # The record is the authority (spec 3.4): the name it carries is what the render
 # writes and what `weedr service list` reports.
-assert_file_has "$registry/$consumer.toml" 'hostname = "orders.tunnel.example.net"'
+assert_file_has "$registry/$consumer.toml" 'hostname = "orders.test.guarden"'
 assert_file_has "$registry/$consumer.toml" 'via = "tunnel"'
 # No publication is allocated for the edge: nothing on this host carries that
 # traffic, and a number would be a port the firewall admits and nothing answers.
@@ -158,7 +158,7 @@ assert_file_lacks "$registry/$consumer.toml" "publications = ["
 
 unit_dir=/var/lib/guarden/services/$consumer/home/.config/containers/systemd
 env_file=$unit_dir/guarden.env
-assert_file_has "$env_file" "API_HOST=orders.tunnel.example.net"
+assert_file_has "$env_file" "API_HOST=orders.test.guarden"
 assert_file_has "$env_file" "API_PORT=443"
 # **And the unit LOADS it.** A file the unit does not reference is a file the
 # container never reads. The edge allocates no publication, so it is absent from
@@ -209,7 +209,7 @@ assert_file_missing "/etc/guarden/creds/$consumer/API_SECRET.cred"
 seed "$tree/.guarden/service.yml" "project: tunneled" "units: .guarden/quadlet/" \
     "schema: .guarden/.env.schema" "state:" "  - data" "needs:" \
     "  - service: orders" "    as: api" "    auth: secret" "    via: tunnel" \
-    "    hostname: orders.tunnel.example.net"
+    "    hostname: orders.test.guarden"
 seed "$tree/.guarden/.env.schema" "// @defaultSensitive=true" "// @defaultRequired=true" "" "// API_SECRET"
 run weedr service ingest "$consumer" --from poke tunneled@9f2c1ab
 assert_exit 0
@@ -263,16 +263,16 @@ seed "$registry/$producer.toml" \
     'service = "orders-staging"' 'workload = "orders"' 'project = "orders"' \
     'environment = "staging"' 'uid = 1099' 'created = "2026-09-30T09:00:00Z"' \
     '[provides]' 'kinds = [ "api" ]' \
-    '[route_hosts]' 'web = "staging.orders.example.com"' \
+    '[route_hosts]' 'web = "staging.orders.test.guarden"' \
     '[route_destinations]' 'web = "loopback"'
 
 seed "$tree/.guarden/service.yml" "project: tunneled" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders-staging" "    as: api" \
-    "    auth: secret" "    via: tunnel" "    hostname: staging.orders.example.com"
+    "    auth: secret" "    via: tunnel" "    hostname: staging.orders.test.guarden"
 run weedr service ingest "$consumer" --from poke tunneled@9f2c1ab
 assert_exit 1
 assert_one_diagnostic "error:"
-assert_stderr_has "staging.orders.example.com"
+assert_stderr_has "staging.orders.test.guarden"
 assert_stderr_has "loopback"
 
 # The same producer, published through the tunnel: the same entry is accepted,
@@ -281,11 +281,11 @@ seed "$registry/$producer.toml" \
     'service = "orders-staging"' 'workload = "orders"' 'project = "orders"' \
     'environment = "staging"' 'uid = 1099' 'created = "2026-09-30T09:00:00Z"' \
     '[provides]' 'kinds = [ "api" ]' \
-    '[route_hosts]' 'web = "staging.orders.example.com"' \
+    '[route_hosts]' 'web = "staging.orders.test.guarden"' \
     '[route_destinations]' 'web = "tunnel"'
 run weedr service ingest "$consumer" --from poke tunneled@9f2c1ab
 assert_exit 0
-assert_file_has "$registry/$consumer.toml" 'hostname = "staging.orders.example.com"'
+assert_file_has "$registry/$consumer.toml" 'hostname = "staging.orders.test.guarden"'
 
 # --- the container resolves a public name, with the policy in force ----------
 #
@@ -422,7 +422,7 @@ run_in "$home" setpriv --reuid="$consumer" --regid="$consumer" --clear-groups \
     env -u OLDPWD HOME="$home" PWD="$home" USER="$consumer" LOGNAME="$consumer" \
     XDG_RUNTIME_DIR="$runtime" podman run --rm --log-level=error \
     --network "pasta:$pinned" localhost/probe-bb /bin/busybox nslookup \
-    orders.tunnel.example.net "$forwarder"
+    orders.test.guarden "$forwarder"
 printf 'MEASURE: the producer hostname from inside a pasta container:\n%s\n' \
     "$(cat "$GUARDEN_STDOUT")"
 assert_stdout_lacks "Name:"

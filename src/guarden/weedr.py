@@ -2254,7 +2254,7 @@ def _sync_hosts() -> None:
         flags=re.DOTALL,
     )
     # Also include .guarden hostnames from the edge's dynamic files, so the
-    # Traefik dashboard (traefik.guarden) and any other .guarden route that
+    # Traefik dashboard (traefik.test.guarden) and any other .guarden route that
     # is not a cloudflared tunnel entry stays resolvable on the box.
     edge_dynamic = Path("/var/lib/guarden/edge/dynamic")
     if edge_dynamic.is_dir():
@@ -2573,18 +2573,33 @@ def _expose_list(args) -> int:
         if record is None:
             continue
         track = config.track(record.environment)
+        granted = overrides.load(record.service)
+        tunnel_only = list(granted.expose_tunnel_only)
+        ineffective = [
+            label
+            for label in tunnel_only
+            if label in record.route_destinations
+            and record.route_destinations.get(label) != "tunnel"
+        ]
         services.append(
             {
                 "service": record.service,
                 "exposure": record.exposure or "default",
                 "destination": exposure.resolve(record, track, config.modules),
+                "tunnel_only": tunnel_only,
+                "tunnel_only_ineffective": ineffective,
             }
         )
     if args.json:
         sys.stdout.write(json.dumps({"services": services}) + "\n")
         return 0
     for row in services:
-        sys.stdout.write(f"{row['service']} {row['exposure']} {row['destination']}\n")
+        line = f"{row['service']} {row['exposure']} {row['destination']}"
+        if row["tunnel_only"]:
+            line += f" tunnel_only={','.join(row['tunnel_only'])}"
+            if row["tunnel_only_ineffective"]:
+                line += f" (ineffective: {','.join(row['tunnel_only_ineffective'])})"
+        sys.stdout.write(line + "\n")
     return 0
 
 

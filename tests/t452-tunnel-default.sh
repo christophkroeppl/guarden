@@ -91,7 +91,7 @@ assert_exit 0
 # with no manifest change and no host-facing bind: the slice says tunnel, the
 # edge renders nothing for it, cloudflared's config carries its host, and the
 # tunnel's uid is the one granted the publication.
-sed -i '/^\[ingress\]$/a tunnel_domain = "tunnel.example.net"' \
+sed -i '/^\[ingress\]$/a tunnel_domain = "test.guarden"' \
     "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
 run weedr module add cloudflared
 assert_exit 0
@@ -111,9 +111,9 @@ assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
 # **A tunnel route's name is in the TUNNEL's zone** (ticket 324):
 # `<host_prefix><label>.<tunnel_domain>`, allocated by the mutator and recorded,
 # because a name derived at render time is a second answer a grant could
-# disagree with. `web` is a substring of `web.tunnel.example.net`, so the whole
+# disagree with. `web` is a substring of `web.test.guarden`, so the whole
 # line is matched and a bare label cannot pass.
-run grep -qxF '  - hostname: "web.tunnel.example.net"' \
+run grep -qxF '  - hostname: "web.test.guarden"' \
     "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
 assert_exit 0
 assert_file_has "$prod_svc_conf" \

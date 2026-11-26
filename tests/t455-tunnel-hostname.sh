@@ -51,7 +51,7 @@ admin_user = "operator"
 
 [ingress]
 alias = "10.0.2.2"
-tunnel_domain = "tunnel.example.net"
+tunnel_domain = "test.guarden"
 publication_range = [20000, 32767]
 
 [network]
@@ -131,8 +131,8 @@ assert_file_exists "$prodreg"
 run python3 "$GUARDEN_ROOT/tests/registryhost.py" "$prodreg" web
 assert_exit 0
 prodhost=$(cat "$GUARDEN_STDOUT")
-[ "$prodhost" = "web.tunnel.example.net" ] \
-    || _fail "the production service claims the route host ${prodhost:-none}, expected web.tunnel.example.net"
+[ "$prodhost" = "web.test.guarden" ] \
+    || _fail "the production service claims the route host ${prodhost:-none}, expected web.test.guarden"
 
 # And the name is in the TUNNEL's zone, not the host's own: the two zones are
 # different and the tunnel serves its own. Asserted against the zone the
@@ -147,10 +147,10 @@ assert_exit 0
 assert_file_exists "$tunnel"
 
 # **A WHOLE LINE, not a substring.** The bare label `web` is a substring of
-# `web.tunnel.example.net`, so a substring assertion would pass on the defect
+# `web.test.guarden`, so a substring assertion would pass on the defect
 # this file exists to catch — and on the fix. The whole line is matched, so
 # the value is measured exactly and a name that is not in a zone cannot pass.
-run grep -qxF '  - hostname: "web.tunnel.example.net"' "$tunnel"
+run grep -qxF '  - hostname: "web.test.guarden"' "$tunnel"
 assert_exit 0
 # And the bare label is NOT what is published: the line that carried it is
 # gone, which is the half a whole-line match alone does not prove.
@@ -160,12 +160,12 @@ assert_file_lacks "$tunnel" 'hostname: "web"'
 # because cloudflared dials Traefik and Traefik routes by Host header. The
 # edge answers this name, but attaches no middleware (ADR-0024).
 assert_file_exists /var/lib/guarden/edge/dynamic/routed-production.yml
-run grep -q 'web.tunnel.example.net' /var/lib/guarden/edge/dynamic/routed-production.yml
+run grep -q 'web.test.guarden' /var/lib/guarden/edge/dynamic/routed-production.yml
 assert_exit 0
 
 # The name is read back as the YAML cloudflared will parse it, and it is the
 # name in the ingress list — not a line that happens to contain it.
-run python3 "$GUARDEN_ROOT/tests/t455-tunnel-hostname.py" "$tunnel" "web.tunnel.example.net"
+run python3 "$GUARDEN_ROOT/tests/t455-tunnel-hostname.py" "$tunnel" "web.test.guarden"
 assert_exit 0
 assert_stdout_empty
 assert_stderr_empty
@@ -174,15 +174,15 @@ assert_stderr_empty
 #
 # The prefix is the track's own and it is not a zone: the name is
 # `<prefix><label>` inside the tunnel's zone, so a staging service is
-# `staging.web.tunnel.example.net` and not `staging.web` and not
-# `web.tunnel.example.net`.
+# `staging.web.test.guarden` and not `staging.web` and not
+# `web.test.guarden`.
 run weedr service ingest routed-staging --from poke routed@9f2c1ab
 assert_exit 0
 run python3 "$GUARDEN_ROOT/tests/registryhost.py" "$registry/routed-staging.toml" web
 assert_exit 0
 stagehost=$(cat "$GUARDEN_STDOUT")
-[ "$stagehost" = "staging.web.tunnel.example.net" ] \
-    || _fail "the staging service claims the route host ${stagehost:-none}, expected staging.web.tunnel.example.net"
+[ "$stagehost" = "staging.web.test.guarden" ] \
+    || _fail "the staging service claims the route host ${stagehost:-none}, expected staging.web.test.guarden"
 
 # --- a grant names the name the tunnel serves --------------------------------
 #
@@ -194,7 +194,7 @@ run weedr share issue routed-production alice@example.com --until 2d
 assert_exit 0
 first=$(sed -n 's/^issued \([0-9a-f]*\) .*/\1/p' "$GUARDEN_STDOUT")
 [ -n "$first" ] || _fail "the issue printed no id"
-assert_file_has "/var/lib/guarden/share/$first.toml" 'hosts = ["web.tunnel.example.net"]'
+assert_file_has "/var/lib/guarden/share/$first.toml" 'hosts = ["web.test.guarden"]'
 
 # --- a preview keeps the ONE shared host -------------------------------------
 #
@@ -217,8 +217,8 @@ previewhost=$(cat "$GUARDEN_STDOUT")
 # recorded `preview.web` (a name in no zone, first-match-wins above the path).
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_has "$tunnel" 'hostname: "preview.tunnel.example.net"'
-assert_file_lacks "$tunnel" "preview.web.tunnel.example.net"
+assert_file_has "$tunnel" 'hostname: "preview.test.guarden"'
+assert_file_lacks "$tunnel" "preview.web.test.guarden"
 assert_file_lacks "$tunnel" 'hostname: "preview.web"'
 
 # --- the act moves the name with the destination -----------------------------
@@ -240,8 +240,8 @@ assert_exit 0
 run python3 "$GUARDEN_ROOT/tests/registryhost.py" "$prodreg" web
 assert_exit 0
 promoted=$(cat "$GUARDEN_STDOUT")
-[ "$promoted" = "web.tunnel.example.net" ] \
-    || _fail "a re-promoted route claims the host ${promoted:-none}, expected web.tunnel.example.net"
+[ "$promoted" = "web.test.guarden" ] \
+    || _fail "a re-promoted route claims the host ${promoted:-none}, expected web.test.guarden"
 
 # --- an empty tunnel domain is refused, and it says why ----------------------
 #
@@ -257,7 +257,7 @@ seed "$other/.guarden/service.yml" "project: other" "units: .guarden/quadlet/" \
     "routes:" "  - container: web" "    port: 8080" "    host: api"
 seed "$other/.guarden/quadlet/web.container" "[Container]" \
     "Image=docker.io/library/nginx:1.27"
-sed -i '/^tunnel_domain = "tunnel.example.net"$/s/.*/tunnel_domain = ""/' \
+sed -i '/^tunnel_domain = "test.guarden"$/s/.*/tunnel_domain = ""/' \
     "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
 run weedr service ingest other-production --from poke other@9f2c1ab
 assert_exit 1

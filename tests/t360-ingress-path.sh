@@ -42,7 +42,7 @@ admin_user = "operator"
 
 [ingress]
 alias = "10.0.2.2"
-tunnel_domain = "tunnel.example.net"
+tunnel_domain = "test.guarden"
 publication_range = [20000, 32767]
 
 [network]
@@ -116,7 +116,7 @@ seed "$slice" \
     'container = "web"' \
     'port = 8080' \
     'publication = 32001' \
-    'host = "dot.tunnel.example.net"' \
+    'host = "dot.test.guarden"' \
     'label = "dot"' \
     'auth = false' \
     'target = "routed-preview:32001"' \
@@ -127,7 +127,7 @@ seed "$slice" \
     'container = "web"' \
     'port = 8080' \
     'publication = 32002' \
-    'host = "abc.tunnel.example.net"' \
+    'host = "abc.test.guarden"' \
     'label = "abc"' \
     'auth = false' \
     'target = "routed-preview:32002"' \
@@ -143,7 +143,7 @@ seed "$GUARDEN_PREFIX/var/lib/guarden/shared/routed-preview/instances/feature\\x
     'container = "web"' \
     'port = 8080' \
     'publication = 32003' \
-    'host = "fx.tunnel.example.net"' \
+    'host = "fx.test.guarden"' \
     'label = "fx"' \
     'auth = false' \
     'target = "routed-preview:32003"' \

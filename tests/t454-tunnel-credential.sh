@@ -54,7 +54,7 @@ admin_user = "operator"
 
 [ingress]
 alias = "10.0.2.2"
-tunnel_domain = "tunnel.example.net"
+tunnel_domain = "test.guarden"
 publication_range = [20000, 32767]
 
 [network]

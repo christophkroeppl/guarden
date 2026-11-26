@@ -33,7 +33,7 @@ admin_user = "operator"
 
 [ingress]
 alias = "10.0.2.2"
-tunnel_domain = "tunnel.example.net"
+tunnel_domain = "test.guarden"
 publication_range = [20000, 32767]
 
 [network]
@@ -164,7 +164,7 @@ assert_file_has "$tunnel_config" "ingress:"
 # **A tunnel route's name is in the TUNNEL's zone** (ticket 324), so the
 # track's prefix and the tunnel's zone are both on it: `staging.web` would be a
 # name in no zone at all.
-assert_file_has "$tunnel_config" 'hostname: "staging.web.tunnel.example.net"'
+assert_file_has "$tunnel_config" 'hostname: "staging.web.test.guarden"'
 
 # The catch-all is `http_status:404` and it is **last**: a hostname in the
 # tunnel's zone that no service claims is a 404 from the tunnel, not a default

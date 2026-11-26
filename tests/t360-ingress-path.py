@@ -79,8 +79,8 @@ def main() -> int:
             f"match a request under its own path",
         )
         check(
-            dot.get("hostname") == "preview.tunnel.example.net",
-            f"the preview rules belong on preview.tunnel.example.net, got {dot.get('hostname')!r}",
+            dot.get("hostname") == "preview.test.guarden",
+            f"the preview rules belong on preview.test.guarden, got {dot.get('hostname')!r}",
         )
 
     # Anchoring: `/abc` is the preview's own path, `/abcd` is another ref's.

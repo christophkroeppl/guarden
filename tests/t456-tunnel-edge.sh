@@ -35,12 +35,12 @@ seed "$registry/myapp-staging.toml" \
     'service = "myapp-staging"' 'workload = "myapp"' 'project = "myapp"' \
     'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"' \
     '[edges."orders:443:api"]' 'port = 443' 'as = "api"' 'auth = "secret"' \
-    'via = "tunnel"' 'hostname = "orders.tunnel.example.net"'
+    'via = "tunnel"' 'hostname = "orders.test.guarden"'
 
 project=$GUARDEN_FIXTURES/project
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
-    "    auth: secret" "    via: tunnel" "    hostname: orders.tunnel.example.net"
+    "    auth: secret" "    via: tunnel" "    hostname: orders.test.guarden"
 seed "$project/.guarden/quadlet/web.container" "[Container]" \
     "Image=docker.io/library/nginx:1.27" "Volume=data:/var/lib/app"
 
@@ -51,7 +51,7 @@ assert_stderr_empty
 
 # The hostname the entry stated, and 443 — not a publication, because there is
 # no publication on this side of the edge at all.
-assert_file_has "$render/units/guarden.env" "API_HOST=orders.tunnel.example.net"
+assert_file_has "$render/units/guarden.env" "API_HOST=orders.test.guarden"
 assert_file_has "$render/units/guarden.env" "API_PORT=443"
 
 # **And the unit LOADS it.** The two assertions above are about the file's
@@ -112,7 +112,7 @@ assert_file_has "$render/system/guarden-order.target" "Wants=postgres-staging.ta
 # believe in a host entry guarden never emits.
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
-    "    port: 443" "    auth: secret" "    hostname: orders.tunnel.example.net"
+    "    port: 443" "    auth: secret" "    hostname: orders.test.guarden"
 run loom check "$project"
 assert_exit 2
 assert_one_diagnostic "error:"
@@ -131,7 +131,7 @@ assert_stderr_has "hostname"
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
     "    port: 8080" "    auth: secret" "    via: tunnel" \
-    "    hostname: orders.tunnel.example.net"
+    "    hostname: orders.test.guarden"
 run loom check "$project"
 assert_exit 2
 assert_one_diagnostic "error:"
@@ -141,7 +141,7 @@ assert_stderr_has "443"
 # would create it is not on the other host.
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: db" \
-    "    auth: database" "    via: tunnel" "    hostname: orders.tunnel.example.net"
+    "    auth: database" "    via: tunnel" "    hostname: orders.test.guarden"
 run loom check "$project"
 assert_exit 2
 assert_one_diagnostic "error:"
@@ -151,7 +151,7 @@ assert_stderr_has "auth: database"
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
     "    auth: secret" "    via: cloudflare" \
-    "    hostname: orders.tunnel.example.net"
+    "    hostname: orders.test.guarden"
 run loom check "$project"
 assert_exit 2
 assert_one_diagnostic "error:"
@@ -164,7 +164,7 @@ assert_stderr_has "cloudflare"
 # invented one would be the only holder of a name nobody serves.
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: orders" "    as: api" \
-    "    auth: secret" "    via: tunnel" "    hostname: orders.tunnel.example.net"
+    "    auth: secret" "    via: tunnel" "    hostname: orders.test.guarden"
 seed "$registry/myapp-staging.toml" \
     'service = "myapp-staging"' 'workload = "myapp"' 'project = "myapp"' \
     'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"' \

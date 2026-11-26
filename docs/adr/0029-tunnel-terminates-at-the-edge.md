@@ -52,7 +52,7 @@ routes on `Host(preview.<tunnel_domain>) && PathPrefix(/<ref>)` to the
 instance's own publication. The direct service-host router is retained for
 non-tunnel access.
 
-**Dashboard is tunnel-only.** `traefik.guarden` routes to `api@internal` on
+**Dashboard is tunnel-only.** `traefik.test.guarden` routes to `api@internal` on
 the `cloudflared` entrypoint only. It is never attached to `web`/`websecure`,
 so it is not reachable from the public ingress; the Cloudflare tunnel is its
 security boundary.
