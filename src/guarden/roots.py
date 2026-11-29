@@ -323,6 +323,13 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
                 route = {**route, "destinations": [destination]}
             else:
                 route = {**route, "destination": destination}
+        # The record also owns the route's name. `render._routes` applies this
+        # same map; without it this renderer would publish the slice's stale
+        # hostname while the record held the derived one, so a tunnel route
+        # promoted by `weedr expose set` would stay in the host's own zone.
+        host = record.route_hosts.get(route.get("label") or route.get("host", ""))
+        if host:
+            route = {**route, "host": host}
         out.append(route)
     return out
 
