@@ -221,6 +221,17 @@ assert_file_has "$tunnel" 'hostname: "preview.test.guarden"'
 assert_file_lacks "$tunnel" "preview.web.test.guarden"
 assert_file_lacks "$tunnel" 'hostname: "preview.web"'
 
+# A prefixed track must keep its derived name across an exposure round trip:
+# the record is keyed by the bare label, while the rendered slice carries the
+# prefixed/stale host. Keying the repair on the slice host loses the mapping.
+run weedr expose set routed-staging loopback
+assert_exit 0
+run weedr expose set routed-staging tunnel
+assert_exit 0
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_file_has "$tunnel" 'hostname: "staging.web.test.guarden"'
+
 # --- the act moves the name with the destination -----------------------------
 #
 # The name is DERIVED from the destination, and `weedr expose set` is the act
@@ -242,6 +253,10 @@ assert_exit 0
 promoted=$(cat "$GUARDEN_STDOUT")
 [ "$promoted" = "web.test.guarden" ] \
     || _fail "a re-promoted route claims the host ${promoted:-none}, expected web.test.guarden"
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+run grep -qxF '  - hostname: "web.test.guarden"' "$tunnel"
+assert_exit 0
 
 # --- an empty tunnel domain is refused, and it says why ----------------------
 #
