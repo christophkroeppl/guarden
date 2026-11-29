@@ -101,7 +101,8 @@ assert_exit 0
 assert_json available.0 '"auth-authelia"'
 assert_json available.1 '"cloudflared"'
 assert_json available.2 '"gate-traefik"'
-assert_json available.3 '"homepage"'
+assert_json available.3 '"hermes"'
+assert_json available.4 '"homepage"'
 assert_json enabled '[]'
 # The registry is a closed key set: the dashboard declares no forwarded port
 # and no API, because it is reached through the edge by a route rather than by
