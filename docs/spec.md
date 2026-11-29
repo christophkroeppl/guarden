@@ -2335,6 +2335,24 @@ cannot name a different project even by asking (§6.7). `hose` **refuses an invo
 client-supplied `--project` would be the last occurrence and therefore the one that won. The
 forced command is the only source of the project name at runtime.
 
+`weedr ssh` exposes one container's TUI over SSH, and nothing else. A service's
+manifest carries `ssh:` entries (`container`, `user`, `key`, `scope: tui`);
+`weedr ssh enable --name <service>` writes a root-owned helper at
+`/usr/local/sbin/guarden-ssh-dispatch` with the service and container hardcoded
+into it, an `authorized_keys.d/<user>` file (mode 0600) and a `Match User <user>`
+block in `sshd_config.d/50-guarden-ssh.conf` that disables password, keyboard,
+forwarding, agent, X11, PermitOpen, PermitListen, tunnel, AcceptEnv and
+PermitUserEnvironment. `weedr ssh authorize` appends a validated public key to
+that user's file under a `restrict,pty,command=...` forced command pointing at
+the helper, with no client argv; `revoke` removes it. `disable` removes the
+match block. `list` reports the exposures and authorized keys. `weedr service
+reprobe <name>` invalidates the probed image owner and re-probes/re-renders.
+
+The request/grant model: a manifest *requests* an exposure (service+container+user),
+and an admin *grants* it by enabling it and authorizing keys; a deploy or poke
+can never mint, extend or revoke access, and every `weedr ssh` verb and
+`weedr service reprobe` is root-only.
+
 `weedr module add <name>` appends the module's name to `[modules] enabled` in `guarden.toml`
 and rewrites nothing else in the file, under the `modules` lock and through the §3.5 protocol.
 It then, for the module's declared services, does everything a service needs: creates the

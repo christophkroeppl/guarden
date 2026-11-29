@@ -48,6 +48,7 @@ from guarden import (
     service,
     snapper,
     snapshotid,
+    ssh,
     sudoers,
     tool,
     units,
@@ -103,6 +104,7 @@ SERVICE = (
     ("mutable", "clear chattr +i on a snapshot and its record, in one act"),
     ("build", "podman build, as the service user"),
     ("commit", "record the deployed sha after a successful build (option B)"),
+    ("reprobe", "re-probe a service's image owner and re-render its units"),
 )
 
 PROGRAM_GROUP = "guarden"
@@ -123,6 +125,14 @@ BASICAUTH = (
     ("off", "turn the default basic-auth middleware off for one service"),
     ("on", "put the middleware back; the same login is re-attached"),
     ("list", "every service's basic-auth posture: the mint and the operator's setting"),
+)
+
+SSH = (
+    ("enable", "enable container-only SSH exposure for a manifest ssh entry"),
+    ("disable", "disable container-only SSH exposure for a manifest ssh entry"),
+    ("authorize", "authorize a public key for a manifest ssh user"),
+    ("revoke", "revoke a public key for a manifest ssh user"),
+    ("list", "list a service's manifest ssh exposures and authorized keys"),
 )
 
 PORT = (
@@ -192,6 +202,7 @@ GROUPS = (
     ("basicauth", "the per-service opt-out from the default basic-auth middleware",
      BASICAUTH),
     ("project", "repositories, their refs and their poke keys", PROJECT),
+    ("ssh", "container-only SSH exposure and authorized keys", SSH),
 )
 
 EPILOG = """\
@@ -204,6 +215,8 @@ Not on the guarden sudoers rule, and not reachable from a deploy:
 `weedr service rollback`, `weedr service add`, `weedr service create`,
 `weedr module add`, `weedr expose set`, `weedr expose unset`,
 `weedr basicauth off`, `weedr basicauth on`,
+`weedr ssh enable`, `weedr ssh disable`, `weedr ssh authorize`,
+`weedr ssh revoke`, `weedr ssh list`, `weedr service reprobe`,
 `weedr project add`,
 `weedr project grant`, `weedr project revoke`, every `weedr share` verb,
 and every `weedr clone` verb: a clone reads production data and a load
@@ -357,6 +370,7 @@ def build_parser() -> argparse.ArgumentParser:
     commit = top["service"]["verbs"]["commit"]
     cli.add_name(commit, "the service whose deployed sha is recorded")
     commit.add_argument("sha", metavar="SHA", help="the commit that was deployed")
+    top["service"]["verbs"]["reprobe"].add_argument("name", metavar="NAME", help="the service")
 
     secret_set = top["secret"]["verbs"]["set"]
     secret_set.add_argument("name", metavar="NAME", help="the service that owns the value")
@@ -485,6 +499,20 @@ def build_parser() -> argparse.ArgumentParser:
     ):
         _add_service_name(top["basicauth"]["verbs"][verb], help_text)
     cli.add_json(top["basicauth"]["verbs"]["list"])
+
+    ssh_enable = top["ssh"]["verbs"]["enable"]
+    ssh_disable = top["ssh"]["verbs"]["disable"]
+    ssh_authorize = top["ssh"]["verbs"]["authorize"]
+    ssh_revoke = top["ssh"]["verbs"]["revoke"]
+    ssh_list = top["ssh"]["verbs"]["list"]
+    for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke, ssh_list):
+        verb_parser.add_argument("--name", metavar="NAME", help="the service")
+    for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke):
+        verb_parser.add_argument("--container", metavar="CONTAINER", help="the container")
+        verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
+    ssh_authorize.add_argument("--key", metavar="KEY", help="an ed25519 public key")
+    ssh_revoke.add_argument("--key", metavar="KEY", help="an ed25519 public key")
+    cli.add_json(ssh_list)
 
     cli.add_json(top["module"]["verbs"]["list"])
     for verb in ("add", "remove"):
@@ -2716,6 +2744,78 @@ def _basicauth_list(args) -> int:
     return 0
 
 
+
+def _ssh_enable(args) -> int:
+    result = ssh.enable(
+        name=getattr(args, "name", None),
+        container=getattr(args, "container", None),
+        user=getattr(args, "user", None),
+    )
+    sys.stdout.write(f"ssh exposure {result}\n")
+    return 0
+
+
+def _ssh_disable(args) -> int:
+    result = ssh.disable(
+        name=getattr(args, "name", None),
+        container=getattr(args, "container", None),
+        user=getattr(args, "user", None),
+    )
+    sys.stdout.write(f"ssh exposure {result}\n")
+    return 0
+
+
+def _ssh_authorize(args) -> int:
+    result = ssh.authorize(
+        name=getattr(args, "name", None),
+        container=getattr(args, "container", None),
+        user=getattr(args, "user", None),
+        key=getattr(args, "key", None),
+    )
+    sys.stdout.write(f"ssh key {result}\n")
+    return 0
+
+
+def _ssh_revoke(args) -> int:
+    result = ssh.revoke(
+        name=getattr(args, "name", None),
+        container=getattr(args, "container", None),
+        user=getattr(args, "user", None),
+        key=getattr(args, "key", None),
+    )
+    sys.stdout.write(f"ssh key {result}\n")
+    return 0
+
+
+def _ssh_list(args) -> int:
+    rows = ssh.list_entries(name=getattr(args, "name", None))
+    if getattr(args, "json", False):
+        sys.stdout.write(json.dumps({"ssh": rows}) + "\n")
+        return 0
+    for row in rows:
+        keys = row.get("authorized_keys", [])
+        sys.stdout.write(
+            f"{row['service']} {row['container']} {row['user']} keys={len(keys)}\n"
+        )
+    return 0
+
+
+def _reprobe(args) -> int:
+    config = config_mod.load()
+    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    record = registry.load(resolved.name)
+    if record is None:
+        raise errors.GuardenError(
+            f"{resolved.name} has no registry entry, so there is nothing to reprobe",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    images = list(service._installed_images(resolved.name, resolved.escaped_ref).values())
+    _invalidate_owner(resolved.name, list(dict.fromkeys(images)))
+    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    sys.stdout.write(f"reprobed {resolved.name}\n")
+    return 0
+
+
 HANDLERS = {
     "weedr project list": projects.list_json,
     "weedr project add": projects.do_add,
@@ -2735,6 +2835,11 @@ HANDLERS = {
     "weedr basicauth off": _basicauth_off,
     "weedr basicauth on": _basicauth_on,
     "weedr basicauth list": _basicauth_list,
+    "weedr ssh enable": _ssh_enable,
+    "weedr ssh disable": _ssh_disable,
+    "weedr ssh authorize": _ssh_authorize,
+    "weedr ssh revoke": _ssh_revoke,
+    "weedr ssh list": _ssh_list,
     "weedr service ingest": _ingest,
     "weedr service add": _add,
     "weedr service create": _create_service,
@@ -2746,6 +2851,7 @@ HANDLERS = {
     "weedr service restart": _restart,
     "weedr service build": _build,
     "weedr service commit": _commit,
+    "weedr service reprobe": _reprobe,
     "weedr service list": _list,
     "weedr service snapshot": _snapshot,
     "weedr service fork": _fork,
