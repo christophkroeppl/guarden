@@ -54,6 +54,7 @@ TOP_LEVEL_KEYS = {
     "config_files",
     "entrypoint",
     "command",
+    "ssh",
 }
 
 # Each block's own key set, closed. spec 4 is emphatic that the rule covers the
@@ -70,6 +71,7 @@ BLOCK_KEYS = {
     "widgets": {"container", "file"},
     "firewall": {"name", "chain", "rule"},
     "config_files": {"source", "target"},
+    "ssh": {"container", "user", "key", "scope"},
 }
 
 # `scrub:` is a MAPPING of two lists, and it is not in BLOCK_KEYS because that
@@ -299,6 +301,20 @@ class Widget:
     file: str
 
 
+@dataclass(frozen=True)
+class SshExposure:
+    """One `ssh:` entry: a container exposed over SSH.
+
+    `container` is a container of this service, `user` the SSH user, `key` the
+    name of a credential, and `scope` is fixed at `"tui"`.
+    """
+
+    container: str
+    user: str
+    key: str
+    scope: str
+
+
 def _check_widget_file(value: str, path: Path, container: str) -> None:
     """A widget's file is a name INSIDE the tree, and not a path.
 
@@ -427,6 +443,7 @@ class Manifest:
     routes: list[Route] = field(default_factory=list)
     siblings: list[Sibling] = field(default_factory=list)
     widgets: list[Widget] = field(default_factory=list)
+    ssh: list[SshExposure] = field(default_factory=list)
     firewall: list[RuleRequest] = field(default_factory=list)
     schema: str | None = None
     scrub: Scrub = field(default_factory=Scrub)
@@ -543,6 +560,7 @@ def read(path: Path) -> Manifest:
         routes=_routes(document.get("routes", []), path),
         siblings=_siblings(document.get("siblings", []), path),
         widgets=_widgets(document.get("widgets", []), path),
+        ssh=_ssh(document.get("ssh", []), path),
         firewall=_firewall(document.get("firewall", []), path),
         schema=_schema(document.get("schema"), path),
         scrub=_scrub(document.get("scrub"), path),
@@ -1177,6 +1195,36 @@ def _widgets(value: Any, path: Path) -> list[Widget]:
     return out
 
 
+def _ssh(value: Any, path: Path) -> list[SshExposure]:
+    out: list[SshExposure] = []
+    for entry in _entries(value, "ssh", path):
+        container = entry.get("container")
+        if not isinstance(container, str) or not container.strip():
+            raise errors.GuardenError(
+                f"the manifest {path}: an ssh entry names {container!r} as its container"
+            )
+        names.validate(container, f"ssh container in {path}")
+        user = entry.get("user")
+        if not isinstance(user, str) or not user.strip():
+            raise errors.GuardenError(
+                f"the manifest {path}: the ssh entry for {container!r} names {user!r} as its user"
+            )
+        names.validate(user, f"ssh user in {path}")
+        key = entry.get("key")
+        if not isinstance(key, str) or not key.strip():
+            raise errors.GuardenError(
+                f"the manifest {path}: the ssh entry for {container!r} names {key!r} as its key"
+            )
+        scope = entry.get("scope", "tui")
+        if not isinstance(scope, str) or scope != "tui":
+            raise errors.GuardenError(
+                f"the manifest {path}: the ssh entry for {container!r} has `scope: {scope!r}`, "
+                f"and scope must be exactly \"tui\""
+            )
+        out.append(SshExposure(container=container, user=user, key=key, scope=scope))
+    return out
+
+
 def _config_files(value: Any, path: Path) -> list[ConfigFile]:
     """`config_files:` entries: a repository template and the container path it
     lands at.
@@ -1430,6 +1478,7 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
         routes=[entry for doc in documents for entry in doc.routes],
         siblings=[entry for doc in documents for entry in doc.siblings],
         widgets=[entry for doc in documents for entry in doc.widgets],
+        ssh=[entry for doc in documents for entry in doc.ssh],
         firewall=[entry for doc in documents for entry in doc.firewall],
         schema=schema_path,
         scrub=Scrub(),
@@ -1487,6 +1536,16 @@ def _dump(document: Manifest) -> str:
     if document.widgets:
         out["widgets"] = [
             {"container": entry.container, "file": entry.file} for entry in document.widgets
+        ]
+    if document.ssh:
+        out["ssh"] = [
+            {
+                "container": entry.container,
+                "user": entry.user,
+                "key": entry.key,
+                "scope": entry.scope,
+            }
+            for entry in document.ssh
         ]
     if document.firewall:
         out["firewall"] = [
