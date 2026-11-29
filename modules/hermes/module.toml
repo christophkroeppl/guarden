@@ -1,0 +1,14 @@
+# The hermes module: the Hermes agent dashboard and container SSH surface
+# (spec 3.6).
+#
+# The container is the template's file, copied verbatim:
+# src/guarden/templates/services/hermes/hermes.container.
+#
+# Production only: one service, on the gated production track. There is no
+# staging service.
+name = "hermes"
+
+[[services]]
+# The Hermes agent, reached through the edge on host hermes with the edge's
+# sign-in in front of it.
+service = "hermes-production"

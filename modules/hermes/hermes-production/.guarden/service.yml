@@ -1,0 +1,32 @@
+# The Hermes agent, as a service: one user, one home, one unit directory.
+#
+# The unit is the `hermes` service template's file —
+# src/guarden/templates/services/hermes/hermes.container — shipped here so
+# `weedr module add hermes` installs exactly what
+# `weedr service create hermes-production --template hermes` would copy in
+# (the template pattern: the quadlet is the template, and nothing in it is
+# rendered).
+#
+# The container binds no host port of its own; the route below is how it is
+# reached, with the edge's sign-in in front of it (`auth: true`) on top of
+# Hermes' own dashboard authentication. The state volume is snapshotted.
+#
+# Production only: this module declares no staging service.
+project: hermes
+units: .guarden/quadlet/
+schema: .guarden/.env.schema
+
+state:
+  - hermes-data
+
+routes:
+  - container: hermes
+    port: 9119
+    host: hermes
+    auth: true
+
+ssh:
+  - container: hermes
+    user: hermes-exec
+    key: SSH_ACCESS_KEY
+    scope: tui

@@ -1,0 +1,27 @@
+[Unit]
+Description=hermes agent from a guarden service template
+
+[Container]
+Image=docker.io/nousresearch/hermes-agent:latest
+# Hermes keeps all mutable state in the single data directory mounted at
+# /opt/data; the image's own tree is read-only to the runtime user.
+Volume=hermes-data:/opt/data
+# HERMES_HOME is the container's data dir: config, memories, skills, vault.
+Environment=HERMES_HOME=/opt/data
+# Enable the web dashboard and bind it to all interfaces inside the container;
+# the edge dials it on 9119 with the edge's sign-in in front of it.
+Environment=HERMES_DASHBOARD=1
+Environment=HERMES_DASHBOARD_HOST=0.0.0.0
+# The image's entrypoint is `hermes`; these are its arguments.
+Exec=gateway run
+# Planted by the operator before the first start:
+#   weedr secret set <name> API_SERVER_KEY
+#   weedr secret set <name> HERMES_DASHBOARD_BASIC_AUTH_USERNAME
+#   weedr secret set <name> HERMES_DASHBOARD_BASIC_AUTH_PASSWORD
+#   weedr secret set <name> HERMES_DASHBOARD_BASIC_AUTH_SECRET
+#   weedr secret set <name> SSH_ACCESS_KEY
+Secret=API_SERVER_KEY,type=env
+Secret=HERMES_DASHBOARD_BASIC_AUTH_USERNAME,type=env
+Secret=HERMES_DASHBOARD_BASIC_AUTH_PASSWORD,type=env
+Secret=HERMES_DASHBOARD_BASIC_AUTH_SECRET,type=env
+Secret=SSH_ACCESS_KEY,type=env
