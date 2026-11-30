@@ -1908,7 +1908,7 @@ def _seed_edge() -> None:
     if not body.endswith("\n"):
         body += "\n"
     body += '\n[edge]\ndashboard = "off"\norigin_allowlist = "off"\n'
-    h.write_file(path, body, 0o640)
+    conf.write_file(path, body, 0o640, (0, users.group_id(PROGRAM_GROUP)))
 
 
 def _ranges_readable() -> bool:
