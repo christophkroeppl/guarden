@@ -84,9 +84,20 @@ def slices() -> dict[str, list[dict]]:
         routes = _normalize_routes(raw)
         instances = directory / "instances"
         if instances.is_dir():
+            # Tag each instance's routes with its raw ref so _router keys the
+            # instance's router by ref: without it two instances of one service
+            # share the service's own key and a YAML map serves only one.
+            record = registry.load(directory.name)
+            inst_ref = (
+                {inst.escaped_ref: inst.ref for inst in record.instances.values()}
+                if record is not None
+                else {}
+            )
             for own in sorted(path for path in instances.iterdir() if path.is_dir()):
                 raw_inst = conf.read_toml(own / "routes.toml")
-                routes.extend(_normalize_routes(raw_inst))
+                for route in _normalize_routes(raw_inst):
+                    route["ref"] = inst_ref.get(own.name, own.name)
+                    routes.append(route)
         if routes:
             out[directory.name] = [dict(route) for route in routes]
     return out
