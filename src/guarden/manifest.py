@@ -1139,7 +1139,9 @@ def _routes(value: Any, path: Path) -> list[Route]:
             raise errors.GuardenError(
                 f"the manifest {path}: the routes entry for {container!r} has `host: "
                 f"{host!r}`, and it must match {HOST_RE.pattern} (a label like `web` "
-                f"or a full hostname like `lol.lol`)"
+                f"or a full hostname like `lol.lol`) — host names are "
+                f"`<host_prefix><label>`, so a wildcard or a domain names nothing "
+                f"the track's prefix can allocate"
             )
         out.append(
             Route(
