@@ -417,6 +417,14 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             })
     if not rows:
         return ""
+    # The basic-auth middleware definition is emitted only when at least one
+    # route in this file actually carries it. A tunnel-only route renders an
+    # edge router (Amendment 0029) but carries no middleware, so a service
+    # whose every edge row is tunnel-only must not define (or reference)
+    # basicAuth.
+    has_basicauth = bool(basicauthed) and any(
+        row.get("basicauth") for row in rows
+    )
     # One file, one definition: a service with no policy renders byte for byte
     # what it rendered before, and the file provider merges this directory, so
     # the definition exists only in the files that use it.
@@ -425,7 +433,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         service=service,
         rows=rows,
         basicauth_name=f"{service}{BASICAUTH_SUFFIX}",
-        users_file=basicauth.users_file(service) if basicauthed else "",
+        users_file=basicauth.users_file(service) if has_basicauth else "",
     )
 
 
