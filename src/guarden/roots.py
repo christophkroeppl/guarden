@@ -304,7 +304,7 @@ def _route_destinations(route: dict) -> list[str]:
         return []
     value = route.get("destination")
     if value is None:
-        return []
+        return ["loopback"]
     return [value]
 
 
