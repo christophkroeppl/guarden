@@ -2025,6 +2025,15 @@ def _install_module(module: modules.Module, config) -> int:
         for allowed in units.allow_mounts(source, entry.name):
             sys.stdout.write(f"{entry.name} may bind {allowed}\n")
         units.report(units.install(source, entry.name))
+        # Ticket 50: the edge's quadlet mounts volume/acme as ACME storage,
+        # but nothing creates that directory — podman's rootless bind-mount
+        # does not auto-create the missing leaf, so the container exits 125.
+        if module.name == GATE_MODULE:
+            acme_dir = paths.service_tree(entry.name) / "volume" / "acme"
+            acme_dir.mkdir(parents=True, exist_ok=True)
+            _acme_owner = users.passwd_entries()[entry.name]
+            conf.set_owner(acme_dir, _acme_owner)
+            os.chmod(acme_dir, paths.TREE_MODE)
     _edge_group(module)
     provider = modules.write_auth_provider(module)
     if provider:
