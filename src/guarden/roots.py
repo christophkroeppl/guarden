@@ -106,14 +106,39 @@ def slices() -> dict[str, list[dict]]:
 def _normalize_routes(raw: dict) -> list[dict]:
     """Normalize a routes.toml into a flat list of route dicts.
 
-    Only the idiomatic v2 format is supported:
-    ``[container]`` header + ``[[traefik]]``/``[[cloudflared]]`` sections.
+    The idiomatic v2 format: ``[container]`` header + ``[[traefik]]``/
+    ``[[cloudflared]]`` sections, where the section name sets the destination.
+    The legacy v1 format: ``[container]`` header + ``[[routes]]`` sections,
+    where each route carries its own ``destination`` field (edge, tunnel or
+    loopback, defaulting to loopback when absent).
     """
     routes = []
 
     container = raw.get("container", {})
     if not isinstance(container, dict):
         container = {}
+
+    def _merge(route: dict, dest: str | None) -> None:
+        merged = dict(route)
+        # Merge container config: route-level overrides shared header
+        if isinstance(merged.get("container"), dict):
+            rc = merged.pop("container")
+            if rc.get("name") and "container" not in merged:
+                merged["container"] = rc.get("name", "")
+            if "port" not in merged and rc.get("port"):
+                merged["port"] = rc.get("port")
+            if "publication" not in merged and rc.get("publication"):
+                merged["publication"] = rc.get("publication")
+        # Fall back to shared [container] header
+        if not merged.get("container") and container.get("name"):
+            merged["container"] = container.get("name", "")
+        if "port" not in merged and container.get("port"):
+            merged["port"] = container.get("port")
+        if "publication" not in merged and container.get("publication"):
+            merged["publication"] = container.get("publication")
+        # Tag with destination
+        merged["destination"] = dest if dest is not None else merged.get("destination", "loopback")
+        routes.append(merged)
 
     section_map = {
         "traefik": "edge",
@@ -124,26 +149,13 @@ def _normalize_routes(raw: dict) -> list[dict]:
         for route in (raw.get(section_name) or []):
             if not isinstance(route, dict):
                 continue
-            merged = dict(route)
-            # Merge container config: route-level overrides shared header
-            if isinstance(merged.get("container"), dict):
-                rc = merged.pop("container")
-                if rc.get("name") and "container" not in merged:
-                    merged["container"] = rc.get("name", "")
-                if "port" not in merged and rc.get("port"):
-                    merged["port"] = rc.get("port")
-                if "publication" not in merged and rc.get("publication"):
-                    merged["publication"] = rc.get("publication")
-            # Fall back to shared [container] header
-            if not merged.get("container") and container.get("name"):
-                merged["container"] = container.get("name", "")
-            if "port" not in merged and container.get("port"):
-                merged["port"] = container.get("port")
-            if "publication" not in merged and container.get("publication"):
-                merged["publication"] = container.get("publication")
-            # Tag with destination
-            merged["destination"] = dest
-            routes.append(merged)
+            _merge(route, dest)
+
+    # Legacy [[routes]] sections: destination is carried in the route itself
+    for route in (raw.get("routes") or []):
+        if not isinstance(route, dict):
+            continue
+        _merge(route, None)
 
     return routes
 
