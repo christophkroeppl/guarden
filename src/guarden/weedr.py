@@ -2786,14 +2786,14 @@ def _guarden_may(call: str) -> None:
     `port open` publishes a port; a list of program names cannot say that, and a
     program can.
 
-    **The caller is read from `SUDO_USER` AND from the real uid**, and the
+    **The caller is read from `SUDO_UID` AND from the real uid**, and the
     check is INVERTED: a call is unrestricted when it is ROOT'S OWN, and
     narrowed when it is anything else.
 
     The earlier shape asked "is the caller `guarden`?" and returned
     unrestricted when the answer was no. **That is fail-open**, and a review
     named it: `weedr` is `0755 root:root`, so ANY account can run a verb with
-    `SUDO_USER` unset — the environment carries no proof of who called, and a
+    `SUDO_UID` unset — the environment carries no proof of who called, and a
     program that runs as root because its CALLER had root is not the same as a
     program whose caller is root.
 
@@ -2837,7 +2837,12 @@ def _guarden_may(call: str) -> None:
             sudo_uid_int = None
     # Guarden account running weedr as root via the second sudoers rule
     # (sudo -u guarden ... weedr) — narrowed to GUARDEN_MAY only.
-    if real_uid == 0 and sudo_uid_int is not None and guarden_uid is not None and sudo_uid_int == guarden_uid:
+    if (
+        real_uid == 0
+        and sudo_uid_int is not None
+        and guarden_uid is not None
+        and sudo_uid_int == guarden_uid
+    ):
         if call in sudoers.GUARDEN_MAY:
             return
         raise errors.GuardenError(

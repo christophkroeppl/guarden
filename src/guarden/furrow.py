@@ -672,7 +672,7 @@ def _is_root_call() -> bool:
     This is the same shape `weedr._guarden_may` uses, and it is INVERTED on
     purpose: the question is not "is the caller `guarden`?" — the environment
     carries no proof of who called, and `weedr` is `0755 root:root` so any
-    account can run a verb with `SUDO_USER` unset — but "is this root's own
+    account can run a verb with `SUDO_UID` unset — but "is this root's own
     call?", which the uid answers and the environment cannot.
 
     So an operator's own `furrow deploy` (root, no sudo) is root's own, and a
@@ -695,9 +695,8 @@ def _is_root_call() -> bool:
             sudo_uid_int = int(sudo_uid)
         except (ValueError, TypeError):
             sudo_uid_int = None
-    # Guarden account running furrow as root via the second sudoers rule
-    # (sudo -u guarden ... furrow) — narrowed, NOT root's own, so the
-    # per-project binding is enforced.
+    # Guarden account running furrow as root via sudo (sudo furrow) — narrowed,
+    # NOT root's own, so the per-project binding is enforced.
     if sudo_uid_int is not None and guarden_uid is not None and sudo_uid_int == guarden_uid:
         return False
     # Root's own call (direct root, sudo by root, or admin via sudo) — unrestricted.
