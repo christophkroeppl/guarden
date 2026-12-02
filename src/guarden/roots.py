@@ -520,11 +520,7 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
                     # This is a tunnel route for a preview instance
                     previews.append({
                         "hostname": f"preview.{config.tunnel_domain}",
-                        "service": (
-                            f"http://{target_for}"
-                            if target_for
-                            else f"http://{route.get('target', '')}"
-                        ),
+                        "service": f"http://{route.get('target', '')}",
                         "path": _ingress_path(route["ref"]),
                     })
 
