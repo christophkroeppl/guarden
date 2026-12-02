@@ -96,7 +96,7 @@ def slices() -> dict[str, list[dict]]:
             for own in sorted(path for path in instances.iterdir() if path.is_dir()):
                 raw_inst = conf.read_toml(own / "routes.toml")
                 for route in _normalize_routes(raw_inst):
-                    route["ref"] = inst_ref.get(own.name, own.name)
+                    route["ref"] = inst_ref.get(own.name) or route.get("ref") or own.name
                     routes.append(route)
         if routes:
             out[directory.name] = [dict(route) for route in routes]
