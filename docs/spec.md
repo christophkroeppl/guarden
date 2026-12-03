@@ -313,7 +313,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 
 `/run/guarden/locks/` is `2770 root:guarden` because `guarden` and root both take these locks
 — `queue` and `deploy-*` are taken by `furrow` as the `guarden` user, and the remaining names
-(`registry`, `firewall`, `snapshots`, `projects`, `overrides`, `modules`, `preview-cap`) by
+(`registry`, `firewall`, `snapshots`, `projects`, `overrides`, `modules`, `preview-cap`, `swap-fstab`) by
 root-only callers. The setgid bit makes a newly created lock file group `guarden` whatever the
 caller, and `conf.lock` states `0664` on creation because `open`'s mode is filtered by the
 caller's umask: without both, a root-created `deploy-<service>.lock` under the usual `022` is
@@ -956,6 +956,7 @@ The lock names, and the composite operation each one covers:
 | `overrides` | a read of every service's overrides, the change, and the write |
 | `firewall` | **the whole render, the diff, and the install of `50-services.conf`** — without it two concurrent grants each render and the stale one installs last, silently dropping the other's rule |
 | `snapshots` | the mark reconciler **and** the cleanup unit (§8.5) |
+| `swap-fstab` | the swapfile's fstab entry: read, replace or append, write (§8.7) |
 | `queue` | enqueue, dequeue, and the state of an in-flight request |
 | `deploy-<service>` | one deploy of one **slot** service, end to end, so two deploys of the same service cannot overlap while different services proceed in parallel |
 | `deploy-<service>-<escaped-ref>` | the same, for one **instance**'s deploy. On a `kind = "instance"` track every instance of a service is deployed separately and is forked and rolled back separately, so one shared `deploy-<service>` lock would serialise an entire track's previews behind each other. The two names cannot collide: a `-` in a service name is a legal character, but the slot lock carries no ref and this one always does, and `<escaped-ref>` never contains a raw `/` |
@@ -966,7 +967,7 @@ The lock names, and the composite operation each one covers:
 compose, and without an order two mutations can deadlock instead of serialising. The order is:
 
 ```
-modules  >  projects  >  overrides  >  registry  >  preview-cap  >  queue  >  firewall  >  deploy-*
+modules  >  projects  >  overrides  >  registry  >  preview-cap  >  queue  >  firewall  >  snapshots  >  swap-fstab  >  deploy-*
 ```
 
 Each program takes what it needs and releases before taking the next, and **never two at once**
@@ -4179,6 +4180,16 @@ conceding, in their own judgement, that rolling back production is the wrong nex
 Rollback restores data only: units, credentials and
 configuration come from the manifest, so after rolling back a database, redeploy the service
 too if the application schema also moved.
+
+### 8.7 Swapfile
+
+The host carries one swapfile on a dedicated btrfs subvolume at `/var/lib/guarden/swap`
+(`paths.SWAP`), with compression disabled (`btrfs property set compression none` and
+`chattr +C`). `soil storage` provisions the subvolume and the swapfile idempotently: the
+size is tiered by RAM (≤ 64 GiB: 2×; ≤ 128 GiB: 1×; > 128 GiB: ½×, rounded up, whole GiB),
+the file is created with `truncate`/`chmod 0600`/`mkswap`, activated with `swapon`, and its
+fstab entry is written under the `swap-fstab` lock. An active swapfile is never overwritten on
+size drift; an inactive or absent one is replaced in place.
 
 ---
 

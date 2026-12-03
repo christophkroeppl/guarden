@@ -49,6 +49,7 @@ from guarden import (
     paths,
     registry,
     sudoers,
+    swap,
     users,
     volumes,
     zram,
@@ -1350,6 +1351,17 @@ def storage_items(family: str | None = None) -> list[Item]:
                 f"the snapper configuration {name} carries the canonical values",
                 lambda name=name, desired=desired: _converged(_snapper_values(name), desired),
                 lambda name=name, desired=desired: _converge_configuration(name, desired),
+            )
+        )
+    try:
+        items.extend(swap.storage_items())
+    except swap.SwapError as exc:
+        items.append(
+            Item(
+                f"swap provisioning: {exc}",
+                lambda: False,
+                lambda: None,
+                correctable=False,
             )
         )
     return items

@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
@@ -26,6 +27,11 @@ from guarden.swap import (
     storage_items,
     swap_size_gib,
 )
+
+
+@contextmanager
+def _noop_lock(_name):
+    yield
 
 GiB = 1024 * 1024 * 1024
 
@@ -61,9 +67,9 @@ class SwapMemTotalTest(unittest.TestCase):
     def test_reads_memtotal_and_rounds_up(self):
         with tempfile.TemporaryDirectory() as td:
             meminfo = Path(td) / "meminfo"
-            meminfo.write_text("MemTotal:       33554432 kB\n")  # exactly 32 GiB
+            meminfo.write_text("MemTotal:       33554432 kB\n")
             self.assertEqual(read_memtotal_gib(meminfo), 32)
-            meminfo.write_text("MemTotal:       34603009 kB\n")  # 33 GiB + 1 KiB
+            meminfo.write_text("MemTotal:       34603009 kB\n")
             self.assertEqual(read_memtotal_gib(meminfo), 34)
 
     def test_unreadable_ram_raises(self):
@@ -74,8 +80,15 @@ class SwapMemTotalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             meminfo = Path(td) / "meminfo"
             meminfo.write_text("SwapTotal:       0 kB\n")
-        with self.assertRaises(SwapError):
-            read_memtotal_gib(meminfo)
+            with self.assertRaises(SwapError):
+                read_memtotal_gib(meminfo)
+
+    def test_malformed_memtotal_value_raises_swap_error(self):
+        with tempfile.TemporaryDirectory() as td:
+            meminfo = Path(td) / "meminfo"
+            meminfo.write_text("MemTotal:       banana kB\n")
+            with self.assertRaises(SwapError):
+                read_memtotal_gib(meminfo)
 
 
 class SwapSubvolumeTest(unittest.TestCase):
@@ -168,10 +181,10 @@ class SwapfileCreateTest(unittest.TestCase):
 
     def test_active_correct_size_is_noop(self):
         self.swapfile.touch()
-        os.truncate(self.swapfile, 4 * GiB)  # sparse; stat reports 4 GiB
+        os.truncate(self.swapfile, 4 * GiB)
         with mock.patch.object(
             swap_mod.h, "run", return_value=_result(out=str(self.swapfile))
-        ) as run:  # swapon reports active
+        ) as run:
             create_swapfile(self.swapfile, 4)
         called = [c.args for c in run.call_args_list]
         self.assertIn(("swapon", "--show=NAME", "--noheadings"), called)
@@ -181,25 +194,26 @@ class SwapfileCreateTest(unittest.TestCase):
 
     def test_active_size_drift_refused(self):
         self.swapfile.touch()
-        os.truncate(self.swapfile, 2 * GiB)  # stat reports 2 GiB
+        os.truncate(self.swapfile, 2 * GiB)
         with mock.patch.object(
             swap_mod.h, "run", return_value=_result(out=str(self.swapfile))
-        ):  # swapon reports active
+        ):
             with self.assertRaises(SwapError):
                 create_swapfile(self.swapfile, 4)
 
     def test_inactive_replaced_in_place(self):
         self.swapfile.touch()
-        os.truncate(self.swapfile, 2 * GiB)  # present but not active
+        os.truncate(self.swapfile, 2 * GiB)
         calls = []
         def fake_run(*argv):
             calls.append(argv)
             if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
-                return _result()  # inactive
+                return _result()
             return _result()
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             create_swapfile(self.swapfile, 4)
-        self.assertIn(("swapoff", str(self.swapfile)), calls)
+        self.assertNotIn(("swapoff", str(self.swapfile)), calls)
+        self.assertFalse(self.swapfile.exists())
         self.assertIn(("truncate", "-s", str(4 * GiB), str(self.swapfile)), calls)
         self.assertIn(("chmod", "600", str(self.swapfile)), calls)
         self.assertIn(("mkswap", str(self.swapfile)), calls)
@@ -220,7 +234,7 @@ class SwapfileActivateTest(unittest.TestCase):
     def test_activates_when_inactive(self):
         with mock.patch.object(
             swap_mod.h, "run", return_value=_result()
-        ) as run:  # swapon --show empty -> inactive
+        ) as run:
             activate_swapfile(self.swapfile)
         run.assert_any_call("swapon", str(self.swapfile))
 
@@ -232,6 +246,14 @@ class SwapfileActivateTest(unittest.TestCase):
         called = [c.args for c in run.call_args_list]
         self.assertIn(("swapon", "--show=NAME", "--noheadings"), called)
         self.assertNotIn(("swapon", str(self.swapfile)), called)
+
+    def test_exact_active_path_matching(self):
+        with mock.patch.object(
+            swap_mod.h,
+            "run",
+            return_value=_result(out="/var/swap/swapfile\n"),
+        ):
+            self.assertFalse(swap_mod._swapfile_active(Path("/swap/swapfile")))
 
 
 class SwapfileProvisionTest(unittest.TestCase):
@@ -252,30 +274,148 @@ class SwapfileProvisionTest(unittest.TestCase):
     def test_refuses_uncompressed_subvolume(self):
         def fake_run(*argv):
             if argv[:3] == ("btrfs", "subvolume", "show"):
-                return _result()  # exists
+                return _result()
             if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
-                return _result(out="compression=zstd")  # not disabled
+                return _result(out="compression=zstd")
             return _result()
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             with self.assertRaises(SwapError):
                 provision_swapfile(self.swapfile, 2, self.subvolume, self.fstab)
 
+    def test_unreadable_ram_refuses_on_provisioning_path(self):
+        with self.assertRaises(SwapError):
+            provision_swapfile(
+                self.swapfile,
+                size_gib=None,
+                subvolume=self.subvolume,
+                fstab=self.fstab,
+                meminfo_path=Path(self.td.name) / "no-meminfo",
+            )
+
     def test_provisions_activates_and_persists(self):
         def fake_run(*argv):
             if argv[:3] == ("btrfs", "subvolume", "show"):
-                return _result()  # exists
+                return _result()
             if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
-                return _result(out="compression=none")  # disabled
+                return _result(out="compression=none")
             if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
-                return _result()  # not active yet
+                return _result()
             return _result()
-        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+        with (
+            mock.patch.object(swap_mod.h, "run", side_effect=fake_run),
+            mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock),
+        ):
             provision_swapfile(self.swapfile, 2, self.subvolume, self.fstab)
         self.assertTrue(self.fstab.is_file())
         self.assertIn(
             f"{self.swapfile} none swap defaults,noatime,nofail 0 0",
             self.fstab.read_text(encoding="utf-8"),
         )
+
+    def test_fstab_written_atomically_with_mode_0644(self):
+        with (
+            mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock) as lock,
+            mock.patch.object(swap_mod.h, "write_file", wraps=swap_mod.h.write_file) as write,
+        ):
+            swap_mod._persist_fstab(self.swapfile, self.fstab)
+        lock.assert_called_once_with("swap-fstab")
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[2], 0o644)
+        self.assertEqual(self.fstab.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(
+            self.fstab.read_text(encoding="utf-8"),
+            f"{self.swapfile} none swap defaults,noatime,nofail 0 0\n",
+        )
+
+    def test_fstab_preserves_existing_mode(self):
+        self.fstab.write_text("/dev/sda1 / ext4 defaults 0 1\n", encoding="utf-8")
+        self.fstab.chmod(0o640)
+        with (
+            mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock),
+            mock.patch.object(swap_mod.h, "write_file", wraps=swap_mod.h.write_file) as write,
+        ):
+            swap_mod._persist_fstab(self.swapfile, self.fstab)
+        write.assert_called_once()
+        self.assertEqual(write.call_args.args[2], 0o640)
+        self.assertEqual(self.fstab.stat().st_mode & 0o777, 0o640)
+
+    def test_fstab_append_preserves_missing_trailing_newline(self):
+        self.fstab.write_text("/dev/sda1 / ext4 defaults 0 1", encoding="utf-8")
+        with mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock):
+            swap_mod._persist_fstab(self.swapfile, self.fstab)
+        self.assertEqual(
+            self.fstab.read_text(encoding="utf-8"),
+            "/dev/sda1 / ext4 defaults 0 1\n"
+            f"{self.swapfile} none swap defaults,noatime,nofail 0 0\n",
+        )
+
+    def test_fstab_commented_out_entry_still_writes(self):
+        line = f"{self.swapfile} none swap defaults,noatime,nofail 0 0\n"
+        self.fstab.write_text(f"# {line}", encoding="utf-8")
+        with mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock):
+            swap_mod._persist_fstab(self.swapfile, self.fstab)
+        content = self.fstab.read_text(encoding="utf-8")
+        self.assertEqual(
+            sum(
+                1
+                for existing in content.splitlines()
+                if not existing.lstrip().startswith("#")
+                and existing == line.rstrip("\n")
+            ),
+            1,
+        )
+
+    def test_fstab_differing_options_replaced_not_duplicated(self):
+        self.fstab.write_text(
+            f"{self.swapfile} none swap defaults 0 0\n",
+            encoding="utf-8",
+        )
+        with mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock):
+            swap_mod._persist_fstab(self.swapfile, self.fstab)
+        self.assertEqual(
+            self.fstab.read_text(encoding="utf-8"),
+            f"{self.swapfile} none swap defaults,noatime,nofail 0 0\n",
+        )
+
+
+class HostprepWiringTest(unittest.TestCase):
+    def test_storage_items_merges_swap(self):
+        try:
+            import guarden.hostprep as hostprep_mod
+        except Exception as exc:
+            self.skipTest(f"hostprep deps unavailable: {exc}")
+        sentinel = h.Item("swap sentinel", lambda: True, lambda: None)
+        with (
+            mock.patch.object(hostprep_mod.swap, "storage_items", return_value=[sentinel]),
+            mock.patch.object(hostprep_mod.h, "read_config", return_value={}),
+            mock.patch.object(hostprep_mod.h, "config_path", return_value=Path("/dev/null")),
+            mock.patch.object(hostprep_mod.h, "shipped_config", return_value={}),
+            mock.patch.object(hostprep_mod.packagelist, "resolve", return_value=("debian",)),
+            mock.patch.object(hostprep_mod, "_visible_configurations", return_value=[]),
+        ):
+            items = hostprep_mod.storage_items()
+        self.assertIn(sentinel, items)
+
+    def test_storage_items_swap_error_is_uncorrectable(self):
+        try:
+            import guarden.hostprep as hostprep_mod
+        except Exception as exc:
+            self.skipTest(f"hostprep deps unavailable: {exc}")
+        with (
+            mock.patch.object(
+                hostprep_mod.swap, "storage_items", side_effect=swap_mod.SwapError("nope")
+            ),
+            mock.patch.object(hostprep_mod.h, "read_config", return_value={}),
+            mock.patch.object(hostprep_mod.h, "config_path", return_value=Path("/dev/null")),
+            mock.patch.object(hostprep_mod.h, "shipped_config", return_value={}),
+            mock.patch.object(hostprep_mod.packagelist, "resolve", return_value=("debian",)),
+            mock.patch.object(hostprep_mod, "_visible_configurations", return_value=[]),
+        ):
+            items = hostprep_mod.storage_items()
+        matches = [i for i in items if "swap provisioning: nope" in i.what]
+        self.assertEqual(len(matches), 1)
+        self.assertFalse(matches[0].correctable)
+        self.assertFalse(matches[0].holds())
 
 
 class SwapStorageItemsTest(unittest.TestCase):
@@ -320,17 +460,18 @@ class SwapStorageItemsTest(unittest.TestCase):
             if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
                 return _result(out="compression=none")
             if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
-                return _result(out=str(self.swapfile))  # active
+                return _result(out=str(self.swapfile))
             return _result()
-        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+        with (
+            mock.patch.object(swap_mod.h, "run", side_effect=fake_run),
+            mock.patch.object(swap_mod.h, "lock", side_effect=_noop_lock),
+        ):
             items = storage_items(self.swapfile, 2, self.subvolume, self.fstab)
             names = {item.what: item for item in items}
-            # before converge: no swapfile, no fstab
             self.assertFalse(
                 names[f"swapfile {self.swapfile} exists-sized-initialized"].holds()
             )
             self.assertFalse(names[f"swapfile {self.swapfile} fstab persisted"].holds())
-            # converge: provisioning is mocked; fstab write is real
             for item in items:
                 item.converge()
             self.assertTrue(self.fstab.is_file())

@@ -32,7 +32,8 @@ from typing import Any
 from guarden import errors, paths
 from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 
-# modules > projects > overrides > registry > preview-cap > queue > firewall > deploy-*
+# modules > projects > overrides > registry > preview-cap > queue > firewall > snapshots
+# > swap-fstab > deploy-*
 LOCK_ORDER = (
     "modules",
     "projects",
@@ -42,6 +43,7 @@ LOCK_ORDER = (
     "queue",
     "firewall",
     "snapshots",
+    "swap-fstab",
 )
 
 # deploy-<service> and deploy-<service>-<escaped-ref> compose with nothing above

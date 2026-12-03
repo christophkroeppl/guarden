@@ -23,7 +23,6 @@ from guarden import hosttool as h
 # (spec 8.7): /var/lib/guarden/swap. Compression disabled via `btrfs property
 # set compression none` and `chattr +C`.
 SWAP = paths.SWAP
-# The swapfile's name inside the swap subvolume.
 SWAPFILE = "swapfile"
 
 # Tiered-by-RAM sizing (spec 8.7), whole GiB:
@@ -62,8 +61,12 @@ def read_memtotal_gib(path: Path | None = None) -> int:
     for line in text.splitlines():
         if line.startswith("MemTotal:"):
             parts = line.split()
-            if len(parts) >= 2:
+            if len(parts) < 2:
+                raise SwapError(f"malformed MemTotal line in {path}")
+            try:
                 memtotal_kib = int(parts[1])
+            except ValueError as exc:
+                raise SwapError(f"malformed MemTotal value in {path}") from exc
             break
     if memtotal_kib is None:
         raise SwapError(f"no MemTotal line in {path}")
@@ -122,7 +125,10 @@ def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
 
 def _swapfile_active(swapfile: Path) -> bool:
     result = h.run("swapon", "--show=NAME", "--noheadings")
-    return result.ok and str(swapfile) in result.out
+    if not result.ok:
+        return False
+    target = str(swapfile)
+    return any(line.strip() == target for line in result.out.splitlines())
 
 
 def _swapfile_size(swapfile: Path) -> int | None:
@@ -150,8 +156,7 @@ def create_swapfile(swapfile: Path, size_gib: int) -> None:
                 "refusing to overwrite"
             )
         return
-    if swapfile.exists() and not _swapfile_active(swapfile):
-        h.run_or_die("swapoff", str(swapfile))
+    if swapfile.exists():
         swapfile.unlink()
     h.run_or_die("truncate", "-s", str(wanted), str(swapfile))
     h.run_or_die("chmod", "600", str(swapfile))
@@ -168,26 +173,69 @@ def _fstab_line(swapfile: Path) -> str:
     return f"{swapfile} none swap {FSTAB_OPTS} {FSTAB_FREQ_PASS}\n"
 
 
+def _fstab_device(line: str) -> str | None:
+    stripped = line.lstrip()
+    if not stripped or stripped.startswith("#"):
+        return None
+    parts = stripped.split()
+    return parts[0] if parts else None
+
+
+def _fstab_has_line(content: str, line: str) -> bool:
+    wanted = line.rstrip("\n")
+    return any(
+        _fstab_device(existing) is not None and existing.rstrip("\n") == wanted
+        for existing in content.splitlines()
+    )
+
+
+def _fstab_replace_or_append(content: str, swapfile: Path, line: str) -> str:
+    wanted = line.rstrip("\n")
+    device = str(swapfile)
+    replaced = False
+    out: list[str] = []
+    for existing in content.splitlines(keepends=True):
+        if _fstab_device(existing) == device:
+            if not replaced:
+                out.append(wanted + "\n")
+                replaced = True
+            continue
+        out.append(existing)
+    if replaced:
+        return "".join(out)
+    base = content
+    if base and not base.endswith("\n"):
+        base += "\n"
+    return base + wanted + "\n"
+
+
 def _persist_fstab(swapfile: Path, fstab: Path) -> None:
     line = _fstab_line(swapfile)
-    if fstab.is_file() and line in fstab.read_text(encoding="utf-8"):
-        return
-    mode = "a" if fstab.exists() else "w"
-    with fstab.open(mode, encoding="utf-8") as fh:
-        fh.write(line)
+    with h.lock("swap-fstab"):
+        content = fstab.read_text(encoding="utf-8") if fstab.is_file() else ""
+        if _fstab_has_line(content, line):
+            return
+        updated = _fstab_replace_or_append(content, swapfile, line)
+        mode = fstab.stat().st_mode & 0o777 if fstab.is_file() else 0o644
+        h.write_file(fstab, updated, mode)
 
 
 def provision_swapfile(
     swapfile: Path,
-    size_gib: int,
+    size_gib: int | None = None,
     subvolume: Path = paths.SWAP,
     fstab: Path = paths.ETC / "fstab",
+    meminfo_path: Path | None = None,
 ) -> None:
     """Provision and activate the swapfile, persisting it in fstab.
 
     Refuses when the swap subvolume is missing or not compression-disabled.
-    Raises :class:`SwapError`.
+    Raises :class:`SwapError`. When ``size_gib`` is ``None``, the size is
+    computed from MemTotal and a :class:`SwapError` is raised when RAM is
+    unreadable.
     """
+    if size_gib is None:
+        size_gib = recommended_swap_size_gib(meminfo_path)
     if not _swap_subvolume_exists(subvolume):
         raise SwapError(f"swap subvolume {subvolume} does not exist")
     if not _swap_compression_disabled(subvolume):
@@ -212,7 +260,7 @@ def _set_compression_disabled(subvolume: Path) -> None:
 
 
 def storage_items(
-    swapfile: Path = paths.LIB / "swap" / "swapfile",
+    swapfile: Path = paths.SWAP / SWAPFILE,
     size_gib: int | None = None,
     subvolume: Path = paths.SWAP,
     fstab: Path = paths.ETC / "fstab",
@@ -254,8 +302,8 @@ def storage_items(
         activate_swapfile(swapfile)
 
     def fstab_holds() -> bool:
-        return fstab.is_file() and _fstab_line(swapfile) in fstab.read_text(
-            encoding="utf-8"
+        return fstab.is_file() and _fstab_has_line(
+            fstab.read_text(encoding="utf-8"), _fstab_line(swapfile)
         )
 
     def fstab_converge() -> None:
