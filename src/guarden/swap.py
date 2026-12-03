@@ -154,13 +154,18 @@ def create_swapfile(swapfile: Path, size_gib: int) -> None:
                 "refusing to overwrite"
             )
         return
-    if swapfile.exists():
-        swapfile.unlink()
-    swapfile.touch()
-    h.run_or_die("chattr", "+C", str(swapfile))
-    h.run_or_die("fallocate", "-l", str(wanted), str(swapfile))
-    h.run_or_die("chmod", "600", str(swapfile))
-    h.run_or_die("mkswap", str(swapfile))
+    if not swapfile.parent.is_dir():
+        raise SwapError(f"swap subvolume {swapfile.parent} does not exist")
+    try:
+        if swapfile.exists():
+            swapfile.unlink()
+        swapfile.touch()
+        h.run_or_die("chattr", "+C", str(swapfile))
+        h.run_or_die("fallocate", "-l", str(wanted), str(swapfile))
+        h.run_or_die("chmod", "600", str(swapfile))
+        h.run_or_die("mkswap", str(swapfile))
+    except OSError as exc:
+        raise SwapError(f"cannot create swapfile {swapfile}: {exc.strerror or exc}") from exc
 
 
 def activate_swapfile(swapfile: Path) -> None:

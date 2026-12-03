@@ -8,15 +8,17 @@ touched.
 
 from __future__ import annotations
 
+import io
 import os
 import tempfile
 import unittest
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 from pathlib import Path
 from unittest import mock
 
 import guarden.swap as swap_mod
 from guarden import hosttool as h
+from guarden import soil as soil_mod
 from guarden.swap import (
     SwapError,
     activate_swapfile,
@@ -232,6 +234,11 @@ class SwapfileCreateTest(unittest.TestCase):
     def test_invalid_size_raises(self):
         with self.assertRaises(SwapError):
             create_swapfile(self.swapfile, 0)
+
+    def test_missing_subvolume_raises_swap_error(self):
+        with mock.patch.object(swap_mod.h, "run", return_value=_result(out="")):
+            with self.assertRaises(SwapError):
+                create_swapfile(Path(self.td.name) / "missing" / "swapfile", 1)
 
 
 class SwapfileActivateTest(unittest.TestCase):
@@ -732,6 +739,27 @@ class SwapConfigTest(unittest.TestCase):
 
         with self.assertRaises(errors.GuardenError):
             config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1\nbogus = 2\n"))
+
+
+class SoilApplySwapTest(unittest.TestCase):
+    def test_converge_swap_refusal_is_reported_not_raised(self):
+        def refuse():
+            raise swap_mod.SwapError(
+                "active swapfile /swap/swapfile is 8589934592 bytes, wanted 1073741824; "
+                "refusing to overwrite"
+            )
+
+        item = h.Item(
+            "swapfile /swap/swapfile exists-sized-initialized", lambda: False, refuse
+        )
+        with (
+            mock.patch.object(soil_mod.hostprep, "prepare_for", return_value=None),
+            mock.patch.object(soil_mod.hostprep, "items_for", return_value=[item]),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            rc = soil_mod._apply(["storage"])
+        self.assertEqual(rc, soil_mod.EXIT_NOT_CONVERGED)
+        self.assertIn("refusing to overwrite", stderr.getvalue())
 
 
 if __name__ == "__main__":

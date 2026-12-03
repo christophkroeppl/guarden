@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from guarden import errors, hostprep, packagelist, userdata
+from guarden import errors, hostprep, packagelist, swap, userdata
 from guarden.hostprep import PHASES
 from guarden.hosttool import Item, drift_line, error
 
@@ -422,6 +422,9 @@ def _apply(
                         return _reject(exc.message)
                     error(exc.message)
                     ready = False
+                except swap.SwapError as exc:
+                    error(exc.message)
+                    return EXIT_NOT_CONVERGED
                 if item.correctable and item.holds():
                     continue
             if item.correctable:
