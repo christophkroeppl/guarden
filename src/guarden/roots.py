@@ -107,7 +107,8 @@ def _normalize_routes(raw: dict) -> list[dict]:
     """Normalize a routes.toml into a flat list of route dicts.
 
     The idiomatic v2 format: ``[container]`` header + ``[[traefik]]``/
-    ``[[cloudflared]]`` sections, where the section name sets the destination.
+    ``[[cloudflared]]``/``[[loopback]]`` sections, where the section name sets
+    the destination.
     The legacy v1 format: ``[container]`` header + ``[[routes]]`` sections,
     where each route carries its own ``destination`` field (edge, tunnel or
     loopback, defaulting to loopback when absent).
@@ -143,6 +144,7 @@ def _normalize_routes(raw: dict) -> list[dict]:
     section_map = {
         "traefik": "edge",
         "cloudflared": "tunnel",
+        "loopback": "loopback",
     }
 
     for section_name, dest in section_map.items():
