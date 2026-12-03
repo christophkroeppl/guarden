@@ -382,3 +382,9 @@ BULK = "bulk"
 # data and the tree is `0700` to the service user. A clone under a shared
 # directory would be readable by whoever holds that directory.
 CLONES = "clones"
+
+# The dedicated, uncompressed btrfs subvolume that holds the host's swapfile
+# (spec 8.7): /var/lib/guarden/swap. Compression disabled via `btrfs property
+# set compression none` and `chattr +C`; provisioned by hostprep's storage
+# phase and consumed by guarden.swap.
+SWAP = LIB / "swap"
