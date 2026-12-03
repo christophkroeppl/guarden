@@ -14,13 +14,15 @@ Two exit codes, and the split is the point:
   naming the track: `cap` on a `kind = "slot"` track or missing from a
   `kind = "instance"` one, and a `fork_from` that names no track or its own.
 
-`[zram]` is the one optional table. It is absent on every host that has not been
-asked for a compressed swap device, and its absence is the default rather than a
-default value: `zram.knob` returns nothing for it and `soil install` builds no
-items, so nothing about zram exists on a host that never asked. Its rules live
-in `guarden/zram.py` rather than here, because they are the kernel's and the
-generator's and not this table's — an algorithm guarden does not offer, a level
-outside zstd's own range, and a percentage over 100.
+`[zram]` and `[swap]` are the two optional tables. `[zram]` is absent on every
+host that has not been asked for a compressed swap device, and its absence is the
+default rather than a default value: `zram.knob` returns nothing for it and
+`soil install` builds no items, so nothing about zram exists on a host that never
+asked. `[swap]` carries the root-owned `max_gib` cap on the swapfile's size
+(spec 8.7); absent means the RAM tier, and its rules live in `guarden/swap.py`.
+`[zram]`'s rules live in `guarden/zram.py` rather than here, because they are the
+kernel's and the generator's and not this table's — an algorithm guarden does not
+offer, a level outside zstd's own range, and a percentage over 100.
 
 Nothing here writes the file. `weedr module add` appends to `[modules] enabled`
 and `soil install` writes the alias derived from the pinned `[network]

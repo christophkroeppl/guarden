@@ -5,7 +5,8 @@ subvolume with compression disabled, is provisioned idempotently, activated
 with `mkswap`/`swapon`, and persisted in /etc/fstab. Safety: an active
 swapfile is never overwritten on size drift; an inactive one is replaced in
 place; provisioning refuses when the subvolume is missing or not
-compression-disabled, or when RAM is unreadable.
+compression-disabled, or when RAM is unreadable and no `[swap] max_gib` cap is
+present.
 
 Every host mutation goes through `hosttool.run` (so unit tests mock it), and
 every filesystem path is a parameter so a private scratch tree can be staged

@@ -456,6 +456,13 @@ scopes = [ "Access: Apps and Policies Write" ]  # what that token needs, recorde
 #  # percentage over 100 asks for a device larger than
 #  # the memory backing it
 
+# [swap]  # the swapfile size cap. ABSENT by default, and absent means the
+  # RAM tier (<= 64 GiB: 2x; <= 128 GiB: 1x; > 128 GiB: 1/2x, rounded up,
+  # whole GiB). max_gib caps the tier: size_gib = min(tier, max_gib). The
+  # swapfile is provisioned on every host (8.7); this table only bounds it.
+# [swap]
+# max_gib = 1
+
 [modules]
 enabled = ["gate-traefik", "homepage"]
 
@@ -592,10 +599,13 @@ is refused with exit `1` and the reason named.
 release branch, and `hose poke <ref> <sha> [<environment>]` carries the choice. The environment
 is validated against that ref's allowed set and refused with exit `2` naming the set if it is not
 in it; a ref whose matching pattern grants several and which names none is refused with the set
-**`[zram]` is the one optional table, and it is absent on every host that has not been asked
-for a compressed swap device.** Its absence is the default rather than a default value: `soil
-packages` converges no zram package, `soil install` writes no configuration and creates no
-device, and `soil sysctl` does not name `vm.swappiness`. The implementation is
+**`[zram]` and `[swap]` are the two optional tables, and each is absent on a host that has not
+asked for it.** `[zram]` is absent on every host that has not been asked for a compressed swap
+device, and its absence is the default rather than a default value: `soil packages` converges no
+zram package, `soil install` writes no configuration and creates no device, and `soil sysctl`
+does not name `vm.swappiness`. `[swap]` is absent on every host that has not been given a
+swapfile size cap, and its absence is the RAM tier rather than a value: the swapfile is
+provisioned on every host (§8.7), and `max_gib` only bounds it. The implementation is
 `systemd-zram-generator`, the distribution's own, on the same argument as every other runtime
 dependency — no pip, no wheels, no third-party fetch — and `zram-tools` is not used. `algorithm`
 is `zstd` and only `zstd`; `level` is an integer in zstd's own range of 1–22 and guarden offers
@@ -4192,7 +4202,8 @@ non-sparsely with `fallocate`, carries `chattr +C` on the file before allocation
 `chmod 0600`/`mkswap`/`swapon`, and `truncate` is wrong because `swapon` refuses a sparse file. Its
 fstab entry is written under the `swap-fstab` lock. An active swapfile is never overwritten on
 size drift; an inactive or absent one is replaced in place. The harness sets a small test
-`max_gib` because its disk is smaller than the tier.
+`max_gib` — `cmd_provision` appends it to the golden's `guarden.toml`, and the harness's `seed`
+writes it into a suite's — because its disk is smaller than the tier.
 
 ---
 
