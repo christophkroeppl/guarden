@@ -148,6 +148,13 @@ seed() {
     shift
     mkdir -p "$(dirname "$target")"
     printf '%s\n' "$@" >"$target"
+    case "$target" in
+        */etc/guarden/guarden.toml)
+            if ! grep -qE '^[[:space:]]*\[swap\][[:space:]]*(#.*)?$' "$target"; then
+                printf '\n[swap]\nmax_gib = 1\n' >>"$target"
+            fi
+            ;;
+    esac
 }
 
 # say <path> <line>: append one line, for a host file a test is building up.
