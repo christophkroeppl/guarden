@@ -21,7 +21,7 @@ from guarden import hosttool as h
 
 # The dedicated, uncompressed btrfs subvolume that holds the host's swapfile
 # (spec 8.7): /var/lib/guarden/swap. Compression disabled via `btrfs property
-# set compression none` and `chattr +C`.
+# set compression none`; the swapfile itself carries `chattr +C` before allocation.
 SWAP = paths.SWAP
 SWAPFILE = "swapfile"
 
@@ -106,7 +106,6 @@ def _swap_compression_disabled(subvolume: Path) -> bool:
 def _create_swap_subvolume(subvolume: Path) -> None:
     h.run_or_die("btrfs", "subvolume", "create", str(subvolume))
     h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
-    h.run_or_die("chattr", "+C", str(subvolume))
 
 
 def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
@@ -115,7 +114,6 @@ def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
         _create_swap_subvolume(subvolume)
     elif not _swap_compression_disabled(subvolume):
         h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
-        h.run_or_die("chattr", "+C", str(subvolume))
 
 
 # --------------------------------------------------------------------------
@@ -158,7 +156,9 @@ def create_swapfile(swapfile: Path, size_gib: int) -> None:
         return
     if swapfile.exists():
         swapfile.unlink()
-    h.run_or_die("truncate", "-s", str(wanted), str(swapfile))
+    swapfile.touch()
+    h.run_or_die("chattr", "+C", str(swapfile))
+    h.run_or_die("fallocate", "-l", str(wanted), str(swapfile))
     h.run_or_die("chmod", "600", str(swapfile))
     h.run_or_die("mkswap", str(swapfile))
 
@@ -226,16 +226,23 @@ def provision_swapfile(
     subvolume: Path = paths.SWAP,
     fstab: Path = paths.ETC / "fstab",
     meminfo_path: Path | None = None,
+    max_gib: int | None = None,
 ) -> None:
     """Provision and activate the swapfile, persisting it in fstab.
 
     Refuses when the swap subvolume is missing or not compression-disabled.
     Raises :class:`SwapError`. When ``size_gib`` is ``None``, the size is
     computed from MemTotal and a :class:`SwapError` is raised when RAM is
-    unreadable.
+    unreadable and no ``max_gib`` cap can be applied.
     """
     if size_gib is None:
-        size_gib = recommended_swap_size_gib(meminfo_path)
+        if max_gib is not None:
+            try:
+                size_gib = min(recommended_swap_size_gib(meminfo_path), max_gib)
+            except SwapError:
+                size_gib = max_gib
+        else:
+            size_gib = recommended_swap_size_gib(meminfo_path)
     if not _swap_subvolume_exists(subvolume):
         raise SwapError(f"swap subvolume {subvolume} does not exist")
     if not _swap_compression_disabled(subvolume):
@@ -256,7 +263,6 @@ def _swapfile_exists_sized_holds(swapfile: Path, wanted_bytes: int) -> bool:
 
 def _set_compression_disabled(subvolume: Path) -> None:
     h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
-    h.run_or_die("chattr", "+C", str(subvolume))
 
 
 def storage_items(
@@ -264,6 +270,7 @@ def storage_items(
     size_gib: int | None = None,
     subvolume: Path = paths.SWAP,
     fstab: Path = paths.ETC / "fstab",
+    max_gib: int | None = None,
 ) -> list[h.Item]:
     """storage_items entries for the swap subvolume and swapfile.
 
@@ -271,7 +278,13 @@ def storage_items(
     swapfile exists-sized-initialized, swapfile active, fstab persisted.
     """
     if size_gib is None:
-        size_gib = recommended_swap_size_gib()
+        if max_gib is not None:
+            try:
+                size_gib = min(recommended_swap_size_gib(), max_gib)
+            except SwapError:
+                size_gib = max_gib
+        else:
+            size_gib = recommended_swap_size_gib()
     wanted_bytes = size_gib * 1024 * 1024 * 1024
     items: list[h.Item] = []
 

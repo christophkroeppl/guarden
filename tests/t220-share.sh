@@ -62,6 +62,9 @@ max = "2d"
 account = ""
 app = ""
 
+[swap]
+max_gib = 1
+
 [modules]
 enabled = []
 

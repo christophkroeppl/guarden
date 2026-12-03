@@ -121,18 +121,20 @@ class SwapSubvolumeTest(unittest.TestCase):
 
     def test_provision_creates_when_missing(self):
         calls = []
+
         def fake_run(*argv):
             calls.append(argv)
             if argv[:3] == ("btrfs", "subvolume", "show"):
                 return _result(code=1)
             return _result()
+
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
         self.assertIn(("btrfs", "subvolume", "create", str(self.subvolume)), calls)
         self.assertIn(
             ("btrfs", "property", "set", str(self.subvolume), "compression", "none"), calls
         )
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertNotIn(("chattr", "+C", str(self.subvolume)), calls)
 
     def test_provision_noop_when_exists_and_compressed_off(self):
         calls = []
@@ -149,6 +151,7 @@ class SwapSubvolumeTest(unittest.TestCase):
 
     def test_provision_sets_compression_when_missing(self):
         calls = []
+
         def fake_run(*argv):
             calls.append(argv)
             if argv[:3] == ("btrfs", "subvolume", "show"):
@@ -156,12 +159,13 @@ class SwapSubvolumeTest(unittest.TestCase):
             if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
                 return _result(out="compression=zstd")
             return _result()
+
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
         self.assertIn(
             ("btrfs", "property", "set", str(self.subvolume), "compression", "none"), calls
         )
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertNotIn(("chattr", "+C", str(self.subvolume)), calls)
 
 
 class SwapfileCreateTest(unittest.TestCase):
@@ -175,9 +179,12 @@ class SwapfileCreateTest(unittest.TestCase):
     def test_creates_new_swapfile(self):
         with mock.patch.object(swap_mod.h, "run", return_value=_result()) as run:
             create_swapfile(self.swapfile, 2)
-        run.assert_any_call("truncate", "-s", str(2 * GiB), str(self.swapfile))
+        run.assert_any_call("chattr", "+C", str(self.swapfile))
+        run.assert_any_call("fallocate", "-l", str(2 * GiB), str(self.swapfile))
         run.assert_any_call("chmod", "600", str(self.swapfile))
         run.assert_any_call("mkswap", str(self.swapfile))
+        called = [c.args for c in run.call_args_list]
+        self.assertNotIn(("truncate", "-s", str(2 * GiB), str(self.swapfile)), called)
 
     def test_active_correct_size_is_noop(self):
         self.swapfile.touch()
@@ -205,18 +212,22 @@ class SwapfileCreateTest(unittest.TestCase):
         self.swapfile.touch()
         os.truncate(self.swapfile, 2 * GiB)
         calls = []
+
         def fake_run(*argv):
             calls.append(argv)
             if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
                 return _result()
             return _result()
+
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             create_swapfile(self.swapfile, 4)
         self.assertNotIn(("swapoff", str(self.swapfile)), calls)
-        self.assertFalse(self.swapfile.exists())
-        self.assertIn(("truncate", "-s", str(4 * GiB), str(self.swapfile)), calls)
+        self.assertTrue(self.swapfile.exists())
+        self.assertIn(("chattr", "+C", str(self.swapfile)), calls)
+        self.assertIn(("fallocate", "-l", str(4 * GiB), str(self.swapfile)), calls)
         self.assertIn(("chmod", "600", str(self.swapfile)), calls)
         self.assertIn(("mkswap", str(self.swapfile)), calls)
+        self.assertNotIn(("truncate", "-s", str(4 * GiB), str(self.swapfile)), calls)
 
     def test_invalid_size_raises(self):
         with self.assertRaises(SwapError):
@@ -396,6 +407,27 @@ class HostprepWiringTest(unittest.TestCase):
             items = hostprep_mod.storage_items()
         self.assertIn(sentinel, items)
 
+    def test_storage_items_passes_swap_max_gib(self):
+        try:
+            import guarden.hostprep as hostprep_mod
+        except Exception as exc:
+            self.skipTest(f"hostprep deps unavailable: {exc}")
+        sentinel = h.Item("swap sentinel", lambda: True, lambda: None)
+        with (
+            mock.patch.object(
+                hostprep_mod.swap, "storage_items", return_value=[sentinel]
+            ) as swap_items,
+            mock.patch.object(
+                hostprep_mod.h, "read_config", return_value={"swap": {"max_gib": 1}}
+            ),
+            mock.patch.object(hostprep_mod.h, "config_path", return_value=Path("/dev/null")),
+            mock.patch.object(hostprep_mod.h, "shipped_config", return_value={}),
+            mock.patch.object(hostprep_mod.packagelist, "resolve", return_value=("debian",)),
+            mock.patch.object(hostprep_mod, "_visible_configurations", return_value=[]),
+        ):
+            hostprep_mod.storage_items()
+        swap_items.assert_called_once_with(max_gib=1)
+
     def test_storage_items_swap_error_is_uncorrectable(self):
         try:
             import guarden.hostprep as hostprep_mod
@@ -480,6 +512,154 @@ class SwapStorageItemsTest(unittest.TestCase):
                 self.fstab.read_text(encoding="utf-8"),
             )
             self.assertTrue(names[f"swapfile {self.swapfile} fstab persisted"].holds())
+
+
+class SwapCapTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.subvolume = Path(self.td.name) / "swap"
+        self.swapfile = Path(self.td.name) / "swapfile"
+        self.fstab = Path(self.td.name) / "fstab"
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def _storage_items(self, max_gib=None):
+        with mock.patch.object(swap_mod, "recommended_swap_size_gib", return_value=8):
+            return storage_items(self.swapfile, None, self.subvolume, self.fstab, max_gib=max_gib)
+
+    def _wanted_bytes(self, items):
+        names = {item.what: item for item in items}
+        item = names[f"swapfile {self.swapfile} exists-sized-initialized"]
+        calls = []
+
+        def fake_run(*argv):
+            calls.append(argv)
+            return _result()
+
+        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+            item.converge()
+        for argv in calls:
+            if argv[:2] == ("fallocate", "-l"):
+                return int(argv[2])
+        self.fail("fallocate call not found")
+
+    def test_cap_limits_ram_tier(self):
+        items = self._storage_items(max_gib=1)
+        self.assertEqual(self._wanted_bytes(items), 1 * GiB)
+
+    def test_cap_larger_than_tier_uses_tier(self):
+        items = self._storage_items(max_gib=16)
+        self.assertEqual(self._wanted_bytes(items), 8 * GiB)
+
+    def test_absent_cap_uses_tier(self):
+        items = self._storage_items(max_gib=None)
+        self.assertEqual(self._wanted_bytes(items), 8 * GiB)
+
+    def test_cap_applies_when_ram_unreadable(self):
+        with mock.patch.object(
+            swap_mod, "recommended_swap_size_gib", side_effect=SwapError("no meminfo")
+        ):
+            items = storage_items(self.swapfile, None, self.subvolume, self.fstab, max_gib=1)
+        self.assertEqual(self._wanted_bytes(items), 1 * GiB)
+
+
+class SwapAllocationTest(unittest.TestCase):
+    def setUp(self):
+        self.td = tempfile.TemporaryDirectory()
+        self.swapfile = Path(self.td.name) / "swapfile"
+
+    def tearDown(self):
+        self.td.cleanup()
+
+    def test_create_uses_fallocate_chattr_and_no_truncate(self):
+        with mock.patch.object(swap_mod.h, "run", return_value=_result()) as run:
+            create_swapfile(self.swapfile, 1)
+        called = [c.args for c in run.call_args_list]
+        self.assertIn(("chattr", "+C", str(self.swapfile)), called)
+        self.assertIn(("fallocate", "-l", str(1 * GiB), str(self.swapfile)), called)
+        self.assertIn(("chmod", "600", str(self.swapfile)), called)
+        self.assertIn(("mkswap", str(self.swapfile)), called)
+        self.assertFalse(any(c[0] == "truncate" for c in called))
+        chattr_idx = called.index(("chattr", "+C", str(self.swapfile)))
+        fallocate_idx = called.index(("fallocate", "-l", str(1 * GiB), str(self.swapfile)))
+        self.assertLess(chattr_idx, fallocate_idx)
+
+    def test_subvolume_converge_does_not_chattr_subvolume(self):
+        calls = []
+
+        def fake_run(*argv):
+            calls.append(argv)
+            if argv[:3] == ("btrfs", "subvolume", "show"):
+                return _result(code=1)
+            return _result()
+
+        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+            provision_swap_subvolume(self.swapfile.parent)
+        self.assertFalse(any(c[:2] == ("chattr", "+C") for c in calls))
+
+
+class SwapConfigTest(unittest.TestCase):
+    def _write(self, text):
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        path = Path(td.name) / "guarden.toml"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def _base(self):
+        return "[[environments]]\nname = \"staging\"\nkind = \"slot\"\n"
+
+    def test_swap_max_gib_accepted(self):
+        import guarden.config as config_mod
+
+        cfg = config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1\n"))
+        self.assertEqual(cfg.swap_max_gib, 1)
+
+    def test_swap_absent_accepted(self):
+        import guarden.config as config_mod
+
+        cfg = config_mod.load(self._write(self._base()))
+        self.assertIsNone(cfg.swap_max_gib)
+
+    def test_swap_max_gib_zero_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 0\n"))
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def test_swap_max_gib_negative_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = -1\n"))
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def test_swap_max_gib_string_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = \"1\"\n"))
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def test_swap_max_gib_bool_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = true\n"))
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def test_swap_unknown_key_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError):
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1\nbogus = 2\n"))
 
 
 if __name__ == "__main__":

@@ -49,6 +49,7 @@ TOP_LEVEL_KEYS = {
     "share",
     "firewall",
     "providers",
+    "swap",
 }
 TRACK_KEYS = {
     "name",
@@ -187,6 +188,7 @@ class Config:
     pasta_options: tuple[str, ...] = PASTA_OPTIONS
     zram: zram.Zram | None = None
     providers: dict[str, dict[str, str]] = field(default_factory=dict)
+    swap_max_gib: int | None = None
 
     def track(self, name: str) -> Track | None:
         return next((track for track in self.tracks if track.name == name), None)
@@ -281,12 +283,20 @@ def load(path: Any = None) -> Config:
     modules = document.get("modules", {})
     share = document.get("share", {})
     firewall = document.get("firewall", {})
+    swap = document.get("swap", {})
+    if not isinstance(swap, dict):
+        raise _type_error(str(where_file), "swap", "a table")
     for table, name, keys in (
         (host, "host", {"domain", "interface", "admin_user"}),
-        (ingress, "ingress", {"alias", "tunnel_domain", "tunnel_id", "publication_range", "forwarded"}),
+        (
+            ingress,
+            "ingress",
+            {"alias", "tunnel_domain", "tunnel_id", "publication_range", "forwarded"},
+        ),
         (network, "network", NETWORK_KEYS),
         (share, "share", SHARE_KEYS),
         (firewall, "firewall", FIREWALL_KEYS),
+        (swap, "swap", {"max_gib"}),
         (build, "build", {"lanes"}),
         (modules, "modules", {"enabled"}),
     ):
@@ -328,6 +338,7 @@ def load(path: Any = None) -> Config:
         backend=_backend(network, where_file),
         pasta_options=_pasta_options(network, where_file),
         zram=zram.knob(document, str(where_file)),
+        swap_max_gib=_swap_max_gib(swap, where_file),
     )
 
 
@@ -367,6 +378,17 @@ def _firewall(table: dict, where_file: Any) -> Firewall:
     if not isinstance(value, bool):
         raise _type_error(str(where_file), "firewall.admin_dropin", "a boolean")
     return Firewall(admin_dropin=value)
+
+
+def _swap_max_gib(table: dict, where_file: Any) -> int | None:
+    if "max_gib" not in table:
+        return None
+    value = table["max_gib"]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        raise errors.GuardenError(
+            f"{where_file}: [swap] max_gib must be an integer >= 1"
+        )
+    return value
 
 
 def _backend(table: dict, where_file: Any) -> str:

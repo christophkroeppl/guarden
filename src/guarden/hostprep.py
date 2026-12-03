@@ -1354,7 +1354,9 @@ def storage_items(family: str | None = None) -> list[Item]:
             )
         )
     try:
-        items.extend(swap.storage_items())
+        items.extend(
+            swap.storage_items(max_gib=config.get("swap", {}).get("max_gib"))
+        )
     except swap.SwapError as exc:
         items.append(
             Item(

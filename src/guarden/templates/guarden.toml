@@ -77,6 +77,12 @@ enabled = ["gate-traefik", "homepage"]
 # level = 6
 # size_percent = 50
 
+# The swapfile size cap. Root-owned; absent means the RAM tier (<= 64 GiB: 2x;
+# <= 128 GiB: 1x; > 128 GiB: 1/2x, rounded up). When present, max_gib caps the
+# tier: size_gib = min(tier, max_gib).
+# [swap]
+# max_gib = 1
+
 # No track states `expose`: a fresh host's posture resolves from the module
 # set (ticket 293) — the tunnel when `cloudflared` is enabled, loopback-only
 # when it is not — and a track that wants one of those by name says so.

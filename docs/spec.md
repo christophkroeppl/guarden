@@ -4184,12 +4184,15 @@ too if the application schema also moved.
 ### 8.7 Swapfile
 
 The host carries one swapfile on a dedicated btrfs subvolume at `/var/lib/guarden/swap`
-(`paths.SWAP`), with compression disabled (`btrfs property set compression none` and
-`chattr +C`). `soil storage` provisions the subvolume and the swapfile idempotently: the
-size is tiered by RAM (≤ 64 GiB: 2×; ≤ 128 GiB: 1×; > 128 GiB: ½×, rounded up, whole GiB),
-the file is created with `truncate`/`chmod 0600`/`mkswap`, activated with `swapon`, and its
+(`paths.SWAP`), with compression disabled (`btrfs property set compression none`). `soil storage`
+provisions the subvolume and the swapfile idempotently: the size is tiered by RAM (≤ 64 GiB: 2×;
+≤ 128 GiB: 1×; > 128 GiB: ½×, rounded up, whole GiB), capped by the root-owned `[swap] max_gib`
+when present (`size_gib = min(tier, max_gib)`; absent = RAM tier). The swapfile is created
+non-sparsely with `fallocate`, carries `chattr +C` on the file before allocation, is
+`chmod 0600`/`mkswap`/`swapon`, and `truncate` is wrong because `swapon` refuses a sparse file. Its
 fstab entry is written under the `swap-fstab` lock. An active swapfile is never overwritten on
-size drift; an inactive or absent one is replaced in place.
+size drift; an inactive or absent one is replaced in place. The harness sets a small test
+`max_gib` because its disk is smaller than the tier.
 
 ---
 

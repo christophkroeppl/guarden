@@ -884,6 +884,12 @@ cmd_provision() {
         mkdir -p /etc/guarden /var/lib/guarden
         systemctl enable --now snapperd >/dev/null 2>&1 || true' >/dev/null 2>&1 || true
 
+    vm_exec_t "$GOLDEN" "cat $VM_REPO/src/guarden/templates/guarden.toml > /etc/guarden/guarden.toml
+        printf '\n[swap]\nmax_gib = 1\n' >> /etc/guarden/guarden.toml
+        chmod 0640 /etc/guarden/guarden.toml
+        chown root:guarden /etc/guarden/guarden.toml" \
+        || die "cannot write /etc/guarden/guarden.toml on $GOLDEN"
+
     # LXD grows the block device; the guest has to grow the partition and the
     # filesystem. Left undone, btrfs-convert refuses for want of headroom and
     # the refusal reads as a conversion problem rather than a disk-size one.
