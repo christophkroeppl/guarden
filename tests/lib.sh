@@ -36,6 +36,7 @@ set -Eeuo pipefail
 trap 'printf "error: failed at line %s: %s (exit %s)\n" "$LINENO" "$BASH_COMMAND" "$?" >&2' ERR
 
 GUARDEN_ROOT=${GUARDEN_ROOT:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
+source "$GUARDEN_ROOT/tests/swap-table-pattern.sh"
 GUARDEN_FIXTURES=${GUARDEN_FIXTURES:-$(mktemp -d)}
 
 # GUARDEN_FIXTURES is a scratch directory and nothing more: it is not a
@@ -150,7 +151,7 @@ seed() {
     printf '%s\n' "$@" >"$target"
     case "$target" in
         */etc/guarden/guarden.toml)
-            if ! grep -qE '^[[:space:]]*(\[\[[[:space:]]*swap[[:space:]]*\]\]|\[[[:space:]]*swap[[:space:]]*\])[[:space:]]*(#.*)?$' "$target"; then
+            if ! grep -qE "$SWAP_TABLE_ERE" "$target"; then
                 printf '\n[swap]\nmax_gib = 1\n' >>"$target"
             fi
             ;;

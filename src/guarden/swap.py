@@ -173,7 +173,11 @@ def create_swapfile(swapfile: Path, size_gib: int) -> None:
     ):
         result = h.run(*argv)
         if not result.ok:
-            detail = result.err.strip() or result.out.strip() or str(result.code)
+            detail = (
+                result.err.strip().splitlines()
+                or result.out.strip().splitlines()
+                or [str(result.code)]
+            )[0]
             raise SwapError(f"{' '.join(argv)}: {detail}")
 
 

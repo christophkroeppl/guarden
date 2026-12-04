@@ -4195,17 +4195,12 @@ too if the application schema also moved.
 
 The host carries one swapfile on a dedicated btrfs subvolume at `/var/lib/guarden/swap`
 (`paths.SWAP`), with compression disabled on the subvolume (`btrfs property set compression none`).
-NOCOW is per-inode and is not inherited from the subvolume, so `soil storage` provisions the
-subvolume and the swapfile idempotently: the size is tiered by RAM (≤ 64 GiB: 2×; ≤ 128 GiB: 1×;
-> 128 GiB: ½×, rounded up, whole GiB), capped by the root-owned `[swap] max_gib` when present
-(`size_gib = min(tier, max_gib)`; absent = RAM tier). The swapfile is created non-sparsely with
+One inode cannot carry both `NOCOMPRESS` and `NOCOW` (the kernel refuses the combination), which is why compression lives on the subvolume and NOCOW on the file; a new file inherits the subvolume's no-compress flag (`m`), so `chattr -m` must clear it before `chattr +C`. `soil storage` provisions the subvolume and the swapfile idempotently: the size is tiered by RAM (≤ 64 GiB: 2×; ≤ 128 GiB: 1×; > 128 GiB: ½×, rounded up, whole GiB), capped by the root-owned `[swap] max_gib` when present (`size_gib = min(tier, max_gib)`; absent = RAM tier). The swapfile is created non-sparsely with
 `fallocate`, gets `chattr -m` then `chattr +C` on the file before allocation (clearing the
 inherited no-compress flag before setting NOCOW), is `chmod 0600`/`mkswap`/`swapon`, and `truncate`
 is wrong because `swapon` refuses a sparse file. Its
 fstab entry is written under the `swap-fstab` lock. An active swapfile is never overwritten on
-size drift; an inactive or absent one is replaced in place. The harness sets a small test
-`max_gib` — `cmd_provision` appends it to the golden's `guarden.toml`, and the harness's `seed`
-writes it into a suite's — because its disk is smaller than the tier.
+size drift; an inactive or absent one is replaced in place. The harness sets a small test `max_gib` — `cmd_provision` adds it to the golden's `guarden.toml` unless the `[swap]` table is already present, and the harness's `seed` adds it to a suite's unless the `[swap]` table is already present — because its disk is smaller than the tier.
 
 ---
 
