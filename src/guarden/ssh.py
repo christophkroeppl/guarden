@@ -9,13 +9,12 @@ with the service and container hardcoded into it.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
-from pathlib import Path
-from typing import Any
-
 from builtins import list as _list
-import hashlib
+from pathlib import Path
+
 from guarden import conf, errors, manifest as manifest_mod, names, paths, registry, tool, users
 
 def _grant_id(service: str, user: str, container: str) -> str:
@@ -109,8 +108,6 @@ def _sudoers_content(helper: Path, user: str) -> str:
 
 KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 
-KNOWN_KEY_PREFIXES = KEY_TYPES
-
 
 def _record(name: str):
     try:
@@ -131,10 +128,6 @@ def entries(name: str, escaped_ref=None):
     _record_obj, manifest = _manifest(name, escaped_ref)
     return _list(manifest.ssh)
 
-
-manifest_entries = entries
-ssh_entries = entries
-read_entries = entries
 
 
 def _filter(entries_list, container=None, user=None):
@@ -168,7 +161,12 @@ def _normalise_user(user=None, **kwargs):
 
 def _normalise_key(key=None, **kwargs):
     if key is None:
-        key = kwargs.get("key") or kwargs.get("pubkey") or kwargs.get("public_key") or kwargs.get("pub")
+        key = (
+            kwargs.get("key")
+            or kwargs.get("pubkey")
+            or kwargs.get("public_key")
+            or kwargs.get("pub")
+        )
     return key
 
 
@@ -339,9 +337,6 @@ def validate_key(pubkey: str):
     return kind, blob
 
 
-validate_public_key = validate_key
-check_key = validate_key
-
 
 def _helper_content(service: str, container: str, user: str) -> str:
     """A fixed argv: service, container and runtime dir are baked in at write time.
@@ -423,19 +418,6 @@ def _reload_if(changed: bool) -> None:
         )
 
 
-def _find_entry(name: str, container=None, user=None, escaped_ref=None):
-    found = _filter(entries(name, escaped_ref), container, user)
-    if not found:
-        raise errors.GuardenError(
-            f"{name} has no ssh exposure matching container={container!r} user={user!r}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if len(found) > 1:
-        raise errors.GuardenError(
-            f"{name} has {len(found)} ssh exposures matching; name the --container and --user",
-            errors.REJECTED_INPUT,
-        )
-    return found[0]
 
 
 def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
@@ -714,17 +696,3 @@ def _entry_status(name, entry):
         "authorized_keys": keys,
     }
 
-
-list = list_entries
-list_ = list_entries
-
-# aliases expected by possible tests
-enable_ssh = enable
-disable_ssh = disable
-authorize_key = authorize
-revoke_key = revoke
-list_ssh = list_entries
-manifest_ssh = entries
-read_manifest_ssh = entries
-validate_public_key = validate_key
-validate_pubkey = validate_key
