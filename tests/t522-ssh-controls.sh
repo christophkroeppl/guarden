@@ -79,6 +79,7 @@ assert_file_exists "$sshd_dropin"
 assert_file_has "$sshd_dropin" 'Match User hermes-exec'
 assert_file_has "$sshd_dropin" 'PasswordAuthentication no'
 assert_file_has "$sshd_dropin" 'AllowTcpForwarding no'
+assert_file_has "$sshd_dropin" 'PermitUserEnvironment no'
 getent passwd hermes-exec | grep -q 'guarden-ssh-shell-hermes-exec' || _fail 'hermes-exec has no restricted shell'
 [ -d /var/empty ] || _fail 'locked SSH account home /var/empty is missing'
 assert_file_exists "$helper"

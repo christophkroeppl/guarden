@@ -78,3 +78,26 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
              mock.patch.object(ssh_mod.conf, "lock", side_effect=_noop_lock):
             result = ssh_mod.disable(name="svc", container="web", user="alice")
         self.assertEqual(result, "disabled")
+
+
+class SshDisableAndMatchBlockTest(unittest.TestCase):
+    def test_match_block_contains_permit_user_environment_no(self):
+        block = ssh_mod._match_block("alice")
+        self.assertIn("PermitUserEnvironment no", block)
+
+    def test_disable_twice_in_a_row_is_a_clean_noop(self):
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
+             mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
+             mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
+             mock.patch.object(ssh_mod, "_reload_if"), \
+             mock.patch.object(ssh_mod, "_sshd_config_path", return_value=Path("/tmp/nope-sshd")), \
+             mock.patch.object(ssh_mod, "_ssh_allow_path", return_value=Path("/tmp/nope-allow")), \
+             mock.patch.object(ssh_mod, "_helper_path", return_value=Path("/tmp/nope-helper")), \
+             mock.patch.object(ssh_mod, "_sudoers_path", return_value=Path("/tmp/nope-sudoers")), \
+             mock.patch.object(ssh_mod, "_user_file", return_value=Path("/tmp/nope-user")), \
+             mock.patch.object(ssh_mod.conf, "lock", side_effect=_noop_lock):
+            first = ssh_mod.disable(name="svc", container="web", user="alice")
+            second = ssh_mod.disable(name="svc", container="web", user="alice")
+        self.assertEqual(first, "disabled")
+        self.assertEqual(second, "disabled")

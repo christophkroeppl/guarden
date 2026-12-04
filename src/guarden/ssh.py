@@ -383,6 +383,7 @@ def _match_block(user: str) -> str:
         "    PermitListen none\n"
         "    PermitTunnel no\n"
         "    AcceptEnv none\n"
+        "    PermitUserEnvironment no\n"
     )
 
 
