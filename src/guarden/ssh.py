@@ -15,7 +15,9 @@ import tempfile
 from builtins import list as _list
 from pathlib import Path
 
-from guarden import conf, errors, manifest as manifest_mod, names, paths, registry, tool, users
+from guarden import conf, errors, names, paths, registry, tool, users
+from guarden import manifest as manifest_mod
+
 
 def _grant_id(service: str, user: str, container: str) -> str:
     """An unambiguous id for a grant; hyphens in names cannot collide."""
@@ -224,7 +226,8 @@ def _ensure_user(user: str, service: str | None = None) -> None:
     existing = users.passwd_entries().get(user)
     if existing is not None and existing[0] < 1000:
         raise errors.GuardenError(
-            f"refusing to use {user!r} as an SSH login account: it is a system account (uid {existing[0]})",
+            f"refusing to use {user!r} as an SSH login account: "
+            f"it is a system account (uid {existing[0]})",
             errors.REJECTED_INPUT,
         )
     _ensure_empty_home()
@@ -365,6 +368,18 @@ def _helper_content(service: str, container: str, user: str) -> str:
     )
 
 
+_GLOBAL_DROPIN_DIRECTIVE = "PermitUserEnvironment no"
+
+
+def _render_dropin(text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip() != _GLOBAL_DROPIN_DIRECTIVE]
+    body = "\n".join(lines).strip("\n")
+    has_match = any(line.strip().startswith("Match ") for line in body.splitlines())
+    if not body or not has_match:
+        return ""
+    return _GLOBAL_DROPIN_DIRECTIVE + "\n" + body + "\n"
+
+
 def _match_block(user: str) -> str:
     return (
         f"Match User {user}\n"
@@ -378,7 +393,6 @@ def _match_block(user: str) -> str:
         "    PermitListen none\n"
         "    PermitTunnel no\n"
         "    AcceptEnv none\n"
-        "    PermitUserEnvironment no\n"
     )
 
 
@@ -461,7 +475,8 @@ def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
             new_text += _match_block(entry.user)
             user_file = _user_file(entry.user)
             if not user_file.exists():
-                changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
+                changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(entry.user))
+        new_text = _render_dropin(new_text)
         changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
         _reload_if(changed)
         return "enabled"
@@ -519,12 +534,15 @@ def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
                 original = user_file.read_text()
             new_content = "".join(f"{line}\n" for line in kept)
             if original != new_content:
-                changed |= _write_if_changed(user_file, new_content, 0o640, _key_file_owner(entry.user))
+                changed |= _write_if_changed(
+                    user_file, new_content, 0o640, _key_file_owner(entry.user)
+                )
         for u in {entry.user for entry in selected}:
             allow = _ssh_allow_path(u)
             remaining = allow.read_text() if allow.exists() else ""
             if not remaining.strip() and f"Match User {u}" in new_text:
                 new_text = _remove_match_block(new_text, u)
+        new_text = _render_dropin(new_text)
         changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
         _reload_if(changed)
         return "disabled"
@@ -582,6 +600,7 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
             if new_text:
                 new_text += "\n"
             new_text += _match_block(user)
+            new_text = _render_dropin(new_text)
             changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
         user_file = _user_file(user)
         if not user_file.exists():

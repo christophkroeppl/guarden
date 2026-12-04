@@ -81,9 +81,19 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
 
 
 class SshDisableAndMatchBlockTest(unittest.TestCase):
-    def test_match_block_contains_permit_user_environment_no(self):
+    def test_match_block_omits_permit_user_environment_and_dropin_puts_it_global(self):
         block = ssh_mod._match_block("alice")
-        self.assertIn("PermitUserEnvironment no", block)
+        self.assertNotIn("PermitUserEnvironment no", block)
+        rendered = ssh_mod._render_dropin(block)
+        self.assertTrue(rendered.startswith("PermitUserEnvironment no\n"))
+        self.assertLess(
+            rendered.index("PermitUserEnvironment no"),
+            rendered.index("Match User alice"),
+        )
+
+    def test_render_dropin_drops_orphan_global_line_when_no_match_blocks(self):
+        self.assertEqual(ssh_mod._render_dropin("PermitUserEnvironment no\n"), "")
+        self.assertEqual(ssh_mod._render_dropin(""), "")
 
     def test_disable_twice_in_a_row_is_a_clean_noop(self):
         entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")

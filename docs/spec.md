@@ -2352,10 +2352,11 @@ forced command is the only source of the project name at runtime.
 manifest carries `ssh:` entries (`container`, `user`, `key`, `scope: tui`);
 `weedr ssh enable --name <service>` writes a root-owned helper at
 `/usr/local/sbin/guarden-ssh-dispatch` with the service and container hardcoded
-into it, an `authorized_keys.d/<user>` file (mode 0600) and a `Match User <user>`
-block in `sshd_config.d/50-guarden-ssh.conf` that disables password, keyboard,
-forwarding, agent, X11, PermitOpen, PermitListen, tunnel, AcceptEnv and
-PermitUserEnvironment. `weedr ssh authorize` appends a validated public key to
+into it, an `authorized_keys.d/<user>` file (mode 0600) and
+`sshd_config.d/50-guarden-ssh.conf` with `PermitUserEnvironment no` as a global
+directive (sshd refuses it inside a `Match` block) followed by a `Match User
+<user>` block that disables password, keyboard, forwarding, agent, X11,
+PermitOpen, PermitListen, tunnel and AcceptEnv. `weedr ssh authorize` appends a validated public key to
 that user's file under a `restrict,pty,command=...` forced command pointing at
 the helper, with no client argv; `revoke` removes it. `disable` removes the
 match block. `list` reports the exposures and authorized keys. `weedr service

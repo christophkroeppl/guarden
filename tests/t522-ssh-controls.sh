@@ -76,10 +76,14 @@ assert_stdout_has 'ssh exposure'
 sshd_dropin=/etc/ssh/sshd_config.d/50-guarden-ssh.conf
 helper=/usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch
 assert_file_exists "$sshd_dropin"
+assert_file_has "$sshd_dropin" 'PermitUserEnvironment no'
+permit_line=$(grep -n '^PermitUserEnvironment no$' "$sshd_dropin" | head -n 1 | cut -d: -f1)
+match_line=$(grep -n '^Match User hermes-exec$' "$sshd_dropin" | head -n 1 | cut -d: -f1)
+[ -n "$permit_line" ] && [ -n "$match_line" ] && [ "$permit_line" -lt "$match_line" ] \
+    || _fail "PermitUserEnvironment no must be global (before Match User)"
 assert_file_has "$sshd_dropin" 'Match User hermes-exec'
 assert_file_has "$sshd_dropin" 'PasswordAuthentication no'
 assert_file_has "$sshd_dropin" 'AllowTcpForwarding no'
-assert_file_has "$sshd_dropin" 'PermitUserEnvironment no'
 getent passwd hermes-exec | grep -q 'guarden-ssh-shell-hermes-exec' || _fail 'hermes-exec has no restricted shell'
 [ -d /var/empty ] || _fail 'locked SSH account home /var/empty is missing'
 assert_file_exists "$helper"
