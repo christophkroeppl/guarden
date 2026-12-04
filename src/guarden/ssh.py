@@ -224,12 +224,6 @@ def _ensure_user(user: str, service: str | None = None) -> None:
             errors.REJECTED_INPUT,
         )
     existing = users.passwd_entries().get(user)
-    if existing is not None and existing[0] < 1000:
-        raise errors.GuardenError(
-            f"refusing to use {user!r} as an SSH login account: "
-            f"it is a system account (uid {existing[0]})",
-            errors.REJECTED_INPUT,
-        )
     _ensure_empty_home()
     if existing is not None:
         # A pre-existing account must not keep a login shell just because it

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
@@ -27,11 +28,20 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
                     ssh_mod._ensure_user(user, service=service)
                 self.assertIn(user, str(ctx.exception))
 
-    def test_ensure_user_refuses_existing_system_uid_account(self):
-        with mock.patch.object(ssh_mod.users, "passwd_entries", return_value={"daemon": (1, 1)}):
-            with self.assertRaises(ssh_mod.errors.GuardenError) as ctx:
-                ssh_mod._ensure_user("daemon", service="svc")
-        self.assertIn("system account", str(ctx.exception))
+    def test_ensure_user_allows_existing_system_uid_account(self):
+        with tempfile.TemporaryDirectory() as td:
+            prefix = Path(td)
+            ok = SimpleNamespace(ok=True, stdout="", stderr="")
+            with mock.patch.object(ssh_mod.users, "passwd_entries", return_value={"hermes-exec": (993, 993)}), \
+                 mock.patch.object(ssh_mod, "_ensure_empty_home"), \
+                 mock.patch.object(ssh_mod.paths, "PREFIX", prefix), \
+                 mock.patch.object(ssh_mod.tool, "call", return_value=ok) as call:
+                wanted = str(ssh_mod._ssh_shell_path("hermes-exec"))
+                passwd = prefix / "etc" / "passwd"
+                passwd.parent.mkdir(parents=True)
+                passwd.write_text(f"hermes-exec:x:993:993::/var/empty:{wanted}\n")
+                ssh_mod._ensure_user("hermes-exec", service="svc")
+        call.assert_called_once_with(["passwd", "--lock", "hermes-exec"])
 
     def test_enable_takes_ssh_lock(self):
         entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")

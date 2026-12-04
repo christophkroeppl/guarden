@@ -2365,7 +2365,10 @@ reprobe <name>` invalidates the probed image owner and re-probes/re-renders.
 The request/grant model: a manifest *requests* an exposure (service+container+user),
 and an admin *grants* it by enabling it and authorizing keys; a deploy or poke
 can never mint, extend or revoke access, and every `weedr ssh` verb and
-`weedr service reprobe` is root-only.
+`weedr service reprobe` is root-only. An SSH login account name is refused when
+it is reserved (`root`, `guarden`, `hose`) or is the service's own user; a
+pre-existing system-uid account is not refused on that basis (guarden's own SSH
+login accounts are created as system accounts).
 
 `weedr module add <name>` appends the module's name to `[modules] enabled` in `guarden.toml`
 and rewrites nothing else in the file, under the `modules` lock and through the §3.5 protocol.
