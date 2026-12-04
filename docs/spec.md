@@ -709,8 +709,10 @@ tunnel_only = ["api"]  # a subset of `tunnel`: these labels render on the
   # `cloudflared` entrypoint ONLY, so the edge never accepts them on
   # `web`/`websecure`. Off unless named. A label that names no route, a
   # route that also has `edge`, or a host without the cloudflared
-  # module is warned about and ignored — never exit 2, because a
-  # root-owned file must not wedge every later `roots sync`
+  # module is warned about and the `tunnel_only` restriction is ignored
+  # (the route stays on its normal tunnel entrypoints, never on
+  # `websecure`) — never exit 2, because a root-owned file must not wedge
+  # every later `roots sync`
 
 [basicauth]
 required = false  # the default basic-auth middleware (§6.2 `weedr basicauth off`)

@@ -62,11 +62,11 @@ class TunnelOnlyLabelsTest(unittest.TestCase):
         self.assertEqual(effective, set())
         self.assertIn("not a tunnel route", stderr)
 
-    def test_a_host_without_cloudflared_warns_instead_of_raising(self) -> None:
+    def test_a_host_without_cloudflared_warns_and_ignores(self) -> None:
         effective, stderr = self.labels(
             ["api"], [_route("api", ["tunnel"])], tunnel_entrypoints=()
         )
-        self.assertEqual(effective, {"api"})
+        self.assertEqual(effective, set())
         self.assertIn("cloudflared entrypoint is not enabled", stderr)
 
     def test_no_request_reads_nothing(self) -> None:
@@ -120,13 +120,15 @@ class RenderServiceTest(unittest.TestCase):
         self.assertIn("-preview entrypoints: cloudflared", body)
         self.assertNotIn("websecure", body)
 
-    def test_a_tunnel_only_route_is_absent_without_cloudflared(self) -> None:
+    def test_a_tunnel_only_route_stays_off_websecure_without_cloudflared(self) -> None:
         body = self.render(
             [_route("api", ["tunnel"])],
             tunnel_only={"api"},
             tunnel_entrypoints=(),
         )
-        self.assertEqual(body, "")
+        self.assertIn("router: app-api", body)
+        self.assertNotIn("websecure", body)
+        self.assertNotIn("cloudflared", body)
 
     def test_an_unlisted_tunnel_route_is_still_rendered(self) -> None:
         body = self.render(

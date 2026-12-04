@@ -374,11 +374,11 @@ def _tunnel_only_labels(
         sys.stderr.write(
             errors.warn(
                 f"{service}: [expose] tunnel_only is set but the cloudflared entrypoint is "
-                f"not enabled; tunnel-only routes are not rendered on websecure"
+                f"not enabled; the tunnel_only restriction is ignored"
             )
             + "\n"
         )
-        return set(requested)
+        return set()
     by_label: dict[str, list[dict]] = {}
     for route in routes:
         label = route.get("label", "")
@@ -452,7 +452,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             tunnel_only and label in tunnel_only and is_tunnel and not is_edge
         )
         if tunnel_only_here and "cloudflared" not in tunnel_entrypoints:
-            continue
+            tunnel_only_here = False
         if is_tunnel and is_edge:
             row_entrypoints = list(dict.fromkeys(entrypoints + tunnel_entrypoints))
         elif is_tunnel:
