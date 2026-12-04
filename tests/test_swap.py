@@ -251,6 +251,46 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
             ),
         )
 
+    def test_set_compression_disabled_skips_property_when_already_none(self):
+        calls = []
+
+        def fake_run(*argv):
+            calls.append(argv)
+            if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
+                return _result(out="compression=none")
+            return _result()
+
+        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+            swap_mod._set_compression_disabled(self.subvolume)
+        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertNotIn(
+            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            calls,
+        )
+
+    def test_set_compression_disabled_sets_property_when_not_none(self):
+        calls = []
+
+        def fake_run(*argv):
+            calls.append(argv)
+            if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
+                return _result(out="compression=zstd")
+            return _result()
+
+        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+            swap_mod._set_compression_disabled(self.subvolume)
+        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertIn(
+            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            calls,
+        )
+        self.assertLess(
+            calls.index(("chattr", "+C", str(self.subvolume))),
+            calls.index(
+                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
+            ),
+        )
+
 
 class SwapfileCreateTest(unittest.TestCase):
     def setUp(self):

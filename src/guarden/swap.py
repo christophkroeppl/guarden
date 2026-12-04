@@ -270,7 +270,8 @@ def _swapfile_exists_sized_holds(swapfile: Path, wanted_bytes: int) -> bool:
 
 def _set_compression_disabled(subvolume: Path) -> None:
     h.run_or_die("chattr", "+C", str(subvolume))
-    h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
+    if not _swap_compression_disabled(subvolume):
+        h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
 
 
 def storage_items(
