@@ -672,7 +672,7 @@ _ensure_pool() {
 # used to be a second copy of the script under `tests/` for this function; it
 # was the same file kept in two places, and it is gone.
 _convert() {
-    local instance=$1 rc attempt
+    local instance=$1 rc attempt i
     _wait_ready "$instance" || die "$instance is not answering"
     if ! _push "$instance" "$REPO" "$VM_REPO"; then
         die "cannot place the checkout on $instance"
@@ -703,6 +703,15 @@ _convert() {
         if vm_exec_t "$instance" 'test -e /var/lib/guarden/soil/reboot-required'; then
             printf '  storage: a reboot is required (attempt %d)\n' "$attempt"
             _reboot "$instance" || die "the machine did not come back after a conversion reboot"
+            for ((i = 0; i < 20; i++)); do
+                if vm_exec_t "$instance" "findmnt -no OPTIONS / 2>/dev/null | grep -Eq 'subvol=/@([,[:space:]]|$)'"; then
+                    break
+                fi
+                if [ "$(_conversion_state "$instance")" = done ]; then
+                    break
+                fi
+                sleep 3
+            done
             continue
         fi
         if vm_exec_t "$instance" "cd $VM_REPO && PYTHONPATH=src python3 -m guarden.soil storage --check"; then
