@@ -428,6 +428,63 @@ class HostprepWiringTest(unittest.TestCase):
             hostprep_mod.storage_items()
         swap_items.assert_called_once_with(max_gib=1)
 
+    def test_storage_items_refuses_invalid_swap_max_gib(self):
+        try:
+            import guarden.hostprep as hostprep_mod
+        except Exception as exc:
+            self.skipTest(f"hostprep deps unavailable: {exc}")
+        from guarden import errors
+
+        cases = [
+            ('"16"', errors.HOST_NOT_AS_ASSUMED),
+            ("0", errors.REJECTED_INPUT),
+            ("-1", errors.REJECTED_INPUT),
+            ("true", errors.HOST_NOT_AS_ASSUMED),
+            ("1.5", errors.HOST_NOT_AS_ASSUMED),
+        ]
+        for value, code in cases:
+            raw = {"swap": {"max_gib": __import__("tomllib").loads(f"v={value}")["v"]}}
+            with self.subTest(value=value):
+                with (
+                    mock.patch.object(hostprep_mod.h, "read_config", return_value=raw),
+                    mock.patch.object(
+                        hostprep_mod.h,
+                        "config_path",
+                        return_value=Path("/etc/guarden/guarden.toml"),
+                    ),
+                    mock.patch.object(hostprep_mod.h, "shipped_config", return_value={}),
+                    mock.patch.object(
+                        hostprep_mod.packagelist, "resolve", return_value=("debian",)
+                    ),
+                    mock.patch.object(
+                        hostprep_mod, "_visible_configurations", return_value=[]
+                    ),
+                ):
+                    with self.assertRaises(errors.GuardenError) as caught:
+                        hostprep_mod.storage_items()
+                self.assertEqual(caught.exception.code, code)
+                self.assertIn("max_gib", caught.exception.message)
+
+    def test_storage_items_refuses_non_dict_swap(self):
+        try:
+            import guarden.hostprep as hostprep_mod
+        except Exception as exc:
+            self.skipTest(f"hostprep deps unavailable: {exc}")
+        from guarden import errors
+
+        with (
+            mock.patch.object(hostprep_mod.h, "read_config", return_value={"swap": 1}),
+            mock.patch.object(
+                hostprep_mod.h, "config_path", return_value=Path("/etc/guarden/guarden.toml")
+            ),
+            mock.patch.object(hostprep_mod.h, "shipped_config", return_value={}),
+            mock.patch.object(hostprep_mod.packagelist, "resolve", return_value=("debian",)),
+            mock.patch.object(hostprep_mod, "_visible_configurations", return_value=[]),
+        ):
+            with self.assertRaises(errors.GuardenError) as caught:
+                hostprep_mod.storage_items()
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+
     def test_storage_items_swap_error_is_uncorrectable(self):
         try:
             import guarden.hostprep as hostprep_mod
@@ -613,14 +670,12 @@ class SwapConfigTest(unittest.TestCase):
     def test_swap_max_gib_accepted(self):
         import guarden.config as config_mod
 
-        cfg = config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1\n"))
-        self.assertEqual(cfg.swap_max_gib, 1)
+        config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1\n"))
 
     def test_swap_absent_accepted(self):
         import guarden.config as config_mod
 
-        cfg = config_mod.load(self._write(self._base()))
-        self.assertIsNone(cfg.swap_max_gib)
+        config_mod.load(self._write(self._base()))
 
     def test_swap_max_gib_zero_refused(self):
         import guarden.config as config_mod
@@ -629,6 +684,7 @@ class SwapConfigTest(unittest.TestCase):
         with self.assertRaises(errors.GuardenError) as caught:
             config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 0\n"))
         self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("[swap] max_gib must be an integer >= 1", caught.exception.message)
 
     def test_swap_max_gib_negative_refused(self):
         import guarden.config as config_mod
@@ -643,8 +699,8 @@ class SwapConfigTest(unittest.TestCase):
         from guarden import errors
 
         with self.assertRaises(errors.GuardenError) as caught:
-            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = \"1\"\n"))
-        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+            config_mod.load(self._write(self._base() + '[swap]\nmax_gib = "16"\n'))
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
 
     def test_swap_max_gib_bool_refused(self):
         import guarden.config as config_mod
@@ -652,7 +708,23 @@ class SwapConfigTest(unittest.TestCase):
 
         with self.assertRaises(errors.GuardenError) as caught:
             config_mod.load(self._write(self._base() + "[swap]\nmax_gib = true\n"))
-        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+
+    def test_swap_max_gib_float_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1.5\n"))
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+
+    def test_swap_table_not_dict_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "swap = 1\n"))
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
 
     def test_swap_unknown_key_refused(self):
         import guarden.config as config_mod

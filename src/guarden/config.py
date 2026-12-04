@@ -188,7 +188,6 @@ class Config:
     pasta_options: tuple[str, ...] = PASTA_OPTIONS
     zram: zram.Zram | None = None
     providers: dict[str, dict[str, str]] = field(default_factory=dict)
-    swap_max_gib: int | None = None
 
     def track(self, name: str) -> Track | None:
         return next((track for track in self.tracks if track.name == name), None)
@@ -320,6 +319,7 @@ def load(path: Any = None) -> Config:
         raise _type_error(str(where_file), "modules.enabled", "a list of strings")
 
     tracks = _tracks(document.get("environments", []), where_file)
+    swap_max_gib_from(swap, where_file)
     return Config(
         path=str(where_file),
         providers=_providers(document.get("providers", {}), where_file, tracks),
@@ -338,7 +338,6 @@ def load(path: Any = None) -> Config:
         backend=_backend(network, where_file),
         pasta_options=_pasta_options(network, where_file),
         zram=zram.knob(document, str(where_file)),
-        swap_max_gib=_swap_max_gib(swap, where_file),
     )
 
 
@@ -380,11 +379,15 @@ def _firewall(table: dict, where_file: Any) -> Firewall:
     return Firewall(admin_dropin=value)
 
 
-def _swap_max_gib(table: dict, where_file: Any) -> int | None:
+def swap_max_gib_from(table: Any, where_file: Any) -> int | None:
+    if not isinstance(table, dict):
+        raise _type_error(str(where_file), "swap", "a table")
     if "max_gib" not in table:
         return None
     value = table["max_gib"]
-    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise _type_error(str(where_file), "swap.max_gib", "an integer")
+    if value < 1:
         raise errors.GuardenError(
             f"{where_file}: [swap] max_gib must be an integer >= 1"
         )

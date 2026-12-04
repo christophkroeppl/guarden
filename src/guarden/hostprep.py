@@ -1243,7 +1243,7 @@ def _finish_conversion() -> None:
 
 
 def storage_items(family: str | None = None) -> list[Item]:
-    config = h.read_config(h.config_path()) or h.shipped_config()
+    raw_config = h.read_config(h.config_path()) or h.shipped_config()
     resolved_family = family
     if resolved_family is None:
         try:
@@ -1345,7 +1345,7 @@ def storage_items(family: str | None = None) -> list[Item]:
             h.warn(f"the snapper configuration {name} is not guarden's; left alone")
             continue
         else:
-            desired = _desired_for(name, config)
+            desired = _desired_for(name, raw_config)
         items.append(
             Item(
                 f"the snapper configuration {name} carries the canonical values",
@@ -1355,7 +1355,11 @@ def storage_items(family: str | None = None) -> list[Item]:
         )
     try:
         items.extend(
-            swap.storage_items(max_gib=config.get("swap", {}).get("max_gib"))
+            swap.storage_items(
+                max_gib=config.swap_max_gib_from(
+                    raw_config.get("swap", {}), h.config_path()
+                )
+            )
         )
     except swap.SwapError as exc:
         items.append(
