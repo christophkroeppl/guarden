@@ -106,6 +106,7 @@ def _swap_compression_disabled(subvolume: Path) -> bool:
 
 def _create_swap_subvolume(subvolume: Path) -> None:
     h.run_or_die("btrfs", "subvolume", "create", str(subvolume))
+    h.run_or_die("chattr", "+C", str(subvolume))
     h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
 
 
@@ -113,8 +114,8 @@ def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
     """Idempotently ensure the swap subvolume exists with compression disabled."""
     if not _swap_subvolume_exists(subvolume):
         _create_swap_subvolume(subvolume)
-    elif not _swap_compression_disabled(subvolume):
-        h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
+    else:
+        _set_compression_disabled(subvolume)
 
 
 # --------------------------------------------------------------------------
@@ -268,6 +269,7 @@ def _swapfile_exists_sized_holds(swapfile: Path, wanted_bytes: int) -> bool:
 
 
 def _set_compression_disabled(subvolume: Path) -> None:
+    h.run_or_die("chattr", "+C", str(subvolume))
     h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
 
 
