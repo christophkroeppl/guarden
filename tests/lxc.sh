@@ -63,6 +63,7 @@ set -uo pipefail
 LXC=${GUARDEN_LXC:-/snap/bin/lxc}
 GOLDEN=${GUARDEN_LXC_GOLDEN:-guarden-golden}
 RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run}
+RUNNER_ROOT_SIZE=${GUARDEN_LXC_RUNNER_ROOT_SIZE:-20GiB}
 SNAPSHOT=${GUARDEN_LXC_SNAPSHOT:-base}
 IMAGE=${GUARDEN_LXC_IMAGE:-ubuntu:26.04}
 POOL=${GUARDEN_LXC_POOL:-guarden-btrfs}
@@ -993,8 +994,15 @@ _reset() {
     else
         $LXC copy "$GOLDEN" "$RUNNER" >/dev/null || return 1
     fi
+    $LXC config device set "$RUNNER" root size="$RUNNER_ROOT_SIZE" >/dev/null 2>&1 || return 1
     $LXC start "$RUNNER" >/dev/null || return 1
     _wait_ready_or_cycle "$RUNNER" || return 1
+    # growpart/cloud-guest-utils is on the golden; the root is btrfs after the
+    # conversion. The device size was raised before start, so the guest sees the
+    # larger disk now — grow the partition and then the filesystem to fill it.
+    # Best-effort: a partition already at the end, or a filesystem already at
+    # max, is not a failure (and growpart exits non-zero in that case).
+    vm_exec_t "$RUNNER" 'growpart /dev/sda 1 >/dev/null 2>&1 || true; btrfs filesystem resize max / >/dev/null 2>&1 || true'
     # **cloud-init, before the suite.** A cut re-runs the document the image
     # carries; since ticket 200 that installs nothing, so the wait is not for
     # cloud-init's apt. It stays because it is the runner's only answer to "may
