@@ -894,7 +894,9 @@ cmd_provision() {
         systemctl enable --now snapperd >/dev/null 2>&1 || true' >/dev/null 2>&1 || true
 
     vm_exec_t "$GOLDEN" "cat $VM_REPO/src/guarden/templates/guarden.toml > /etc/guarden/guarden.toml
-        printf '\n[swap]\nmax_gib = 1\n' >> /etc/guarden/guarden.toml
+        if ! grep -qE '^[[:space:]]*(\[\[[[:space:]]*swap[[:space:]]*\]\]|\[[[:space:]]*swap[[:space:]]*\])[[:space:]]*(#.*)?$' /etc/guarden/guarden.toml; then
+            printf '\n[swap]\nmax_gib = 1\n' >> /etc/guarden/guarden.toml
+        fi
         chmod 0640 /etc/guarden/guarden.toml
         chown root:guarden /etc/guarden/guarden.toml" \
         || die "cannot write /etc/guarden/guarden.toml on $GOLDEN"

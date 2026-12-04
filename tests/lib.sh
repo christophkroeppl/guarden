@@ -150,7 +150,7 @@ seed() {
     printf '%s\n' "$@" >"$target"
     case "$target" in
         */etc/guarden/guarden.toml)
-            if ! grep -qE '^[[:space:]]*\[swap\][[:space:]]*(#.*)?$' "$target"; then
+            if ! grep -qE '^[[:space:]]*(\[\[[[:space:]]*swap[[:space:]]*\]\]|\[[[:space:]]*swap[[:space:]]*\])[[:space:]]*(#.*)?$' "$target"; then
                 printf '\n[swap]\nmax_gib = 1\n' >>"$target"
             fi
             ;;
