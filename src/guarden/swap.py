@@ -106,7 +106,6 @@ def _swap_compression_disabled(subvolume: Path) -> bool:
 
 def _create_swap_subvolume(subvolume: Path) -> None:
     h.run_or_die("btrfs", "subvolume", "create", str(subvolume))
-    h.run_or_die("chattr", "+C", str(subvolume))
     h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
 
 
@@ -114,7 +113,7 @@ def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
     """Idempotently ensure the swap subvolume exists with compression disabled."""
     if not _swap_subvolume_exists(subvolume):
         _create_swap_subvolume(subvolume)
-    else:
+    elif not _swap_compression_disabled(subvolume):
         _set_compression_disabled(subvolume)
 
 
@@ -162,12 +161,19 @@ def create_swapfile(swapfile: Path, size_gib: int) -> None:
         if swapfile.exists():
             swapfile.unlink()
         swapfile.touch()
-        h.run_or_die("chattr", "+C", str(swapfile))
-        h.run_or_die("fallocate", "-l", str(wanted), str(swapfile))
-        h.run_or_die("chmod", "600", str(swapfile))
-        h.run_or_die("mkswap", str(swapfile))
     except OSError as exc:
         raise SwapError(f"cannot create swapfile {swapfile}: {exc.strerror or exc}") from exc
+    for argv in (
+        ("chattr", "-m", str(swapfile)),
+        ("chattr", "+C", str(swapfile)),
+        ("fallocate", "-l", str(wanted), str(swapfile)),
+        ("chmod", "600", str(swapfile)),
+        ("mkswap", str(swapfile)),
+    ):
+        result = h.run(*argv)
+        if not result.ok:
+            detail = result.err.strip() or result.out.strip() or str(result.code)
+            raise SwapError(f"{' '.join(argv)}: {detail}")
 
 
 def activate_swapfile(swapfile: Path) -> None:
@@ -269,7 +275,6 @@ def _swapfile_exists_sized_holds(swapfile: Path, wanted_bytes: int) -> bool:
 
 
 def _set_compression_disabled(subvolume: Path) -> None:
-    h.run_or_die("chattr", "+C", str(subvolume))
     if not _swap_compression_disabled(subvolume):
         h.run_or_die("btrfs", "property", "set", str(subvolume), "compression", "none")
 

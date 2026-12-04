@@ -132,30 +132,29 @@ class SwapSubvolumeTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
-        self.assertIn(("btrfs", "subvolume", "create", str(self.subvolume)), calls)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertIn(
-            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"), calls
-        )
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
+        self.assertEqual(
+            calls,
+            [
+                ("btrfs", "subvolume", "show", str(self.subvolume)),
+                ("btrfs", "subvolume", "create", str(self.subvolume)),
+                ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            ],
         )
 
     def test_provision_noop_when_exists_and_compressed_off(self):
         calls = []
+
         def fake_run(*argv):
             calls.append(argv)
-            if argv[:3] == ("btrfs", "subvolume", "show"):
-                return _result()
-            if argv[:5] == ("btrfs", "property", "get", str(self.subvolume), "compression"):
-                return _result(out="compression=none")
             return _result()
-        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+
+        with (
+            mock.patch.object(swap_mod, "_swap_subvolume_exists", return_value=True),
+            mock.patch.object(swap_mod, "_swap_compression_disabled", return_value=True),
+            mock.patch.object(swap_mod.h, "run", side_effect=fake_run),
+        ):
             provision_swap_subvolume(self.subvolume)
-        self.assertNotIn(("btrfs", "subvolume", "create"), [c[:3] for c in calls])
+        self.assertEqual(calls, [])
 
     def test_provision_sets_compression_when_missing(self):
         calls = []
@@ -170,15 +169,14 @@ class SwapSubvolumeTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertIn(
-            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"), calls
-        )
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
+        self.assertEqual(
+            calls,
+            [
+                ("btrfs", "subvolume", "show", str(self.subvolume)),
+                ("btrfs", "property", "get", str(self.subvolume), "compression"),
+                ("btrfs", "property", "get", str(self.subvolume), "compression"),
+                ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            ],
         )
 
 
@@ -190,7 +188,7 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
     def tearDown(self):
         self.td.cleanup()
 
-    def test_create_marks_subvolume_nocow_before_disabling_compression(self):
+    def test_create_sets_compression_property_only(self):
         calls = []
 
         def fake_run(*argv):
@@ -201,19 +199,17 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertIn(
-            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+        self.assertNotIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertEqual(
             calls,
-        )
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
+            [
+                ("btrfs", "subvolume", "show", str(self.subvolume)),
+                ("btrfs", "subvolume", "create", str(self.subvolume)),
+                ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            ],
         )
 
-    def test_existing_subvolume_marks_nocow_before_disabling_compression(self):
+    def test_existing_subvolume_sets_compression_property_only(self):
         calls = []
 
         def fake_run(*argv):
@@ -226,32 +222,13 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
+        self.assertNotIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertIn(
+            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            calls,
         )
 
-    def test_set_compression_disabled_marks_nocow_before_setting_property(self):
-        calls = []
-
-        def fake_run(*argv):
-            calls.append(argv)
-            return _result()
-
-        with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
-            swap_mod._set_compression_disabled(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
-        )
-
-    def test_set_compression_disabled_skips_property_when_already_none(self):
+    def test_set_compression_disabled_noop_when_already_none(self):
         calls = []
 
         def fake_run(*argv):
@@ -262,10 +239,9 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             swap_mod._set_compression_disabled(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertNotIn(
-            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+        self.assertEqual(
             calls,
+            [("btrfs", "property", "get", str(self.subvolume), "compression")],
         )
 
     def test_set_compression_disabled_sets_property_when_not_none(self):
@@ -279,16 +255,13 @@ class SwapSubvolumeNocowTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             swap_mod._set_compression_disabled(self.subvolume)
-        self.assertIn(("chattr", "+C", str(self.subvolume)), calls)
-        self.assertIn(
-            ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+        self.assertNotIn(("chattr", "+C", str(self.subvolume)), calls)
+        self.assertEqual(
             calls,
-        )
-        self.assertLess(
-            calls.index(("chattr", "+C", str(self.subvolume))),
-            calls.index(
-                ("btrfs", "property", "set", str(self.subvolume), "compression", "none")
-            ),
+            [
+                ("btrfs", "property", "get", str(self.subvolume), "compression"),
+                ("btrfs", "property", "set", str(self.subvolume), "compression", "none"),
+            ],
         )
 
 
@@ -303,12 +276,21 @@ class SwapfileCreateTest(unittest.TestCase):
     def test_creates_new_swapfile(self):
         with mock.patch.object(swap_mod.h, "run", return_value=_result()) as run:
             create_swapfile(self.swapfile, 2)
-        run.assert_any_call("chattr", "+C", str(self.swapfile))
-        run.assert_any_call("fallocate", "-l", str(2 * GiB), str(self.swapfile))
-        run.assert_any_call("chmod", "600", str(self.swapfile))
-        run.assert_any_call("mkswap", str(self.swapfile))
         called = [c.args for c in run.call_args_list]
+        self.assertIn(("chattr", "-m", str(self.swapfile)), called)
+        self.assertIn(("chattr", "+C", str(self.swapfile)), called)
+        self.assertIn(("fallocate", "-l", str(2 * GiB), str(self.swapfile)), called)
+        self.assertIn(("chmod", "600", str(self.swapfile)), called)
+        self.assertIn(("mkswap", str(self.swapfile)), called)
         self.assertNotIn(("truncate", "-s", str(2 * GiB), str(self.swapfile)), called)
+        self.assertLess(
+            called.index(("chattr", "-m", str(self.swapfile))),
+            called.index(("chattr", "+C", str(self.swapfile))),
+        )
+        self.assertLess(
+            called.index(("chattr", "+C", str(self.swapfile))),
+            called.index(("fallocate", "-l", str(2 * GiB), str(self.swapfile))),
+        )
 
     def test_active_correct_size_is_noop(self):
         self.swapfile.touch()
@@ -347,11 +329,16 @@ class SwapfileCreateTest(unittest.TestCase):
             create_swapfile(self.swapfile, 4)
         self.assertNotIn(("swapoff", str(self.swapfile)), calls)
         self.assertTrue(self.swapfile.exists())
+        self.assertIn(("chattr", "-m", str(self.swapfile)), calls)
         self.assertIn(("chattr", "+C", str(self.swapfile)), calls)
         self.assertIn(("fallocate", "-l", str(4 * GiB), str(self.swapfile)), calls)
         self.assertIn(("chmod", "600", str(self.swapfile)), calls)
         self.assertIn(("mkswap", str(self.swapfile)), calls)
         self.assertNotIn(("truncate", "-s", str(4 * GiB), str(self.swapfile)), calls)
+        self.assertLess(
+            calls.index(("chattr", "-m", str(self.swapfile))),
+            calls.index(("chattr", "+C", str(self.swapfile))),
+        )
 
     def test_invalid_size_raises(self):
         with self.assertRaises(SwapError):
@@ -361,6 +348,31 @@ class SwapfileCreateTest(unittest.TestCase):
         with mock.patch.object(swap_mod.h, "run", return_value=_result(out="")):
             with self.assertRaises(SwapError):
                 create_swapfile(Path(self.td.name) / "missing" / "swapfile", 1)
+
+    def test_failed_chattr_or_fallocate_raises_swap_error(self):
+        for failing in (
+            ("chattr", "-m", str(self.swapfile)),
+            ("chattr", "+C", str(self.swapfile)),
+            ("fallocate", "-l", str(1 * GiB), str(self.swapfile)),
+        ):
+            with self.subTest(failing=failing[0:2]):
+                calls = []
+
+                def fake_run(*argv, _failing=failing):
+                    calls.append(argv)
+                    if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
+                        return _result()
+                    if argv == _failing:
+                        return _result(code=1, err="Operation not permitted")
+                    return _result()
+
+                with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
+                    with self.assertRaises(SwapError):
+                        create_swapfile(self.swapfile, 1)
+                cmds = [c[:2] for c in calls]
+                self.assertNotIn(("mkswap", str(self.swapfile)), calls)
+                if failing[:2] == ("fallocate", "-l"):
+                    self.assertNotIn(("chmod", "600"), cmds)
 
 
 class SwapfileActivateTest(unittest.TestCase):
@@ -762,16 +774,22 @@ class SwapAllocationTest(unittest.TestCase):
         with mock.patch.object(swap_mod.h, "run", return_value=_result()) as run:
             create_swapfile(self.swapfile, 1)
         called = [c.args for c in run.call_args_list]
+        self.assertIn(("chattr", "-m", str(self.swapfile)), called)
         self.assertIn(("chattr", "+C", str(self.swapfile)), called)
         self.assertIn(("fallocate", "-l", str(1 * GiB), str(self.swapfile)), called)
         self.assertIn(("chmod", "600", str(self.swapfile)), called)
         self.assertIn(("mkswap", str(self.swapfile)), called)
         self.assertFalse(any(c[0] == "truncate" for c in called))
-        chattr_idx = called.index(("chattr", "+C", str(self.swapfile)))
-        fallocate_idx = called.index(("fallocate", "-l", str(1 * GiB), str(self.swapfile)))
-        self.assertLess(chattr_idx, fallocate_idx)
+        self.assertLess(
+            called.index(("chattr", "-m", str(self.swapfile))),
+            called.index(("chattr", "+C", str(self.swapfile))),
+        )
+        self.assertLess(
+            called.index(("chattr", "+C", str(self.swapfile))),
+            called.index(("fallocate", "-l", str(1 * GiB), str(self.swapfile))),
+        )
 
-    def test_subvolume_converge_marks_subvolume_nocow(self):
+    def test_subvolume_converge_sets_compression_property_only(self):
         calls = []
 
         def fake_run(*argv):
@@ -782,7 +800,11 @@ class SwapAllocationTest(unittest.TestCase):
 
         with mock.patch.object(swap_mod.h, "run", side_effect=fake_run):
             provision_swap_subvolume(self.swapfile.parent)
-        self.assertIn(("chattr", "+C", str(self.swapfile.parent)), calls)
+        self.assertNotIn(("chattr", "+C", str(self.swapfile.parent)), calls)
+        self.assertIn(
+            ("btrfs", "property", "set", str(self.swapfile.parent), "compression", "none"),
+            calls,
+        )
 
 
 class SwapConfigTest(unittest.TestCase):
