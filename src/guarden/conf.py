@@ -32,7 +32,7 @@ from typing import Any
 from guarden import errors, paths
 from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 
-# modules > projects > overrides > registry > preview-cap > queue > firewall > snapshots
+# modules > projects > overrides > registry > preview-cap > queue > firewall > ssh > snapshots
 # > swap-fstab > deploy-*
 LOCK_ORDER = (
     "modules",
@@ -42,6 +42,7 @@ LOCK_ORDER = (
     "preview-cap",
     "queue",
     "firewall",
+    "ssh",
     "snapshots",
     "swap-fstab",
 )

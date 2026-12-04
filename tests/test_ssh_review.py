@@ -1,0 +1,80 @@
+from __future__ import annotations
+
+import unittest
+from contextlib import contextmanager
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from guarden import ssh as ssh_mod
+
+
+@contextmanager
+def _noop_lock(*_names):
+    yield
+
+
+class SshLockAndReservedNamesTest(unittest.TestCase):
+    def test_enable_refuses_root_user(self):
+        with self.assertRaises(ssh_mod.errors.GuardenError) as ctx:
+            ssh_mod._ensure_user("root", service="svc")
+        self.assertIn("root", str(ctx.exception))
+
+    def test_ensure_user_refuses_guarden_hose_and_service_own_user(self):
+        for user, service in [("guarden", "svc"), ("hose", "svc"), ("mysvc", "mysvc")]:
+            with self.subTest(user=user):
+                with self.assertRaises(ssh_mod.errors.GuardenError) as ctx:
+                    ssh_mod._ensure_user(user, service=service)
+                self.assertIn(user, str(ctx.exception))
+
+    def test_ensure_user_refuses_existing_system_uid_account(self):
+        with mock.patch.object(ssh_mod.users, "passwd_entries", return_value={"daemon": (1, 1)}):
+            with self.assertRaises(ssh_mod.errors.GuardenError) as ctx:
+                ssh_mod._ensure_user("daemon", service="svc")
+        self.assertIn("system account", str(ctx.exception))
+
+    def test_enable_takes_ssh_lock(self):
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
+             mock.patch.object(ssh_mod, "_ensure_user"), \
+             mock.patch.object(ssh_mod, "_helper_content", return_value="#!/bin/sh\n"), \
+             mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
+             mock.patch.object(ssh_mod, "_check_sudoers"), \
+             mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
+             mock.patch.object(ssh_mod, "_reload_if"), \
+             mock.patch.object(ssh_mod, "_sshd_config_path", return_value=Path("/tmp/nope-sshd")), \
+             mock.patch.object(ssh_mod, "_user_file", return_value=Path("/tmp/nope-user")), \
+             mock.patch.object(ssh_mod, "_key_file_owner", return_value=(0, 0)), \
+             mock.patch.object(ssh_mod.conf, "lock", side_effect=_noop_lock) as lock:
+            ssh_mod.enable(name="svc", container="web", user="alice")
+        lock.assert_called_once_with("ssh")
+
+    def test_disable_takes_ssh_lock(self):
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
+             mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
+             mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
+             mock.patch.object(ssh_mod, "_reload_if"), \
+             mock.patch.object(ssh_mod, "_sshd_config_path", return_value=Path("/tmp/nope-sshd")), \
+             mock.patch.object(ssh_mod, "_ssh_allow_path", return_value=Path("/tmp/nope-allow")), \
+             mock.patch.object(ssh_mod, "_helper_path", return_value=Path("/tmp/nope-helper")), \
+             mock.patch.object(ssh_mod, "_sudoers_path", return_value=Path("/tmp/nope-sudoers")), \
+             mock.patch.object(ssh_mod, "_user_file", return_value=Path("/tmp/nope-user")), \
+             mock.patch.object(ssh_mod.conf, "lock", side_effect=_noop_lock) as lock:
+            ssh_mod.disable(name="svc", container="web", user="alice")
+        lock.assert_called_once_with("ssh")
+
+    def test_disable_without_enable_does_not_crash(self):
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
+             mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
+             mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
+             mock.patch.object(ssh_mod, "_reload_if"), \
+             mock.patch.object(ssh_mod, "_sshd_config_path", return_value=Path("/tmp/nope-sshd")), \
+             mock.patch.object(ssh_mod, "_ssh_allow_path", return_value=Path("/tmp/nope-allow")), \
+             mock.patch.object(ssh_mod, "_helper_path", return_value=Path("/tmp/nope-helper")), \
+             mock.patch.object(ssh_mod, "_sudoers_path", return_value=Path("/tmp/nope-sudoers")), \
+             mock.patch.object(ssh_mod, "_user_file", return_value=Path("/tmp/nope-user")), \
+             mock.patch.object(ssh_mod.conf, "lock", side_effect=_noop_lock):
+            result = ssh_mod.disable(name="svc", container="web", user="alice")
+        self.assertEqual(result, "disabled")

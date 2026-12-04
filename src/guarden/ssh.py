@@ -207,7 +207,10 @@ def _ensure_empty_home() -> None:
     home.chmod(0o755)
 
 
-def _ensure_user(user: str) -> None:
+_RESERVED_USERS = {"root", "guarden", "hose"}
+
+
+def _ensure_user(user: str, service: str | None = None) -> None:
     """Create the login identity as a locked system account.
 
     The forced command is the only thing this account may do, so it gets no
@@ -215,8 +218,19 @@ def _ensure_user(user: str) -> None:
     the authority `useradd` and `passwd -l` need; the read-back uses the same
     passwd table the host's sshd will use.
     """
+    if user in _RESERVED_USERS or (service is not None and user == service):
+        raise errors.GuardenError(
+            f"refusing to use {user!r} as an SSH login account: that name is reserved",
+            errors.REJECTED_INPUT,
+        )
+    existing = users.passwd_entries().get(user)
+    if existing is not None and existing[0] < 1000:
+        raise errors.GuardenError(
+            f"refusing to use {user!r} as an SSH login account: it is a system account (uid {existing[0]})",
+            errors.REJECTED_INPUT,
+        )
     _ensure_empty_home()
-    if user in users.passwd_entries():
+    if existing is not None:
         # A pre-existing account must not keep a login shell just because it
         # predates this grant; the forced command is its only allowed action.
         passwd = (paths.PREFIX / "etc" / "passwd").read_text().splitlines()
@@ -429,44 +443,45 @@ def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
     user = _normalise_user(user, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
-    all_entries = entries(name, escaped_ref)
-    selected = _filter(all_entries, container, user)
-    if not selected:
-        raise errors.GuardenError(
-            f"{name} has no ssh exposure to enable", errors.HOST_NOT_AS_ASSUMED
-        )
-    changed = False
-    path = _sshd_config_path()
-    try:
-        current = path.read_text()
-    except FileNotFoundError:
-        current = ""
-    new_text = current
-    for entry in selected:
-        _ensure_user(entry.user)
-        helper = _helper_path(name, entry.user, entry.container)
-        changed |= _write_if_changed(
-            helper, _helper_content(name, entry.container, entry.user), 0o755, (0, 0)
-        )
-        sudoers = _sudoers_path(name, entry.user, entry.container)
-        changed |= _write_if_changed(
-            sudoers, _sudoers_content(helper, entry.user), 0o440, (0, 0)
-        )
-        _check_sudoers(sudoers)
-        changed |= _ssh_allow_command(
-            entry.user, f"sudo -n {helper}"
-        )
-        new_text = _remove_match_block(new_text, entry.user)
-        new_text = new_text.rstrip("\n")
-        if new_text:
-            new_text += "\n"
-        new_text += _match_block(entry.user)
-        user_file = _user_file(entry.user)
-        if not user_file.exists():
-            changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
-    changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
-    _reload_if(changed)
-    return "enabled"
+    with conf.lock("ssh"):
+        all_entries = entries(name, escaped_ref)
+        selected = _filter(all_entries, container, user)
+        if not selected:
+            raise errors.GuardenError(
+                f"{name} has no ssh exposure to enable", errors.HOST_NOT_AS_ASSUMED
+            )
+        changed = False
+        path = _sshd_config_path()
+        try:
+            current = path.read_text()
+        except FileNotFoundError:
+            current = ""
+        new_text = current
+        for entry in selected:
+            _ensure_user(entry.user, service=name)
+            helper = _helper_path(name, entry.user, entry.container)
+            changed |= _write_if_changed(
+                helper, _helper_content(name, entry.container, entry.user), 0o755, (0, 0)
+            )
+            sudoers = _sudoers_path(name, entry.user, entry.container)
+            changed |= _write_if_changed(
+                sudoers, _sudoers_content(helper, entry.user), 0o440, (0, 0)
+            )
+            _check_sudoers(sudoers)
+            changed |= _ssh_allow_command(
+                entry.user, f"sudo -n {helper}"
+            )
+            new_text = _remove_match_block(new_text, entry.user)
+            new_text = new_text.rstrip("\n")
+            if new_text:
+                new_text += "\n"
+            new_text += _match_block(entry.user)
+            user_file = _user_file(entry.user)
+            if not user_file.exists():
+                changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
+        changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
+        _reload_if(changed)
+        return "enabled"
 
 
 def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
@@ -475,59 +490,61 @@ def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
     user = _normalise_user(user, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
-    all_entries = entries(name, escaped_ref)
-    selected = _filter(all_entries, container, user)
-    if not selected:
-        raise errors.GuardenError(
-            f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
-        )
-    path = _sshd_config_path()
-    try:
-        current = path.read_text()
-    except FileNotFoundError:
-        current = ""
-    new_text = current
-    for entry in selected:
-        helper = _helper_path(name, entry.user, entry.container)
-        if helper.exists():
-            helper.unlink()
-            changed = True
-        sudoers = _sudoers_path(name, entry.user, entry.container)
-        if sudoers.exists():
-            sudoers.unlink()
-            changed = True
-        changed |= _ssh_allow_command(
-            entry.user,
-            f"sudo -n {_helper_path(name, entry.user, entry.container)}",
-            remove=True,
-        )
-        # Remove only this service/container's key lines. The user file can be
-        # shared with another service, so unlinking the whole file would revoke
-        # a grant this verb was never asked to touch.
-        helpers = {str(_helper_path(name, entry.user, entry.container))}
-        user_file = _user_file(entry.user)
+    with conf.lock("ssh"):
+        all_entries = entries(name, escaped_ref)
+        selected = _filter(all_entries, container, user)
+        if not selected:
+            raise errors.GuardenError(
+                f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
+            )
+        changed = False
+        path = _sshd_config_path()
         try:
-            kept = [
-                line
-                for line in user_file.read_text().splitlines()
-                if not any(str(h) in line for h in helpers)
-            ]
+            current = path.read_text()
         except FileNotFoundError:
-            kept = []
-        original = ""
-        if user_file.exists():
-            original = user_file.read_text()
-        new_content = "".join(f"{line}\n" for line in kept)
-        if original != new_content:
-            changed |= _write_if_changed(user_file, new_content, 0o640, _key_file_owner(entry.user))
-    for u in {entry.user for entry in selected}:
-        allow = _ssh_allow_path(u)
-        remaining = allow.read_text() if allow.exists() else ""
-        if not remaining.strip() and f"Match User {u}" in new_text:
-            new_text = _remove_match_block(new_text, u)
-    changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
-    _reload_if(changed)
-    return "disabled"
+            current = ""
+        new_text = current
+        for entry in selected:
+            helper = _helper_path(name, entry.user, entry.container)
+            if helper.exists():
+                helper.unlink()
+                changed = True
+            sudoers = _sudoers_path(name, entry.user, entry.container)
+            if sudoers.exists():
+                sudoers.unlink()
+                changed = True
+            changed |= _ssh_allow_command(
+                entry.user,
+                f"sudo -n {_helper_path(name, entry.user, entry.container)}",
+                remove=True,
+            )
+            # Remove only this service/container's key lines. The user file can be
+            # shared with another service, so unlinking the whole file would revoke
+            # a grant this verb was never asked to touch.
+            helpers = {str(_helper_path(name, entry.user, entry.container))}
+            user_file = _user_file(entry.user)
+            try:
+                kept = [
+                    line
+                    for line in user_file.read_text().splitlines()
+                    if not any(str(h) in line for h in helpers)
+                ]
+            except FileNotFoundError:
+                kept = []
+            original = ""
+            if user_file.exists():
+                original = user_file.read_text()
+            new_content = "".join(f"{line}\n" for line in kept)
+            if original != new_content:
+                changed |= _write_if_changed(user_file, new_content, 0o640, _key_file_owner(entry.user))
+        for u in {entry.user for entry in selected}:
+            allow = _ssh_allow_path(u)
+            remaining = allow.read_text() if allow.exists() else ""
+            if not remaining.strip() and f"Match User {u}" in new_text:
+                new_text = _remove_match_block(new_text, u)
+        changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
+        _reload_if(changed)
+        return "disabled"
 
 
 def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, **kwargs):
@@ -539,72 +556,73 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     if key is None:
         raise errors.GuardenError("a public key is required", errors.REJECTED_INPUT)
-    kind, blob = validate_key(key)
-    all_entries = entries(name, escaped_ref)
-    if user is None:
-        candidates = all_entries
-    else:
-        candidates = [e for e in all_entries if e.user == user]
-    if container is not None:
-        candidates = [e for e in candidates if e.container == container]
-    if not candidates:
-        raise errors.GuardenError(
-            f"{name} has no ssh exposure for user={user!r} container={container!r}",
-            errors.HOST_NOT_AS_ASSUMED,
+    with conf.lock("ssh"):
+        kind, blob = validate_key(key)
+        all_entries = entries(name, escaped_ref)
+        if user is None:
+            candidates = all_entries
+        else:
+            candidates = [e for e in all_entries if e.user == user]
+        if container is not None:
+            candidates = [e for e in candidates if e.container == container]
+        if not candidates:
+            raise errors.GuardenError(
+                f"{name} has no ssh exposure for user={user!r} container={container!r}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        if container is None and len({(e.user, e.container) for e in candidates}) > 1:
+            raise errors.GuardenError(
+                f"{name} has several ssh grants for this user; name --container",
+                errors.REJECTED_INPUT,
+            )
+        entry = candidates[0]
+        if user is None:
+            user = entry.user
+        _ensure_user(user, service=name)
+        # ensure enabled/config
+        changed = False
+        helper = _helper_path(name, user, entry.container)
+        changed |= _write_if_changed(
+            helper, _helper_content(name, entry.container, user), 0o755, (0, 0)
         )
-    if container is None and len({(e.user, e.container) for e in candidates}) > 1:
-        raise errors.GuardenError(
-            f"{name} has several ssh grants for this user; name --container",
-            errors.REJECTED_INPUT,
-        )
-    entry = candidates[0]
-    if user is None:
-        user = entry.user
-    _ensure_user(user)
-    # ensure enabled/config
-    changed = False
-    helper = _helper_path(name, user, entry.container)
-    changed |= _write_if_changed(
-        helper, _helper_content(name, entry.container, user), 0o755, (0, 0)
-    )
-    sudoers = _sudoers_path(name, user, entry.container)
-    changed |= _write_if_changed(sudoers, _sudoers_content(helper, user), 0o440, (0, 0))
-    _check_sudoers(sudoers)
-    changed |= _ssh_allow_command(user, f"sudo -n {helper}")
-    path = _sshd_config_path()
-    try:
-        current = path.read_text()
-    except FileNotFoundError:
-        current = ""
-    if f"Match User {user}" not in current:
-        new_text = current.rstrip("\n")
-        if new_text:
-            new_text += "\n"
-        new_text += _match_block(user)
-        changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
-    user_file = _user_file(user)
-    if not user_file.exists():
-        changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
-    # append key if absent
-    existing_lines = []
-    try:
-        existing_lines = [line for line in user_file.read_text().splitlines() if line.strip()]
-    except FileNotFoundError:
+        sudoers = _sudoers_path(name, user, entry.container)
+        changed |= _write_if_changed(sudoers, _sudoers_content(helper, user), 0o440, (0, 0))
+        _check_sudoers(sudoers)
+        changed |= _ssh_allow_command(user, f"sudo -n {helper}")
+        path = _sshd_config_path()
+        try:
+            current = path.read_text()
+        except FileNotFoundError:
+            current = ""
+        if f"Match User {user}" not in current:
+            new_text = current.rstrip("\n")
+            if new_text:
+                new_text += "\n"
+            new_text += _match_block(user)
+            changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
+        user_file = _user_file(user)
+        if not user_file.exists():
+            changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
+        # append key if absent
         existing_lines = []
-    forced = f'restrict,pty,command="sudo -n {helper}"'
-    new_line = f"{forced} {kind} {blob}"
-    already = any(
-        line.split()[-1] == blob and f'command="{helper}"' in line
-        for line in existing_lines
-    )
-    if not already:
-        content = "".join(f"{line}\n" for line in existing_lines) + new_line + "\n"
-        changed |= _write_if_changed(user_file, content, 0o640, _key_file_owner(user))
-        result = "authorized"
-    else:
-        result = "already"
-    _reload_if(changed)
-    return result
+        try:
+            existing_lines = [line for line in user_file.read_text().splitlines() if line.strip()]
+        except FileNotFoundError:
+            existing_lines = []
+        forced = f'restrict,pty,command="sudo -n {helper}"'
+        new_line = f"{forced} {kind} {blob}"
+        already = any(
+            line.split()[-1] == blob and f'command="{helper}"' in line
+            for line in existing_lines
+        )
+        if not already:
+            content = "".join(f"{line}\n" for line in existing_lines) + new_line + "\n"
+            changed |= _write_if_changed(user_file, content, 0o640, _key_file_owner(user))
+            result = "authorized"
+        else:
+            result = "already"
+        _reload_if(changed)
+        return result
 
 
 def revoke(name=None, container=None, user=None, key=None, escaped_ref=None, **kwargs):
@@ -616,40 +634,41 @@ def revoke(name=None, container=None, user=None, key=None, escaped_ref=None, **k
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     if key is None:
         raise errors.GuardenError("a public key is required", errors.REJECTED_INPUT)
-    kind, blob = validate_key(key)
-    all_entries = entries(name, escaped_ref)
-    if user is None:
-        candidates = [e for e in all_entries if True]
-    else:
-        candidates = [e for e in all_entries if e.user == user]
-    if container is not None:
-        candidates = [e for e in candidates if e.container == container]
-    if user is None:
-        # infer from entries if unique user
-        users_found = {e.user for e in candidates}
-        if len(users_found) == 1:
-            user = next(iter(users_found))
-        elif len(users_found) == 0:
-            raise errors.GuardenError(
-                f"{name} has no ssh exposure", errors.HOST_NOT_AS_ASSUMED
-            )
+    with conf.lock("ssh"):
+        kind, blob = validate_key(key)
+        all_entries = entries(name, escaped_ref)
+        if user is None:
+            candidates = [e for e in all_entries if True]
         else:
-            raise errors.GuardenError(
-                "name the --user to revoke from", errors.REJECTED_INPUT
-            )
-    user_file = _user_file(user)
-    try:
-        existing_lines = [line for line in user_file.read_text().splitlines() if line.strip()]
-    except FileNotFoundError:
-        existing_lines = []
-    kept = [line for line in existing_lines if line.split()[-1] != blob]
-    taken = len(existing_lines) - len(kept)
-    changed = False
-    if taken:
-        content = "".join(f"{line}\n" for line in kept)
-        changed |= _write_if_changed(user_file, content, 0o640, _key_file_owner(user))
-    _reload_if(changed)
-    return "revoked" if taken else "absent"
+            candidates = [e for e in all_entries if e.user == user]
+        if container is not None:
+            candidates = [e for e in candidates if e.container == container]
+        if user is None:
+            # infer from entries if unique user
+            users_found = {e.user for e in candidates}
+            if len(users_found) == 1:
+                user = next(iter(users_found))
+            elif len(users_found) == 0:
+                raise errors.GuardenError(
+                    f"{name} has no ssh exposure", errors.HOST_NOT_AS_ASSUMED
+                )
+            else:
+                raise errors.GuardenError(
+                    "name the --user to revoke from", errors.REJECTED_INPUT
+                )
+        user_file = _user_file(user)
+        try:
+            existing_lines = [line for line in user_file.read_text().splitlines() if line.strip()]
+        except FileNotFoundError:
+            existing_lines = []
+        kept = [line for line in existing_lines if line.split()[-1] != blob]
+        taken = len(existing_lines) - len(kept)
+        changed = False
+        if taken:
+            content = "".join(f"{line}\n" for line in kept)
+            changed |= _write_if_changed(user_file, content, 0o640, _key_file_owner(user))
+        _reload_if(changed)
+        return "revoked" if taken else "absent"
 
 
 def list_entries(name=None, escaped_ref=None, **kwargs):
