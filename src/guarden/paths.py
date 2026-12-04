@@ -384,7 +384,8 @@ BULK = "bulk"
 CLONES = "clones"
 
 # The dedicated, uncompressed btrfs subvolume that holds the host's swapfile
-# (spec 8.7): /var/lib/guarden/swap. Compression disabled via `btrfs property
-# set compression none` and `chattr +C`; provisioned by hostprep's storage
-# phase and consumed by guarden.swap.
+# (spec 8.7): /var/lib/guarden/swap. Compression is disabled on the subvolume
+# via `btrfs property set compression none`; NOCOW is per-inode, so the
+# swapfile gets `chattr -m` then `chattr +C` before allocation. Provisioned by
+# hostprep's storage phase and consumed by guarden.swap.
 SWAP = LIB / "swap"

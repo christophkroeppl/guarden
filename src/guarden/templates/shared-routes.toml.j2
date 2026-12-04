@@ -7,7 +7,7 @@
   the manifest's label and the track's root-owned host_prefix, plus the tunnel's
   zone when the route's destination is `tunnel`. A repository only ever gets a
   label, so it cannot name a domain: `host.domain` is in no route's name.
-  `destination` is `edge` or `tunnel` — where this route is published.
+  `destination` is `edge`, `tunnel`, or `loopback` — where this route is published.
   `ref` is the instance ref for preview instances, empty for slot tracks.
   `basicauth` is the LOGIN MINTED for this service at creation (spec 3.4), a
   fact about the past. Whether the edge attaches the middleware that asks for it

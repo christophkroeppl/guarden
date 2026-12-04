@@ -21,8 +21,9 @@ from guarden import errors, paths
 from guarden import hosttool as h
 
 # The dedicated, uncompressed btrfs subvolume that holds the host's swapfile
-# (spec 8.7): /var/lib/guarden/swap. Compression disabled via `btrfs property
-# set compression none`; the swapfile itself carries `chattr +C` before allocation.
+# (spec 8.7): /var/lib/guarden/swap. Compression is disabled on the subvolume
+# via `btrfs property set compression none`; NOCOW is per-inode, so the
+# swapfile itself gets `chattr -m` then `chattr +C` before allocation.
 SWAP = paths.SWAP
 SWAPFILE = "swapfile"
 
