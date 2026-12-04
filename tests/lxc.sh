@@ -68,7 +68,6 @@ IMAGE=${GUARDEN_LXC_IMAGE:-ubuntu:26.04}
 POOL=${GUARDEN_LXC_POOL:-guarden-btrfs}
 POOL_SOURCE=${GUARDEN_LXC_POOL_SOURCE:-/media/data/guarden-lxd}
 REPO=${GUARDEN_LXC_REPO:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
-source "$REPO/tests/swap-table-pattern.sh"
 VM_REPO=${GUARDEN_LXC_VM_REPO:-/home/ubuntu/guarden}
 CACHE_TOOL=${GUARDEN_LXC_CACHE_TOOL:-$REPO/tests/suitecache.py}
 
@@ -894,6 +893,11 @@ cmd_provision() {
         mkdir -p /etc/guarden /var/lib/guarden
         systemctl enable --now snapperd >/dev/null 2>&1 || true' >/dev/null 2>&1 || true
 
+    if [ -r "$REPO/tests/swap-table-pattern.sh" ]; then
+        source "$REPO/tests/swap-table-pattern.sh"
+    else
+        SWAP_TABLE_ERE='^[[:space:]]*(\[\[[[:space:]]*swap[[:space:]]*\]\]|\[[[:space:]]*swap[[:space:]]*\])[[:space:]]*(#.*)?$'
+    fi
     vm_exec_t "$GOLDEN" "cat $VM_REPO/src/guarden/templates/guarden.toml > /etc/guarden/guarden.toml
         if ! grep -qE '$SWAP_TABLE_ERE' /etc/guarden/guarden.toml; then
             printf '\n[swap]\nmax_gib = 1\n' >> /etc/guarden/guarden.toml
