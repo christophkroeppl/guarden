@@ -466,15 +466,29 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         if router_key in seen_routers:
             router_key = f"{base_router}-tunnel"
         seen_routers.add(router_key)
+        middleware = bool(route.get("auth")) and provider is not None and service != provider and is_edge
+        basic_auth = bool(basicauthed) and is_edge
         rows.append({
             "router": router_key,
             "rule": _rule(route),
             "entrypoints": row_entrypoints,
             "target": f"http://{route.get('target', '')}",
-            "middleware": bool(route.get("auth")) and provider is not None
-            and service != provider and is_edge,
-            "basicauth": bool(basicauthed) and is_edge,
+            "middleware": middleware,
+            "basicauth": basic_auth,
+            "tls": False,
         })
+        if "websecure" in row_entrypoints:
+            tls_key = f"{router_key}-tls"
+            seen_routers.add(tls_key)
+            rows.append({
+                "router": tls_key,
+                "rule": _rule(route),
+                "entrypoints": ["websecure"],
+                "target": f"http://{route.get('target', '')}",
+                "middleware": middleware,
+                "basicauth": basic_auth,
+                "tls": True,
+            })
         # Preview instance reached through the tunnel: add a router on the
         # preview host so Traefik can route `preview.<tunnel_domain>/<ref>`.
         if is_tunnel and preview_host and route.get("ref"):

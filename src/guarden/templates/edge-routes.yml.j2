@@ -28,6 +28,9 @@ http:
         - {{ entrypoint }}
 {% endfor %}
       service: {{ row.router }}
+{% if row.tls %}
+      tls: {}
+{% endif %}
 {% if row.middleware or row.basicauth %}
       middlewares:
 {% if row.basicauth %}
