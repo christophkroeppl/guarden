@@ -869,13 +869,22 @@ class SwapConfigTest(unittest.TestCase):
             config_mod.load(self._write(self._base() + "[swap]\nmax_gib = 1.5\n"))
         self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
 
+    def test_swap_max_gib_inf_refused(self):
+        import guarden.config as config_mod
+        from guarden import errors
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            config_mod.load(self._write(self._base() + "[swap]\nmax_gib = inf\n"))
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+
     def test_swap_table_not_dict_refused(self):
         import guarden.config as config_mod
         from guarden import errors
 
         with self.assertRaises(errors.GuardenError) as caught:
-            config_mod.load(self._write(self._base() + "swap = 1\n"))
+            config_mod.load(self._write("swap = 1\n" + self._base()))
         self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+        self.assertIn("swap is not a table", caught.exception.message)
 
     def test_swap_unknown_key_refused(self):
         import guarden.config as config_mod
