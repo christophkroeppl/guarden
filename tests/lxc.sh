@@ -1111,33 +1111,6 @@ cmd_run() {
         die "--fresh and --shared are opposites; pass one"
     fi
 
-    # **The same stop for the plan's file, and for the same reason.** `die` is
-    # still here, but `_plan` is not: without the file a run could not select a
-    # suite or say which machine one is on, and the loop below would fall
-    # through to a machine cut with no plan at all. This is before the flags so
-    # that a checkout missing either file answers about the file rather than
-    # about whatever the flags said.
-    command -v _plan >/dev/null 2>&1 \
-        || die "$REPO/tests/run_plan.sh is unreadable; a run cannot decide a plan without it"
-
-    # Four flags and none of them about the suites: what a run shares is decided
-    # by each suite, and the flags decide what happens to a suite that says
-    # nothing.
-    local fresh=0 shared=0 reverse=0 no_cache=0
-    while [ "$#" -gt 0 ]; do
-        case "$1" in
-            --fresh) fresh=1 ;;
-            --shared) shared=1 ;;
-            --reverse) reverse=1 ;;
-            --no-cache) no_cache=1 ;;
-            *) die "unknown option for run: $1" ;;
-        esac
-        shift
-    done
-    if [ "$fresh" = 1 ] && [ "$shared" = 1 ]; then
-        die "--fresh and --shared are opposites; pass one"
-    fi
-
     # **The plan, decided before anything is cut** — `tests/run_plan.sh`, where
     # a suite can drive it: which suites the pattern selects, the machine group
     # each one is on, and the run's mode. It used to sit *after* provisioning,

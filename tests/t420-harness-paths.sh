@@ -401,6 +401,16 @@ sourced=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cF '. "$REPO/tests/run_pla
 planned=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cF '_plan "$REPO/tests"' || true)
 [ "$planned" = 1 ] || _fail "the runner asks for the plan on $planned non-comment lines; one is the set"
 
+# The run's four flags are parsed once. A second parse re-runs the `local` and
+# resets every flag to 0, so `--no-cache` would be a no-op and `just test-gate`
+# would inherit cached greens.
+parsed=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cF 'local fresh=0 shared=0 reverse=0 no_cache=0' || true)
+[ "$parsed" = 1 ] \
+    || _fail "the runner parses the run's flags on $parsed non-comment lines; one is the set, and a second parse resets them so --no-cache is a no-op"
+loops=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cF 'while [ "$#" -gt 0 ]' || true)
+[ "$loops" = 1 ] \
+    || _fail "the runner's run-flag loop is on $loops non-comment lines; one is the set, and a second parse sees an empty \$@ and resets the flags so --no-cache is a no-op"
+
 # --- and the plan is part of every suite's read set --------------------------
 
 # The decision moved out of lxc.sh, so it has to be in the universal read set
