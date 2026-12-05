@@ -477,7 +477,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             "basicauth": basic_auth,
             "tls": False,
         })
-        if "websecure" in row_entrypoints:
+        if "websecure" in row_entrypoints and is_tunnel:
             tls_key = f"{router_key}-tls"
             seen_routers.add(tls_key)
             rows.append({
@@ -917,6 +917,12 @@ def sync() -> int:
             "      entryPoints:\n"
             "        - cloudflared\n"
             "      service: api@internal\n"
+            "    traefik-dashboard-tls:\n"
+            f"      rule: \"Host(`{dashboard_host}`)\"\n"
+            "      entryPoints:\n"
+            "        - websecure\n"
+            "      service: api@internal\n"
+            "      tls: {}\n"
         )
     if dashboard_body:
         conf.write_file(paths.EDGE_DYNAMIC / "traefik-dashboard.yml", dashboard_body, 0o640)

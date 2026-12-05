@@ -119,8 +119,8 @@ assert_file_has "$rendered" "guarden-forward-auth"
 # **not** to the open one. Counted in the file, not on the word anywhere: a
 # router carrying it twice and an open router carrying it once would both
 # satisfy "the file has one".
-[ "$(grep -c -- '- guarden-forward-auth' "$rendered" || true)" = 2 ] \
-    || _fail "$rendered does not carry the middleware exactly twice (plain + tls)"
+[ "$(grep -c -- '- guarden-forward-auth' "$rendered" || true)" = 1 ] \
+    || _fail "$rendered does not carry the middleware exactly once"
 # Which router carries it is a structural question, so it is asked structurally:
 # the open router's block is read out of the parsed document, where a substring
 # can pass on the wrong rule or fail on a correct one.
@@ -182,8 +182,8 @@ $GUARDEN_STDOUT"
 [ "$(grep -vE '^(<|[0-9])' "$GUARDEN_STDOUT" || true)" = "" ] \
     || _fail "the diff carries output that is neither a deletion nor a line number:
 $GUARDEN_STDOUT"
-[ "$(grep -c '^< .*guarden-forward-auth' "$GUARDEN_STDOUT" || true)" = 2 ] \
-    || _fail "the two renders differ by more than the protected router's middleware (plain + tls):
+[ "$(grep '^< ' "$GUARDEN_STDOUT" || true)" = "<         - guarden-forward-auth" ] \
+    || _fail "the two renders differ by more than the protected router's middleware:
 $GUARDEN_STDOUT"
 # ... and one warning per route that asked for it, on this sync. TWO, not one:
 # the auth-authelia module's own service declares `auth: true` on purpose, so it is warned
