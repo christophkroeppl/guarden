@@ -508,6 +508,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                 "target": f"http://{route.get('target', '')}",
                 "middleware": False,
                 "basicauth": False,
+                "tls": False,
             })
     if not rows:
         return ""
