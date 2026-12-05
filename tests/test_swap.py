@@ -358,8 +358,8 @@ class SwapfileCreateTest(unittest.TestCase):
             with self.subTest(failing=failing[0:2]):
                 calls = []
 
-                def fake_run(*argv, _failing=failing):
-                    calls.append(argv)
+                def fake_run(*argv, _failing=failing, _calls=calls):
+                    _calls.append(argv)
                     if argv[:1] == ("swapon",) and len(argv) == 2 and argv[1] == "--show=NAME":
                         return _result()
                     if argv == _failing:
