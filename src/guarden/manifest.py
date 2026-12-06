@@ -306,7 +306,7 @@ class SshExposure:
     """One `ssh:` entry: a container exposed over SSH.
 
     `container` is a container of this service, `user` the SSH user, `key` the
-    name of a credential, and `scope` is fixed at `"tui"`.
+    name of a credential, and `scope` is `tui` or `exec`.
     """
 
     container: str
@@ -1218,10 +1218,10 @@ def _ssh(value: Any, path: Path) -> list[SshExposure]:
                 f"the manifest {path}: the ssh entry for {container!r} names {key!r} as its key"
             )
         scope = entry.get("scope", "tui")
-        if not isinstance(scope, str) or scope != "tui":
+        if not isinstance(scope, str) or scope not in {"tui", "exec"}:
             raise errors.GuardenError(
                 f"the manifest {path}: the ssh entry for {container!r} has `scope: {scope!r}`, "
-                f"and scope must be exactly \"tui\""
+                f"and scope must be \"tui\" or \"exec\""
             )
         out.append(SshExposure(container=container, user=user, key=key, scope=scope))
     return out

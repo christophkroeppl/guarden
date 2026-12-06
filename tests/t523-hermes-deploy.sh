@@ -22,11 +22,18 @@ cleanup() {
     purge hermes-production cloudflared-production traefik-production || rc=1
     assert_no_service_left hermes-production cloudflared-production traefik-production || rc=1
     rm -f /etc/ssh/authorized_keys.d/hermes-exec \
+          /etc/ssh/authorized_keys.d/hermes-run \
           /etc/ssh/sshd_config.d/50-guarden-ssh.conf \
+          /usr/local/sbin/guarden-ssh-56f10e175d78-dispatch \
+          /etc/sudoers.d/guarden-ssh-56f10e175d78 \
           /usr/local/sbin/guarden-ssh-b7cccf2cc89b-dispatch \
           /etc/sudoers.d/guarden-ssh-b7cccf2cc89b \
+          /usr/local/sbin/guarden-ssh-741c48652a8c-dispatch \
+          /etc/sudoers.d/guarden-ssh-741c48652a8c \
           /etc/guarden/ssh/shells/hermes-exec.allow \
-          /usr/local/sbin/guarden-ssh-shell-hermes-exec
+          /etc/guarden/ssh/shells/hermes-run.allow \
+          /usr/local/sbin/guarden-ssh-shell-hermes-exec \
+          /usr/local/sbin/guarden-ssh-shell-hermes-run
     return "$rc"
 }
 trap cleanup EXIT
@@ -76,6 +83,27 @@ run weedr ssh enable --name hermes-production --container hermes --user hermes-e
 assert_exit 0
 run weedr ssh authorize --name hermes-production --container hermes --user hermes-exec --key "$pub"
 assert_exit 0
+tui_key=/etc/ssh/authorized_keys.d/hermes-exec
+tui_count=$(grep -cF 'ssh-ed25519' "$tui_key" || true)
+[ "$tui_count" -eq 1 ] || _fail "expected one tui key line, got $tui_count"
+if [ -e /usr/local/sbin/guarden-ssh-b7cccf2cc89b-dispatch ]; then _fail 'legacy tui helper still present'; fi
+
+run weedr ssh enable --name hermes-production --container hermes --user hermes-run --scope exec
+assert_exit 0
+run weedr ssh authorize --name hermes-production --container hermes --user hermes-run --scope exec --key "$pub"
+assert_exit 0
+exec_helper=/usr/local/sbin/guarden-ssh-741c48652a8c-dispatch
+exec_key=/etc/ssh/authorized_keys.d/hermes-run
+assert_file_exists "$exec_helper"
+assert_file_has "$exec_helper" 'cmd=$1'
+assert_file_has "$exec_helper" 'podman exec --user hermes -e HOME=/opt/data -e HERMES_HOME=/opt/data -w /opt/data -i hermes-production-hermes bash -c "$cmd"'
+if grep -qF -- '-it' "$exec_helper"; then _fail 'exec helper must not allocate a tty'; fi
+if grep -qF 'SSH_ORIGINAL_COMMAND' "$exec_helper"; then _fail 'exec helper interpolates SSH_ORIGINAL_COMMAND'; fi
+assert_file_has "$exec_key" 'restrict,command="sudo -n /usr/local/sbin/guarden-ssh-741c48652a8c-dispatch \"$SSH_ORIGINAL_COMMAND\""'
+if grep -qF 'restrict,pty,' "$exec_key"; then _fail 'exec key must not grant pty'; fi
+assert_file_has /etc/guarden/ssh/shells/hermes-run.allow 'sudo -n /usr/local/sbin/guarden-ssh-741c48652a8c-dispatch "$SSH_ORIGINAL_COMMAND"'
+exec_count=$(grep -cF 'ssh-ed25519' "$exec_key" || true)
+[ "$exec_count" -eq 1 ] || _fail "expected one exec key line, got $exec_count"
 
 run weedr service start hermes-production
 assert_exit 0
@@ -148,12 +176,12 @@ printf '%s\n' "$status" | grep -q '"auth_required": *true' \
 
 # The SSH half is confined to the exact container, with no client argv.
 [ -d /var/empty ] || _fail 'locked SSH account home /var/empty is missing'
-helper=/usr/local/sbin/guarden-ssh-b7cccf2cc89b-dispatch
+helper=/usr/local/sbin/guarden-ssh-56f10e175d78-dispatch
 assert_file_exists "$helper"
-assert_file_has /etc/ssh/authorized_keys.d/hermes-exec 'restrict,pty,command="sudo -n /usr/local/sbin/guarden-ssh-b7cccf2cc89b-dispatch"'
-run_installed visudo -cf /etc/sudoers.d/guarden-ssh-b7cccf2cc89b
+assert_file_has /etc/ssh/authorized_keys.d/hermes-exec 'restrict,pty,command="sudo -n /usr/local/sbin/guarden-ssh-56f10e175d78-dispatch"'
+run_installed visudo -cf /etc/sudoers.d/guarden-ssh-56f10e175d78
 assert_exit 0
-assert_file_has /etc/guarden/ssh/shells/hermes-exec.allow 'sudo -n /usr/local/sbin/guarden-ssh-b7cccf2cc89b-dispatch'
+assert_file_has /etc/guarden/ssh/shells/hermes-exec.allow 'sudo -n /usr/local/sbin/guarden-ssh-56f10e175d78-dispatch'
 assert_file_has "$helper" 'podman exec -it hermes-production-hermes'
 assert_file_has "$helper" 'XDG_RUNTIME_DIR=/run/user/'
 if grep -qF 'SSH_ORIGINAL_COMMAND' "$helper"; then
@@ -188,3 +216,13 @@ if [ "$ssh_rc" -eq 255 ] || printf '%s\n' "$login_out" | grep -qiE 'permission d
                   -i "$keyfile" -T hermes-exec@127.0.0.1 true 2>&1 || :; } 2>&1 )
     _fail "the planted SSH key was refused: $diag"
 fi
+
+exec_out=$(timeout 30 ssh -o BatchMode=yes -o ConnectTimeout=5 \
+    -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+    -i "$keyfile" hermes-run@127.0.0.1 'printf exec-ok > /opt/data/guarden-exec-probe && cat /opt/data/guarden-exec-probe' 2>&1) || {
+    diag=$( { echo '--- exec ssh out ---'; printf '%s\n' "$exec_out";               echo '--- hermes-run passwd ---'; getent passwd hermes-run || :;               echo '--- key ---'; cat /etc/ssh/authorized_keys.d/hermes-run || :;               echo '--- allow ---'; cat /etc/guarden/ssh/shells/hermes-run.allow || :;               echo '--- helper ---'; cat "$exec_helper" || :;               echo '--- sshd journal ---'; journalctl -u ssh -n 80 --no-pager 2>&1 || :; } 2>&1 )
+    _fail "exec scope command failed: $diag"
+}
+printf '%s\n' "$exec_out" | grep -qF 'exec-ok' || _fail "exec scope output missing exec-ok: $exec_out"
+hp_uid=$(getent passwd hermes-production | cut -d: -f3 || :)
+( cd /tmp && runuser -u hermes-production -- env XDG_RUNTIME_DIR="/run/user/$hp_uid" podman exec hermes-production-hermes cat /opt/data/guarden-exec-probe ) | grep -qF 'exec-ok' || _fail 'exec scope did not write /opt/data/guarden-exec-probe'

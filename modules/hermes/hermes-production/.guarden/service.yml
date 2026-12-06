@@ -30,3 +30,7 @@ ssh:
     user: hermes-exec
     key: SSH_ACCESS_KEY
     scope: tui
+  - container: hermes
+    user: hermes-run
+    key: SSH_ACCESS_KEY
+    scope: exec

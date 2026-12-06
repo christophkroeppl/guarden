@@ -44,7 +44,7 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         call.assert_called_once_with(["passwd", "--lock", "hermes-exec"])
 
     def test_enable_takes_ssh_lock(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_ensure_user"), \
              mock.patch.object(ssh_mod, "_helper_content", return_value="#!/bin/sh\n"), \
@@ -60,7 +60,7 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         lock.assert_called_once_with("ssh")
 
     def test_disable_takes_ssh_lock(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
@@ -75,7 +75,7 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         lock.assert_called_once_with("ssh")
 
     def test_disable_without_enable_does_not_crash(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
@@ -106,7 +106,7 @@ class SshDisableAndMatchBlockTest(unittest.TestCase):
         self.assertEqual(ssh_mod._render_dropin(""), "")
 
     def test_disable_twice_in_a_row_is_a_clean_noop(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
@@ -121,3 +121,28 @@ class SshDisableAndMatchBlockTest(unittest.TestCase):
             second = ssh_mod.disable(name="svc", container="web", user="alice")
         self.assertEqual(first, "disabled")
         self.assertEqual(second, "disabled")
+
+
+class SshCommandFormsTest(unittest.TestCase):
+    def test_exec_forced_command_is_escaped_and_allow_is_unescaped(self):
+        helper = Path("/usr/local/sbin/guarden-ssh-abc123-dispatch")
+        forced = ssh_mod._forced_command(helper, "exec")
+        allow = ssh_mod._allow_command(helper, "exec")
+        self.assertEqual(
+            forced,
+            'restrict,command="sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch \\"$SSH_ORIGINAL_COMMAND\\""',
+        )
+        self.assertEqual(
+            allow,
+            'sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch "$SSH_ORIGINAL_COMMAND"',
+        )
+
+    def test_tui_forced_command_has_pty_and_no_original_command(self):
+        helper = Path("/usr/local/sbin/guarden-ssh-abc123-dispatch")
+        forced = ssh_mod._forced_command(helper, "tui")
+        allow = ssh_mod._allow_command(helper, "tui")
+        self.assertEqual(
+            forced,
+            'restrict,pty,command="sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch"',
+        )
+        self.assertEqual(allow, "sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch")

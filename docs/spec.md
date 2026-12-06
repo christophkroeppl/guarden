@@ -2348,19 +2348,19 @@ cannot name a different project even by asking (§6.7). `hose` **refuses an invo
 client-supplied `--project` would be the last occurrence and therefore the one that won. The
 forced command is the only source of the project name at runtime.
 
-`weedr ssh` exposes one container's TUI over SSH, and nothing else. A service's
-manifest carries `ssh:` entries (`container`, `user`, `key`, `scope: tui`);
-`weedr ssh enable --name <service>` writes a root-owned helper at
-`/usr/local/sbin/guarden-ssh-dispatch` with the service and container hardcoded
-into it, an `authorized_keys.d/<user>` file (mode 0600) and
-`sshd_config.d/50-guarden-ssh.conf` with `PermitUserEnvironment no` as a global
-directive (sshd refuses it inside a `Match` block) followed by a `Match User
-<user>` block that disables password, keyboard, forwarding, agent, X11,
-PermitOpen, PermitListen, tunnel and AcceptEnv. `weedr ssh authorize` appends a validated public key to
-that user's file under a `restrict,pty,command=...` forced command pointing at
-the helper, with no client argv; `revoke` removes it. `disable` removes the
-match block. `list` reports the exposures and authorized keys. `weedr service
-reprobe <name>` invalidates the probed image owner and re-probes/re-renders.
+`weedr ssh` exposes one container over SSH under a declared scope, and nothing else. A service's
+manifest carries `ssh:` entries (`container`, `user`, `key`, `scope` where scope is `tui` or `exec`);
+each scope is a distinct grant with a distinct user. `weedr ssh enable --name <service>` writes a
+root-owned helper at `/usr/local/sbin/guarden-ssh-<grant>-dispatch` with the service, container and
+scope hardcoded into it, an `authorized_keys.d/<user>` file and `sshd_config.d/50-guarden-ssh.conf`
+with `PermitUserEnvironment no` as a global directive (sshd refuses it inside a `Match` block)
+followed by a `Match User <user>` block that disables password, keyboard, forwarding, agent, X11,
+PermitOpen, PermitListen, tunnel and AcceptEnv. `weedr ssh authorize` appends a validated public key
+to that user's file under a forced command pointing at the helper: `restrict,pty,command="..."` for
+`tui` (no client argv), and `restrict,command="..."` carrying only `$SSH_ORIGINAL_COMMAND` for
+`exec` (a single command run as uid 10000 inside the container, no pty). `revoke` removes it.
+`disable` removes the match block. `list` reports the exposures and authorized keys by scope.
+`weedr service reprobe <name>` invalidates the probed image owner and re-probes/re-renders.
 
 The request/grant model: a manifest *requests* an exposure (service+container+user),
 and an admin *grants* it by enabling it and authorizing keys; a deploy or poke

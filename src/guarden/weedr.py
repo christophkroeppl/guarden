@@ -507,6 +507,7 @@ def build_parser() -> argparse.ArgumentParser:
     ssh_list = top["ssh"]["verbs"]["list"]
     for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke, ssh_list):
         verb_parser.add_argument("--name", metavar="NAME", help="the service")
+        verb_parser.add_argument("--scope", metavar="SCOPE", default="tui", help="the ssh scope (tui or exec)")
     for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke):
         verb_parser.add_argument("--container", metavar="CONTAINER", help="the container")
         verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
@@ -2759,6 +2760,7 @@ def _ssh_enable(args) -> int:
         name=getattr(args, "name", None),
         container=getattr(args, "container", None),
         user=getattr(args, "user", None),
+        scope=getattr(args, "scope", None),
     )
     sys.stdout.write(f"ssh exposure {result}\n")
     return 0
@@ -2769,6 +2771,7 @@ def _ssh_disable(args) -> int:
         name=getattr(args, "name", None),
         container=getattr(args, "container", None),
         user=getattr(args, "user", None),
+        scope=getattr(args, "scope", None),
     )
     sys.stdout.write(f"ssh exposure {result}\n")
     return 0
@@ -2780,6 +2783,7 @@ def _ssh_authorize(args) -> int:
         container=getattr(args, "container", None),
         user=getattr(args, "user", None),
         key=getattr(args, "key", None),
+        scope=getattr(args, "scope", None),
     )
     sys.stdout.write(f"ssh key {result}\n")
     return 0
@@ -2791,20 +2795,21 @@ def _ssh_revoke(args) -> int:
         container=getattr(args, "container", None),
         user=getattr(args, "user", None),
         key=getattr(args, "key", None),
+        scope=getattr(args, "scope", None),
     )
     sys.stdout.write(f"ssh key {result}\n")
     return 0
 
 
 def _ssh_list(args) -> int:
-    rows = ssh.list_entries(name=getattr(args, "name", None))
+    rows = ssh.list_entries(name=getattr(args, "name", None), scope=getattr(args, "scope", None))
     if getattr(args, "json", False):
         sys.stdout.write(json.dumps({"ssh": rows}) + "\n")
         return 0
     for row in rows:
         keys = row.get("authorized_keys", [])
         sys.stdout.write(
-            f"{row['service']} {row['container']} {row['user']} keys={len(keys)}\n"
+            f"{row['service']} {row['container']} {row['user']} {row.get('scope', 'tui')} keys={len(keys)}\n"
         )
     return 0
 

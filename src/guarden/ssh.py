@@ -1,10 +1,14 @@
-"""Container-only SSH exposure: a forced command into one container's TUI.
+"""Container-only SSH exposure: a forced command into one container.
 
 spec: a service's manifest may declare `ssh:` entries, each naming a container,
-an SSH user and a credential. `weedr ssh enable` writes the root-owned sshd
-config that exposes exactly that container's TUI over SSH, and nothing else:
-no client argv reaches the container, and the helper that runs is root-owned
-with the service and container hardcoded into it.
+an SSH user, a credential, and a scope. `weedr ssh enable` writes the root-owned
+sshd config that exposes exactly that container over SSH: `tui` opens the
+container's TUI with no client argv, `exec` runs one client command inside the
+container as uid 10000. The helper that runs is root-owned with the service and
+container hardcoded into it. The container is the boundary; /opt/data is mounted
+and mutable, /opt/data/.env is readable, podman exec inherits container secret
+env, the helper sets HOME/HERMES_HOME, and the host does not re-parse the
+client command.
 """
 
 from __future__ import annotations
@@ -19,8 +23,36 @@ from guarden import conf, errors, names, paths, registry, tool, users
 from guarden import manifest as manifest_mod
 
 
-def _grant_id(service: str, user: str, container: str) -> str:
+SCOPES = {"tui", "exec"}
+
+
+def _validate_scope(scope: str) -> str:
+    if scope not in SCOPES:
+        raise errors.GuardenError(
+            f"scope must be \"tui\" or \"exec\", not {scope!r}", errors.REJECTED_INPUT
+        )
+    return scope
+
+
+def _normalise_scope(scope=None, **kwargs):
+    if scope is None:
+        scope = kwargs.get("scope")
+    if scope is None:
+        return "tui"
+    return _validate_scope(scope)
+
+
+def _grant_id(service: str, user: str, container: str, scope: str) -> str:
     """An unambiguous id for a grant; hyphens in names cannot collide."""
+    names.validate(service, "ssh service")
+    names.validate(user, "ssh user")
+    names.validate(container, "ssh container")
+    _validate_scope(scope)
+    raw = f"{service}\0{user}\0{container}\0{scope}".encode()
+    return hashlib.sha256(raw).hexdigest()[:12]
+
+
+def _legacy_tui_grant_id(service: str, user: str, container: str) -> str:
     names.validate(service, "ssh service")
     names.validate(user, "ssh user")
     names.validate(container, "ssh container")
@@ -28,18 +60,19 @@ def _grant_id(service: str, user: str, container: str) -> str:
     return hashlib.sha256(raw).hexdigest()[:12]
 
 
-def _helper_path(service: str, user: str, container: str) -> Path:
-    """One fixed helper per service/user/container grant.
-
-    A helper keyed only by service and user would be overwritten when one
-    service exposes two containers to the same user, silently redirecting the
-    first key's forced command. The container is therefore part of both the
-    helper name and its fixed argv.
-    """
+def _helper_path(service: str, user: str, container: str, scope: str) -> Path:
     names.validate(service, "ssh service")
     names.validate(user, "ssh user")
     names.validate(container, "ssh container")
-    grant = _grant_id(service, user, container)
+    grant = _grant_id(service, user, container, scope)
+    return paths.PREFIX / "usr" / "local" / "sbin" / f"guarden-ssh-{grant}-dispatch"
+
+
+def _legacy_tui_helper_path(service: str, user: str, container: str) -> Path:
+    names.validate(service, "ssh service")
+    names.validate(user, "ssh user")
+    names.validate(container, "ssh container")
+    grant = _legacy_tui_grant_id(service, user, container)
     return paths.PREFIX / "usr" / "local" / "sbin" / f"guarden-ssh-{grant}-dispatch"
 
 
@@ -89,23 +122,52 @@ def _ssh_allow_command(user: str, command: str, remove: bool = False) -> None:
     return changed
 
 
-def _sudoers_path(service: str, user: str, container: str) -> Path:
-    """Root-mediated execution of ONE fixed helper, with no arguments.
-
-    sshd runs the forced command as the login user, which cannot `runuser` into
-    the workload account. A sudoers rule for the exact helper path (never a
-    wildcard or an argument spec) gives the forced command the authority it
-    needs without letting the client choose what runs.
-    """
+def _sudoers_path(service: str, user: str, container: str, scope: str) -> Path:
     names.validate(service, "ssh service")
     names.validate(user, "ssh user")
     names.validate(container, "ssh container")
-    grant = _grant_id(service, user, container)
+    grant = _grant_id(service, user, container, scope)
+    return paths.ETC / "sudoers.d" / f"guarden-ssh-{grant}"
+
+
+def _legacy_tui_sudoers_path(service: str, user: str, container: str) -> Path:
+    names.validate(service, "ssh service")
+    names.validate(user, "ssh user")
+    names.validate(container, "ssh container")
+    grant = _legacy_tui_grant_id(service, user, container)
     return paths.ETC / "sudoers.d" / f"guarden-ssh-{grant}"
 
 
 def _sudoers_content(helper: Path, user: str) -> str:
     return f"{user} ALL=(root) NOPASSWD: {helper}\n"
+
+
+def _allow_command(helper: Path, scope: str) -> str:
+    _validate_scope(scope)
+    if scope == "exec":
+        return f'sudo -n {helper} "$SSH_ORIGINAL_COMMAND"'
+    return f"sudo -n {helper}"
+
+
+def _forced_command(helper: Path, scope: str) -> str:
+    _validate_scope(scope)
+    allow = _allow_command(helper, scope)
+    if scope == "exec":
+        inner = allow.replace('"', '\\"')
+        return f'restrict,command="{inner}"'
+    return f'restrict,pty,command="{allow}"'
+
+
+def _remove_legacy_tui_files(service: str, user: str, container: str) -> bool:
+    changed = False
+    for path in (
+        _legacy_tui_helper_path(service, user, container),
+        _legacy_tui_sudoers_path(service, user, container),
+    ):
+        if path.exists():
+            path.unlink()
+            changed = True
+    return changed
 
 
 KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
@@ -132,12 +194,14 @@ def entries(name: str, escaped_ref=None):
 
 
 
-def _filter(entries_list, container=None, user=None):
+def _filter(entries_list, container=None, user=None, scope=None):
     out = []
     for entry in entries_list:
         if container is not None and entry.container != container:
             continue
         if user is not None and entry.user != user:
+            continue
+        if scope is not None and entry.scope != scope:
             continue
         out.append(entry)
     return out
@@ -335,17 +399,17 @@ def validate_key(pubkey: str):
 
 
 
-def _helper_content(service: str, container: str, user: str) -> str:
-    """A fixed argv: service, container and runtime dir are baked in at write time.
+def _helper_content(service: str, container: str, user: str, scope: str) -> str:
+    """A fixed command: service, container and runtime dir are baked in at write time.
 
     Guarden names the podman container `<service>-<container>`, and the service
     user's podman socket lives in its own runtime dir. `env -i` clears both PATH
-    and XDG_RUNTIME_DIR, so the helper has to supply them explicitly; no client
-    input reaches this script.
+    and XDG_RUNTIME_DIR, so the helper has to supply them explicitly.
     """
     names.validate(service, "ssh service")
     names.validate(container, "ssh container")
     names.validate(user, "ssh user")
+    _validate_scope(scope)
     pair = users.passwd_entries().get(service)
     if pair is None:
         raise errors.GuardenError(
@@ -354,6 +418,15 @@ def _helper_content(service: str, container: str, user: str) -> str:
         )
     full_container = f"{service}-{container}"
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    if scope == "exec":
+        return (
+            "#!/bin/sh\n"
+            "cmd=$1\n"
+            f"exec env -i PATH={path} runuser -u {service} -- "
+            f"env PATH={path} XDG_RUNTIME_DIR=/run/user/{pair[0]} "
+            f"podman exec --user hermes -e HOME=/opt/data -e HERMES_HOME=/opt/data "
+            f"-w /opt/data -i {full_container} bash -c \"$cmd\"\n"
+        )
     return (
         "#!/bin/sh\n"
         f"exec env -i PATH={path} runuser -u {service} -- "
@@ -428,15 +501,16 @@ def _reload_if(changed: bool) -> None:
 
 
 
-def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
+def enable(name=None, container=None, user=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
+    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     with conf.lock("ssh"):
         all_entries = entries(name, escaped_ref)
-        selected = _filter(all_entries, container, user)
+        selected = _filter(all_entries, container, user, scope)
         if not selected:
             raise errors.GuardenError(
                 f"{name} has no ssh exposure to enable", errors.HOST_NOT_AS_ASSUMED
@@ -450,18 +524,19 @@ def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
         new_text = current
         for entry in selected:
             _ensure_user(entry.user, service=name)
-            helper = _helper_path(name, entry.user, entry.container)
+            helper = _helper_path(name, entry.user, entry.container, entry.scope)
             changed |= _write_if_changed(
-                helper, _helper_content(name, entry.container, entry.user), 0o755, (0, 0)
+                helper, _helper_content(name, entry.container, entry.user, entry.scope), 0o755, (0, 0)
             )
-            sudoers = _sudoers_path(name, entry.user, entry.container)
+            changed |= _remove_legacy_tui_files(name, entry.user, entry.container)
+            legacy_helper = _legacy_tui_helper_path(name, entry.user, entry.container)
+            changed |= _ssh_allow_command(entry.user, f"sudo -n {legacy_helper}", remove=True)
+            sudoers = _sudoers_path(name, entry.user, entry.container, entry.scope)
             changed |= _write_if_changed(
                 sudoers, _sudoers_content(helper, entry.user), 0o440, (0, 0)
             )
             _check_sudoers(sudoers)
-            changed |= _ssh_allow_command(
-                entry.user, f"sudo -n {helper}"
-            )
+            changed |= _ssh_allow_command(entry.user, _allow_command(helper, entry.scope))
             new_text = _remove_match_block(new_text, entry.user)
             new_text = new_text.rstrip("\n")
             if new_text:
@@ -476,15 +551,16 @@ def enable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
         return "enabled"
 
 
-def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
+def disable(name=None, container=None, user=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
+    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     with conf.lock("ssh"):
         all_entries = entries(name, escaped_ref)
-        selected = _filter(all_entries, container, user)
+        selected = _filter(all_entries, container, user, scope)
         if not selected:
             raise errors.GuardenError(
                 f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
@@ -497,23 +573,21 @@ def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
             current = ""
         new_text = current
         for entry in selected:
-            helper = _helper_path(name, entry.user, entry.container)
+            helper = _helper_path(name, entry.user, entry.container, entry.scope)
             if helper.exists():
                 helper.unlink()
                 changed = True
-            sudoers = _sudoers_path(name, entry.user, entry.container)
+            sudoers = _sudoers_path(name, entry.user, entry.container, entry.scope)
             if sudoers.exists():
                 sudoers.unlink()
                 changed = True
-            changed |= _ssh_allow_command(
-                entry.user,
-                f"sudo -n {_helper_path(name, entry.user, entry.container)}",
-                remove=True,
-            )
-            # Remove only this service/container's key lines. The user file can be
-            # shared with another service, so unlinking the whole file would revoke
-            # a grant this verb was never asked to touch.
-            helpers = {str(_helper_path(name, entry.user, entry.container))}
+            changed |= _ssh_allow_command(entry.user, _allow_command(helper, entry.scope), remove=True)
+            changed |= _remove_legacy_tui_files(name, entry.user, entry.container)
+            legacy_helper = _legacy_tui_helper_path(name, entry.user, entry.container)
+            changed |= _ssh_allow_command(entry.user, f"sudo -n {legacy_helper}", remove=True)
+            helpers = {str(helper)}
+            if entry.scope == "tui":
+                helpers.add(str(legacy_helper))
             user_file = _user_file(entry.user)
             try:
                 kept = [
@@ -542,11 +616,12 @@ def disable(name=None, container=None, user=None, escaped_ref=None, **kwargs):
         return "disabled"
 
 
-def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, **kwargs):
+def authorize(name=None, container=None, user=None, key=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
     key = _normalise_key(key, **kwargs)
+    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     if key is None:
@@ -560,9 +635,10 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
             candidates = [e for e in all_entries if e.user == user]
         if container is not None:
             candidates = [e for e in candidates if e.container == container]
+        candidates = [e for e in candidates if e.scope == scope]
         if not candidates:
             raise errors.GuardenError(
-                f"{name} has no ssh exposure for user={user!r} container={container!r}",
+                f"{name} has no ssh exposure for user={user!r} container={container!r} scope={scope!r}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         if container is None and len({(e.user, e.container) for e in candidates}) > 1:
@@ -574,16 +650,18 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
         if user is None:
             user = entry.user
         _ensure_user(user, service=name)
-        # ensure enabled/config
         changed = False
-        helper = _helper_path(name, user, entry.container)
+        helper = _helper_path(name, user, entry.container, entry.scope)
         changed |= _write_if_changed(
-            helper, _helper_content(name, entry.container, user), 0o755, (0, 0)
+            helper, _helper_content(name, entry.container, user, entry.scope), 0o755, (0, 0)
         )
-        sudoers = _sudoers_path(name, user, entry.container)
+        changed |= _remove_legacy_tui_files(name, user, entry.container)
+        legacy_helper = _legacy_tui_helper_path(name, user, entry.container)
+        changed |= _ssh_allow_command(user, f"sudo -n {legacy_helper}", remove=True)
+        sudoers = _sudoers_path(name, user, entry.container, entry.scope)
         changed |= _write_if_changed(sudoers, _sudoers_content(helper, user), 0o440, (0, 0))
         _check_sudoers(sudoers)
-        changed |= _ssh_allow_command(user, f"sudo -n {helper}")
+        changed |= _ssh_allow_command(user, _allow_command(helper, entry.scope))
         path = _sshd_config_path()
         try:
             current = path.read_text()
@@ -599,18 +677,14 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
         user_file = _user_file(user)
         if not user_file.exists():
             changed |= _write_if_changed(user_file, "", 0o640, _key_file_owner(user))
-        # append key if absent
         existing_lines = []
         try:
             existing_lines = [line for line in user_file.read_text().splitlines() if line.strip()]
         except FileNotFoundError:
             existing_lines = []
-        forced = f'restrict,pty,command="sudo -n {helper}"'
+        forced = _forced_command(helper, entry.scope)
         new_line = f"{forced} {kind} {blob}"
-        already = any(
-            line.split()[-1] == blob and f'command="{helper}"' in line
-            for line in existing_lines
-        )
+        already = any(line == new_line for line in existing_lines)
         if not already:
             content = "".join(f"{line}\n" for line in existing_lines) + new_line + "\n"
             changed |= _write_if_changed(user_file, content, 0o640, _key_file_owner(user))
@@ -621,11 +695,12 @@ def authorize(name=None, container=None, user=None, key=None, escaped_ref=None, 
         return result
 
 
-def revoke(name=None, container=None, user=None, key=None, escaped_ref=None, **kwargs):
+def revoke(name=None, container=None, user=None, key=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
     key = _normalise_key(key, **kwargs)
+    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     if key is None:
@@ -639,8 +714,8 @@ def revoke(name=None, container=None, user=None, key=None, escaped_ref=None, **k
             candidates = [e for e in all_entries if e.user == user]
         if container is not None:
             candidates = [e for e in candidates if e.container == container]
+        candidates = [e for e in candidates if e.scope == scope]
         if user is None:
-            # infer from entries if unique user
             users_found = {e.user for e in candidates}
             if len(users_found) == 1:
                 user = next(iter(users_found))
@@ -667,8 +742,9 @@ def revoke(name=None, container=None, user=None, key=None, escaped_ref=None, **k
         return "revoked" if taken else "absent"
 
 
-def list_entries(name=None, escaped_ref=None, **kwargs):
+def list_entries(name=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
+    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         names_list = []
         try:
@@ -684,10 +760,14 @@ def list_entries(name=None, escaped_ref=None, **kwargs):
             if not svc_entries:
                 continue
             for e in svc_entries:
+                if e.scope != scope:
+                    continue
                 result.append(_entry_status(svc, e))
         return result
     result = []
     for e in entries(name, escaped_ref):
+        if e.scope != scope:
+            continue
         result.append(_entry_status(name, e))
     return result
 
@@ -706,6 +786,6 @@ def _entry_status(name, entry):
         "container": entry.container,
         "user": entry.user,
         "key": entry.key,
+        "scope": entry.scope,
         "authorized_keys": keys,
     }
-

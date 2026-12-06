@@ -17,6 +17,8 @@ cleanup() {
     assert_no_service_left sshapp-staging || rc=1
     rm -f /etc/ssh/authorized_keys.d/hermes-exec \
           /etc/ssh/sshd_config.d/50-guarden-ssh.conf \
+          /usr/local/sbin/guarden-ssh-2b2be0ec8f7a-dispatch \
+          /etc/sudoers.d/guarden-ssh-2b2be0ec8f7a \
           /usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch \
           /etc/sudoers.d/guarden-ssh-e31fc157f0a9 \
           /etc/guarden/ssh/shells/hermes-exec.allow \
@@ -74,7 +76,7 @@ run weedr ssh enable --name sshapp-staging --container web --user hermes-exec
 assert_exit 0
 assert_stdout_has 'ssh exposure'
 sshd_dropin=/etc/ssh/sshd_config.d/50-guarden-ssh.conf
-helper=/usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch
+helper=/usr/local/sbin/guarden-ssh-2b2be0ec8f7a-dispatch
 assert_file_exists "$sshd_dropin"
 assert_file_has "$sshd_dropin" 'PermitUserEnvironment no'
 permit_line=$(grep -n '^PermitUserEnvironment no$' "$sshd_dropin" | head -n 1 | cut -d: -f1)
@@ -87,6 +89,8 @@ assert_file_has "$sshd_dropin" 'AllowTcpForwarding no'
 getent passwd hermes-exec | grep -q 'guarden-ssh-shell-hermes-exec' || _fail 'hermes-exec has no restricted shell'
 [ -d /var/empty ] || _fail 'locked SSH account home /var/empty is missing'
 assert_file_exists "$helper"
+if [ -e /usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch ]; then _fail 'legacy tui helper still present'; fi
+if [ -e /etc/sudoers.d/guarden-ssh-e31fc157f0a9 ]; then _fail 'legacy tui sudoers still present'; fi
 assert_file_has "$helper" 'env -i'
 assert_file_has "$helper" 'podman exec -it sshapp-staging-web'
 assert_file_has "$helper" 'XDG_RUNTIME_DIR=/run/user/'
@@ -112,11 +116,13 @@ run weedr ssh authorize --name sshapp-staging --container web --user hermes-exec
 assert_exit 0
 key_path=/etc/ssh/authorized_keys.d/hermes-exec
 assert_file_exists "$key_path"
-assert_file_has "$key_path" 'restrict,pty,command="sudo -n /usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch"'
+assert_file_has "$key_path" 'restrict,pty,command="sudo -n /usr/local/sbin/guarden-ssh-2b2be0ec8f7a-dispatch"'
 if grep -qF 'command="ssh' "$key_path"; then _fail 'key line contains a naked command option'; fi
-run_installed visudo -cf /etc/sudoers.d/guarden-ssh-e31fc157f0a9
+key_count=$(grep -cF 'ssh-ed25519' "$key_path" || true)
+[ "$key_count" -eq 1 ] || _fail "expected one key line, got $key_count"
+run_installed visudo -cf /etc/sudoers.d/guarden-ssh-2b2be0ec8f7a
 assert_exit 0
-assert_file_has /etc/guarden/ssh/shells/hermes-exec.allow 'sudo -n /usr/local/sbin/guarden-ssh-e31fc157f0a9-dispatch'
+assert_file_has /etc/guarden/ssh/shells/hermes-exec.allow 'sudo -n /usr/local/sbin/guarden-ssh-2b2be0ec8f7a-dispatch'
 
 run weedr ssh authorize --name sshapp-staging --container web --user hermes-exec --key 'option="x" ssh-ed25519 AAAA'
 assert_exit 2

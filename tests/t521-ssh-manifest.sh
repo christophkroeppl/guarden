@@ -58,10 +58,10 @@ stage_one() {
 }
 
 # An unknown scope is rejected by the manifest parser before a service exists.
-stage_one bad1 exec
+stage_one bad1 bogus
 run weedr service ingest sshapp-staging --from poke sshapp@bad1
 assert_exit 2
-assert_stderr_has 'scope must be exactly'
+assert_stderr_has 'scope must be'
 assert_no_service_left sshapp-staging || :
 
 # The supported shape ingests. This proves the parser and the closed key set
