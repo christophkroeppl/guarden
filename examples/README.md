@@ -10,8 +10,9 @@ $GUARDEN_TEMPLATES/services  when that is set
 ```
 
 which `soil install` creates from `src/guarden/templates/` — and that tree
-**ships a `services/` subdirectory with three templates in it** (`postgres`,
-`vaultwarden` and `oxicloud`), so a template set ships with guarden and
+**ships a `services/` subdirectory of templates** (`postgres`, `vaultwarden`,
+`jellyfin`, `hermes`, `oxicloud`, `pgbouncer`, `umami`, `rustfs`, `dbx`,
+`filestash` and `bitcoin-knots`), so a template set ships with guarden and
 `weedr service create --template postgres` works on a fresh host:
 
 ```sh

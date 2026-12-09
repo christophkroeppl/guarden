@@ -20,8 +20,8 @@ measured reason: the bind source has to be traversable by the edge's own uid,
 and `/etc/guarden/edge` is `0750 root:guarden` (the auth-provider marker's own
 directory rule) — a path that uid cannot enter is a container that fails to
 start, which is exactly how this was found (t50-slice: `systemctl start` exit 1).
-The `edge` group is what the edge's own user holds (`GroupAdd=keep-groups`,
-), so the file is readable by the container and by nobody else.
+The `edge` group is what the edge's own user holds (`GroupAdd=keep-groups`), so the
+file is readable by the container and by nobody else.
 
 The hash is `{SHA}` — base64 of SHA-1 — which traefik's BasicAuth middleware
 documents as an accepted htpasswd format, and the input it protects is a
@@ -58,8 +58,6 @@ POLICY = paths.ETC_GUARDEN / "edge" / "basicauth-policy"
 POLICY_MODE = 0o640
 POLICY_BODY = "required\n"
 
-# before the module's own unit is installed. `0755 root:root` — the
-# directory must be traversable by the edge user (the *files* inside carry the
 HTPASSWD_DIR = paths.LIB / "edge" / "basicauth"
 HTPASSWD_DIR_MODE = 0o755
 HTPASSWD_MODE = 0o640

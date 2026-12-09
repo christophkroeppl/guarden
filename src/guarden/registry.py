@@ -345,13 +345,9 @@ class Registry:
     environment: str
     uid: int
     created: str
-    # The uid and gid guarden probed out of the service's image at its first
-    # start, and the only source the renderer's `UserNS=keep-id:uid=...,gid=...`
     owner_uid: int | None = None
     owner_gid: int | None = None
     owner_image: str | None = None
-    # disagree about their user. An empty map writes no table at all, so a
-    # single-image document gains only `owner_image` and never a table.
     owner_units: dict[str, OwnerUnit] = field(default_factory=dict)
     source: str = SOURCE_MANUAL
     installed_by: str | None = None
@@ -372,8 +368,6 @@ class Registry:
     volumes: dict[str, Volume] = field(default_factory=dict)
     seed: dict[str, Seed] = field(default_factory=dict)
     instances: dict[str, Instance] = field(default_factory=dict)
-    # `gate` is `None` when the gate has never been evaluated, and that is **not**
-    # the same as `state = "ready"` (spec 3.4): the registry omits the table
     gate: dict[str, Any] | None = None
     generated: dict[str, str] = field(default_factory=dict)
     immutable: dict[str, str] = field(default_factory=dict)

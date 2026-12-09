@@ -422,7 +422,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
     this service and the operator has not opted out of it, every route the edge
     serves here carries it, in front of forward-auth when both apply. No
     manifest reaches this answer — the mint arrives in the slice from the
-    registry and the setting is the root-owned `overrides.toml`  —
+    registry and the setting is the root-owned `overrides.toml` —
     so there is no key that removes it (spec 4's closed key sets, spec 10).
     """
     tunnel_entrypoints = tunnel_entrypoints or []
@@ -793,10 +793,6 @@ def sync() -> int:
         )
     tunnel_ep = "cloudflared"
     tunnel_entrypoints = [tunnel_ep] if tunnel_ep in entrypoints else []
-    # Cloudflared's WARP origin defaults to https://10.0.2.2 (port 443 =
-    # websecure entrypoint) and cannot be changed, so serve tunnel (.guarden)
-    # hostnames on websecure too. Port 80 (web) is a redirect entrypoint, not
-    # a serving one, so it is never in `entrypoints`.
     if "websecure" in entrypoints and "websecure" not in tunnel_entrypoints:
         tunnel_entrypoints = ["websecure"] + tunnel_entrypoints
     edge_entrypoints = [e for e in entrypoints if e != tunnel_ep and e != "web"]
@@ -836,8 +832,6 @@ def sync() -> int:
         if record is not None and entry.tunnel_entrypoint:
             pub = record.publication.get(entry.tunnel_entrypoint)
             if pub is not None:
-                # cloudflared runs in its own container and cannot resolve
-                # service names (its AddHost only maps *.guarden hosts). The
                 traefik_target = f"{config.alias}:{pub}"
                 dashboard_target = f"{config.alias}:{pub}"
     if (
@@ -845,8 +839,6 @@ def sync() -> int:
         and config.tunnel_domain
         and dashboard_target
     ):
-        # The tunnel ingress row is what makes the dashboard reachable from
-        # WARP; the router itself is cloudflared-only, so no direct :443 path.
         dashboard_host = f"traefik.{config.tunnel_domain}"
     tunnel_body = render_tunnel(
         [route for entries in routes.values() for route in entries], config,

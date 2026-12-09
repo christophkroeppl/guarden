@@ -191,7 +191,7 @@ assert_stderr_has "both name"
 # --- step 4: the scrub, and what it removed ----------------------------------
 #
 # The operator's own step: "deleting email settings". The rule is a POLICY and
-# it lives in the staging service's own manifest  — the fixture's
+# it lives in the staging service's own manifest — the fixture's
 # `scrub:` block is the one applied here.
 run weedr clone transform pgdual-staging --from clone.sql --out scrubbed.sql
 assert_exit 0

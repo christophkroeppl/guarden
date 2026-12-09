@@ -156,7 +156,7 @@ assert_exit 0
 # gone, which is the half a whole-line match alone does not prove.
 assert_file_lacks "$tunnel" 'hostname: "web"'
 
-# Amendment 0029: a tunnel route now also renders into the edge's directory,
+# A tunnel route now also renders into the edge's directory,
 # because cloudflared dials Traefik and Traefik routes by Host header. The
 # edge answers this name, but attaches no middleware.
 assert_file_exists /var/lib/guarden/edge/dynamic/routed-production.yml

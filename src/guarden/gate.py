@@ -46,8 +46,6 @@ class Verdict:
     state: str
     reason: str | None
     warnings: tuple[str, ...] = ()
-    # — but a start on EITHER track cannot proceed past it, because the
-    # podman secret the unit asks for does not exist and podman would refuse
     unsatisfied: tuple[str, ...] = ()
 
 
@@ -83,7 +81,10 @@ def unit_requests(service: str) -> list[str]:
             continue
         for value in unit.get("Container", "Secret"):
             key = value.split(",", 1)[0].strip()
-            if key and key not in wanted:
+            if not key:
+                continue
+            credentials.validate_key(key)
+            if key not in wanted:
                 wanted.append(key)
     return wanted
 
@@ -104,8 +105,6 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
     unsatisfied: list[str] = []
     for name in asked:
         key = declared.get(name)
-        # refuses that start with `125 no such secret` whatever the schema says,
-        # so a gate that skipped it would report `ready` for a service that
         if key is not None and not key.required and name not in requested:
             continue
         stored = credentials.value(service, name)

@@ -605,7 +605,6 @@ def seed_instance(resolved, now: str) -> list[str]:
         live = paths.volume(resolved.name, volume.kind, volume.name, resolved.escaped_ref)
         _remove_tree(live)
         _clone(paths.snapshot(entry.source_service, volume.name, entry.number), live, owner)
-    # An empty bulk volume is a subvolume on the fork path too: never a `mkdir`.
     for volume in _bulk(target):
         live = paths.volume(resolved.name, volume.kind, volume.name, resolved.escaped_ref)
         _remove_tree(live)
@@ -720,9 +719,9 @@ def _escalate(subvolume: Path) -> None:
     """`chattr +i`, and the read-only property cleared first because a flag is a
     write.
 
-    **snapper marks every snapshot's own subvolume read-only** — measured, and
-    `docs/notes` item O's "btrfs does not make a snapshot read-only" is about
-    `btrfs subvolume snapshot`, not about snapper, which sets the property itself:
+    **snapper marks every snapshot's own subvolume read-only** — measured.
+    "btrfs does not make a snapshot read-only" is true of `btrfs subvolume
+    snapshot`, not of snapper, which sets the property itself:
     `btrfs property get <volume>/.snapshots/1/snapshot ro` answers `ro=true`.
     `chattr +i` on a read-only subvolume answers `Read-only file system while
     setting flags` and exits 1, so the flag is cleared, the escalation is set, and

@@ -36,7 +36,7 @@ cannot declare one; a name the manifest does not declare is refused, because a
 grant on no volume is a grant an operator would believe is in effect; a uid the
 host does not have is refused, because a number nobody owns is not an owner; and
 a `state` volume is refused, because its tree carries snapper's `.snapshots` and
-its image may chown its data  — whether an image chowns is not knowable
+its image may chown its data — whether an image chowns is not knowable
 before it runs. The owner is applied by guarden's own walk at the reconcile,
 never by a chown a container performs.
 
@@ -332,8 +332,6 @@ def seeded(track, overrides: Overrides | None = None) -> Overrides:
 
 def save(service: str, overrides: Overrides, owner: tuple[int, int]) -> None:
     conf.write_toml(paths.overrides(service), overrides.to_document(), OVERRIDES_MODE, owner)
-    # bind-mounts a source under `/etc/guarden` resolves the path as its own
-    # user, and under an 027 umask the directory would be one that user cannot
     try:
         os.chmod(paths.overrides(service).parent, 0o755)
     except OSError:

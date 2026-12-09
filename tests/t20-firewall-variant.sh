@@ -208,6 +208,5 @@ assert_exit 2
 assert_stderr_has "--family is \`soil packages\`'s"
 
 # The list reader answers for fedora, so the row exists and is readable -- it just
-# does not state a variant. Proving the phase would then refuse needs that host;
-# see the "Not yet measured" section of
-# docs/notes/iptables-variant-must-be-stated.md.
+# does not state a variant. Proving the phase would then refuse needs that host,
+# which this suite does not have.

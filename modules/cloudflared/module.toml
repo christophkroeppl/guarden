@@ -14,8 +14,8 @@ requires = []
 # unit directory, in a gated track because the credential it holds is the one
 # worth gating. `weedr module add cloudflared` creates the service, its user and its
 # home. The edge group and the edge directory are created by every module add
-# (`weedr`'s `_install_module`), this one included — spec §7.5 and
-# name the gate-traefik module as the creator, and the code is broader.
+# (`weedr`'s `_install_module`), this one included — spec §7.5 names
+# the gate-traefik module as the creator, and the code is broader.
 #
 # **No ingress, and that is the whole claim rather than an omission.** It
 # declares no ports because it binds none: the tunnel establishes an outbound

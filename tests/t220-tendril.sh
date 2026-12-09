@@ -151,7 +151,7 @@ run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 tunnel_config=$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml
 assert_file_exists "$tunnel_config"
-# Amendment 0029: the tunnel route now also renders an edge router (cloudflared
+# The tunnel route now also renders an edge router (cloudflared
 # dials Traefik), but it carries no middleware.
 assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.yml"
 assert_file_lacks "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.yml" "basicAuth:"

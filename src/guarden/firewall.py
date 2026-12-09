@@ -151,8 +151,6 @@ def collect() -> list[Grant]:
                 number, _, protocol = entry.partition("/")
                 found.append(resolve(record, int(number), protocol or "tcp"))
         except errors.GuardenError:
-            # One service's unresolvable grant must not block every other
-            # service's accept rule from being rendered. Skip it — the
             continue
     return sorted(found, key=lambda grant: (grant.port, grant.protocol, grant.service))
 
@@ -524,8 +522,6 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "# number. An accept on the public port matches no packet in either",
         "# direction and the grant delivers nothing from off the box.",
     ]
-    # (80, 443) that DNAT to its publications (20006, 20007); those are
-    # module-level, not service port grants, so they must be added here or
     publications: set[tuple[str, str | int]] = {
         (g.protocol, g.publication) for g in grants
     }
@@ -569,10 +565,7 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "}",
         "",
         f"chain {OUTPUT_CHAIN} {{",
-        # Bind policing (gap G3): a socket bound to one of this host's
-        # publication ports must be owned by that publication's service uid.
         *bind_policing_lines(),
-        # open a path — it can only let the far side of one answer.
         "    mod conntrack ctstate (ESTABLISHED RELATED) jump ACCEPT;",
         f"    mod owner uid-owner 0 daddr {LOOPBACK} proto tcp jump ACCEPT;",
         *rules.resolver_lines(service_uids()),
@@ -581,7 +574,6 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
             for name in sorted(registry.names())
             if registry.load(name) is not None
         ),
-        # https://10.0.2.2 (port 443) and cannot be changed.
         *(
             f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport 80 jump ACCEPT;"
             for uid in sorted(tunnel_uids())
@@ -676,7 +668,6 @@ def _cloudflare_ranges() -> list[str]:
                 f"{path}: {line!r} is not a CIDR prefix",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from exc
-        # invariant (`report` pins it off), so only IPv4 ranges are rendered.
         if network.version != 4:
             continue
         ranges.append(str(network))
@@ -779,8 +770,6 @@ def install(config) -> str:
         if main_changed or service_changed:
             load_set()
 
-        # Return a unified diff for the main file only; per-service files are
-        # written without a separate diff to keep the report readable.
         diff = "".join(
             difflib.unified_diff(
                 before_main.splitlines(keepends=True),

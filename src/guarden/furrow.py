@@ -155,8 +155,6 @@ def _installed(program: Path, phase: str, role: str) -> str:
     return str(program)
 
 
-# it are on tmpfs, because a lock that outlived the process that took it would
-# only be a stale lock — while the claim a file records is on disk and is
 
 
 def _require_queue() -> None:
@@ -665,7 +663,6 @@ def _is_root_call() -> bool:
     if os.geteuid() != 0:
         return False
     sudo_uid = os.environ.get("SUDO_UID")
-    # None so the narrowed path simply never matches the guarden uid.
     try:
         guarden_uid = pwd.getpwnam(sudoers.GUARDEN_USER).pw_uid
     except KeyError:

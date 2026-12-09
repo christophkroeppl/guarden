@@ -30,9 +30,8 @@ detail:
   read its record must never render an empty projection, because an empty
   projection is what removes every address.
 
-**`session_duration` is set, and to the root-owned maximum.** See
-`docs/notes/220-session-duration-decision.md`: a deadline-derived value would
-change on every run and so could never be idempotent, so the bound is the one
+**`session_duration` is set, and to the root-owned maximum.** A deadline-derived
+value would change on every run and so could never be idempotent, so the bound is the one
 constant an operator owns — `[share] max` — rendered into the vendor's Go
 duration syntax. It is a second, shorter bound under guarden's own deadline, and
 the act that ends a grant is still this reconciler removing the email.
@@ -42,6 +41,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -155,6 +155,12 @@ class Issuance:
 
 
 def record_path(issuance_id: str) -> Path:
+    if not re.fullmatch(r"[0-9a-f]{16}", issuance_id):
+        raise errors.GuardenError(
+            f"{issuance_id!r} is not an issuance id; `weedr share list` prints the ones this "
+            f"host holds",
+            errors.REJECTED_INPUT,
+        )
     return paths.SHARE / f"{issuance_id}.toml"
 
 

@@ -33,10 +33,6 @@ RESOLVER_ADDRESS = "127.0.0.53"
 RESOLVER_PORT = 53
 RESOLVER_PROTOCOLS = ("udp", "tcp")
 
-# The uid that resolves names on the host's own behalf. Root is not a service
-# uid and never is — but every name lookup on a systemd-resolved host goes to
-# the stub, so refusing root's query breaks the box's own tooling rather than
-# only the workloads..
 ROOT_UID = 0
 
 GRANTABLE_CHAINS = (DEFAULT_CHAIN, "guarden-in")
@@ -74,8 +70,6 @@ VALUES = {
     "--out-interface": ("outerface", INTERFACE_RE),
 }
 
-# `uid-owner 1001`, because ferm only reads a match as belonging to a module it
-# was told to load and a rule naming a module it was not is a rule the whole
 MODULED = {
     "--tcp-flags": ("mod tcp tcp-flags", r"^[A-Za-z0-9_,!]+$"),
     "--icmp-type": ("mod icmp icmp-type", TOKEN_RE),

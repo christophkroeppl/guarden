@@ -59,8 +59,6 @@ from guarden import hosttool as h
 from guarden.config import PASTA_OPTIONS, TRACK_DEFAULTS, float_value, int_value
 from guarden.hosttool import Item, hostpath, lock
 
-# ancestor, and at 0750 the 0755 on that directory was unreachable text -- a
-# homepage container that cannot start. `shared/<name>/` stays 0750, so
 STORAGE_DIRECTORIES = (
     (("var", "lib", "guarden"), 0o751, "root", "guarden"),
     (("var", "lib", "guarden", "services"), 0o711, "root", "root"),
@@ -82,11 +80,7 @@ INSTALL_DIRECTORIES = (
     (paths.TEMPLATES.relative_to(h.hostpath()).parts, 0o755, "root", "root"),
     (("var", "lib", "guarden", "render"), 0o770, "guarden", "guarden"),
     (("run", "guarden"), 0o755, "root", "root"),
-    # Setgid, because the lock files are created by whichever caller locks
-    # first and both callers must be able to open them: the group inheritance
     (("run", "guarden", "locks"), 0o2770, "root", "guarden"),
-    # `services` are `0755` because both are globbed or read by a user who is
-    # in neither group (`projects.py` skips nothing found by a glob that cannot
     (("etc", "guarden"), 0o751, "root", "guarden"),
     (("etc", "guarden", "creds"), 0o700, "root", "root"),
     (("etc", "guarden", "edge"), 0o750, "root", "guarden"),
@@ -149,8 +143,6 @@ HOST_FIXED = tuple(key for key, value in CANONICAL if value is not None)
 
 PACKAGED_CLEANUP = ("snapper-cleanup.timer", "snapper-cleanup.service")
 
-# cannot take — two concurrent `apt-get update` runs on the golden VM, one
-# succeeded and the other answered `E: Could not get lock /var/lib/apt/lists/lock`
 PACKAGED_APT = (
     "apt-daily.timer",
     "apt-daily.service",
@@ -273,8 +265,6 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# error into one code, and a 404 can be a wrong pin -- waiting does not fix a
-# wrong pin, it only delays the report.
 _TRANSIENT_CURL_CODES = frozenset({6, 7, 28, 35})
 
 _FETCH_ATTEMPTS = 3
@@ -498,8 +488,6 @@ def packages_items(family: str | None = None) -> list[Item]:
         for package in distribution_packages(family)
     ]
 
-    # the operator's own configuration asks for a device, and a host that never
-    # asked carries no item, installs nothing and reports nothing about zram.
     if zram.knob(h.read_config(h.config_path())) is not None:
         for package in packagelist.conditional_names(zram.PACKAGE_ROLE, family):
             items.append(
@@ -559,8 +547,6 @@ def packages_items(family: str | None = None) -> list[Item]:
                               _unpacked_program(name, fetched, pin, version, record_path),
                               0o755)
             finally:
-                # Both temporaries, on every path. A failed unpack must leave
-                # nothing that could be mistaken for an install: the `.fetch`
                 _discard(fetched)
                 _discard(binary.parent / f".{binary.name}.new")
 
@@ -1203,8 +1189,6 @@ def sysctl_items() -> list[Item]:
         ("net.ipv6.conf.default.disable_ipv6", "1"),
     ]
     if zram.knob(config) is not None:
-        # is "never from a manifest" in reverse: a zram device is faster than a
-        # disk swap, so the kernel's default of 60 would keep preferring the disk
         wanted.append(("vm.swappiness", zram.SWAPPINESS))
     if interface:
         wanted.insert(0, (f"net.ipv4.conf.{interface}.route_localnet", "1"))
@@ -1228,8 +1212,6 @@ def sysctl_items() -> list[Item]:
             persisted,
         )
     )
-    # The pinned addressing's one host-side hazard, reported and never
-    # corrected: the host's own on-link routes against the reserved subnet.
     _warn_on_pinned_overlap()
     return items
 
@@ -1353,8 +1335,6 @@ def _seed_ssh_conf() -> None:
     if framework_path.is_file():
         return
     
-    # guarden owns is at least group-readable to the programs and root is the
-    # only reader of the rule files. **The chown is soft because this phase runs
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o750)
@@ -1707,8 +1687,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
                         _template(unit), 0o644)
             for unit in ("guarden-firewall.service",)
         ],
-        # 00-ssh.conf is seed-once: write only if absent, mode 0600 root:root.
-        # The operator may edit the port; re-running soil install must not wipe that edit.
         Item(
             "00-ssh.conf exists and is mode 0600 root:root",
             lambda: _ssh_conf_exists(),
@@ -1755,10 +1733,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
         ),
     )
 
-    # Apply-time verification: refuse to apply unless 00-ssh.conf is present,
-    # mode 0600, owned root:root, and the first rule of INPUT is the jump to
-    # apply time. A missing, mis-owned or reordered file must fail loudly
-    # rather than silently load a ruleset that can lock someone out.
     def _verify_and_raise() -> None:
         if not _verify_ssh_accept_position():
             h.error("apply-time verification failed: 00-ssh.conf position check failed")
@@ -1855,12 +1829,8 @@ def firewall_items(family: str | None = None) -> list[Item]:
 _PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes",
              "cfranges")
 
-# spec 2's `/usr/bin` symlink, and a symlink to a file with no interpreter line
-# is a link to something the kernel cannot run.
 SHEBANG = "#!/usr/bin/env python3"
 
-# Inserted after the docstring and any `__future__` line: without it an installed
-# program cannot import its own package when PYTHONPATH is not inherited.
 BOOTSTRAP = (
     "import sys, pathlib\n"
     "_guarden_lib = pathlib.Path(__file__).resolve().parent.parent / 'lib'\n"
@@ -2383,12 +2353,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             )
             for parts, mode, owner, group in INSTALL_DIRECTORIES
         ],
-        # It names the verbs WHOLE, because a sudoers rule cannot tell one
-        # argument from another: a rule naming a bare program matches any
-        # deploy, and it cannot grant a port, grant a firewall rule, destroy
-        # data or roll anything back.
-        # edit the grant it runs under, and sudo does not refuse the file for
-        # being writable.
         h.sudoers_item(
             "the guarden sudoers rule grants the poke the deploy verbs and nothing else",
             sudoers.SUDOERS_FILE,
@@ -2405,8 +2369,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         ),
         Item("guarden's programs are installed root-owned", _programs_installed,
              _install_programs),
-        # files the kernel cannot execute. Separate from "installed" because they
-        # are different facts about the same file and a host can hold one without
         Item(
             "every installed program starts with an interpreter line, so /usr/bin "
             "runs it rather than the shell quoting it",
@@ -2419,7 +2381,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             _link_programs,
         ),
         Item("guarden's templates are installed", _templates_installed, _install_templates),
-        # user and cannot write under a root-owned parent.
         Item(
             "the edge's basic-auth directory exists at the path the edge unit mounts",
             lambda: basicauth.HTPASSWD_DIR.is_dir(),
@@ -2448,8 +2409,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         h.text_item("the tmpfiles entry recreates /run/guarden at every boot",
                     hostpath(*TMPFILES_DIR, "guarden-tmpfiles.conf"),
                     _template("guarden-tmpfiles.conf")),
-        # the boot oneshot. It is triggered by the path unit, never enabled, so
-        # it carries no [Install].
         h.text_item(
             "the credential materialiser unit is installed, and it decrypts once in the "
             "system manager",
@@ -2487,10 +2446,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             lambda: h.run("systemctl", "is-active", "guarden-creds.path").line == "active",
             lambda: h.run("systemctl", "start", "guarden-creds.path"),
         ),
-        # **The boot oneshot is enabled, and it was not.** It carries
-        # `WantedBy=multi-user.target`, so `enable` is the only thing that makes
-        # boot materialisation happen: the path unit answers a *change* under
-        # /etc/guarden/creds/ and never fires on a host nobody wrote to, so after
         Item(
             "the credential materialiser's boot oneshot is enabled, or a reboot "
             "materialises nothing and every planted value stays unread",

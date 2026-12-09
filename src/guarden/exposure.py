@@ -40,8 +40,6 @@ LOOPBACK = "loopback"
 TUNNEL = "tunnel"
 EDGE = "edge"
 
-# The module whose presence makes a tunnel a tunnel (spec 3.1 `[modules]`,
-# spec 10 "the module set" — a root-owned answer, never a repository's).
 CF_MODULE = "cloudflared"
 
 

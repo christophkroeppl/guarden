@@ -58,8 +58,6 @@ NAME_RE = names.NAME_RE
 VOLUME_RE = manifest_mod.VOLUME_RE
 KEY_RE = credentials.KEY_RE
 CONTAINER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-# shape that keeps it an ARGUMENT and never a path: no whitespace, no shell
-# metacharacter, no leading `-` (which would make it an option), and no `/`
 IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")
 TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 

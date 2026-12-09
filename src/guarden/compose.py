@@ -42,8 +42,6 @@ PODLET_ARGV = ("--file", "{outdir}", "compose")
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
-# The refusal list (spec 6.3), in the vocabulary a Compose file is written in. The
-# value is the predicate, because `privileged: false` and `pid: something-else`
 REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "cap_add": "any value",
     "cap_drop": "any value",
@@ -54,8 +52,6 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "podman_args": "any value",
 }
 
-# host configuration, it is in the root-owned `/etc/guarden/guarden.toml`, and
-# `sysctls:` here would be a repository stating a value the host owns. Refused
 REFUSED_COMPOSE_HOST: dict[str, str] = {
     "zram": "a zram device is host configuration, in the root-owned "
             "/etc/guarden/guarden.toml, and it is the operator's",
@@ -97,8 +93,6 @@ REFUSED_COMPOSE_CAPS: dict[str, str] = {
     "cpu_shares": WEIGHT_OWNER,
 }
 
-# and the only namespace a name here can resolve to is the app's pod. A compose
-# file that declares a network name that is not the pod's is therefore refused
 NETWORK_NOT_POD = (
     "there is no shared podman network on a guarden host: the only namespace a "
     "name here can resolve to is the app's own pod {pod!r}"
@@ -399,8 +393,6 @@ def _refuse_templated_ports(body: dict[str, Any], container: str, path: Path) ->
         else:
             shown = str(entry)
         if "$" in shown:
-            # and the rule refuses the `$$` escape too: a repository that
-            # wrote `$$` was told about two forms it did not use, and one
             raise errors.GuardenError(
                 f"the unit source {path}: the service {container!r} has a ports entry "
                 f"{shown!r} carrying a $: no field of a ports entry may be templated — "
@@ -415,8 +407,8 @@ def check_siblings(
 ) -> None:
     """A container of this source named as a host, and not declared as one.
 
-    **Decision, ticket 316: a name inside one unit source resolves** (,
-    spec 7.3) — but only when the manifest says which container it is and what
+    **Decision, ticket 316: a name inside one unit source resolves** (spec 7.3) — but only
+    when the manifest says which container it is and what
     port that container serves, because the port is what guarden has to
     translate.
 
@@ -668,7 +660,7 @@ def convert(path: Path) -> list[Translation]:
 
     The call is `podlet --file <dir> compose <file>`, the pinned release's
     translation entry point, and it runs as the unprivileged renderer, which is
-    what is about: who runs the converter, not whether the renderer
+    what this is about: who runs the converter, not whether the renderer
     writes the unit itself. A temporary directory is the converter's scratch
     space and is removed as soon as the files are read; nothing rendered is left
     outside `--out`.

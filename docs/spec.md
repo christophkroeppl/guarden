@@ -187,7 +187,7 @@ to it.
   snapper configuration named <service>-<vol>; a `bulk`
   volume has none. A `state` volume's DATA lives in
   `state/<vol>/data/`, and that is what the container mounts —
-  see the spec and §8.1
+  see §8.1
   services/<name>/bulk/<vol>/  the same for a `bulk` volume, split out so the `state/`
   tree contains nothing but snapshotted subvolumes. A `bulk` volume is
   mounted from the subvolume itself: it has no snapper configuration and
@@ -305,7 +305,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/etc/containers/`, `/etc/containers/systemd/`, `/etc/containers/systemd/users/` | `0755` | `root:root` | `weedr service add`/`ingest`, creating the uid-scoped search path. **Traversable by every uid, because the generator walks it as the service user** — a `0750` would refuse the service its own units, and the umask's answer is not a mode (the same defect `/var/lib/guarden` had) |
 | `/etc/containers/systemd/users/<uid>/` | `0755` | `root:root` | `weedr service add`/`ingest`. The same traverse grant, one level down: the generator reads it as the service user |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/` | `0755` | `root:root` | the mutator, installing the keep-id drop-in. One directory per pod, and the admin's own file in it is never touched |
-| `/etc/containers/systemd/users/<uid>/<pod>.pod.d/50-guarden-keepid.conf` | `0644` | `root:root` | the mutator, on the install that renders the pin. **World-readable, and that is the point**: the generator reads this path as the service user, and a root-owned `0600` file there yields NO generated unit at all (measured: `probe-quadlet-dropins.md` row 10). Nothing secret is in it — a `UserNS=` line names a uid and a gid — and root alone writes it |
+| `/etc/containers/systemd/users/<uid>/<pod>.pod.d/50-guarden-keepid.conf` | `0644` | `root:root` | the mutator, on the install that renders the pin. **World-readable, and that is the point**: the generator reads this path as the service user, and a root-owned `0600` file there yields NO generated unit at all (measured). Nothing secret is in it — a `UserNS=` line names a uid and a gid — and root alone writes it |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/90-admin.conf` | whatever the admin chose | `root:root` | **nobody but the admin.** guarden never writes it and never deletes it; the alphabetical order is what makes it override the pin (§6.3). **The renderer READS it** — `render._dropins` merges every `*.conf` in this directory into the unit before generation, which is what makes an operator's `MemoryMax=` survive a regeneration |
 | `/etc/containers/systemd/users/<uid>/<container>.container.d/90-admin.conf` | whatever the admin chose | `root:root` | the admin's per-container file, the same rule one level down: guarden never writes it, the renderer merges it into that container's own unit, and a `UserNS=` line in it names a namespace a container in a pod cannot carry (§7.1) |
 | `/tmp` | `1777` | `root:root` | **not the conversion's**: `systemd-tmpfiles`, through `q /tmp 1777 root root 10d` in the distribution's `/usr/lib/tmpfiles.d/tmp.conf`, applied to the `@tmp` subvolume the conversion mounts at it. `btrfs subvolume create` makes `@tmp` `0755` and nothing guarden does would change that, because the mode is the distribution's row and its owner is tmpfiles — the conversion that created the subvolume is not the thing that owns the mode on it |
@@ -716,11 +716,11 @@ tunnel_only = ["api"]  # a subset of `tunnel`: these labels render on the
 [basicauth]
 required = false  # the default basic-auth middleware (§6.2 `weedr basicauth off`)
   # is NOT attached to this service's edge routers. Absent is the
-  # default: the middleware is on. the spec
+  # default: the middleware is on.
 
 [ownership]
 volumes = { "scratch" = 999 }  # the host uid that owns a bulk volume's tree
-  #. A uid `/etc/passwd` does not carry, a
+  # A uid `/etc/passwd` does not carry, a
   # name the manifest does not declare, and a `state`
   # volume are each refused
 ```
@@ -833,8 +833,8 @@ basicauth = true  # the default edge login (basic auth) was minted for this serv
   # at creation and read by the renderer through the route slice;
   # no manifest key reaches it (§4's closed key sets). This is
   # the MINT, a fact about the past; whether the middleware is
-  # attached is a SETTING in the root-owned overrides.toml
-  #, and the two are separate on
+  # attached is a SETTING in the root-owned overrides.toml,
+  # and the two are separate on
   # purpose: the opt-out does not un-mint the login, and turning
   # it back on re-attaches the same one
 
@@ -1025,11 +1025,11 @@ dispatch decision and writes nothing that a lock protects.
 ref becomes part of a path, a key or a filename. A raw ref is never used in any of the three,
 because a ref taken raw may contain `/` and turn one lock file into a path that does not exist.
 
-`guarden.toml` has **three** writers, not one, and two of them share a key: `weedr module add`
-appends to `[modules] enabled`; `soil install` writes the derived `ingress.alias` — from the
-pinned `-g` — **and** seeds `[modules] enabled` from cloud-init or from the install
-script; and `soil install` is also the phase that owns the rest of the file. The statement that
-this file has a single writer was wrong twice over.
+`guarden.toml` has **three writing verbs**, not one, and two of them share a key:
+`soil install` writes the derived `ingress.alias` — from the pinned `-g` — `host.admin_user`,
+and the initial `[modules] enabled` seed from cloud-init or the install script;
+`weedr module add` appends to `[modules] enabled`; and `weedr module remove` takes an entry
+back out. The statement that this file has a single writer was wrong twice over.
 
 The rule for every one of them is the same, and it is the rule for adding a fourth: **a write
 takes the `modules` lock, goes through this protocol, and rewrites only the keys it owns.** A
@@ -2356,7 +2356,7 @@ followed by a `Match User <user>` block that disables password, keyboard, forwar
 PermitOpen, PermitListen, tunnel and AcceptEnv. `weedr ssh authorize` appends a validated public key
 to that user's file under a forced command pointing at the helper: `restrict,pty,command="..."` for
 `tui` (no client argv), and `restrict,command="..."` carrying only `$SSH_ORIGINAL_COMMAND` for
-`exec` (a single command run as uid 10000 inside the container, no pty). `revoke` removes it.
+`exec` (a single command run as the container's `hermes` user, no pty). `revoke` removes it.
 `disable` removes the match block. `list` reports the exposures and authorized keys by scope.
 `weedr service reprobe <name>` invalidates the probed image owner and re-probes/re-renders.
 
@@ -2721,10 +2721,10 @@ the route, once, on every sync — so `auth: true` in a manifest is never silent
 (`/var/lib/guarden/tunnel/config.yml`, spec 2), which is cloudflared's configuration and carries
 no traefik vocabulary — no `middlewares:`, no `basicAuth`, no `usersFile`. Cloudflared dials the
 service's publication directly, so the edge is never in that path and neither the edge's
-`basicAuth` middleware nor its forward-auth rule can be in it. (Amendment 0029: cloudflared now
+`basicAuth` middleware nor its forward-auth rule can be in it. (cloudflared now
 dials Traefik's plaintext `cloudflared` entrypoint instead of the service's publication, so the
 edge DOES render a router for the tunnel hostname, but it still attaches no middleware — the
-`auth:` field is ignored for tunnel-only routes, preserving the spec.)
+`auth:` field is ignored for tunnel-only routes, preserving that rule.)
 
 **So a tunnel route's protection is the vendor's Access policy, and the edge's default basic-auth
 login does not follow the service there**. Guarden's own instrument for the vendor's
@@ -3360,7 +3360,7 @@ services **must not** be given the same publication, and the allocator refuses t
 ### 7.3 Names
 
 There is no name map and no `/etc/hosts`. For each edge, the renderer writes into the consumer's
-pod — its `[Pod]` table, which every member inherits (see above): (Amendment 0029: the
+pod — its `[Pod]` table, which every member inherits (see above): (the
 cloudflared service retains `/etc/hosts` entries mapping private hostnames to the ingress alias,
 because it has no `AddHost` and resolves through the system resolver; this is the sole exception.)
 
@@ -3478,9 +3478,9 @@ service it deploys as is `<project>-<app>-<environment>` — `<project>-<environ
 the tree root (§5.3). The manifest has no `services:` table: a repository that ships several apps
 ships several manifests, one per app directory, and a poke stages the whole tree once and ingests
 one app of it by name. So the migration "split it into a service of its own and name it under
-`needs:`" is now reachable from one repository — a directory and a manifest — where the spec
-recorded that it was not; the decision about the *sibling name* stands, and the spec
-narrows the sentence about the repository it was argued against.
+`needs:`" is now reachable from one repository — a directory and a manifest — where it
+once was not; the decision about the *sibling name* stands, and this narrows the sentence
+about the repository it was argued against.
 
 ### 7.4 Publications
 
@@ -3572,7 +3572,7 @@ another machine on a local network cannot reach the box by its public name.
 The edge's API and dashboard are a control surface, not ingress: published on loopback,
 restricted in `OUTPUT` to `host.admin_user`, and never forwarded. The `api` publication is
 recognised by the record's `control_surface` flag, not by the publication's name, so an
-application whose own service is called `api` keeps the ordinary grants. (Amendment 0029: with
+application whose own service is called `api` keeps the ordinary grants. (With
 `[edge] dashboard = "tunnel"` the dashboard may additionally be exposed on the plaintext
 `cloudflared` entrypoint at `traefik.<tunnel_domain>`; it is never attached to the forwarded
 `web`/`websecure` entrypoints. The default is `off`, because the host cannot verify that the
@@ -3641,7 +3641,7 @@ unconditionally.
 
 **Root is in that uid set, beside the service uids and not as one of them.** The uid set is
 the registry's service uids plus **root**, and root's presence is decided rather than
-incidental: it was a side effect of where the list came from until the spec asked it
+incidental: it was a side effect of where the list came from until it was asked
 directly. **Root receives the same two owner-matched accepts — `udp` and `tcp`, the same
 address, the same port — and the deny no longer refuses root's query to the resolver.**
 
@@ -3717,7 +3717,7 @@ document itself got wrong afterwards**: package updates are outbound and the out
 the stub, so `apt-get update` as root could not resolve a mirror. Measured on a converged
 host with the deny in force: `apt-get update` reports *"Temporary failure resolving
 archive.ubuntu.com"* **and still exits 0** — a host whose package index silently stopped
-refreshing reads as a host with an unreachable mirror. the spec measures this and the
+refreshing reads as a host with an unreachable mirror. This was measured, and the
 resolver's accept for root is the answer; the claim about the outbound packet surviving on
 its own was the error, and it is the same error the blanket drop made one layer up. The
 claim survived as long as it did because nobody ran `iptables -S`; `docs/sysadmin.md` used to say

@@ -37,8 +37,6 @@ PREFIX = Path(os.environ.get("GUARDEN_PREFIX", "/"))
 MODE_DIR = 0o755
 MODE_DIR_LOCKS = 0o2770
 MODE_CONFIG = 0o640
-# A file under /etc/sudoers.d/: root owns it and root alone reads it. sudo
-# refuses a world-writable sudoers file, and a readable one is a grant the
 MODE_SUDOERS = 0o440
 
 LOCK_GROUP = "guarden"
@@ -281,8 +279,9 @@ def write_bytes(target: Path, payload: bytes, mode: int = MODE_CONFIG) -> None:
     takes the lock; this is the write half of it.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.new"
-    with open(temporary, "wb") as handle:
+    temporary = target.parent / f".{target.name}.{os.getpid()}.new"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    with os.fdopen(descriptor, "wb") as handle:
         handle.write(payload)
         handle.flush()
         os.fsync(handle.fileno())
@@ -369,8 +368,6 @@ def lock(name: str) -> Iterator[None]:
     """
     directory = hostpath("run", "guarden", "locks")
     directory.mkdir(parents=True, exist_ok=True)
-    # twins fail alike (`hostprep` is the only importer today; a caller that
-    # cannot state either value proceeds on what exists).
     try:
         os.chmod(directory, MODE_DIR_LOCKS)
     except OSError:

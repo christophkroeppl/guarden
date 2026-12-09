@@ -42,12 +42,9 @@ from pathlib import Path
 from guarden import errors
 
 COMMENT = re.compile(r"^\s*(?://|#)\s?(?P<body>.*)$")
-# An annotation is `@name`, `@name=value` or `@name value` — varlock writes it
-# all three ways and a reader that only understood one of them would drop the
 ANNOTATION = re.compile(r"^@(?P<name>[A-Za-z][A-Za-z0-9]*)(?:[ \t]*=[ \t]*|[ \t]+)?(?P<value>.*)$")
 DECLARATION = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(=(?P<value>.*))?$")
 
-# because the suites asserted the rendered text and never started a container.
 TYPE_MOUNT = "mount"
 TYPE_ENV = "env"
 

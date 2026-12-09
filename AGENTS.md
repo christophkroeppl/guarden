@@ -23,7 +23,7 @@ fixtures/     guarden*.toml inputs and project manifests. `fixtures/bin/` and
               `fixtures/lib/` were deleted with the fakes (ticket 35) and
               stay deleted: a stand-in for a system tool is not added without being
               asked for by name
-              docs/         spec, PRD, sysadmin, notes
+              docs/         spec, PRD, sysadmin, tickets
 justfile      the task runner: `just test`, `just lint`, `just check`, `just golden-vm`
 pyproject.toml  build config, console script entry points, ruff config
 .env.schema   the tracked half of the varlock contract

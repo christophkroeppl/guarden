@@ -97,12 +97,8 @@ FIREWALL_DEFAULTS = {
 }
 
 
-# spec 3.1: pasta is the only backend v1 supports, and slirp4netns is refused
-# rather than degraded to. A rootless container on slirp4netns has a gateway that
 BACKEND = "pasta"
 
-# host reachable at all, which is why the whole option set is written into
-# guarden.toml and refused here rather than left to `containers.conf`.
 REFUSED_PASTA_OPTIONS = ("--no-map-gw",)
 REFUSED_PASTA_PAIRS = (("--map-host-loopback", "none"),)
 

@@ -29,8 +29,6 @@ from dataclasses import dataclass
 
 from guarden import conf, errors, paths, snapper, tool
 
-# The two kinds and the directories they live under are `paths`' to state (spec 2):
-# `state/` and `bulk/` are split precisely so a snapshotted subvolume is never a
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
 

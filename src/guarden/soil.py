@@ -339,8 +339,6 @@ def _check(
     except packagelist.UnknownFamily as exc:
         return _reject(str(exc))
     except errors.GuardenError as exc:
-        # breaks a rule the table states is refused here, with the code it
-        # carries, rather than escaping as a traceback. `packages_items` already
         if exc.code == errors.REJECTED_INPUT:
             return _reject(exc.message)
         error(exc.message)
@@ -385,8 +383,6 @@ def _apply(
                 except packagelist.UnknownFamily as exc:
                     return _reject(str(exc))
                 except hostprep.IndexUnavailable as exc:
-                    # stops the run; a host that cannot reach its mirror is
-                    # reported the way `_prepare`'s `(False, None)` reported it
                     if exc.code == errors.REJECTED_INPUT:
                         return _reject(exc.message)
                     error(exc.message)

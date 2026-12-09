@@ -6,7 +6,7 @@
 # registry before it unpacked anything, and the field it read — `deployed_sha` —
 # was written by no code path in the tree. So the short-circuit could not fire,
 # `weedr service list --json` reported `deployed_sha: null` for every service on
-# every host, and on a repository that ships several apps  the name it
+# every host, and on a repository that ships several apps, the name it
 # looked up, `<project>-<environment>`, is a record no deploy ever writes.
 #
 # **What is asserted instead.** The receiver asks nothing: every poke unpacks its

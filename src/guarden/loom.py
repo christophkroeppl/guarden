@@ -3,7 +3,7 @@
 spec 6.3. Unprivileged and pure: the same manifest, registry, overrides and
 configuration always produce the same bytes. It runs the pinned `podlet` over a
 Compose file and treats the result as untrusted input, because who runs the
-converter is what is about, not whether the renderer writes the unit
+converter is what this is about, not whether the renderer writes the unit
 itself.
 
 `render` needs a service, because an edge's provider, an allocated publication

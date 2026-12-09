@@ -12,7 +12,7 @@
 # stdout, stderr and the exit code, so an assertion never has to re-run the
 # command.
 #
-# **There is no stand-in on `PATH` and there is no call log** (the spec, spec
+# **There is no stand-in on `PATH` and there is no call log** (spec
 # §11). A helper here that needs the machine's answer reads the machine: the
 # "real-host state" section at the bottom is what replaced the call-log
 # assertions, because a call log records an intent and these record an outcome.
@@ -735,8 +735,8 @@ assert_no_subvolume() {
 
 # assert_property <path> <key> <value>: `btrfs property get` is how the box
 # reports a subvolume's own properties, and `ro` is the one a clone has to have
-# cleared. btrfs does not make a snapshot read-only (docs/notes item O measured
-# it), so asking is a real question with a real answer.
+# cleared. btrfs does not make a snapshot read-only, so asking is a real
+# question with a real answer.
 #
 # The answer is `<key>=<value>` — `btrfs property get <path> ro` prints `ro=false`
 # and not `false` — so the key is part of what is compared. Comparing the bare

@@ -1328,8 +1328,6 @@ def build(
     ports = _publications(document, context)
     domain = context.config.domain if context else ""
     if context is not None:
-        # `_compose_source` refuse the literal forms, so
-        # `Environment=APP_HOST=${domain}` beside a `domain.container` rendered
         compose.check_siblings(
             {name: _unit_body(unit, domain) for name, unit in source.units.items()},
             source.origin,
@@ -1596,8 +1594,6 @@ def _container_unit(
     unit = merged if merged is not None else _merged(source.units[container])
     service = context.service if context else ""
     sibling_names = list(siblings or [])
-    # cannot be the published edges alone: a consumer whose ONLY edge is
-    # `via: tunnel` would render the file with its `API_HOST`/`API_PORT` — the
     tunnelled_edges = list(tunnelled or [])
     for key in OWNED_KEYS:
         unit.drop("Container", key)
@@ -1611,18 +1607,12 @@ def _container_unit(
     description = source.units[container].one("Unit", "Description")
     unit_keys.insert(0, f"Description={description or f'{service} {container}'.strip()}")
     _home = paths.service_home(service)
-    # The unit runs in the service's OWN home. Without this podman inherits root's
-    # as its working directory and refuses to start with "cannot chdir to /root:
-    # Permission denied", exit 125 — a unit that is installed correctly and cannot
-    # run. HOME goes with it for the same reason: podman resolves its rootless
 
     container_keys = _lines(unit, "Container", domain)
 
     if not unit.one("Container", "ContainerName"):
         unit.put("Container", "ContainerName", [f"{service}-{container}".lstrip("-")])
     if context is not None and context.instance:
-        # of one service could never run at once (spec 5.2). The suffix is the
-        # instance's registry key in hex: podman's container-name grammar takes
         named = unit.one("Container", "ContainerName")
         unit.put(
             "Container",
@@ -1632,8 +1622,6 @@ def _container_unit(
     unit.put("Container", "Pod", [f"{pod}.pod"])
     if context is not None:
         if edge_ports or sibling_names or tunnelled_edges:
-            # exist and podman refuses the container with
-            # `parsing file "...": no such file or directory` (ticket 315).
             unit.put(
                 "Container",
                 "EnvironmentFile",
@@ -2144,8 +2132,6 @@ def _widget_file(directory: Path, relative: str) -> str:
             f"the manifest declares the widget file {relative}, and it does not exist"
         ) from None
     except PermissionError:
-        # One line, not a traceback (spec 1.2): the file is inside the tree and
-        # the `guarden` account cannot read it, and the answer names the file.
         raise errors.GuardenError(
             f"the manifest declares the widget file {relative}, and it cannot be read"
         ) from None

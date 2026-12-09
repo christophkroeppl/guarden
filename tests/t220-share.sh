@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `weedr share`: a grant is an issuance, an issuance always expires, and the
 # vendor's Access policy is a projection of guarden's record (ticket 220,
-# the spec, spec 6.2).
+# spec 6.2).
 #
 # Real host, real uids, real `useradd`: `GUARDEN_PREFIX=/` and the machine's own
 # tools, as `t220-tendril` does. What is asserted is state — a record file with an

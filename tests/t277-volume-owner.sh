@@ -2,7 +2,7 @@
 # Ticket 277: a volume is owned by the service uid, but the container may run
 # as another — and the runbook's remedy for it BREAKS a working deployment.
 #
-# **What this file is.** the spec (accepted 2026-10-18) settled ticket 277's
+# **What this file is.** the spec settled ticket 277's
 # question by deciding the opposite of what the ticket proposed: guarden probes
 # the image's user at first start and renders `UserNS=keep-id:uid=…,gid=…`,
 # which maps the image's uid ONTO THE SERVICE IDENTITY. Under that pin the

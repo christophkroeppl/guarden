@@ -31,10 +31,7 @@ PSQL_USER = "postgres"
 MIN_VERSION = 100000
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 VALUE_ALPHABET = "-_"
-# Permission denied` with a correct DDL it never got to send, because the
-# mutator had been started from a tree that is 0700 to somebody else.
 SERVICE_CWD = "/tmp"
-# A postgres identifier is truncated at 63 BYTES, silently. A derived name over
 MAX_IDENTIFIER = 63
 
 

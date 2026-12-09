@@ -4,8 +4,8 @@ What this system actually protects, from what, and how — and, just as importan
 protection stops. A security document that only lists strengths is worse than none, because
 an operator will design around the wrong layer.
 
-Everything here is verifiable from the design in [`docs/spec.md`](docs/spec.md) and the
-decisions in `docs/spec.md`. Where this file and the spec disagree, the spec is right.
+Everything here is verifiable from [`docs/spec.md`](docs/spec.md). Where this file and the
+spec disagree, the spec is right.
 
 ---
 
@@ -39,7 +39,7 @@ an operator who has decided to shoot themselves in the foot.
 has its own user because it is the only program a stranger can reach. `snapperd` is a root daemon
 the distribution ships and the design depends on; the claim is about guarden's own programs.
 
-Both sudoers rules are written out in full, once, in `docs/spec.md` §6.6 and §6.7 with their
+Both sudoers rules are written out in full, once, in `docs/spec.md` §5.1 with their
 runas targets. They are not repeated here: a rule duplicated across documents is a rule that
 drifts, and this one has changed four times in the spec's own history. What matters *for this
 document* is the consequence, which does not need the block: the `guarden` rule runs the
@@ -333,8 +333,9 @@ root's loopback policy** — which is why it is short and enumerated rather than
 
 **There is no `[loopback] allow` table.** A table whose whole content is a destination would be a
 second way to grant one beside the publication set, and two ways to grant a thing are two ways
-for it to be wrong. `overrides.toml` is `[ports]`, `[firewall]`, `[retention]`, `[groups]` and
-`[mounts]`, and the `[firewall]` one is different in kind: it holds the **names** of rules a
+for it to be wrong. `overrides.toml` is `[ports]`, `[firewall]`, `[retention]`, `[groups]`,
+`[mounts]`, `[expose]`, `[basicauth]` and `[ownership]`, and the `[firewall]` one is different in
+kind: it holds the **names** of rules a
 manifest asked for, not destinations (§2.5). The stub resolver's accept is different in kind
 again: it is **one** destination guarden derives from the host rather than a key an operator
 fills in, so adding another is a change to the code and to the spec rather than a configuration
@@ -471,11 +472,10 @@ running cleanup is lost with no error anywhere.
 
 `guarden.toml` is not exempt because little writes it, but it has **three** writers rather than
 the one previously claimed: `weedr module add` appends to `[modules] enabled`, and `soil install`
-writes both the derived `ingress.alias` and the `[modules]
-enabled` list it seeds from cloud-init. Two of the three share a key, so the rule is that every
-write takes the `modules` lock, goes through the protocol, and re-reads the file under the lock
-rather than trusting what it
-saw before it. The file has no unprotocolled writer. A `kind = "instance"` track
+writes both the derived `ingress.alias` and the `[modules] enabled` list it seeds from
+cloud-init. Two of the three share a key, so the rule is that every write takes the `modules`
+lock, goes through the protocol, and re-reads the file under the lock rather than trusting what
+it saw before it. The file has no unprotocolled writer. A `kind = "instance"` track
 deploys each of its instances separately, and one `deploy-<service>` lock per service would
 serialise every preview behind every other preview, so an instance's deploy takes
 `deploy-<service>-<escaped-ref>`; the ref uses the same escaped form as the registry key and

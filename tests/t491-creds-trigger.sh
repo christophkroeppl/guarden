@@ -131,8 +131,8 @@ assert_file_lacks "$driver/secretsdata.json" "$first"
 # `PathChanged=/etc/guarden/creds/` fires for a new entry directly under that
 # directory and NOT for a change inside an existing service directory, which is
 # where every blob lives (`<cred>/<service>/<KEY>.cred`). The plant above is the
-# path that carries a value in — the verb starts the oneshot itself — and the
-# gap is recorded in docs/notes/creds-watcher-fires-one-level-up.md. It is not
-# this ticket's, and a suite that asserted the wider claim would be red today.
+# path that carries a value in — the verb starts the oneshot itself — and that
+# gap is known. It is not this ticket's, and a suite that asserted the wider
+# claim would be red today.
 assert_file_has /etc/systemd/system/guarden-creds.path "PathChanged=/etc/guarden/creds/"
 assert_file_has /etc/systemd/system/guarden-creds.path "Unit=guarden-creds-boot.service"

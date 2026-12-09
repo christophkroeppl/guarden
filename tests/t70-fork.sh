@@ -66,7 +66,7 @@ config=myapp-production-data
 # and one made from its snapshot are otherwise indistinguishable here.
 #
 # **The file is written in the PAYLOAD, one level down inside the volume**
-#, because that is where a `state` volume's data lives and what the
+# because that is where a `state` volume's data lives and what the
 # container mounts. A file at the subvolume's root would be outside the
 # snapshot's content and outside what a service could read back.
 printf 'the source data\n' >"$production/state/data/data/pgdata"
@@ -97,7 +97,7 @@ assert_stdout_has "cloned myapp-production:data@$source_number"
 assert_subvolume "$staging/state/data"
 assert_file_has "$staging/state/data/data/pgdata" "the source data"
 assert_file_lacks "$staging/state/data/data/pgdata" "the target data"
-# btrfs does not make a snapshot read-only (docs/notes item O measured it), so
+# btrfs does not make a snapshot read-only, so
 # clearing the flag is a real property write rather than a redundant one — which is
 # why this is asked of the property and not merely of the clone's existence.
 assert_property "$staging/state/data" ro false

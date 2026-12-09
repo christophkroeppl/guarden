@@ -46,7 +46,7 @@ detector finds those four and nothing else, and it finds none in the pre-fold
 revision of the same document — so it is measuring the defect, not the file's
 prose style.
 
-Run by tests/t481-doc-fragments.sh.
+Run by tests/t480-doc-claims.sh.
 """
 
 from __future__ import annotations

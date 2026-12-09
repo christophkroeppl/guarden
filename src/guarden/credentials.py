@@ -51,8 +51,6 @@ AUTO_REFUSED = "auto"
 CREDS_MODE = 0o700
 BLOB_MODE = 0o600
 
-# A key is a name, never a path: it comes from a project's own schema, and
-# `weedr secret set` takes it from an operator's command line.
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 EXAMPLE_PREFIX = "EXAMPLE-"
@@ -151,8 +149,8 @@ def plant(service: str, key: str, stored: str) -> Path:
     `systemd-creds` will not decrypt a blob whose embedded name is not the file
     it was handed — `Embedded credential name 'DB_PASSWORD' does not match
     filename 'DB_PASSWORD.cred', refusing.` — so `--name=` carries the suffix,
-    because the blob is `/etc/guarden/creds/<service>/<KEY>.cred` in spec 2,
-    and ticket 60 alike, and the suffix is what `systemd-creds` compares against.
+    because the blob is `/etc/guarden/creds/<service>/<KEY>.cred` in spec 2 and ticket 60
+    alike, and the suffix is what `systemd-creds` compares against.
 
     The podman secret is still the bare `<KEY>`, which is the name the renderer
     asks for with `Secret=<KEY>` and the one the application finds at
@@ -292,15 +290,11 @@ def materialise(service: str | None = None) -> list[str]:
         stored = value(name, key)
         if stored is None:
             continue
-        # **One bad blob must not abort the rest.** This loop is the host's whole
-        # credential path, and it has failed twice for reasons that had nothing to
         try:
             where = _service_cwd(name)
         except errors.GuardenError as exc:
             done.append(f"{name}: skipped ({exc})")
             continue
-        # printed and it is gone). `call` rather than `run` because a secret that
-        # is not there is the normal first-materialise case and must not raise.
         tool.call(
             tool.runuser_as(name, "podman", "secret", "rm", key), cwd=where
         )

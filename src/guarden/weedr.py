@@ -660,8 +660,6 @@ def _ingest(args) -> int:
 
 
 def _add(args) -> int:
-    # and validated while nothing has changed, so the credential is asked for
-    # only once the request is known to be well-formed.
     config = config_mod.load()
     service.parse_from(args.source, "add")
     names.resolve(args.name, list(config.tracks), allow_default=True)
@@ -759,8 +757,6 @@ def _create_service(args) -> int:
             errors.REJECTED_INPUT,
         )
     if getattr(args, "guided", False):
-        # was already root or not. `create` is root-only and off the sudoers
-        # rule, so a mode of it is too, and the platform's doctrine ("a flag on
         if os.geteuid() == 0 and (
             getattr(args, "plant", None) is not None or getattr(args, "start", False)
         ):
@@ -793,8 +789,6 @@ def _create_service(args) -> int:
             ["service", "create", args.name, "--env", args.environments, "--template", template],
         )
     now = _now()
-    # Every name at once, and only now that root is held: a `--env` list that
-    # names one service the registry already holds refuses **before** any of
     service.refuse_existing([entry.name for entry in resolved])
     for entry in resolved:
         outcome = service.create_service(entry, config, now, template)
@@ -960,8 +954,6 @@ def _create_guided_root(args) -> int:
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
 
-            # `credentials.plant()`. The value never reaches the tree, an
-            # argument or a file: it goes straight into the root-owned
             for key in args.plant or []:
                 creator.plant_secret(entry.name, key)
 
@@ -1065,8 +1057,6 @@ def _purge(args) -> int:
     if resolved.track.gated:
         service._gated_refusal(resolved.name, resolved.track.name)
 
-    # Every volume is named before any of it is destroyed, and the confirmation
-    # is at a terminal: this is the only path in guarden that deletes data, and
     sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1185,10 +1175,6 @@ def _start(args) -> int:
         )
     _refuse_slot_start(resolved, record)
 
-    # and the gate's own phase does not block — but the START refuses, because
-    # a container whose unit carries `Secret=<KEY>` and whose store has no
-    # `<KEY>` is refused by podman with a raw `125 no such secret`: a runtime
-    # error, naming a podman message, where the operator needs the key (tickets
     _refuse_unplanted(resolved.name, verdict)
     if not service.units_of(resolved.name, resolved.escaped_ref):
         directory = service.units_dir(resolved.name, resolved.escaped_ref)
@@ -1197,26 +1183,34 @@ def _start(args) -> int:
             "nothing was installed for it and there is nothing that could be running",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    # **A `state` volume whose data is at the root is refused here too**, and
-    # the start is where the operator meets it. The mutator refuses at ingest,
-    # on it gets podman's own answer — the image's chown error, in a
-    # container's log, naming nothing that can be acted on. The refusal here
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
     service.ensure_volumes(resolved.name, record, resolved.track, resolved.escaped_ref)
     for warning in edges.provision_pending(record):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
-    # Warn about root-magic entrypoints (su-exec/gosu) that fail under
-    # rootless podman. Best-effort: never fails the start.
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
     uid, gid = users.passwd_entries()[resolved.name]
     home = Path(pwd.getpwnam(resolved.name).pw_dir)
     wants_dir = home / ".config" / "systemd" / "user" / "default.target.wants"
+    for component in (wants_dir, *wants_dir.parents):
+        if component == home:
+            break
+        if component.is_symlink():
+            raise errors.GuardenError(
+                f"{component} is a symlink inside {resolved.name}'s home, and the mutator "
+                f"will not create or chown through it",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
     wants_dir.mkdir(parents=True, exist_ok=True)
-    os.chown(wants_dir, uid, gid)
+    if not wants_dir.resolve().is_relative_to(home.resolve()):
+        raise errors.GuardenError(
+            f"{wants_dir} resolves outside {resolved.name}'s home, so it is refused",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    os.chown(wants_dir, uid, gid, follow_symlinks=False)
     for unit_path in service.units_of(resolved.name, resolved.escaped_ref):
         link = wants_dir / Path(unit_path).name
         try:
@@ -1315,8 +1309,6 @@ def _restart(args) -> int:
     for warning in edges.provision_pending(record):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
-    # Warn about root-magic entrypoints (su-exec/gosu) that fail under
-    # rootless podman. Best-effort: never fails the start.
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
@@ -1523,10 +1515,6 @@ def _secret_set(args) -> int:
             f"nothing was typed for {key} of {args.name}, so there is nothing to encrypt"
         )
     blob = credentials.plant(args.name, key, stored)
-    # operator told only that this verb failed would re-type a credential that is
-    # already written. What the ask adds is immediacy — the blob reaches the
-    # service's podman store without waiting for the path unit to notice the
-    # change (spec 6.2) — and a box that cannot make that happen is told which
     sys.stdout.write(f"planted {key} of {args.name} in {blob}\n")
     credentials.ask_materialiser(args.name, key, blob)
     return 0
@@ -1842,8 +1830,6 @@ def _requirements(module: modules.Module, config) -> None:
 
 
 def _install_module(module: modules.Module, config) -> int:
-    # service created afterwards carries the credential, so it must exist first.
-    # The edge's own service declares no `routes:`, so this act mints nothing
     if module.name == GATE_MODULE:
         basicauth.ensure_directory()
         if not basicauth.in_force():
@@ -1932,8 +1918,6 @@ def _edge_group(module: modules.Module) -> None:
             continue
         tool.run(["usermod", "--append", "--groups", EDGE_GROUP, entry.name])
         sys.stdout.write(f"added {entry.name} to the {EDGE_GROUP} group\n")
-        # to `edge` (e.g. by `loginctl enable-linger` during `service.create`),
-        # it never picks up the group, and a container launched with
         _restart_user_manager(entry.name)
 
 
@@ -2728,11 +2712,6 @@ def _guarden_may(call: str) -> None:
     """
     real_uid = os.geteuid()
     sudo_uid = os.environ.get("SUDO_UID")
-    # Root's own call: the process IS root. `real_uid` (os.geteuid())
-    # cannot be forged by a non-root user.
-    # rule (sudo -u guarden ... weedr), SUDO_UID is the guarden user's uid
-    # → narrowed to GUARDEN_MAY only.
-    # None so the narrowed path simply never matches the guarden uid.
     try:
         guarden_uid = pwd.getpwnam(sudoers.GUARDEN_USER).pw_uid
     except KeyError:
@@ -2743,8 +2722,6 @@ def _guarden_may(call: str) -> None:
             sudo_uid_int = int(sudo_uid)
         except (ValueError, TypeError):
             sudo_uid_int = None
-    # Guarden account running weedr as root via the second sudoers rule
-    # (sudo -u guarden ... weedr) — narrowed to GUARDEN_MAY only.
     if (
         real_uid == 0
         and sudo_uid_int is not None
@@ -2760,8 +2737,6 @@ def _guarden_may(call: str) -> None:
         )
     if real_uid == 0:
         return
-    # A narrowed caller: only the mutator's own account (direct, not via
-    # sudo) may reach the narrowed verbs. SUDO_UID is NOT trusted here —
     if real_uid == guarden_uid and guarden_uid is not None and call in sudoers.GUARDEN_MAY:
         return
     raise errors.GuardenError(

@@ -68,11 +68,7 @@ BLOCK_KEYS = {
     "ssh": {"container", "user", "key", "scope"},
 }
 
-# `scrub:` is a MAPPING of two lists, and it is not in BLOCK_KEYS because that
-# table is the list-of-entries blocks: the generic check there refuses anything
 
-# that is not in the table is refused as a typo for every user: the vocabulary is
-# one place (spec 4, §7.1). The block is read by the pod's own renderer, and this
 POD_KEYS = {"name"}
 
 GROUPING_ONE_SERVICE_PER_APP = "one-service-per-app"
@@ -127,18 +123,12 @@ VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
-# the rendered file is written under in the service home. The closed form is
-# what keeps a target from naming a path the home cannot hold — a `//`, a `.`
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
-# port, which is what one service needs from a sibling that serves an HTTP or an
-# RPC API. A kind is in this tuple or a provider cannot name it, so adding a
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
 PORT_MIN = 1
 PORT_MAX = 65535
 
-# `pasta` reaches a provider in this host's loopback namespace; `tunnel` dials
-# the route hostname another host publishes, which this host cannot derive.
 VIA_PASTA = "pasta"
 VIA_TUNNEL = "tunnel"
 VIA_KINDS = (VIA_PASTA, VIA_TUNNEL)
@@ -832,6 +822,12 @@ def _schema(value: Any, path: Path) -> str | None:
         return None
     if not isinstance(value, str) or not value.strip():
         raise errors.GuardenError(f"the manifest {path}: schema is not a path")
+    parts = value.split("/")
+    if value.startswith("/") or any(part in ("", ".", "..") for part in parts):
+        raise errors.GuardenError(
+            f"the manifest {path}: schema names {value!r}, and it is a path inside the app "
+            f"directory — not absolute, and without an empty, `.` or `..` component"
+        )
     return value
 
 
@@ -1199,6 +1195,12 @@ def _config_files(value: Any, path: Path) -> list[ConfigFile]:
                 f"the manifest {path}: the config_files entry for {source!r} has "
                 f"`target: {target!r}`, and it is an absolute path inside the container "
                 f"matching {CONFIG_TARGET_RE.pattern}"
+            )
+        if any(part in ("", ".", "..") for part in target.split("/")[1:]):
+            raise errors.GuardenError(
+                f"the manifest {path}: the config_files entry for {source!r} has "
+                f"`target: {target!r}`, and it carries an empty, `.` or `..` component; "
+                f"the target is mirrored under the service home and must not escape it"
             )
         if target in seen:
             raise errors.GuardenError(

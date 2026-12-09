@@ -157,7 +157,7 @@ assert_mode "$creds/appbox-staging/DB_PASSWORD.cred" 600
 # registry and the render agree about them before anything exists in the engine.
 assert_file_has "$registry/appbox-staging.toml" 'databases = ["odoo", "btcpay"]'
 
-# The provider comes up. The start is what pulls the image (the the spec probe
+# The provider comes up. The start is what pulls the image (the probe
 # needs it) and what the unit generator turns into a running container, so the
 # wait is for the ENGINE, not for the command: a postgres that has not finished
 # initdb answers nothing, and `pg_isready` is the image's own question.

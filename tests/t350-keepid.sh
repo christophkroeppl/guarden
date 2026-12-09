@@ -926,7 +926,7 @@ sed -i 's|^Image=localhost/kid-staging:latest$|Image=localhost/kid-other:latest|
 run loom render "$changed" --service kid-staging --out "$changed/out-other"
 assert_exit 0
 [ "$(unit_line "$changed/out-other/units/app.container")" = "none" ] \
-    || _fail "a unit naming localhost/kid-other:latest renders $(unit_line "$changed/out-other/units/app.container") from a record whose owner_image is localhost/kid-staging:latest, and a unit the record does not answer renders no line  — the render alone never probes, so a line here is another image's pin installed until the next start repairs it"
+    || _fail "a unit naming localhost/kid-other:latest renders $(unit_line "$changed/out-other/units/app.container") from a record whose owner_image is localhost/kid-staging:latest, and a unit the record does not answer renders no line — the render alone never probes, so a line here is another image's pin installed until the next start repairs it"
 assert_file_missing "$changed/out-other/admin/kid.pod.d/50-guarden-keepid.conf"
 
 # --- a rebuild under the same tag is a DIFFERENT image -----------------------

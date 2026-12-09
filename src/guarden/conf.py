@@ -45,8 +45,6 @@ LOCK_ORDER = (
     "swap-fstab",
 )
 
-# deploy-<service> and deploy-<service>-<escaped-ref> compose with nothing above
-# them, so they sort after every named lock and never with each other.
 _DEPLOY = 99
 
 _held: list[tuple[str, int]] = []

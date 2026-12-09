@@ -238,10 +238,6 @@ def format_line(key: str, value: str, path: Path) -> str:
             f"quoted value: {value!r}"
         )
     if key in ("Exec", "Environment"):
-        # version of this refused any one-token value containing a space, which
-        # fired on `Exec=--flag="a b"` -- a legitimate value the generator emits
-        # containing one -- a refusal that was unreachable while reading like a
-        # check, which is worse than no check at all. `shlex` asks the question the
         try:
             arguments = shlex.split(value)
         except ValueError as exc:

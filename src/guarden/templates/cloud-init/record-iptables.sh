@@ -11,8 +11,8 @@
 # Both halves are recorded, and separately on purpose: `update-alternatives`
 # records which variant `/usr/sbin/iptables` NAMES, while ferm resolves its own
 # binary when loading a policy and prefers the `-legacy` names. The two can
-# disagree on a healthy host, and on the golden they did — which is the whole of
-# docs/notes/iptables-variant-must-be-stated.md.
+# disagree on a healthy host, and on the golden they did — which is why both
+# halves are recorded.
 set -eu
 
 vf=/var/lib/guarden-evidence

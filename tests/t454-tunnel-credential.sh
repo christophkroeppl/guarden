@@ -217,7 +217,7 @@ assert_file_lacks "$tunnel" "basicAuth"
 assert_file_lacks "$tunnel" "usersFile"
 assert_file_lacks "$tunnel" "forward-auth"
 
-# Amendment 0029: a tunnel route now renders an edge router (cloudflared dials
+# A tunnel route now renders an edge router (cloudflared dials
 # Traefik), but it carries no middleware — the edge file exists with a router
 # and no basicAuth/forward-auth.
 assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.yml"
@@ -244,7 +244,7 @@ assert_file_exists "$rendered"
 assert_file_has "$rendered" "basicAuth:"
 assert_file_has "$rendered" 'usersFile: "/etc/guarden/basicauth/edgeapp-staging.htpasswd"'
 
-# Amendment 0029: the promoted service's edge file exists (Traefik routes it)
+# The promoted service's edge file exists (Traefik routes it)
 # but carries no middleware; the edge half of another service still does.
 assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.yml"
 assert_file_lacks "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.yml" "basicAuth:"

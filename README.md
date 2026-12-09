@@ -24,7 +24,7 @@ one over files.
 | **furrow** | Builds and deploys, one build at a time, highest track weight first. |
 | **stakes** | Remembers the snapshots you care about. |
 | **hose** | Optional. Takes each project's CI pokes and redeploys the branch they name. |
-| **gate** | A module: the edge service and its route renderer. On by default. |
+| **gate-traefik** | A module: the edge service and its route renderer. On by default. |
 | **homepage** | A module: the dashboard service and its renderer. On by default. |
 
 You can install `soil`, `weedr`, `loom`, `roots`, `stakes` and `furrow` and stop there.
@@ -552,8 +552,7 @@ happen under one lock, so two mutations in a row cannot install out of order. Ev
 IPv4: `soil` disables IPv6, so there is no second address family to keep in step. A poke from
 CI never grants a port; it creates the service, leaves the port pending, and says so in the
 pull request's log until you grant it. The knobs live in `/etc/guarden/guarden.toml`; a path
-unit that promotes pending requests automatically is documented in
-[`docs/notes/repo-ports.md`](docs/notes/repo-ports.md) and deliberately not installed.
+unit that promotes pending requests automatically is deliberately not installed.
 
 There are exactly three ingress ports for the edge on a guarden host: `80/tcp` and `443/tcp` for
 a browser, plus `443/udp` for HTTP/3. The kernel holds them and forwards them to the edge's own
@@ -626,7 +625,7 @@ That directory is podman's rootless quadlet search path and is scoped by uid, so
 service's units pick the drop-in up. It is root-owned, and **guarden reads the drop-ins in it
 and puts them back into the rendered unit** — that is what makes a cap survive a regeneration
 — but it writes exactly one file there itself: `50-guarden-keepid.conf`, the keep-id pin
-the spec renders for a container whose image declares a non-root user. A manifest cannot
+guarden renders for a container whose image declares a non-root user. A manifest cannot
 state a weight or a cap; both come from the host.
 
 **Your own file beside it is yours, and it wins.** Drop-ins merge in alphabetical order by

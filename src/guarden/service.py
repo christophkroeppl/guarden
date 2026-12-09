@@ -86,8 +86,6 @@ GUARDEN_GROUP = "guarden"
 
 BUILD_INPUTS = (Path("Containerfile"), Path(".dockerignore"))
 
-# (`<home>/.local/share/containers/storage/secrets/secrets.json`, measured),
-# so one exclusion covers both of the things spec 6.6 names as never in the
 BUILD_EXCLUSIONS = (
     ".local/share/containers",
     ".config/containers",
@@ -111,8 +109,6 @@ class Source:
     def directory(self) -> Path:
         if self.kind == "poke":
             path = paths.STAGING / str(self.project) / str(self.sha)
-            # callers, so this cannot be reached with a path today — and the
-            # point of the belt is that the next caller need not know that.
             root = paths.STAGING.resolve()
             try:
                 resolved = path.resolve()
@@ -167,8 +163,6 @@ def parse_from(values: list[str], verb: str) -> Source:
                 raise errors.GuardenError(
                     f"--from poke takes <project>@<sha>, and {values[1]!r} is not that"
                 )
-            # **The project is a NAME and not a path, and it is checked as one.**
-            # The sha is refused a `/` and a `..`; the project was not, and the
             if not names.NAME_RE.match(project):
                 raise errors.GuardenError(
                     f"--from poke takes <project>@<sha>, and the project {project!r} "
@@ -404,10 +398,6 @@ def create(
         outcome.notes += _apply_volume_owners(
             manifest, resolved.name, granted, resolved.escaped_ref
         )
-        # The record must persist so the gate can read it. A converged poke
-        # still records the sha the operator pointed at (t362): the convergence
-        # answer is about the tree, not about which commit, so a nudge reaches
-        # only this path. Option B's `weedr service commit` updates the sha
         if source.kind == "poke" and source.sha and not resolved.escaped_ref:
             existing.deployed_sha = source.sha
         with conf.lock("registry"):
@@ -421,10 +411,6 @@ def create(
         outcome.notes += previews.admit(resolved, existing, now)
     outcome.fresh_instance = fresh
 
-    # so it cannot be the thing that decides whether the deploy happens: read
-    # at the record's own construction, it sat AFTER the system user, the home
-    # `manual` and is reported as a warning — so the label never vetoes the
-    # deploy in either direction.
     label, label_warnings = _source_label(source) if existing is None else (
         registry.SOURCE_MANUAL,
         [],
@@ -469,8 +455,6 @@ def create(
     record.provides = list(manifest.provides)
     if source_hash and not resolved.escaped_ref:
         record.source_hash = source_hash
-    # spec 3.4: what the manifest asked for, in manifest order. A grant is matched
-    # against this and against nothing else, so `weedr port open` can refuse a port
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
@@ -489,16 +473,12 @@ def create(
     _ensure_admin_units(identity.uid)
 
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
-        # Recorded before the volumes exist, not after: an instance that is not in
-        # the registry cannot be counted against the cap, reported by `list`, or
         previews.register(resolved, record, now)
     if source_hash and resolved.escaped_ref:
         record.instances[resolved.escaped_ref].source_hash = source_hash
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
-    # spec 5.3 step 9: on an ungated track every `@sensitive` key nothing has been
-    # planted for gets a value minted once, so a poke is never blocked on a human.
     if not resolved.track.gated:
         external = tuple(
             edges.credential_key(edge.auth, edge)
@@ -732,7 +712,7 @@ def create_service(
     for path in sorted(template_dir.rglob("*")):
         if path.is_file():
             target = quadlet_dir / path.relative_to(template_dir)
-            units.own_directory(target.parent, owner)
+            units.own_directory(target.parent, owner, paths.service_home(resolved.name))
             conf.write_file(target, path.read_text(encoding="utf-8"), TREE_MODE, owner)
 
     record = registry.Registry(
@@ -811,8 +791,6 @@ def _allocate(resolved, record, manifest, config, source: Source,
     wanted = _wanted(manifest, source)
     others = publications.held(records)
     instance_pubs = _instance_publications(record)
-    # Only this service's own persisted ports are trusted as owned: a port that
-    # is held by somebody else must not be released back into the pool.
     owned_current = {port for port in record.publication.values() if port not in others}
     taken = (others | instance_pubs) - owned_current
 
@@ -1149,8 +1127,6 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
         directory.mkdir(parents=True, exist_ok=True)
     for path in [tree, *sorted(tree.rglob("*"))]:
         if paths.SNAPSHOTS in path.parts:
-            # `OSError: [Errno 30] Read-only file system`) and their ownership
-            # is snapper's, not the service user's.
             continue
         if _in_podman_store(path, paths.service_home(name)):
             continue
@@ -1222,8 +1198,6 @@ def _apply_volume_owners(manifest, name: str, granted,
         notes += volumes.own_tree(
             paths.mount_source(name, declared[volume], volume, escaped_ref),
             pair,
-            # The bound the walk must stay inside. A symlink above the volume
-            # would otherwise resolve out of the service's tree, and this walk
             base=paths.mount_base(name, escaped_ref),
         )
     return notes
@@ -1315,8 +1289,6 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
         conf.set_owner(path, owner)
 
 
-# False — a `Path` is never equal to a string — so a check written that way
-# matched nothing and the exclusion was silently inert. The comparison is
 _PODMAN_STORE_PARTS = paths.PODMAN_STORE.parts
 _PODMAN_CONFIG_PARTS = paths.QUADLET.parts[:2]
 
@@ -1502,8 +1474,6 @@ def _reap_staging(parent: Path) -> None:
             except (OverflowError, ValueError):
                 pass
             except OSError:
-                # Anything else the kernel might answer, which for signal 0
-                # this cannot name: keep the tree rather than guess.
                 continue
         if entry.is_dir():
             shutil.rmtree(entry, ignore_errors=True)
@@ -1618,6 +1588,13 @@ def _render_source(directory: Path) -> Iterator[Path]:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
         for path in [stage, *sorted(stage.rglob("*"))]:
+            if path.is_symlink():
+                raise errors.GuardenError(
+                    f"the render source carries a symlink at {path}, and a staged tree is "
+                    f"copied and owned as root: a link there would make the chmod act on its "
+                    f"target",
+                    errors.REJECTED_INPUT,
+                )
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage
     finally:
@@ -1813,8 +1790,6 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
             units.install(source, name, escaped_ref)
 
 
-# three take the probe's root row and no other — a group part cannot make a
-# root declaration non-root. Reading `root` through the passwd row while `0`
 ROOT_DECLARATIONS = frozenset({"", "0", "root"})
 
 
@@ -1939,14 +1914,6 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
     user, entrypoint, command = _image_config(name, record, reference)
     declared = user
     if _is_root_declaration(declared):
-        # user a gosu or su-exec would switch to) and never a passwd row picked
-        # by itself: every row of a base image is a system account, and a pin
-        # on one would put init on a uid the application never asked for — on
-        # an image with no `USER` line the pin IS what pid 1 runs as (measured,
-        # root (measured, t352: pid 1 = 0 under `keep-id:uid=3000`). Either
-        # way the application never asked for that account. Nothing defensible
-        # only the pinned pair, which would stop an entrypoint that drops
-        # privileges rather than fix its owner).
         handoff = _entrypoint_user(name, record, reference, [*entrypoint, *command])
         if handoff is None:
             return (0, 0)
@@ -1957,8 +1924,6 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
         if separator:
             if _is_number(gid_text):
                 return (uid, int(gid_text))
-            # A numeric uid with a name for its group. The group database is
-            # the only one this row reads: /etc/passwd is not opened for a
             group = _image_file(name, record, reference, "/etc/group")
             if group is None:
                 raise _cannot_run(name, record, reference, gid_text)
@@ -1985,10 +1950,6 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
             "/etc/passwd does not name",
             errors.REJECTED_INPUT,
         )
-    # The row must carry the fields this branch reads: the uid at index 2 and
-    # — where the declaration names no group of its own — the gid at index 3.
-    # A row that stops short of the gid (`app:x:1000`) is the image's own
-    # declaration, incomplete, and an incomplete declaration is refused where
     uid_where = f"the uid of the user {uid_text!r} in /etc/passwd"
     uid_text_read = _row_field(name, reference, entry, 2, "uid", "/etc/passwd", uid_text)
     if not separator:
@@ -2206,17 +2167,9 @@ def _strlist(value) -> list[str]:
     return []
 
 
-# and the exec form — must accept the SAME set of targets. They used not to:
-# the in-word form took the user part and went on, and the exec form's
 HANDOFF_TARGET = r"(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+)(?::(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+))?"
 HANDOFF = re.compile(r"(?:^|[\s;|&])(?:gosu|su-exec)\s+(" + HANDOFF_TARGET + ")")
 
-# elements, so a scan that looks for `gosu <user>` inside one word never sees
-# them together — the probe answered "no handoff" without having looked and
-# recorded root as an answer (t351's kidexec). The next element is taken only
-# when it is the token `HANDOFF` would have captured, so a handoff command
-# followed by something that is not a user (`gosu --help`, a stray `--`) is
-# skipped rather than answered with a name the image's passwd will refuse.
 HANDOFF_COMMANDS = frozenset({"gosu", "su-exec"})
 HANDOFF_USER = re.compile(HANDOFF_TARGET)
 
@@ -2475,8 +2428,6 @@ def start_units(name: str, escaped_ref: str | None = None) -> None:
     empty unit directory is a failure is a question for the verb that promises a
     start, and `weedr service start` is the only one.
     """
-    # Reload first: a `.container` file is a DECLARATION, and the unit exists only
-    # once quadlet's generator has run. The manager has not reloaded since the
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
     for unit in units_of(name, escaped_ref):
         _unit(name, "start", units.entry_stem(unit, escaped_ref))

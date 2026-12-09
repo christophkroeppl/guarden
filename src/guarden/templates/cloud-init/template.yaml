@@ -52,8 +52,7 @@
 #   xtables binary it loads a policy with, measured on the golden by reading the
 #   argv out of `ferm --shell`. Both families of tooling are therefore installed:
 #   the nft ones for what an operator reading nft sees, and the legacy table for
-#   the rules actually in force. See
-#   docs/notes/iptables-variant-must-be-stated.md.
+#   the rules actually in force.
 #
 # The runcmd step below records which table the rules go in before any phase
 # runs, so a machine booting into the two halves disagreeing says so there rather

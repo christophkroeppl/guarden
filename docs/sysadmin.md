@@ -871,7 +871,7 @@ The rest of the host, and where to look when a path is not what you expected:
 | path | what it is |
 |---|---|
 | `/usr/lib/guarden/` | guarden's own files, root-owned, never written by a deploy |
-| `/etc/guarden/guarden.toml` | the environment, network, ingress and module tables. Four writers, all under the `modules` lock and all through the spec §3.5 protocol: `weedr module add` appends to `[modules] enabled` and rewrites nothing else; `soil install` writes the derived `ingress.alias` (from the pinned `-g`), seeds `[modules] enabled` from cloud-init, and writes `host.admin_user`. Two share `[modules] enabled`, so a write re-reads the file under the lock rather than trusting what it saw before it |
+| `/etc/guarden/guarden.toml` | the environment, network, ingress and module tables. Three writing verbs, all under the `modules` lock and all through the spec §3.5 protocol: `soil install` writes the derived `ingress.alias` (from the pinned `-g`), seeds `[modules] enabled` from cloud-init, and writes `host.admin_user`; `weedr module add` appends to `[modules] enabled`; `weedr module remove` takes an entry back out. Three share `[modules] enabled`, so a write re-reads the file under the lock rather than trusting what it saw before it |
 | `/etc/guarden/services/<name>/overrides.toml` | admin grants: ports, firewall rules, retention, groups, mounts |
 | `/etc/guarden/firewall/00-ssh.conf` | SSH accept: root:root 0600, seed-once, its own `guarden-ssh` chain, first rule in INPUT after conntrack and lo — written by `soil firewall` |
 | `/etc/guarden/firewall/10-framework.conf` | ferm skeleton, the interface's `route_localnet` — written by `soil firewall`. No grant reaches this file |

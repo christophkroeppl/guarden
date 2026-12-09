@@ -58,18 +58,12 @@ from __future__ import annotations
 
 from guarden import paths
 
-# The rule's own home. Root-owned and read-only to everyone else: a grant that
-# the grantees can edit is not a grant. It comes from `paths` so a prefixed
 SUDOERS_FILE = paths.ETC / "sudoers.d" / "guarden"
 
 GRANTEE = "hose"
 
 RUN_AS = "guarden"
 
-#
-# A sudoers command with associated arguments must match the caller's
-# arguments EXACTLY (`man sudoers`: "the arguments in the Cmnd must match
-# exactly those given by the user on the command line"). So a rule naming
 VERBS = (
     ("furrow", "deploy"),
     ("furrow", "preview drop"),
@@ -80,8 +74,6 @@ VERBS = (
 
 GUARDEN_USER = "guarden"
 
-# statement of the intended policy that exists. It is enforced HERE rather than
-# in a sudoers rule because a sudoers rule cannot name a verb together with
 GUARDEN_MAY = frozenset(
     {
         "weedr service create",
@@ -158,8 +150,6 @@ def rule_text() -> str:
         "",
     ]
     for program, verb in VERBS:
-        # **The `*` is what makes the rule match the real invocation.** A
-        # sudoers command with arguments must match them EXACTLY, so a rule
         lines.append(f"{GRANTEE} ALL=({RUN_AS}) NOPASSWD: {BIN / program} {verb} *")
     lines.append(f"{GUARDEN_USER} ALL=(root) NOPASSWD: {BIN / 'weedr'}")
     return "\n".join(lines) + "\n"

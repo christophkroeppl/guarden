@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """The tunnel's ingress hostnames, read back the way cloudflared reads them.
 
-usage: t454-tunnel-hostname.py <tunnel-config> <hostname> [<hostname>...]
+usage: t455-tunnel-hostname.py <tunnel-config> <hostname> [<hostname>...]
 
 The tunnel's ingress file is YAML and cloudflared matches it **first match
 wins**, so a hostname that is not in the list is a hostname the tunnel does not
@@ -18,7 +18,7 @@ Each named hostname must be present as the `hostname` of a rule that has a
 `service` — a rule without a service is not a route, and a route whose service
 is empty dials nothing.
 
-Run by tests/t454-tunnel-hostname.sh.
+Run by tests/t455-tunnel-hostname.sh.
 """
 
 from __future__ import annotations
@@ -37,7 +37,7 @@ def check(condition: bool, what: str) -> None:
 
 def main() -> int:
     if len(sys.argv) < 3:
-        sys.stderr.write("usage: t454-tunnel-hostname.py TUNNEL-CONFIG HOSTNAME...\n")
+        sys.stderr.write("usage: t455-tunnel-hostname.py TUNNEL-CONFIG HOSTNAME...\n")
         return 2
     with open(sys.argv[1], encoding="utf-8") as handle:
         document = yaml.safe_load(handle)

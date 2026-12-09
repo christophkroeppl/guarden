@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ticket 221: the three the spec/the spec credential-unit defects, found by
+# Ticket 221: the three credential-unit defects, found by
 # reading and unfixable by any suite that did not already have them fixed.
 #
 # Each defect is a unit that exists on disk and does nothing, or a unit that

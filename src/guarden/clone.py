@@ -1,6 +1,6 @@
 """The snapshot-clone chain: a tmp container, a dump, a scrub and a load.
 
-ticket 327,. **The operation an operator performs when a production
+ticket 327. **The operation an operator performs when a production
 database is cloned onto a staging one**, which guarden had no verb for and which
 the operator performed by hand in twelve steps
 (phase-a-snapshot-clone-testrun.md, §9).

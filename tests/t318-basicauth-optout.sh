@@ -146,7 +146,7 @@ assert_owner "$overrides" root:guarden
 
 # The registry is NOT where the setting lives. It is the mutator's record of
 # what IS — the MINT — and a grant in the registry makes a projection a grant
-#. The registry therefore still says the login was minted, and
+# The registry therefore still says the login was minted, and
 # carries no opt-out.
 assert_file_has "$reg" "basicauth = true"
 assert_file_lacks "$reg" "required"

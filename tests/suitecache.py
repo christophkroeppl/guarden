@@ -48,7 +48,7 @@ reaches those through helpers whose arguments cannot be resolved from
 outside — `stage_config` reads `fixtures/$1` and `$1` is a bare name in the
 suite. The root `.env.schema` is in every key as an over-approximation: no
 suite in a machine run reads it — its reader is the unit test
-`tests/test_env_schema.py`, which a cut never runs  — and carrying it
+`tests/test_env_schema.py`, which a cut never runs — and carrying it
 costs one hash, so it stays on the safe side of the approximation.
 
 **Everything under `tests/` that is not a suite is in every key**, and the

@@ -52,23 +52,15 @@ STAGING = LIB / "staging"
 SHARED = LIB / "shared"
 STAKES = LIB / "stakes"
 EDGE_DYNAMIC = LIB / "edge" / "dynamic"
-# `guarden`-owned rather than root-owned like every other `shared/` directory,
-# because `twig` runs as `guarden` and `shared/<name>/` is read-only to it.
 DASHBOARD = SHARED / "dashboard"
 
 TUNNEL = LIB / "tunnel"
 TUNNEL_CONFIG = TUNNEL / "config.yml"
 
-# the vendor is recomputed from it on every run. The store is `0750 root:guarden`
-# like the registry, because it describes who may reach what and only root writes
 SHARE = LIB / "share"
 
-# The Cloudflare API token the share reconciler holds, root-owned and unreadable
-# by any service user. The value is never in `guarden.toml`; that file records the
 SHARE_TOKEN = ETC_GUARDEN / "share.api-token"
 
-# Guarden's own files live under /usr/lib/guarden, which is root-owned and never
-# written by a deploy; /usr/bin carries one symlink per program so each is
 USR_LIB = PREFIX / "usr" / "lib"
 USR_LIB_GUARDEN = USR_LIB / "guarden"
 BIN = USR_LIB_GUARDEN / "bin"
@@ -80,11 +72,7 @@ USR_BIN = PREFIX / "usr" / "bin"
 LOCKS = PREFIX / "run" / "guarden" / "locks"
 PROC_SYS = PREFIX / "proc" / "sys"
 
-# **It is the ONLY path to an admin's own configuration**. There is
-# no staging copy of it: no program reads an admin's file from somewhere else
 QUADLET = Path(".config/containers/systemd")
-# podman's own store inside a service's home. Root-relative, the way QUADLET is:
-# a walk of the service tree must leave it exactly as podman made it.
 PODMAN_STORE = Path(".local/share/containers")
 
 TEMPLATES = Path(os.environ.get("GUARDEN_TEMPLATES") or (PREFIX / "usr/lib/guarden/templates"))
@@ -219,12 +207,6 @@ def removed(service: str, when: str, vol: str) -> Path:
 
 SNAPSHOTS = ".snapshots"
 
-# container is rootless: its `uid 0` is the *service* uid through
-# `/etc/subuid`, so it cannot chown a directory owned by the real host root.
-# **So the container never sees `.snapshots` at all**, because what it mounts is
-# the payload directory and `.snapshots` is its SIBLING, not its child. The
-# Its mount source is the subvolume itself. says so, and the rule
-# that changed every volume would be a rule about a problem only `state` has.
 DATA = "data"
 
 
@@ -242,7 +224,7 @@ def payload_at(tree: Path, kind: str) -> Path:
     **The rule is stated once and asked from two places.** The renderer writes
     this path into every `Volume=` line, and `weedr clone` mounts a clone of one
     volume root at the same point in the container; a caller that derived the
-    path itself would be a second statement of, which is how `clone`
+    path itself would be a second statement of it, which is how `clone`
     fell behind the render in the first place.
     """
     return tree / DATA if kind == STATE else tree

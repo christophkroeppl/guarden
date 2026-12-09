@@ -104,14 +104,6 @@ def path_argument(value: Path) -> str:
     return str(value)
 
 
-# `HOME=/root` and `USER=root`. The comment named both tools; only the second
-# behaves the way the comment describes.
-# keyed by `$USER`, and forcing `USER=root` into podman answers `cannot find
-# UID/GID for user root: no subuid ranges found for user "root" in /etc/subuid`
-#     be able to enter: `cannot chdir to /root: Permission denied`.
-#
-# (`XDG_RUNTIME_DIR` arrives unset), and a systemd oneshot's environment is
-# only `PWD=/` and `USER=root` with no `XDG_*` at all — so the credential
 
 SCRUB_REMOVE = (
     "XDG_CONFIG_HOME",
@@ -123,8 +115,6 @@ SCRUB_REMOVE = (
     "CONTAINERS_POLICY_JSON",
     "PWD",
     "OLDPWD",
-    # **Removed rather than only overwritten.** `XDG_RUNTIME_DIR` is SET below
-    # when the account's own manager has made `/run/user/<uid>` — but it is
     "XDG_RUNTIME_DIR",
 )
 

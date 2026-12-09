@@ -7,7 +7,7 @@ root-owned `<name>.target` into the system path podman's generator reads, and
 installs the shared slice `roots` and `twig` read.
 
 The renderer runs as `guarden` and never as root, including over a module's own
-shipped source: is about who runs the code that reads configuration,
+shipped source: this is about who runs the code that reads configuration,
 and the mutator itself never runs a converter over anything.
 """
 
@@ -28,8 +28,6 @@ LOOM = paths.BIN / "loom"
 SHARED_MODE = 0o750
 SHARED_FILE_MODE = 0o640
 SYSTEM_UNIT_MODE = 0o640
-# would refuse the edge and every other uid the generator runs as, and the
-# service-owned owner would refuse the generator too, because the generator
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
 
@@ -162,10 +160,6 @@ def _converge(path: Path, owner: tuple[int, int], home: Path) -> bool:
         conf.set_owner(path, owner)
         os.chmod(path, paths.TREE_MODE)
     except OSError as exc:
-        # act on. The `stat` above is swallowed because a path that cannot be
-        # read is a path that cannot be corrected and there is nothing to
-        # say; a path that CAN be read and cannot be CHANGED is a fact about
-        # the host, and it is exit `1` with the path named (spec 1.2).
         raise errors.GuardenError(
             f"{path} could not be brought to the tree's own mode and owner: "
             f"{exc.strerror or exc}",
@@ -202,7 +196,7 @@ def _chain_up(root: Path, home: Path) -> Iterator[Path]:
         yield base.joinpath(*parts[:index])
 
 
-def own_directory(path: Path, owner: tuple[int, int]) -> None:
+def own_directory(path: Path, owner: tuple[int, int], home: Path) -> None:
     """A directory inside a service's home, owned by that service's user.
 
     `conf.write_file` creates the parent with `mkdir(parents=True)` and
@@ -239,6 +233,16 @@ def own_directory(path: Path, owner: tuple[int, int]) -> None:
     of a directory the SERVICE may have replaced with a link is an escalation
     waiting to happen, and the repair is a converged create's job.
     """
+    base = home.resolve()
+    probe = path
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if probe.is_symlink() or not probe.resolve().is_relative_to(base):
+        raise errors.GuardenError(
+            f"{path} resolves outside {home}, so no directory on the way to it is "
+            f"created or owned",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     missing: list[Path] = []
     probe = path
     while not probe.exists():
@@ -246,6 +250,11 @@ def own_directory(path: Path, owner: tuple[int, int]) -> None:
         probe = probe.parent
     for directory in reversed(missing):
         directory.mkdir(parents=True, exist_ok=True)
+        if directory.is_symlink() or not directory.resolve().is_relative_to(base):
+            raise errors.GuardenError(
+                f"{directory} is a link or resolves outside {home}, so it is not owned",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         conf.set_owner(directory, owner)
         os.chmod(directory, paths.TREE_MODE)
 
@@ -365,13 +374,13 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         relative = path.relative_to(out / "units")
         body = path.read_text(encoding="utf-8")
         target = unit_dir(service, escaped_ref) / relative
-        own_directory(target.parent, owner)
+        own_directory(target.parent, owner, paths.service_home(service))
         conf.write_file(target, body, paths.TREE_MODE, owner)
         written.append(str(target))
         entry = search_entry(relative, escaped_ref)
         if entry is not None:
             mirror = unit_dir(service) / entry
-            own_directory(mirror.parent, owner)
+            own_directory(mirror.parent, owner, paths.service_home(service))
             conf.write_file(mirror, body, paths.TREE_MODE, owner)
             written.append(str(mirror))
 
@@ -697,6 +706,11 @@ def _config_files(out: Path, service: str, owner: tuple[int, int]) -> list[str]:
     written: list[str] = []
     for path in sorted(_files(source)):
         target = home / path.relative_to(source)
+        if not target.is_relative_to(home):
+            raise errors.GuardenError(
+                f"the rendered config file {target} is outside the service home {home}, "
+                f"so it is refused rather than written"
+            )
         _config_dirs(target, home, owner)
         conf.write_file(target, path.read_text(encoding="utf-8"), SYSTEM_UNIT_MODE, owner)
         written.append(str(target))

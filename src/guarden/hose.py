@@ -323,8 +323,6 @@ def _poke(project: projects.Project, args) -> int:
 
     files = unpack(sys.stdin.buffer, target_dir)
     sys.stdout.write(f"unpacked {files} files into {target_dir}\n")
-    # and "a failed deploy is not a reason to leave one behind" has to mean it
-    # on every path out, not only on the one that returns.
     try:
         return _deploy(target, args, project)
     finally:

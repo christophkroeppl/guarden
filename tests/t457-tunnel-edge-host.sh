@@ -35,8 +35,7 @@
 # packet counter is read across each row, so the second row failing and the first
 # not is what says the policy is loaded rather than that nothing was. The
 # producer's own name does NOT resolve here — no zone, no Cloudflare account —
-# and the live round trip is a MANUAL check in
-# `docs/notes/tunnel-edge-manual-check.md`, which this suite does not pretend to
+# and the live round trip is a MANUAL check, which this suite does not pretend to
 # have made.
 #
 # Real host, real uid, real render: `GUARDEN_PREFIX=/`, as `t84` and `t455` do.
@@ -178,7 +177,7 @@ assert_file_lacks /etc/systemd/system/guarden-order.target "orders"
 
 # --- 4. the credential is a request, and guarden plants nothing --------------
 #
-# **the spec.** The token on this edge is a Cloudflare Access service token, so
+# **The credential is a request, and guarden plants nothing.** The token on this edge is a Cloudflare Access service token, so
 # the vendor issues it: guarden cannot mint one that authenticates, and a minted
 # value would be one the gate counts as present and the producer answers `401`
 # to. The absence is the assertion.
@@ -415,9 +414,7 @@ assert_stdout_lacks "Name:"
 # code: busybox's `nslookup` returns 0 on a name it cannot resolve, so a status
 # would read as success and mean nothing.
 #
-# The live round trip is a MANUAL check —
-# `docs/notes/tunnel-edge-manual-check.md` carries the procedure and the result
-# — and nothing here claims to have made it.
+# The live round trip is a MANUAL check, and nothing here claims to have made it.
 run_in "$home" setpriv --reuid="$consumer" --regid="$consumer" --clear-groups \
     env -u OLDPWD HOME="$home" PWD="$home" USER="$consumer" LOGNAME="$consumer" \
     XDG_RUNTIME_DIR="$runtime" podman run --rm --log-level=error \

@@ -212,8 +212,6 @@ def write_marker(service: str) -> None:
     host that has no auth provider rather than a file it is about to get.
     """
     conf.write_file(MARKER, f"{service}\n", MARKER_MODE, (0, users.group_id("guarden")))
-    # through it -- under an 027 umask that is a `0750 root:root` directory it
-    # cannot traverse. `shutil.chown` raises `LookupError` for a group that
     try:
         os.chmod(MARKER.parent, 0o750)
         shutil.chown(MARKER.parent, group="guarden")

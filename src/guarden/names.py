@@ -112,6 +112,14 @@ def resolve(name_argument: str, tracks: list[Track], allow_default: bool) -> Res
             errors.REJECTED_INPUT,
         )
     validate(service)
+    if ref is not None:
+        for part in ref.split("/"):
+            if part in ("", ".", ".."):
+                raise errors.GuardenError(
+                    f"{name_argument!r} names the ref {ref!r}, and a ref segment may not be "
+                    f"empty, `.` or `..`: it becomes a directory name",
+                    errors.REJECTED_INPUT,
+                )
 
     segment = environment_segment(service)
     match = next((track for track in tracks if track.name == segment), None)
