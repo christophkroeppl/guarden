@@ -129,7 +129,7 @@ def _filter_set(name: str) -> None:
     try:
         firewall.print_diff(firewall.install(config_mod.load()))
         firewall.load_set()
-    except Exception as exc:  # best-effort: allocation already persisted
+    except Exception as exc:
         sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
 
 

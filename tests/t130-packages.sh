@@ -28,7 +28,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). `.venv/bin` is kept first because it is the checkout's interpreter
+# the spec). `.venv/bin` is kept first because it is the checkout's interpreter
 # and not a stand-in for anything.
 export PATH="$GUARDEN_ROOT/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 

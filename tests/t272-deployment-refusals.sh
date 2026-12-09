@@ -152,7 +152,7 @@ assert_stderr_lacks "podlet"
 
 # --- the Compose vocabulary: a network ---------------------------------------
 
-# A `networks:` name resolves to the app's own pod (ADR-0026). The document-level
+# A `networks:` name resolves to the app's own pod. The document-level
 # table is accepted when its only key is the pod's name and it states no options;
 # every other name is refused by name, with the pod named in the diagnostic.
 # The service-level list is accepted when it names the pod; the implicit default

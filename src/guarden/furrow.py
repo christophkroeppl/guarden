@@ -1,7 +1,7 @@
 """furrow — the build queue and the deploy order.
 
 spec 6.6. Unprivileged, and the only program that calls weedr on a schedule.
-The order is the point (ADR-0011): ensure, render, build, gate, stop, install,
+The order is the point: ensure, render, build, gate, stop, install,
 start, with the build and the gate both landing before the stop so a failed
 either leaves the running container running. It never touches podman.
 
@@ -135,9 +135,6 @@ def _root(*words: str) -> list[str]:
     rule cannot narrow an argument and this must not try to (spec 6.6).
     """
     if os.geteuid() == 0:
-        # Already root: the rule is what an unprivileged furrow needs, and
-        # calling through sudo anyway would leave the VM harness unable to
-        # deploy at all.
         return [_installed(WEEDR, "soil install --apply", "the mutator"), *words]
     return ["sudo", "-n", str(WEEDR), *words]
 
@@ -158,13 +155,8 @@ def _installed(program: Path, phase: str, role: str) -> str:
     return str(program)
 
 
-# --- the queue on disk --------------------------------------------------------
-#
-# `/var/lib/guarden/queue`, a directory of files, so `ls` answers what is
-# waiting and a reboot does not lose an accepted request. The locks that cover
 # it are on tmpfs, because a lock that outlived the process that took it would
 # only be a stale lock — while the claim a file records is on disk and is
-# reclaimed by the pid in it.
 
 
 def _require_queue() -> None:
@@ -269,8 +261,8 @@ def _claim() -> dict | None:
 
     A request that needs a build waits for a free lane; one that pulls a
     prebuilt image never does, because it competes for no resource with anything
-    and putting it behind a lane would make the box feel broken for no reason
-    (ADR-0010). The claim and the lane are one act because both are the state of
+    and putting it behind a lane would make the box feel broken for no reason.
+    The claim and the lane are one act because both are the state of
     the queue directory and nothing else takes this lock.
     """
     with conf.lock("queue"):
@@ -333,7 +325,6 @@ def _request_name(resolved: names.Resolved, sha: str) -> str:
     return f"{resolved.name}@{sha}"
 
 
-# --- a request ---------------------------------------------------------------
 
 
 def _poke(values: list[str] | None, sha_argument: str | None, known: bool, name: str
@@ -374,11 +365,6 @@ def _poke(values: list[str] | None, sha_argument: str | None, known: bool, name:
             f"from two validated components",
             errors.REJECTED_INPUT,
         )
-    # **The project is a NAME, and it is checked as one.** The sha is checked
-    # against a closed pattern; the project was only checked for being
-    # non-empty, and the project is the half that becomes a directory — so
-    # `--from poke ../../tmp/evil@9f2c1ab` assembled a staging path OUTSIDE the
-    # staging area. The same rule a service name gets.
     if not names.NAME_RE.match(project):
         raise errors.GuardenError(
             f"`--from poke` takes a project that is a name, and {project!r} is not "
@@ -450,7 +436,6 @@ def _enqueue(args) -> list[dict]:
     one_service = len(shipped) > 1 and grouping == manifest_mod.GROUPING_ONE_SERVICE
 
     if one_service:
-        # One request for the whole project; build if any app needs one.
         build = any(_wants_build(app.root) for app in shipped)
         entries = [
             _write_request(
@@ -554,7 +539,6 @@ def _write_request(resolved: names.Resolved, project: str, sha: str, position: i
     return entry
 
 
-# --- the deploy order --------------------------------------------------------
 
 
 def _step(name: str, detail: str) -> None:
@@ -681,25 +665,19 @@ def _is_root_call() -> bool:
     if os.geteuid() != 0:
         return False
     sudo_uid = os.environ.get("SUDO_UID")
-    # Resolve the guarden user's uid. On hosts without a guarden user
-    # (dev machines, test runners) this raises KeyError — degrade to
     # None so the narrowed path simply never matches the guarden uid.
     try:
         guarden_uid = pwd.getpwnam(sudoers.GUARDEN_USER).pw_uid
     except KeyError:
         guarden_uid = None
-    # Guard against a non-numeric (spoofed) SUDO_UID.
     sudo_uid_int = None
     if sudo_uid is not None:
         try:
             sudo_uid_int = int(sudo_uid)
         except (ValueError, TypeError):
             sudo_uid_int = None
-    # Guarden account running furrow as root via sudo (sudo furrow) — narrowed,
-    # NOT root's own, so the per-project binding is enforced.
     if sudo_uid_int is not None and guarden_uid is not None and sudo_uid_int == guarden_uid:
         return False
-    # Root's own call (direct root, sudo by root, or admin via sudo) — unrestricted.
     return True
 
 
@@ -777,10 +755,6 @@ def _deploy(entry: dict) -> int:
         list(config_mod.load().tracks),
         allow_default=False,
     )
-    # The RAW ref, because this string is the mutator's command-line argument and
-    # every verb escapes a ref itself. The escaped form belongs in the queue file
-    # and the deploy lock, which name things on a filesystem; it does not belong
-    # in an argument the mutator will escape a second time.
     target = (
         resolved.name if not resolved.ref else f"{resolved.name}/{resolved.ref}"
     )
@@ -798,7 +772,7 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
 
     A step that raises ends the sequence there, and the build and the gate both
     land before the stop, so a failed either leaves the running container
-    running (ADR-0011).
+    running.
 
     An app already at this tree is not stopped: the convergence question is
     asked before the stop, not after it (§6.6 step 0), so a poke of an unchanged
@@ -908,8 +882,6 @@ def _install(entry: dict, resolved: names.Resolved, target: str, app: str) -> No
         "ingest", target, f"the rendered units of {target} did not install",
         *_ingest_argv(entry),
     )
-    # Option B: record the sha the build actually deployed. A ref is a named
-    # snapshot, not a commit, so it gets no sha.
     if entry.get("sha") and not resolved.escaped_ref:
         _step("commit", f"{apps.label(target, app)}: {entry['sha']}")
         _weedr(
@@ -990,7 +962,6 @@ def _settled(mine: str) -> int | None:
     return int(entry.get("outcome") or 1)
 
 
-# --- the read verbs ----------------------------------------------------------
 
 
 def _visible(entries: list[dict]) -> list[dict]:
@@ -1097,11 +1068,6 @@ HANDLERS = {
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # A LEAF group records its own name in `verb`, so args.verb there is the group
-    # repeated and every lookup missed: "furrow deploy deploy is not implemented"
-    # for a verb that is implemented. A NESTED verb (`preview drop`, `queue list`)
-    # puts the real verb there, and passing None for those lost it — "furrow
-    # preview is not implemented". So: the verb, unless it merely repeats the group.
     verb = args.verb if args.verb and args.verb != args.group else None
     call = cli.invocation("furrow", args.group, verb)
     handler = HANDLERS.get(call)

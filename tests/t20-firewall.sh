@@ -13,7 +13,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014), and both the assertions below and the
+# the spec), and both the assertions below and the
 # programs under them have to reach the real `getent`, `dpkg-query`, `systemctl`,
 # `snapper`, `sysctl` and `install` -- otherwise this file is asking a fake what
 # it had been asked to do, which is the whole thing the rewrite exists to stop.

@@ -48,9 +48,6 @@ VPS = "vps"
 PROFILES = (GOLDEN_VM, VPS)
 
 DEFAULT_REPO_URL = "https://github.com/christophkroeppl/guarden.git"
-# The ultimate fallback when git cannot answer (tarball, no .git, no git binary).
-# own_branch() resolves to the actual checkout branch; DEFAULT_REPO_BRANCH is
-# derived from it at module load so the rest of the program sees the real branch.
 _FALLBACK_BRANCH = "main"
 DEFAULT_REPO_DIR = "/usr/local/src/guarden"
 
@@ -137,9 +134,6 @@ def own_branch() -> str:
     return branch
 
 
-# Resolved at module load: the actual branch of this checkout, or the fallback
-# when git cannot answer. Every default parameter and constant that used to
-# carry a hardcoded branch name now sees the real branch.
 DEFAULT_REPO_BRANCH = own_branch()
 
 

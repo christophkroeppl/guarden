@@ -24,7 +24,7 @@
 #     succeeds — so the assertion "the write was refused" goes red, and the
 #     file's owner is the container's own uid, ALIASED into the service's own
 #     subuid band rather than being the service's (which is the shape ticket
-#     277 opened ADR-0019 to stop).
+#     277 opened the spec to stop).
 #   * **A container cannot write OUTSIDE its own tree.** The mechanism is the
 #     same `0700`, on the OTHER service's tree: the container cannot even
 #     `statfs` it, so the bind is refused at mount time (`Error: statfs
@@ -246,7 +246,7 @@ if [ "$GUARDEN_EXIT" = 0 ]; then
         "$own_uid") _fail "the stranger's file is owned by the service's own uid, so the mapping was not measured" ;;
     esac
     if [ "$intruder_owner" -ge "$own_band" ] && [ "$intruder_owner" -lt "$((own_band + own_count))" ]; then
-        echo "MEASURE: the stranger's file is owned inside $OWNER's own subuid band ($own_band..$((own_band + own_count - 1))), which is the aliasing ADR-0019 exists to stop"
+        echo "MEASURE: the stranger's file is owned inside $OWNER's own subuid band ($own_band..$((own_band + own_count - 1))), which is the aliasing the spec exists to stop"
     else
         _fail "the stranger's file is owned by uid $intruder_owner, which is outside $OWNER's band $own_band..$((own_band + own_count - 1)); the mapping was not what this file measures"
     fi

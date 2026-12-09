@@ -90,7 +90,7 @@ class InstanceAdminDropinTest(unittest.TestCase):
         self.assertTrue(other.exists(), "another instance's drop-in must survive")
 
     def test_the_admins_own_file_in_the_instances_directory_survives(self) -> None:
-        """Guarden takes the file it wrote and nothing else (ADR-0019)."""
+        """Guarden takes the file it wrote and nothing else."""
         admin = self._write_dropin(
             f"app-{self.escaped}.container.d",
             "90-admin.conf",

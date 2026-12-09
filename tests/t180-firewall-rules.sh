@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A service-requested firewall rule, end to end at the CLI seam
-# (ticket 180, spec 7.7, ADR-0013), and the one accept guarden renders without
-# anybody asking: the host's stub resolver (ticket 260, spec 7.6, ADR-0015).
+# (ticket 180, spec 7.7), and the one accept guarden renders without
+# anybody asking: the host's stub resolver (ticket 260, spec 7.6).
 #
 # The subject is the four load-bearing rules and the order they hold in. A
 # request installs nothing; the grant is a root verb on no sudoers rule; the
@@ -26,7 +26,7 @@
 # What this file does **not** assert is the honest limit of a grant: that a
 # granted rule matching `-o lo` and accepting really does reopen loopback for
 # that match. That is a property of the rendered text and is stated in
-# SECURITY.md 2.5, docs/sysadmin.md and ADR-0013; re-testing it here would be
+# SECURITY.md 2.5, docs/sysadmin.md and the spec; re-testing it here would be
 # testing iptables.
 #
 # machine: fresh
@@ -308,7 +308,7 @@ last_accept=$(grep -n -- "jump ACCEPT" "$conf" | tail -1 | cut -d: -f1)
 [ "$last_accept" -lt "$drop_line" ] \
     || _fail "an accept landed after the deny"
 
-# --- the stub resolver's accept (ticket 260, spec 7.6, ADR-0015) -----------
+# --- the stub resolver's accept (ticket 260, spec 7.6) -----------
 
 # Everything above is somebody's grant. This is the one accept guarden renders
 # with nobody asking, and the four things that make that safe are asserted here:
@@ -389,7 +389,7 @@ last_accept=$(grep -vE '^[[:space:]]*(#|$)' "$conf" | grep -n 'jump ACCEPT;' | t
 # uids and are not meant to reach the stub this way: images are pulled as the
 # service user, which is the path this accept exists for.
 #
-# **Root is not in this list, and that is deliberate** (ADR-0023): root holds the
+# **Root is not in this list, and that is deliberate**: root holds the
 # resolver's accepts too, because every name lookup on the host goes through the
 # stub and the deny was breaking root's own tooling. So the two uids checked
 # here are the ones that are neither service uids nor root — the set of uids the
@@ -475,7 +475,7 @@ after_port=$(deny_packets)
 
 # **And the positive, read off the same counter.** The accept is above the deny,
 # so a service uid's datagram to `127.0.0.53:53` must NOT move the deny's packet
-# count. A counter that moves here is exactly the defect ADR-0015 was written
+# count. A counter that moves here is exactly the defect the spec was written
 # for, reproduced rather than fixed: `podman pull` as this uid cannot resolve a
 # name, and no first deploy of a new workload can complete.
 svc_send 127.0.0.53 53

@@ -48,7 +48,7 @@ reaches those through helpers whose arguments cannot be resolved from
 outside — `stage_config` reads `fixtures/$1` and `$1` is a bare name in the
 suite. The root `.env.schema` is in every key as an over-approximation: no
 suite in a machine run reads it — its reader is the unit test
-`tests/test_env_schema.py`, which a cut never runs (ADR-0025) — and carrying it
+`tests/test_env_schema.py`, which a cut never runs  — and carrying it
 costs one hash, so it stays on the safe side of the approximation.
 
 **Everything under `tests/` that is not a suite is in every key**, and the
@@ -272,7 +272,7 @@ def helper_files(root: Path) -> list[str]:
 def suite_reads(suite: Path) -> list[str]:
     """The paths a suite names in its own `# reads:` line.
 
-    A line of the form `# reads: <path> [<path> ...]`, and every path after
+    A line of the form `# reads: <path> [<path>...]`, and every path after
     the marker on that line. The marker is read from the suite's text rather
     than from a list here, for the reason the machine declaration is: the claim
     travels with the suite that makes it, and a suite that forgets it reads

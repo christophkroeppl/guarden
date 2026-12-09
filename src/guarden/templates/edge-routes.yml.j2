@@ -9,7 +9,7 @@
 
   `basicauth` is the login MINTED for this service at creation (ticket 292) — a
   fact about the past. Whether the middleware that asks for it is attached is
-  the operator's setting in the service's root-owned `overrides.toml` (ADR-0024),
+  the operator's setting in the service's root-owned `overrides.toml`,
   which `roots` reads beside the slice's flag, and it is a service's property
   rather than a route's: when the middleware is attached, every router in this
   file carries the service's own basicAuth middleware, ahead of forward-auth

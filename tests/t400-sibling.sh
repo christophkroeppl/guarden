@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A container of one unit source named as a host is refused unless the manifest
-# declares it under `siblings:` (ticket 285, narrowed by ticket 316, ADR-0023,
+# declares it under `siblings:` (ticket 285, narrowed by ticket 316, the spec,
 # spec 7.3).
 #
 # The ticket measured the silent version of this: a two-service compose where
@@ -14,7 +14,7 @@
 # **The refusal is now narrower, and the narrowing is the point.** A container
 # of THIS source resolves — but only when the manifest declares it under
 # `siblings:` with the port it serves, because the port is what guarden has to
-# translate into the container's publication (ADR-0023). Without that
+# translate into the container's publication. Without that
 # declaration guarden cannot allocate the publication the name would answer on,
 # so the name would still be dead and the file is still refused.
 #

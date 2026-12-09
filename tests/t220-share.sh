@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `weedr share`: a grant is an issuance, an issuance always expires, and the
 # vendor's Access policy is a projection of guarden's record (ticket 220,
-# ADR-0015, spec 6.2).
+# the spec, spec 6.2).
 #
 # Real host, real uids, real `useradd`: `GUARDEN_PREFIX=/` and the machine's own
 # tools, as `t220-tendril` does. What is asserted is state — a record file with an
@@ -11,7 +11,7 @@
 # **The vendor call cannot be exercised here**: it needs a real Cloudflare
 # account, an account id, an application id and an API token, and the ticket marks
 # the live path as an operator acceptance step. Nothing here fakes a vendor
-# response (ADR-0014). What is assertable without one is the CLI seam, the local
+# response. What is assertable without one is the CLI seam, the local
 # record and the projection logic, which is what this file is — and the projection
 # is a **file**, so the union rule, the absolute deadline and the `session_duration`
 # are read off bytes rather than off a call.

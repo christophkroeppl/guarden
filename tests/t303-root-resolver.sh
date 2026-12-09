@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Root and the stub resolver: root gets an accept, and the test pins that it
-# does (ticket 303, spec 7.6, ADR-0023).
+# does (ticket 303, spec 7.6).
 #
 # **The subject is a DECISION, and the decision is that root DOES get a
 # stub-resolver accept.** Every render emits two owner-matched
@@ -11,7 +11,7 @@
 # absence was never asked about.
 #
 # **Why the answer is yes, in the shape the answer needs.** The reasoning lives
-# in `docs/adr/0023-root-stub-resolver-accept.md`; what is measured here is the
+# in spec §7.6; what is measured here is the
 # thing the reasoning rests on.
 #
 #   * **Every name lookup on the host goes to the stub.** `/etc/resolv.conf`

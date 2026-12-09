@@ -28,24 +28,12 @@ from pathlib import Path
 
 from guarden import compose, unitsource
 
-# The local reference prefix and the tag the build writes. One constant because
-# the mutator's build and the renderer's `Image=` have to name the same image,
-# and two literals would be the copy that drifts.
 LOCAL_PREFIX = "localhost"
 BUILD_TAG = "latest"
 
-# The directory a hand-written unit source lives in, and the two spellings this
-# module reads. `.guarden/quadlet/` is the renderer's own spelling (spec 2.1);
-# `compose.yaml` at the root is the other, and a repository ships exactly one of
-# them. Both are the constants the renderer reads, imported rather than retyped
-# so the build and the render cannot disagree about where the source is.
 QUADLET_DIR = Path(".guarden") / "quadlet"
 COMPOSE_REL = Path("compose.yaml")
 
-# `localhost/<name>:<tag>`: the name is the service, so it matches what the
-# service is called rather than a namespace that does not exist on this host. A
-# tag is required: a bare name reads as `:latest` anyway, and writing it is what
-# keeps the reference explicit.
 REFERENCE = re.compile(rf"^{re.escape(LOCAL_PREFIX)}/([a-z0-9][a-z0-9._-]*):([^/\s]+)$")
 
 

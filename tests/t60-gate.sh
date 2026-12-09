@@ -84,7 +84,7 @@ trap cleanup EXIT
 # `|| true` is load-bearing -- under `set -e` a bare call would end the suite
 # before its first assertion, for a leftover that is not this suite's.
 cleanup || true
-# The machine's own tools. Nothing is faked (ADR-0014), so this line is a
+# The machine's own tools. Nothing is faked, so this line is a
 # statement rather than a mechanism: `useradd`, `loginctl`, `systemd-creds` and
 # `snapper` are the machine's, and `.venv/bin` is kept first because it is the
 # checkout's interpreter and not a stand-in for anything.

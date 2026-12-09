@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The service user: one per service, a subid range the system allocates, and the
-# read-back that is the whole point of the rule (ADR-0003, ticket 30 item 6).
+# read-back that is the whole point of the rule (ticket 30 item 6).
 #
 # The range in `/etc/subuid` is the fact, and a call to useradd is not: which free
 # block the host hands out is the system's own arithmetic, so what is asserted is
@@ -12,7 +12,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). The whole of this file is the read-back: a range the
+# the spec). The whole of this file is the read-back: a range the
 # real `useradd` put in the real `/etc/subuid`, a membership the real `usermod`
 # set, a linger the real `loginctl` holds. The fake `useradd` numbered every user
 # from a counter and the fake `loginctl` knew only `enable-linger`, so under it

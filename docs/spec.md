@@ -9,7 +9,7 @@ this way is in [`docs/PRD.md`](./PRD.md). The security model and its limits are 
 
 This file is the contract: verbs, exit codes, file formats, and algorithms. Where this file
 and a program disagree, the program is wrong. Where two documents disagree, the order of
-authority is this file, then an ADR, then a ticket.
+authority is this file, then a ticket.
 
 Conformance language: **must**, **must not**, **may**. Anything not required here is
 implementation detail and may change without a decision.
@@ -162,7 +162,7 @@ to it.
   gated track
 /etc/containers/systemd/users/<uid>/  podman's uid-scoped rootless quadlet path: the admin
   injection point for a service's own units and drop-ins, and the ONLY path
-  to them (ADR-0024). There is no staging copy of them anywhere.
+  to them. There is no staging copy of them anywhere.
   <pod>.pod.d/  one directory per pod unit, holding the drop-ins
   that are merged into that pod's base file. **The mutator writes
   exactly one file in it** — `50-guarden-keepid.conf`, the keep-id
@@ -187,13 +187,13 @@ to it.
   snapper configuration named <service>-<vol>; a `bulk`
   volume has none. A `state` volume's DATA lives in
   `state/<vol>/data/`, and that is what the container mounts —
-  see ADR-0020 and §8.1
+  see the spec and §8.1
   services/<name>/bulk/<vol>/  the same for a `bulk` volume, split out so the `state/`
   tree contains nothing but snapshotted subvolumes. A `bulk` volume is
   mounted from the subvolume itself: it has no snapper configuration and
   therefore no `.snapshots` subtree to keep out of the way
   services/<name>/clones/<name>/  a throwaway clone of one snapshot, made by
-  `weedr clone snapshot` (ADR-0025). It has no
+  `weedr clone snapshot`. It has no
   snapper configuration and is never snapshotted;
   it holds the clone's data and is owned by the
   service user, and a `weedr clone remove` deletes it
@@ -239,15 +239,14 @@ one**: they are drop-ins in `/etc/containers/systemd/users/<uid>/<unit>.containe
 the generator reads for a unit whose base file lives in the home (§6.3). Generated units live
 in the home's quadlet directory and are rewritten on regeneration.
 
-**There is no staging copy of an admin's units, and there is no second path to them**
-(ADR-0024). The admin path above is the whole of it: the admin writes the file where the
+**There is no staging copy of an admin's units, and there is no second path to them**. The admin path above is the whole of it: the admin writes the file where the
 generator reads it, the renderer reads it back and merges it into the rendered unit, and the
 mutator writes exactly one file beside it — `50-guarden-keepid.conf`, the keep-id pin
 (§6.3) — in the POD's drop-in directory, `<pod>.pod.d/`, because the pin is the pod's. **A path a document names is a path a program implements**, so this paragraph is the
 answer to the question §2.1's mode table asks: the promised
 `/etc/guarden/services/<name>/units.d/` is not in the table because no program ever read or
 wrote it, and adding the copy would give the admin's own configuration two ways to reach a
-unit — the thing ADR-0019's one-writer-per-file model exists to prevent.
+unit — the thing the one-writer-per-file model exists to prevent.
 
 **An instance's units are installed in two places.** The declaration itself lives in the
 instance's own quadlet directory (§5.2), and one entry named `<unit>-<escaped-ref>` — plus
@@ -307,7 +306,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/etc/containers/systemd/users/<uid>/` | `0755` | `root:root` | `weedr service add`/`ingest`. The same traverse grant, one level down: the generator reads it as the service user |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/` | `0755` | `root:root` | the mutator, installing the keep-id drop-in. One directory per pod, and the admin's own file in it is never touched |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/50-guarden-keepid.conf` | `0644` | `root:root` | the mutator, on the install that renders the pin. **World-readable, and that is the point**: the generator reads this path as the service user, and a root-owned `0600` file there yields NO generated unit at all (measured: `probe-quadlet-dropins.md` row 10). Nothing secret is in it — a `UserNS=` line names a uid and a gid — and root alone writes it |
-| `/etc/containers/systemd/users/<uid>/<pod>.pod.d/90-admin.conf` | whatever the admin chose | `root:root` | **nobody but the admin.** guarden never writes it and never deletes it; the alphabetical order is what makes it override the pin (§6.3). **The renderer READS it** — `render._dropins` merges every `*.conf` in this directory into the unit before generation, which is what makes an operator's `MemoryMax=` survive a regeneration (§6.3, ADR-0024) |
+| `/etc/containers/systemd/users/<uid>/<pod>.pod.d/90-admin.conf` | whatever the admin chose | `root:root` | **nobody but the admin.** guarden never writes it and never deletes it; the alphabetical order is what makes it override the pin (§6.3). **The renderer READS it** — `render._dropins` merges every `*.conf` in this directory into the unit before generation, which is what makes an operator's `MemoryMax=` survive a regeneration |
 | `/etc/containers/systemd/users/<uid>/<container>.container.d/90-admin.conf` | whatever the admin chose | `root:root` | the admin's per-container file, the same rule one level down: guarden never writes it, the renderer merges it into that container's own unit, and a `UserNS=` line in it names a namespace a container in a pod cannot carry (§7.1) |
 | `/tmp` | `1777` | `root:root` | **not the conversion's**: `systemd-tmpfiles`, through `q /tmp 1777 root root 10d` in the distribution's `/usr/lib/tmpfiles.d/tmp.conf`, applied to the `@tmp` subvolume the conversion mounts at it. `btrfs subvolume create` makes `@tmp` `0755` and nothing guarden does would change that, because the mode is the distribution's row and its owner is tmpfiles — the conversion that created the subvolume is not the thing that owns the mode on it |
 
@@ -717,11 +716,11 @@ tunnel_only = ["api"]  # a subset of `tunnel`: these labels render on the
 [basicauth]
 required = false  # the default basic-auth middleware (§6.2 `weedr basicauth off`)
   # is NOT attached to this service's edge routers. Absent is the
-  # default: the middleware is on. ADR-0024
+  # default: the middleware is on. the spec
 
 [ownership]
 volumes = { "scratch" = 999 }  # the host uid that owns a bulk volume's tree
-  # (ADR-0021). A uid `/etc/passwd` does not carry, a
+  #. A uid `/etc/passwd` does not carry, a
   # name the manifest does not declare, and a `state`
   # volume are each refused
 ```
@@ -754,12 +753,12 @@ for the same position (§3.4, §6.2 `weedr expose set`).
 Nothing else is overridable. Routes, edges, state volumes, the unit source and the credential
 schema are the repository's, and this file does not touch them.
 
-**`[ownership] volumes` names the host uid that owns a volume's tree** (ADR-0021), and it is
+**`[ownership] volumes` names the host uid that owns a volume's tree**, and it is
 the eighth table. The manifest names the volume and the admin names the uid, so a repository
 cannot declare one (§7.7); a name the manifest does not declare is refused, because a grant on
 no volume is a grant an operator would believe is in effect; a uid `/etc/passwd` does not carry
 is refused, because a number nobody owns is not an owner; and a `state` volume is refused,
-because its tree carries snapper's `.snapshots` and its image may chown its data (ADR-0020),
+because its tree carries snapper's `.snapshots` and its image may chown its data,
 and whether an image chowns is not knowable before it runs. The owner is applied by guarden's
 own walk at the reconcile (§5.3), never by a chown the container performs, and the walk runs on
 a converged reconcile too — the grant has no verb of its own, so writing the file and re-running
@@ -771,7 +770,7 @@ next deploy that is not converged, and the reconcile walks only the volumes a gr
 host by the named uid, and a process running as that uid reads it — a backup agent run as that
 user, another service's container whose own service uid is the granted one, an operator
 inspecting as root. **A container cannot act as that uid**: a unit whose image declares a user
-carries `UserNS=keep-id:uid=<image uid>,gid=<gid>` (§6.3, ADR-0019), which maps exactly one
+carries `UserNS=keep-id:uid=<image uid>,gid=<gid>`, which maps exactly one
 image uid onto the service identity and leaves every other host uid unmapped inside the
 container, so the granting service's own container does not read the subtree and
 **cross-service volume sharing is not something this table provides** unless the admin names
@@ -782,7 +781,7 @@ guarden made, an operator's root shell); guarden does not widen the tree above a
 one.
 
 **`[basicauth] required = false` is the operator's per-service opt-out from the default
-basic-auth middleware** (ADR-0024), and it is a widening in the same sense: the service's
+basic-auth middleware**, and it is a widening in the same sense: the service's
 edge routers are served without the login every other service carries. It is root-owned, it
 is written only by `weedr basicauth off <name>` and `weedr basicauth on <name>` (§6.2), and
 **no manifest key reaches it** — a `basicauth:` key in a repository is refused by name (§4).
@@ -835,7 +834,7 @@ basicauth = true  # the default edge login (basic auth) was minted for this serv
   # no manifest key reaches it (§4's closed key sets). This is
   # the MINT, a fact about the past; whether the middleware is
   # attached is a SETTING in the root-owned overrides.toml
-  # (§3.3 `[basicauth]`, ADR-0024), and the two are separate on
+  #, and the two are separate on
   # purpose: the opt-out does not un-mint the login, and turning
   # it back on re-attaches the same one
 
@@ -1183,7 +1182,7 @@ widgets:
 
 schema: .guarden/.env.schema  # names, types, examples; never values
 
-scrub:  # the operator's policy for a CLONED copy of this database (ADR-0025).
+scrub:  # the operator's policy for a CLONED copy of this database.
   # `weedr clone transform` reads it and nothing else does. Every row of
   # a `tables:` entry goes; a `keys:` entry removes the rows whose named
   # column matches a prefix or one exact value. It is not SQL.
@@ -1262,7 +1261,7 @@ Validation rules:
 - An `environment` key is refused **specifically**, with a message saying the host decides the
   environment and where the decision is recorded.
 - A `basicauth` key is refused **specifically**, with a message saying the host decides it and
-  where the decision is recorded (§3.3 `[basicauth]`, ADR-0024). The default basic-auth
+  where the decision is recorded. The default basic-auth
   middleware is on for every service, and **no repository may turn it off** — the same rule
   that refuses `exposure:` and `public:`, and for the same reason: a repository that could
   remove the login in front of its own route would be publishing itself.
@@ -1341,7 +1340,7 @@ Validation rules:
   a producer recorded `loopback` — which publishes no name a consumer could dial — is refused by
   name. A provider absent from this host's registry is another machine's, and nothing local is
   asked of it: exit `0` and an edge, not a guess. **And an `auth: secret` tunnel edge plants no
-  credential** (ADR-0027): the token is the vendor's Access service token, so the unit asks podman
+  credential**: the token is the vendor's Access service token, so the unit asks podman
   for `<AS>_SECRET` and the store holds nothing until an operator runs `weedr secret set` — a
   gated track's gate holds, and an ungated track's start refuses with the key and that command.
   A minted value here would satisfy the gate and authenticate nowhere, which is a green verdict
@@ -1799,13 +1798,13 @@ In order:
   declares and no value has been planted for — minted once, stable until the service is
   removed, and visible in `weedr service list` as generated. A gated track gets no generated
   value: there, a missing key is a gate failure, and generating one would hide it. **A key a
-  `via: tunnel` edge asks for is not minted here either** (ADR-0027): its value is the vendor's,
+  `via: tunnel` edge asks for is not minted here either**: its value is the vendor's,
   and a minted one would be the unusable placeholder the edge itself no longer plants.
 10. For a `database` edge, **one role named after the consumer and one database per name the
   edge declares** — `<consumer>` when the manifest names none, `<consumer>-<name>` per entry in
   `databases:` — a minted password planted as a podman secret in the **consumer's** store, and
   nothing in the provider's. For a `secret` edge, a minted secret planted in both, because the
-  provider has to be able to verify it. **A `via: tunnel` edge plants nothing** (ADR-0027): its
+  provider has to be able to verify it. **A `via: tunnel` edge plants nothing**: its
   credential is the vendor's Access token, which guarden cannot mint into a value that
   authenticates, so the key stays a request nobody here satisfies and `weedr secret set` is the
   only way a value arrives — the condition §6.6 already answers for on either track. **A role
@@ -2181,15 +2180,14 @@ weedr expose set <name> <loopback|tunnel|public>  # record the service's exposur
   # any record is written. Not on any sudoers rule.
   # `tunnel` on a service carrying the default edge login
   # ALSO prints one line naming what protects the route and
-  # what does not (ADR-0024): the tunnel is a different
+  # what does not: the tunnel is a different
   # terminator and carries no middleware at all.
 weedr expose unset <name>  # return the service to its default exposure; already at
   # the default is exit 0 and changes nothing
 weedr expose list [--json]  # every service's recorded exposure and what it resolves to
 
 weedr basicauth off <name>  # the operator's per-service opt-out: this service's edge
-  # routers carry NO basic-auth middleware (ADR-0024, §3.3
-  # `[basicauth] required = false`). The credential is NOT
+  # routers carry NO basic-auth middleware. The credential is NOT
   # destroyed — the blob and the htpasswd entry stay — and the
   # setting takes effect at the edge's next `roots sync`, which
   # this act performs itself. A service that was never minted one
@@ -2228,7 +2226,7 @@ There is no `weedr redeploy`: deploying is `furrow deploy`, and a mutator that a
 two programs wearing one name. `remove` has the alias `rm`; nothing else does.
 
 **`weedr clone` is the snapshot-clone chain, and it is a group because the chain crosses
-services** (ADR-0025). A `service` verb acts on a service; these act on a snapshot id, on a
+services**. A `service` verb acts on a service; these act on a snapshot id, on a
 database inside a service, and on a file in a service's bulk volume, and the four steps belong to
 different services: the snapshot is the source's, the dump lands in the target's bulk volume, the
 scrub rule is the target's manifest, and the load happens in the target. A service that does not
@@ -2459,7 +2457,7 @@ rendered slices that the mutator installs into `/var/lib/guarden/shared/<name>/`
 makes the subvolume before the unit is installed, so the `Volume=` line names the path the
 mutator made and the container binds it directly; a `.volume` unit would be a second thing
 saying the same fact, and the one that could go stale. A `state` volume's path is its payload
-directory, `state/<vol>/data/` (§8.1, ADR-0020); a `bulk` volume's is the subvolume itself.
+directory, `state/<vol>/data/`; a `bulk` volume's is the subvolume itself.
 podlet's `<name>.volume` spelling is its name for a Compose volume, so the renderer strips the
 suffix and matches what remains to a declared volume, while a `Mount=` source ending in
 `.volume` — `.image` and `.network` likewise — is refused, because quadlet resolves such a name
@@ -2567,7 +2565,7 @@ refused with the key named, because an explicit `--user` beats the pin and would
 container outside the mapping the line exists to create. That record is the line's only
 source: a later start reads it instead of probing again, a record edited by hand renders
 through instead of being probed over, and no file's ownership is ever changed to agree with
-a container (ADR-0019).
+a container.
 
 **A rebuild takes the record's answer away, so the next start probes again.** The record
 names the image the pair was read from, and `weedr service build` re-tags that reference,
@@ -2591,7 +2589,7 @@ first; the gap is between a rebuild and a start through any other door.
 
 **In a pod the pin is the pod's, and there is one pin per pod.** `UserNS=` describes a namespace,
 a container in a pod cannot state one of its own (§7.1), and so the line is rendered on the pod's
-unit rather than on each container's: ADR-0019's per-unit table collapses to one pair per pod, and
+unit rather than on each container's: the per-unit table collapses to one pair per pod, and
 a member container carries no `UserNS=` line at all. **A service whose containers' images resolve
 to different `(uid, gid)` pairs is refused**, naming both images and both pairs — one pin cannot
 serve two users, the second container's uid would land in the subuid band, and its `0700` volume
@@ -2609,13 +2607,13 @@ three writers, and no file with two of them:
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/50-guarden-keepid.conf` | the mutator, and nobody else | the `UserNS=keep-id:uid=…,gid=…` line |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/90-admin.conf` | **the admin, and nobody else** | whatever the admin wants; a `UserNS=` line in it **overrides** guarden's pin |
 
-**There is no fourth file, and no staging copy of the third** (ADR-0024). The admin's
+**There is no fourth file, and no staging copy of the third**. The admin's
 configuration reaches a unit by exactly one path — this directory — and the renderer reads
 it there: `render._dropins` merges every `*.conf` in the unit's drop-in directory into the
 unit before generation, so an operator's `[Service] MemoryMax=` lands in the rendered unit.
 A copy of the admin's file staged elsewhere would give that configuration two ways to reach
 a unit, two files that could disagree, and two answers to "which one is the record" — and
-none of it buys anything the generator does not already do (ADR-0019).
+none of it buys anything the generator does not already do.
 
 The reasons are measured, and they are the whole of the design. **The base unit carries no
 line** because a base unit that carried it would carry it twice over once the generator
@@ -2703,8 +2701,7 @@ no entry, and its slice is the only answer there is.
 
 **The basic-auth middleware is attached here, from two facts that are asked separately.** The
 slice's `basicauth` flag is the **mint** (§3.4) and never changes; whether the login is attached
-is the operator's setting in the service's root-owned `overrides.toml` (§3.3 `[basicauth]`,
-ADR-0024), read on every sync. So `weedr basicauth off` takes effect at the next `roots sync`
+is the operator's setting in the service's root-owned `overrides.toml`, read on every sync. So `weedr basicauth off` takes effect at the next `roots sync`
 rather than at the service's next full render, and a slice that predates the table keeps the
 middleware it was rendered with — absent is the default, which is *on*. A setting that cannot be
 read is not guessed at and is not silently obeyed: the middleware stays and one `warning:` line
@@ -2727,10 +2724,10 @@ service's publication directly, so the edge is never in that path and neither th
 `basicAuth` middleware nor its forward-auth rule can be in it. (Amendment 0029: cloudflared now
 dials Traefik's plaintext `cloudflared` entrypoint instead of the service's publication, so the
 edge DOES render a router for the tunnel hostname, but it still attaches no middleware — the
-`auth:` field is ignored for tunnel-only routes, preserving ADR-0024.)
+`auth:` field is ignored for tunnel-only routes, preserving the spec.)
 
 **So a tunnel route's protection is the vendor's Access policy, and the edge's default basic-auth
-login does not follow the service there** (ADR-0024). Guarden's own instrument for the vendor's
+login does not follow the service there**. Guarden's own instrument for the vendor's
 policy is `weedr share issue` — a time-bounded issuance projected onto the vendor's `Allow`
 policy (§6.2). `weedr expose set <name> tunnel` says so on stdout, in one line, whenever the
 service carries the default edge login: the act is the only place an operator decides the
@@ -3322,7 +3319,7 @@ container carries no `AddHost=` line, and a repository's own is still replaced (
 
 **What the pod gives the containers of a service, and what it does not.** They share a loopback,
 so one of them can dial another's port directly — and that is the isolation property this design
-trades (ADR-0026): before it, each container had a namespace of its own and reached a sibling only
+trades: before it, each container had a namespace of its own and reached a sibling only
 by leaving through the gateway, arriving at the host's loopback, and coming back in through the
 sibling's publication. It does **not** give them a name service: a name is still an `AddHost=`
 entry the renderer writes, and the port a repository reads is still the publication (§7.3). And it
@@ -3481,8 +3478,8 @@ service it deploys as is `<project>-<app>-<environment>` — `<project>-<environ
 the tree root (§5.3). The manifest has no `services:` table: a repository that ships several apps
 ships several manifests, one per app directory, and a poke stages the whole tree once and ingests
 one app of it by name. So the migration "split it into a service of its own and name it under
-`needs:`" is now reachable from one repository — a directory and a manifest — where ADR-0023
-recorded that it was not; that ADR's decision about the *sibling name* stands, and ADR-0026
+`needs:`" is now reachable from one repository — a directory and a manifest — where the spec
+recorded that it was not; the decision about the *sibling name* stands, and the spec
 narrows the sentence about the repository it was argued against.
 
 ### 7.4 Publications
@@ -3600,7 +3597,7 @@ filter OUTPUT
   ... one per service uid, plus root's pair ...
   -A guarden-svc -d 127.0.0.53 -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT
   -A guarden-svc -d 127.0.0.53 -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT
-  ... root's pair, for the host's own name lookups (ADR-0023) ...
+  ... root's pair, for the host's own name lookups ...
   -A guarden-svc -s 127.0.0.53 -p udp --sport 53 -j ACCEPT
   -A guarden-svc -s 127.0.0.53 -p tcp --sport 53 -j ACCEPT
   ... the reply to those queries, source-address matched with NO owner match ...
@@ -3644,7 +3641,7 @@ unconditionally.
 
 **Root is in that uid set, beside the service uids and not as one of them.** The uid set is
 the registry's service uids plus **root**, and root's presence is decided rather than
-incidental: it was a side effect of where the list came from until ADR-0023 asked it
+incidental: it was a side effect of where the list came from until the spec asked it
 directly. **Root receives the same two owner-matched accepts — `udp` and `tcp`, the same
 address, the same port — and the deny no longer refuses root's query to the resolver.**
 
@@ -3720,7 +3717,7 @@ document itself got wrong afterwards**: package updates are outbound and the out
 the stub, so `apt-get update` as root could not resolve a mirror. Measured on a converged
 host with the deny in force: `apt-get update` reports *"Temporary failure resolving
 archive.ubuntu.com"* **and still exits 0** — a host whose package index silently stopped
-refreshing reads as a host with an unreachable mirror. ADR-0023 measures this and the
+refreshing reads as a host with an unreachable mirror. the spec measures this and the
 resolver's accept for root is the answer; the claim about the outbound packet surviving on
 its own was the error, and it is the same error the blanket drop made one layer up. The
 claim survived as long as it did because nobody ran `iptables -S`; `docs/sysadmin.md` used to say
@@ -3878,7 +3875,7 @@ has none, is never snapshotted, is never a fork or rollback source, and is creat
 fork.
 
 **A `state` volume's data lives one level down, in `state/<vol>/data/`, and that is what the
-container mounts** (ADR-0020). The subvolume is still the volume — it is what snapper snapshots
+container mounts**. The subvolume is still the volume — it is what snapper snapshots
 and what the configuration owns — and the payload directory is inside it.
 
 **Why the data is not at the subvolume's root.** snapper puts its own `.snapshots` directory
@@ -4289,8 +4286,7 @@ Exactly one rule, applied in this order, and nothing else overrides anything:
   shape of its secrets.
 2. `overrides.toml`, root-owned, grants public ports, installs requested firewall rules, sets
   retention, adds supplementary groups, lists the host paths its units may mount, and holds
-  the operator's per-service opt-out from the default basic-auth middleware (§3.3
-  `[basicauth]`, ADR-0024).
+  the operator's per-service opt-out from the default basic-auth middleware.
 3. `guarden.toml`, root-owned, decides the environment set and the host's policy: route host
   prefixes, the credential gate, resource weights, retention defaults, ingress, the module
   set, the admin user.
@@ -4381,7 +4377,7 @@ next ordinary run can inherit what the gate observed. The cache lives outside th
 **A suite is `tests/t[0-9]*.sh`, and every one of them runs in a cut machine.** The runner
 carries no allowlist that can skip one: a suite whose subject a machine cannot see fails
 there rather than disappearing from a run, because an unrun check that the summary does not
-mention reads as a green one (ADR-0025). **A claim about the checkout itself is a unit
+mention reads as a green one. **A claim about the checkout itself is a unit
 test** — `tests/test_*.py`, run by `just unit` on the checkout — and it exists for what a
 machine cannot answer: a function's answer, and the checkout's own files. The root
 `.env.schema` is tracked only as far as this repository's `.git` can say, and a cut carries

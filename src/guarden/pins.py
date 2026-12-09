@@ -1,6 +1,6 @@
 """The pin store: one file per pinned snapshot, and the projection beside it.
 
-spec 6.8, 8.5 and ADR-0007. Two things live here and they are kept apart:
+spec 6.8, 8.5. Two things live here and they are kept apart:
 
 - **A pin file**, `/var/lib/guarden/stakes/<service>:<volume>@<number>`, owned by
   `stakes` and written by it. One file per snapshot, created and removed by
@@ -29,10 +29,6 @@ from guarden import snapshotid as ids
 
 PIN_MODE = 0o660
 
-# The `guarden=` provenance key a pin file carries. A seed names the service that
-# forked from it, because a service's registry is where that fact lives; a pin
-# file is the operator's own statement, so it names itself and does not pretend a
-# service asked for it.
 PIN_AUTHOR = "pin"
 
 
@@ -64,10 +60,6 @@ class Pin:
     has_file: bool = False
 
     def to_json(self) -> dict:
-        # spec 1.2's field set, closed: `id`, `service`, `volume`, `number`,
-        # `note` and `marked`, and nothing else. `marked` is a statement about
-        # what `weedr pin sync` will write, not about the filesystem, because a
-        # pin is a priority with a budget and not a promise.
         return {
             "id": str(self.snapshot),
             "service": self.snapshot.service,

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADR-0019's probe, where it refuses: two images whose declared user cannot
+# the spec's probe, where it refuses: two images whose declared user cannot
 # become a keep-id line, each with the exit code the failure actually is.
 #
 #   * `USER nosuchuser` — the image runs, its `/etc/passwd` does not name the
@@ -128,7 +128,7 @@ assert_exit 0
 
 home_b=/var/lib/guarden/services/kidname-staging/home
 unit_b=$home_b/.config/containers/systemd/app.container
-# ADR-0019's drop-in model: the pin is a drop-in of guarden's own, and the
+# the spec's drop-in model: the pin is a drop-in of guarden's own, and the
 # base unit carries no `UserNS=` line at all.
 pin_b=/etc/containers/systemd/users/"$(id -u kidname-staging)"/kidname.pod.d/50-guarden-keepid.conf
 record_b=$registry/kidname-staging.toml
@@ -199,7 +199,7 @@ assert_file_has "$record_g" "owner_uid = 2000"
 assert_file_has "$record_g" "owner_gid = 2000"
 
 # The empty-USER row, read off pid 1: the measurement the two sides of
-# ADR-0019's amendment disagree about, taken on the spelling that carries no
+# the spec's amendment disagree about, taken on the spelling that carries no
 # `USER` line at all. Answer: **2000 — the pinned pair.** With no `USER` to
 # honour, podman's keep-id `uid=` is what pid 1 runs as, so on this row the
 # pin DOES decide who starts and this script's `id -u = 0` branch is never
@@ -270,7 +270,7 @@ assert_stdout_lacks "started kiduser-staging"
 # `cat`, and `cat` resolves it against the container's WORKDIR rather than
 # PATH, so the read failed — and a failed read was read as "no handoff": the
 # record settled on `owner_uid = 0`, no line rendered, nothing printed, while
-# the record claimed the question had been answered. The keep-id line this ADR
+# the record claimed the question had been answered. The keep-id line this spec
 # exists for then never appears for exactly the images it exists for.
 #
 # The resolution now answers the way the OCI runtime resolves the same name —
@@ -337,7 +337,7 @@ done
 # The probe then answered "no handoff" without having looked, recorded
 # `owner_uid = 0`, and the record called that answered — the container starts
 # as container root under the default map, drops to the app uid, and that uid's
-# writes land in the subuid band (ticket 277), which is the failure ADR-0019
+# writes land in the subuid band (ticket 277), which is the failure the spec
 # exists to stop. What makes that answer instead of a refusal is the whole
 # point: nothing prints, and the next start does not ask again.
 #
@@ -428,7 +428,7 @@ assert_file_lacks "$record_tini" "owner_uid = 0"
 # landed in the subuid band, which is ticket 277's hazard. The IN-WORD form
 # of the very same handoff (`exec su-exec postgres:postgres` inside one word)
 # resolved it, so the two spellings of one rule disagreed and the one that
-# failed did so SILENTLY: a refusal, which ADR-0019's table promises, had
+# failed did so SILENTLY: a refusal, which the spec's table promises, had
 # become a wrong answer.
 #
 # The assertion is not the number: it is that the probe did not settle on

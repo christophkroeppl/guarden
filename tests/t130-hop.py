@@ -59,7 +59,7 @@ def _ss(port: int) -> tuple[str, str, str]:
     kernel's own table is read as well, below, so the facts survive an `ss` that
     does not.
 
-    The `sport = :<port>` filter is load-bearing too: pasta's mapping leaves TWO
+    The `sport =:<port>` filter is load-bearing too: pasta's mapping leaves TWO
     mirrored established sockets, the accepted one (local `127.0.0.1:<port>`) and
     pasta's own client-side socket (peer `127.0.0.1:<port>`), both owned by the
     same uid. Filtering on the local port is what makes "the field ending in

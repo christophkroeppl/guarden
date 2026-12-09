@@ -47,7 +47,6 @@ from guarden import (
     volumes,
 )
 
-# A stamp tied with one already held orders the cap by spelling, not by age.
 _STAMP = "%Y-%m-%dT%H:%M:%S.%fZ"
 _SECONDS = "%Y-%m-%dT%H:%M:%SZ"
 _ONE_MICROSECOND = timedelta(microseconds=1)
@@ -208,11 +207,6 @@ def forget(resolved, record) -> list[str]:
         if snapper.configuration_exists(config):
             tool.run(["snapper", "--config", config, "delete-config"])
     _drop(paths.instance_tree(resolved.name, key))
-    # The search-path entries the instance's units were given in the service's
-    # own quadlet directory go with them, derived from the instance's own unit
-    # directory (spec 5.2) — so this runs BEFORE that directory is dropped —
-    # and the instance's rendered slices go too: a routes.toml left behind
-    # would keep being rendered into the edge for a preview that is gone.
     units.drop_instance_entries(resolved.name, key)
     _drop(paths.SHARED / resolved.name / "instances" / key)
     _drop(paths.instance_home(resolved.name, key))
@@ -248,7 +242,6 @@ def _root_owner() -> tuple[int, int]:
     return (0, users.group_id("guarden"))
 
 
-# `service` imports this module, so importing it at module scope is a cycle.
 def _stop(name: str, key: str) -> None:
     from guarden import service
 

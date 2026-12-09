@@ -12,7 +12,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014), and both the assertions below and the programs under them have to
+# the spec), and both the assertions below and the programs under them have to
 # reach the real `getent`, `dpkg-query`, `systemctl`,
 # `snapper`, `sysctl` and `install` -- otherwise this file is asking a fake what
 # it had been asked to do, which is the whole thing the rewrite exists to stop.
@@ -135,7 +135,7 @@ assert_owner /var/lib/guarden/render guarden:guarden
 assert_mode /run/guarden/locks 2770
 assert_owner /run/guarden/locks root:guarden
 
-# ADR-0005's two units, plus the instantiable per-blob unit the path triggers,
+# the spec's two units, plus the instantiable per-blob unit the path triggers,
 # which carries no [Install] so it cannot fire at boot and double-materialise.
 assert_file_exists /etc/systemd/system/guarden-credential-materialiser@.service
 assert_file_lacks /etc/systemd/system/guarden-credential-materialiser@.service "[Install]"

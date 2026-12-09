@@ -44,19 +44,9 @@ from guarden import errors
 COMMENT = re.compile(r"^\s*(?://|#)\s?(?P<body>.*)$")
 # An annotation is `@name`, `@name=value` or `@name value` — varlock writes it
 # all three ways and a reader that only understood one of them would drop the
-# other two silently, which is the failure this whole module exists to prevent.
 ANNOTATION = re.compile(r"^@(?P<name>[A-Za-z][A-Za-z0-9]*)(?:[ \t]*=[ \t]*|[ \t]+)?(?P<value>.*)$")
-# A key declaration is a key and nothing else on the line: `KEY` or `KEY=value`.
-# Anything else in a comment is prose, and prose in a schema is ignored rather
-# than refused — the same way an annotation guarden does not know is ignored.
 DECLARATION = re.compile(r"^(?P<name>[A-Za-z_][A-Za-z0-9_]*)(=(?P<value>.*))?$")
 
-# The two podman `--secret` injection types guarden emits, spelled exactly as
-# podman spells them because the value is interpolated straight into
-# `Secret=<KEY>,type=<injection>` in the unit. **`mount` presents the secret at
-# `/run/secrets/<KEY>`; `env` puts it in the environment.** podman 5.7 rejects
-# `type=mount` ("type file is invalid: parsing secret") -- the value guarden used
-# to emit -- and every unit carrying one failed to start, which no test caught
 # because the suites asserted the rendered text and never started a container.
 TYPE_MOUNT = "mount"
 TYPE_ENV = "env"
@@ -128,10 +118,6 @@ def loads(text: str, path: Path) -> Schema:
             elif name == "defaultRequired":
                 default_required = value
             elif current is not None:
-                # A bare `@sensitive` is a flag that is on; storing an empty
-                # string for it would make it indistinguishable from the
-                # annotation being absent, which is the one distinction the
-                # defaults exist to carry.
                 current[name] = value or "true"
             continue
         declaration = DECLARATION.match(body)
@@ -167,8 +153,6 @@ def _key(
     if raw["required"] != "":
         required = _boolean(raw["required"], path, number)
     elif default_required == "infer":
-        # `@defaultRequired=infer`: a key declared with a value is required, and
-        # a key declared bare is not.
         required = bool(raw["value"])
     elif default_required is not None:
         required = _boolean(default_required, path, number)

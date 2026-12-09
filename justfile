@@ -14,7 +14,7 @@ default:
 # subvolumes, real snapper, real systemd. Nothing is faked, and `fixtures/bin` is
 # never on PATH: there is no fast tier, because the "fast" tier was on PATH
 # inside this VM for 29 of 34 suites and its failures were facts about the fake
-# rather than about guarden (ADR-0014). See tests/lxc.sh.
+# rather than about guarden. See tests/lxc.sh.
 # The first run builds a golden VM, converts its root to btrfs (two reboots)
 # and snapshots it; after that a run is a copy and a boot. Each suite declares
 # in its own file whether it needs a machine of its own — `# machine: shared`
@@ -106,7 +106,7 @@ ci: lint unit test
 # it: the sudoers rule's content was pinned only by a unit test that no recipe
 # ran.
 #
-# **The checkout is the other subject no machine can see** (ADR-0025): the root
+# **The checkout is the other subject no machine can see**: the root
 # `.env.schema`'s tracked-ness is a fact about this repository's `.git`, which
 # a cut does not carry, so `tests/test_env_schema.py` is a unit test and this is
 # the recipe that runs it. It executes no guarden program and writes nothing.

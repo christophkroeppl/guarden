@@ -22,7 +22,7 @@
 # repository.** A unit source is arbitrary configuration and a text check cannot
 # be a boundary: the repository's code runs as the service user, which can write
 # files in its own home, and what actually holds is the per-service uid and the
-# `0700` on its tree (ADR-0003, spec 6.3). Every diagnostic below that says a
+# `0700` on its tree (spec 6.3). Every diagnostic below that says a
 # service "does not get it" is saying that, and the assertions here are about the
 # refusal being total and named rather than about it being unbreakable.
 #
@@ -53,7 +53,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). `.venv/bin` is kept first because it is the checkout's interpreter
+# the spec). `.venv/bin` is kept first because it is the checkout's interpreter
 # and not a stand-in for anything.
 export PATH="$GUARDEN_ROOT/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
@@ -76,7 +76,7 @@ assert_exit 0
 registry=/var/lib/guarden/registry
 
 # **The mutator never runs a converter, or any other program, over repository
-# input** (ADR-0012). A poke's tree goes in through `weedr service ingest` and
+# input**. A poke's tree goes in through `weedr service ingest` and
 # nothing is translated there.
 #
 # This was `assert_not_called "podlet"`, and it is now the state: the ingest
@@ -87,7 +87,7 @@ registry=/var/lib/guarden/registry
 # renderer writes is elsewhere.
 home=/var/lib/guarden/services/myapp-staging/home
 # `loom` translated, and it did so as `guarden`: the units are under the service's
-# own home and nobody else's. What ADR-0012 forbids is the MUTATOR driving a
+# own home and nobody else's. What the spec forbids is the MUTATOR driving a
 # converter over repository input, and the tree that shows it did not is the
 # mutator's own render directory, which an unprivileged render never writes.
 assert_file_exists "$home/.config/containers/systemd"

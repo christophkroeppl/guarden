@@ -1,6 +1,6 @@
 """`[expose] tunnel_only` survives a read/modify/write round trip.
 
-The key sits in the same `[expose]` table as `tunnel`, so `to_document()` must
+The key sits in the same `[expose]` table as `tunnel`, so `to_document` must
 emit the table when either key is present. A `tunnel_only`-only file used to be
 lost because emission keyed off `tunnel` alone.
 """

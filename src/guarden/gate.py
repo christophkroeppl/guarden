@@ -21,7 +21,7 @@ in JSON rather than `ready`: a verdict nobody took is not a passing one.
 The three states are the ones spec 3.4 records, and the two paths into them are the
 two tracks. A gated track mints no value (spec 5.3 step 9) because a generated
 value would hide exactly the condition this exists to catch — and a `via: tunnel`
-edge plants nothing on either track for the same reason (ADR-0027).
+edge plants nothing on either track for the same reason.
 """
 
 from __future__ import annotations
@@ -38,9 +38,6 @@ NOT_REQUIRED = "not-required"
 
 GUARDEN_GROUP = "guarden"
 
-# A project that declares no `schema:` has no credential shape at all, and a file
-# that is not there is not an error: `secretschema.read` says so, and this is the
-# path it is asked about.
 ABSENT = Path("/nonexistent/guarden/nothing")
 
 
@@ -49,13 +46,8 @@ class Verdict:
     state: str
     reason: str | None
     warnings: tuple[str, ...] = ()
-    # Every credential the service's units ask for and nothing has planted.
-    # This is the list the verdict's state is computed FROM, and it is kept
-    # because the two tracks answer it differently: a gated track blocks on it
-    # (spec 6.6 step 3), and an ungated track records `not-required` and warns
     # — but a start on EITHER track cannot proceed past it, because the
     # podman secret the unit asks for does not exist and podman would refuse
-    # the container with a raw `125 no such secret` (tickets 305 and 313).
     unsatisfied: tuple[str, ...] = ()
 
 
@@ -90,8 +82,6 @@ def unit_requests(service: str) -> list[str]:
         except errors.GuardenError:
             continue
         for value in unit.get("Container", "Secret"):
-            # `Secret=<KEY>,type=mount` — the key is the first comma-separated
-            # field, and the type is podman's own spelling (spec 6.3).
             key = value.split(",", 1)[0].strip()
             if key and key not in wanted:
                 wanted.append(key)
@@ -102,10 +92,6 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
     """The verdict for one service, and the lines a caller should print for it."""
     blocked: list[str] = []
     declared = {key.name: key for key in schema.keys}
-    # Every key the service's units ask for, whether or not the schema declares
-    # it: the request is what podman will refuse, so the request is what the
-    # gate has to answer for. A key the schema declares and the units do not
-    # ask for is still a required key — the schema alone makes it one.
     asked: list[str] = []
     requested: set[str] = set()
     for key in unit_requests(service):
@@ -118,19 +104,8 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
     unsatisfied: list[str] = []
     for name in asked:
         key = declared.get(name)
-        # A key the units ask for and the schema does not declare is required
-        # by the request alone: podman cannot resolve it from nothing, so
-        # nothing but a planted value satisfies it.
-        #
-        # **And a request outranks an `@required=false`.** The schema can call a
-        # key optional while the renderer still emits `Secret=<KEY>` for it —
-        # `@sensitive` is enough, and `@defaultRequired=infer` with a bare
-        # `// API_SECRET` gives a key that is sensitive and not required. podman
         # refuses that start with `125 no such secret` whatever the schema says,
         # so a gate that skipped it would report `ready` for a service that
-        # cannot start. ADR-0027 makes it reachable: a `via: tunnel` edge plants
-        # nothing and step 9 does not mint the key, so nothing satisfies a
-        # request this loop had been passing over.
         if key is not None and not key.required and name not in requested:
             continue
         stored = credentials.value(service, name)
@@ -145,9 +120,6 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
             blocked.append(f"required key {name} {why}")
             unsatisfied.append(name)
     if not gated:
-        # The whole difference between the two tracks: a warning naming the key,
-        # and a start that proceeds. `reason` is absent rather than empty, so a
-        # reader can tell a record of a verdict from a verdict nobody took.
         return Verdict(
             state=NOT_REQUIRED,
             reason=None,
@@ -210,7 +182,7 @@ def mint_generated(entry: registry.Registry, schema: secretschema.Schema, now: s
     that the value was minted rather than planted.
 
     **`external` names the keys whose value is issued somewhere else** — a `via:
-    tunnel` edge's vendor token (ADR-0027). Minting one here would plant exactly
+    tunnel` edge's vendor token. Minting one here would plant exactly
     the unusable value the edge stopped planting, reached through the schema
     instead of the edge, so those keys are left unsatisfied for an operator.
     """

@@ -1,5 +1,5 @@
 # The cloudflared module: the second terminator, the one that dials out and is
-# reached by nobody (ADR-0015, spec 3.6).
+# reached by nobody (spec 3.6).
 #
 # `requires` is empty for the same reason `gate-traefik`'s and `auth-authelia`'s are: `weedr
 # module add cloudflared` is a whole operation and a module nothing else needs is not
@@ -14,7 +14,7 @@ requires = []
 # unit directory, in a gated track because the credential it holds is the one
 # worth gating. `weedr module add cloudflared` creates the service, its user and its
 # home. The edge group and the edge directory are created by every module add
-# (`weedr`'s `_install_module`), this one included — spec §7.5 and ADR-0008
+# (`weedr`'s `_install_module`), this one included — spec §7.5 and
 # name the gate-traefik module as the creator, and the code is broader.
 #
 # **No ingress, and that is the whole claim rather than an omission.** It

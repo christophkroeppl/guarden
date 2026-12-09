@@ -3,7 +3,7 @@
 spec 6.3. Unprivileged and pure: the same manifest, registry, overrides and
 configuration always produce the same bytes. It runs the pinned `podlet` over a
 Compose file and treats the result as untrusted input, because who runs the
-converter is what ADR-0012 is about, not whether the renderer writes the unit
+converter is what is about, not whether the renderer writes the unit
 itself.
 
 `render` needs a service, because an edge's provider, an allocated publication
@@ -79,10 +79,6 @@ def do_render(args: argparse.Namespace) -> int:
     source = Path(args.source_dir)
     out = Path(args.out)
     document = render_mod.load_manifest(source)
-    # The two inputs are read and checked before the host is asked anything: a
-    # rejected input is rejected whatever state the host is in, and a developer
-    # whose manifest has a typo should hear about the typo rather than about a
-    # service that has not been created yet.
     unit_source = render_mod.resolve_unit_source(source, document)
     context = render_mod.resolve_context(args.service, args.instance)
     plan = render_mod.build(source, document, unit_source, context)

@@ -37,9 +37,6 @@ from pathlib import Path
 
 from guarden import conf, errors, names, paths
 
-# The one table, and nothing else. A closed key set rather than an open one for
-# the reason `overrides.py` gives: a silently ignored key is a pin an operator
-# believes is in effect.
 TABLE = "edge_overrides"
 
 
@@ -81,10 +78,6 @@ def _table(where: Path) -> dict[str, str]:
             names.validate(logical, "an edge override's logical provider name")
             names.validate(concrete, f"the service name {logical!r} is overridden to")
         except errors.GuardenError as exc:
-            # The entry itself is the thing the operator has to find and fix, so
-            # the refusal carries the reason the name failed **and** the value
-            # that failed: a diagnostic that names only the file sends the
-            # operator hunting a line the message will not describe.
             raise errors.GuardenError(
                 f"{where}: [{TABLE}] maps a logical provider name to a service name"
                 f": {exc.message}",

@@ -1,6 +1,6 @@
 """`/usr/lib/guarden/modules/<name>/module.toml`: the module registry.
 
-spec 3.6 and ADR-0008. There is no registry file: the directory is the
+spec 3.6. There is no registry file: the directory is the
 registry, and `weedr module list` reads that directory plus `[modules]
 enabled` in `guarden.toml` and nothing else.
 

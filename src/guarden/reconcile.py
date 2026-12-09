@@ -1,6 +1,6 @@
 """`weedr pin sync`: the mark reconciler, and the whole of the retention story.
 
-spec 8.5, ADR-0007 and AGENTS.md. **Retention is snapper's.** guarden runs no
+spec 8.5, and AGENTS.md. **Retention is snapper's.** guarden runs no
 delete loop, no retention pass and no pruner; what guarden runs is this, a root
 reconciler that reads the two things that want a snapshot kept and writes the
 marks in the form snapper's own algorithms understand.
@@ -74,9 +74,6 @@ def run() -> list[str]:
 
 
 def _reconcile() -> list[str]:
-    # The input is read before anything is written, and the warnings it produces
-    # come out first: a snapshot nobody names is one the previous run marked, and
-    # unmarking it is only correct if the wants are known to be complete.
     if not paths.REGISTRY.is_dir():
         raise errors.GuardenError(
             f"{paths.REGISTRY} is not a directory, so the seed references cannot be read; "
@@ -86,9 +83,6 @@ def _reconcile() -> list[str]:
         )
     _warn_stray(pins.stored()[1])
     wants = pins.wants()
-    # The configurations a pin **no longer** names are read as well, because a
-    # released pin's snapshot is still marked and only a configuration that is
-    # read anyway can have that mark cleared.
     configs = sorted({want.config for want in wants} | set(pins.configurations()))
     states = _read_states(configs)
     lines = _add(wants, states)
@@ -130,10 +124,6 @@ def _add(wants: list[pins.Want], states: dict[str, Configuration]) -> list[str]:
         if want.number in state.marked():
             continue
         if state.entries and want.number not in state.numbers():
-            # A pin for a snapshot this configuration does not hold. A warning
-            # rather than a failure, because the pin is a priority with a budget
-            # and not a promise — and the mark is not written, because marking a
-            # number snapper has never heard of is a fact only in the registry.
             _warn(
                 f"the configuration {want.config} holds no snapshot {want.number}, so "
                 f"{want.snapshot} is not marked"

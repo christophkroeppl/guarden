@@ -46,9 +46,6 @@ from guarden import manifest as manifest_mod
 
 MANIFEST_REL = manifest_mod.MANIFEST_REL
 
-# The app root a tree root is: the empty relative path. It is a string and not a
-# sentinel so that the registry field, the record and the command line all spell
-# it the same way.
 ROOT_APP = ""
 
 
@@ -244,10 +241,6 @@ def of(service: str, project: str, environment: str, grouping: str | None = None
             errors.REJECTED_INPUT,
         )
     prefix, suffix = f"{project}-", f"-{environment}"
-    # One character between the two is the shortest app name there is, so this
-    # is also the refusal of `<project>--<environment>`: its stripped middle is
-    # empty and an empty middle is the root app's spelling, which the line above
-    # has already answered.
     if (
         not service.startswith(prefix)
         or not service.endswith(suffix)
@@ -337,7 +330,7 @@ def order(apps: list[App]) -> list[App]:
     **Two apps naming one `[pod] name` is exit `2` as well**, and it is a refusal
     rather than a pod holding both: a pod is a per-user podman object, so two apps
     are two services, two Linux users and two pods, and the name cannot mean one
-    pod across them (spec §7.1, ADR-0026). Deploying it would leave two apps wearing
+    pod across them (spec §7.1). Deploying it would leave two apps wearing
     one pod name and sharing no namespace — a declaration that silently does
     nothing, which is the shape this repository refuses wherever an input cannot be
     built. This is the one place the whole repository is in hand; a request naming
@@ -370,13 +363,8 @@ def order(apps: list[App]) -> list[App]:
         check(document, apps, _manifest(app.root))
         if document.pod_name:
             if one_service:
-                # Several apps in one service share one pod, so the same name
-                # is what was asked for — but they must all agree on it.
                 owner = pods.get(document.pod_name)
                 if owner is not None and owner != app.name:
-                    # A second name for the same pod: that is fine, because
-                    # one-service puts them all in one pod anyway. What is
-                    # not fine is a pod name that changes between apps.
                     pass
             else:
                 owner = pods.get(document.pod_name)

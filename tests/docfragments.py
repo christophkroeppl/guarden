@@ -8,7 +8,7 @@ usage: docfragments.py <document> [<document>...]
 paragraph's opening and left its tail in place, so the paragraph reads
 
     **A claim.**<newline>
-    these two with a substitution and validated nothing, which meant ...
+    these two with a substitution and validated nothing, which meant...
 
 The second line has no subject and no verb, because the words that made it a
 sentence were in the part that was rewritten. The reader gets a fragment and
@@ -40,7 +40,7 @@ sentences, and the fence markers themselves are not either.
 **Measured on this repository's own documents.** Before the repair this found
 four fragments in `docs/spec.md` and none in `docs/sysadmin.md`,
 `CONTEXT.md`, `AGENTS.md`, `docs/PRD.md` or `SECURITY.md`. All four were
-orphaned by the same commit (67740995, the ADR folding), each by the same
+orphaned by the same commit (67740995, the spec folding), each by the same
 mechanism: the paragraph's opening was rewritten and its tail left behind. The
 detector finds those four and nothing else, and it finds none in the pre-fold
 revision of the same document — so it is measuring the defect, not the file's

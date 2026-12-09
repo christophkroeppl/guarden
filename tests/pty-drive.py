@@ -18,7 +18,7 @@ Usage:
 
 The answers file holds one answer per line, and an empty line is an answer
 too — it is how a question with a default is answered with the default. The
-program is run with a pty on stdin AND stdout, so `isatty()` is true on both
+program is run with a pty on stdin AND stdout, so `isatty` is true on both
 sides, and the answers are written as the program asks for them.
 
 The exit code is the program's own. The transcript goes to stdout, so a

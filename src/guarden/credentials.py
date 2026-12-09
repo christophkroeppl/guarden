@@ -1,6 +1,6 @@
 """A credential's own half: one encrypted blob, and the podman secret it becomes.
 
-ADR-0005, spec 6.2 and 6.9. A value is typed once at a terminal, encrypted into
+spec 6.2 and 6.9. A value is typed once at a terminal, encrypted into
 `/etc/guarden/creds/<service>/<KEY>.cred` mode `0600`, and **never written
 anywhere else in the clear**: the materialiser hands it to podman on a pipe, and
 by the time a container asks for it podman is holding it in the service's own
@@ -44,7 +44,6 @@ from secrets import token_urlsafe
 
 from guarden import conf, errors, paths, secretschema, tool
 
-# spec 6.2: the encryption key is `host` or `tpm2` and never `auto`.
 ENCRYPT_WITH = "host"
 TPM2 = "tpm2"
 AUTO_REFUSED = "auto"
@@ -56,9 +55,6 @@ BLOB_MODE = 0o600
 # `weedr secret set` takes it from an operator's command line.
 KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
-# The conventions the gate treats as "still an example" (SECURITY.md 2.4). They
-# are conventions and not a specification: a schema whose `@example` follows
-# neither is a schema the gate has nothing to say about.
 EXAMPLE_PREFIX = "EXAMPLE-"
 PLACEHOLDER = "changeme"
 
@@ -112,9 +108,6 @@ def value(service: str, key: str) -> str | None:
         raise errors.GuardenError(
             f"{blob} could not be decrypted: {detail}", errors.HOST_NOT_AS_ASSUMED
         )
-    # `systemd-creds` reproduces what it was given, and what it was given is what
-    # the terminal ended with; the newline is framing rather than part of the
-    # value, so it is dropped once here rather than by every comparison.
     return result.stdout.rstrip("\n")
 
 
@@ -158,7 +151,7 @@ def plant(service: str, key: str, stored: str) -> Path:
     `systemd-creds` will not decrypt a blob whose embedded name is not the file
     it was handed — `Embedded credential name 'DB_PASSWORD' does not match
     filename 'DB_PASSWORD.cred', refusing.` — so `--name=` carries the suffix,
-    because the blob is `/etc/guarden/creds/<service>/<KEY>.cred` in spec 2, ADR-0005
+    because the blob is `/etc/guarden/creds/<service>/<KEY>.cred` in spec 2,
     and ticket 60 alike, and the suffix is what `systemd-creds` compares against.
 
     The podman secret is still the bare `<KEY>`, which is the name the renderer
@@ -301,23 +294,11 @@ def materialise(service: str | None = None) -> list[str]:
             continue
         # **One bad blob must not abort the rest.** This loop is the host's whole
         # credential path, and it has failed twice for reasons that had nothing to
-        # do with the blob being materialised: a `-f` podman does not accept
-        # (ticket 287), and a stale blob whose service home had been removed. Both
-        # times the unit went `failed` and EVERY service's credentials stopped
-        # reaching podman, which is a much larger blast radius than the one entry
-        # at fault. A service whose home is gone is reported and skipped; the
-        # others still materialise.
         try:
             where = _service_cwd(name)
         except errors.GuardenError as exc:
             done.append(f"{name}: skipped ({exc})")
             continue
-        # **`podman secret rm` has no `-f`.** It was passed here, so the removal
-        # always failed with `unknown shorthand flag: 'f'`, the `create` that
-        # followed failed with `secret name in use`, and because this loop is not
-        # caught the first already-existing secret aborted the whole unit --
-        # `guarden-creds-boot.service` failed and NO service's credentials reached
-        # podman. Measured: a bare `podman secret rm <key>` removes it (its id is
         # printed and it is gone). `call` rather than `run` because a secret that
         # is not there is the normal first-materialise case and must not raise.
         tool.call(
@@ -356,10 +337,6 @@ def _service_cwd(service: str) -> str:
     return str(home)
 
 
-# The unit `weedr secret set` asks to run, and the phase that installs it. spec
-# 6.1 gives the credential materialiser to `install` and spec 6.9 names the pair,
-# so the unit asked for here is one `soil install` writes — and on a box that has
-# not been converged there is nothing to ask, which is the first branch below.
 BOOT_UNIT = "guarden-creds-boot.service"
 INSTALL_PHASE = "soil install"
 

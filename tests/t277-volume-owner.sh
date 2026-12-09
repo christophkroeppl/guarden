@@ -2,7 +2,7 @@
 # Ticket 277: a volume is owned by the service uid, but the container may run
 # as another — and the runbook's remedy for it BREAKS a working deployment.
 #
-# **What this file is.** ADR-0019 (accepted 2026-10-18) settled ticket 277's
+# **What this file is.** the spec (accepted 2026-10-18) settled ticket 277's
 # question by deciding the opposite of what the ticket proposed: guarden probes
 # the image's user at first start and renders `UserNS=keep-id:uid=…,gid=…`,
 # which maps the image's uid ONTO THE SERVICE IDENTITY. Under that pin the
@@ -33,7 +33,7 @@
 #     `state` volume the chown FAILS on snapper's root-owned `.snapshots` —
 #     and it has already moved the volume's own owner when it does, so a
 #     command that reports failure still breaks the deployment.
-#   * **the spec's `[ownership]` grant, measured**: §3.3 records that ADR-0021's
+#   * **the spec's `[ownership]` grant, measured**: §3.3 records that the spec's
 #     table is implemented, and an owner is a claim about a machine — so the file
 #     the spec documents is written here, the reconcile verb is asked, and the
 #     volume's tree is read back off the host. A `bulk` volume's tree is handed
@@ -197,7 +197,7 @@ run_in "$home" setpriv --reuid=kidv-staging --regid=kidv-staging --clear-groups 
 assert_exit 0
 
 # **The file lands in the volume's PAYLOAD, one level down inside the
-# subvolume** (ADR-0020): the unit mounts `state/data/data`, so a write at
+# subvolume**: the unit mounts `state/data/data`, so a write at
 # `/data` inside the container is a write into the payload and never into the
 # subvolume root that carries snapper's root-owned `.snapshots` subtree.
 written=$state_vol/data/written-by
@@ -281,7 +281,7 @@ assert_stderr_has "Permission denied"
 
 # --- the spec's §3.3 grant, measured ----------------------------------------
 #
-# ADR-0021 decided `[ownership]` and ticket 308's item 2 implements it: the admin
+# the spec decided `[ownership]` and ticket 308's item 2 implements it: the admin
 # names a host uid in `overrides.toml`, and guarden's own walk gives that uid a
 # volume's tree. An owner is a claim about a machine, so the file §3.3 documents
 # is written here, the reconcile verb is asked, and the host is read back.
@@ -293,7 +293,7 @@ assert_stderr_has "Permission denied"
 #
 # **A `bulk` volume only, and the refusals are half of this section.** A `state`
 # volume is refused — its tree carries snapper's `.snapshots` and its image may
-# chown its data (ADR-0020), and whether an image chowns is not knowable before
+# chown its data, and whether an image chowns is not knowable before
 # it runs — as is a name the manifest does not declare and a uid `/etc/passwd`
 # does not carry.
 #
@@ -324,7 +324,7 @@ for path in "$bulk_vol" "$bulk_vol/nested" "$bulk_vol/nested/deep"; do
 done
 echo "MEASURE: the granted volume's tree is owned by uid $granted_uid (root and nested entry)"
 
-# **A container cannot act as that uid**, which is the half of ADR-0021's old
+# **A container cannot act as that uid**, which is the half of the spec's old
 # sentence that does not hold: the volume is `0700` and it is the granted uid's
 # now, so the service's own container — whose uid maps onto the service identity
 # — does not read it.

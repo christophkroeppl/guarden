@@ -30,7 +30,7 @@ The claims, in the order they fail:
 
 The real `git` is named outright. The harness once put a fake `git` first on
 `PATH` that exited 0 for everything (fixtures/bin, deleted with the fake tier —
-ticket 35, ADR-0014), and a stand-in of that shape would make every assertion
+ticket 35, the spec), and a stand-in of that shape would make every assertion
 here pass whatever the ignore rules say.
 """
 

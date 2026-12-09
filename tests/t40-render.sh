@@ -186,7 +186,7 @@ assert_exit 0
 
 # --- an admin's `UserNS=` in a drop-in does NOT reach the base unit ---------
 #
-# **The base unit carries no `UserNS=` line in any spelling** (ADR-0019's
+# **The base unit carries no `UserNS=` line in any spelling** (the spec's
 # drop-in model): the pin is a file of its own, and the generator reads the
 # admin's own file directly. Merging the admin's line into the base unit
 # would put the same key in two files, and — worse — would leave a STALE copy

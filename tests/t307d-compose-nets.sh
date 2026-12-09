@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Compose networks as pod membership (ticket 307d, ADR-0026, spec §6.3/§7.1).
+# Compose networks as pod membership (ticket 307d, spec §6.3/§7.1).
 #
 # What this proves:
 #

@@ -23,8 +23,6 @@ import re
 
 from guarden import errors
 
-# The units guarden accepts, largest first so a rendered form is as short as the
-# operator's own would be. `d` and `w` are guarden's; the vendor has neither.
 UNITS = {
     "s": 1,
     "m": 60,
@@ -33,9 +31,6 @@ UNITS = {
     "w": 604800,
 }
 
-# A term is a number and a unit, and a duration is one or more of them: `90m`,
-# `1h30m`, `7d`. A bare number is refused — `--until 7` names no unit and a
-# missing unit is exactly the mistake that turns seven hours into seven seconds.
 _TERM = re.compile(r"(\d+)([smhdw])")
 _WHOLE = re.compile(r"^(?:\d+[smhdw])+$")
 

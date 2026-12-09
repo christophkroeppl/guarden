@@ -32,8 +32,6 @@ GROUPS = (("sync", "render every service's routes into the edge's directory", No
 
 TEMPLATE = "edge-routes.yml.j2"
 EXTENSION = ".yml"
-# The per-service basic-auth middleware's name suffix, shared with the template
-# that emits it so the name is written once (ticket 292).
 BASICAUTH_SUFFIX = "-basicauth"
 FORWARD_AUTH = f"_{edgeconf.MIDDLEWARE}{EXTENSION}"
 
@@ -85,9 +83,6 @@ def slices() -> dict[str, list[dict]]:
         routes = _normalize_routes(raw)
         instances = directory / "instances"
         if instances.is_dir():
-            # Tag each instance's routes with its raw ref so _router keys the
-            # instance's router by ref: without it two instances of one service
-            # share the service's own key and a YAML map serves only one.
             record = registry.load(directory.name)
             inst_ref = (
                 {inst.escaped_ref: inst.ref for inst in record.instances.values()}
@@ -122,7 +117,6 @@ def _normalize_routes(raw: dict) -> list[dict]:
 
     def _merge(route: dict, dest: str | None) -> None:
         merged = dict(route)
-        # Merge container config: route-level overrides shared header
         if isinstance(merged.get("container"), dict):
             rc = merged.pop("container")
             if rc.get("name") and "container" not in merged:
@@ -131,14 +125,12 @@ def _normalize_routes(raw: dict) -> list[dict]:
                 merged["port"] = rc.get("port")
             if "publication" not in merged and rc.get("publication"):
                 merged["publication"] = rc.get("publication")
-        # Fall back to shared [container] header
         if not merged.get("container") and container.get("name"):
             merged["container"] = container.get("name", "")
         if "port" not in merged and container.get("port"):
             merged["port"] = container.get("port")
         if "publication" not in merged and container.get("publication"):
             merged["publication"] = container.get("publication")
-        # Tag with destination
         merged["destination"] = dest if dest is not None else merged.get("destination", "loopback")
         routes.append(merged)
 
@@ -154,7 +146,6 @@ def _normalize_routes(raw: dict) -> list[dict]:
                 continue
             _merge(route, dest)
 
-    # Legacy [[routes]] sections: destination is carried in the route itself
     for route in (raw.get("routes") or []):
         if not isinstance(route, dict):
             continue
@@ -188,7 +179,7 @@ def basicauth_flags() -> tuple[dict[str, bool], list[str]]:
     an instance slice renders exactly as it did before.
 
     **The slice's flag is the MINT; whether the login is attached is the
-    operator's setting** (ADR-0024). `[basicauth] required = false` in the
+    operator's setting**. `[basicauth] required = false` in the
     service's root-owned `overrides.toml` is read HERE, at the moment the
     edge's own file is written, and that is the whole reason the act takes
     effect on the next sync instead of the service's next full render: the
@@ -348,10 +339,6 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
                 route = {**route, "destinations": [destination]}
             else:
                 route = {**route, "destination": destination}
-        # The record also owns the route's name. `render._routes` applies this
-        # same map; without it this renderer would publish the slice's stale
-        # hostname while the record held the derived one, so a tunnel route
-        # promoted by `weedr expose set` would stay in the host's own zone.
         host = record.route_hosts.get(route.get("label") or route.get("host", ""))
         if host:
             route = {**route, "host": host}
@@ -435,7 +422,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
     this service and the operator has not opted out of it, every route the edge
     serves here carries it, in front of forward-auth when both apply. No
     manifest reaches this answer — the mint arrives in the slice from the
-    registry and the setting is the root-owned `overrides.toml` (ADR-0024) —
+    registry and the setting is the root-owned `overrides.toml`  —
     so there is no key that removes it (spec 4's closed key sets, spec 10).
     """
     tunnel_entrypoints = tunnel_entrypoints or []
@@ -489,8 +476,6 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                 "basicauth": basic_auth,
                 "tls": True,
             })
-        # Preview instance reached through the tunnel: add a router on the
-        # preview host so Traefik can route `preview.<tunnel_domain>/<ref>`.
         if is_tunnel and preview_host and route.get("ref"):
             ref = route.get("ref", "")
             rule = (
@@ -512,17 +497,9 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             })
     if not rows:
         return ""
-    # The basic-auth middleware definition is emitted only when at least one
-    # route in this file actually carries it. A tunnel-only route renders an
-    # edge router (Amendment 0029) but carries no middleware, so a service
-    # whose every edge row is tunnel-only must not define (or reference)
-    # basicAuth.
     has_basicauth = bool(basicauthed) and any(
         row.get("basicauth") for row in rows
     )
-    # One file, one definition: a service with no policy renders byte for byte
-    # what it rendered before, and the file provider merges this directory, so
-    # the definition exists only in the files that use it.
     return render.render_template(
         TEMPLATE,
         service=service,
@@ -612,14 +589,12 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
         for _service_name, entries in slices().items():
             for route in _recorded(_service_name, entries):
                 if "tunnel" in _route_destinations(route) and route.get("ref"):
-                    # This is a tunnel route for a preview instance
                     previews.append({
                         "hostname": f"preview.{config.tunnel_domain}",
                         "service": f"http://{route.get('target', '')}",
                         "path": _ingress_path(route["ref"]),
                     })
 
-    # Dashboard, tunnel-only.
     if dashboard_host and dashboard_target:
         rows.append({
             "hostname": dashboard_host,
@@ -816,8 +791,6 @@ def sync() -> int:
             f"the enabled modules are: {', '.join(config.modules) or 'none'}",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    # Split serving entrypoints: the tunnel (cloudflared) entrypoint is for
-    # tunnel (.guarden) routes only; the rest serve edge (public) routes.
     tunnel_ep = "cloudflared"
     tunnel_entrypoints = [tunnel_ep] if tunnel_ep in entrypoints else []
     # Cloudflared's WARP origin defaults to https://10.0.2.2 (port 443 =
@@ -830,10 +803,6 @@ def sync() -> int:
     if not edge_entrypoints:
         edge_entrypoints = list(entrypoints)
     provider = provider_for(config)
-    # The record answers the destination, the slice supplies everything else.
-    # Both are read here rather than in the renderers so that the edge files
-    # and the tunnel config — which are written in one sync and read by two
-    # different uids — cannot disagree about where a route went.
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
     tunnel_only = {
@@ -841,10 +810,6 @@ def sync() -> int:
         for service, entries in routes.items()
     }
     policies, policy_diagnostics = basicauth_flags()
-    # **The whole plan is rendered before the first byte is written**, after
-    # `provider_for` has refused a marker that does not hold. A validator that
-    # writes the routes and then complains has already broken the routes that
-    # were working, which is the one outcome this exists to prevent.
     plan = [
         (service, render_service(service, entries, edge_entrypoints, provider,
                                  policies.get(service, False),
@@ -857,10 +822,8 @@ def sync() -> int:
     auth_body = forward_auth(provider) if provider else None
     written = {file_name(service) for service, body in plan if body}
 
-    # Traefik target for tunnel routes: cloudflared dials the edge's plaintext
-    # entrypoint publication instead of each service directly.
     traefik_target = None
-    dashboard_host = None  # dashboard is tunnel-only; no public DNS
+    dashboard_host = None
     dashboard_target = None
     for module in config.modules:
         try:
@@ -875,8 +838,6 @@ def sync() -> int:
             if pub is not None:
                 # cloudflared runs in its own container and cannot resolve
                 # service names (its AddHost only maps *.guarden hosts). The
-                # alias is the container's gateway == the host's loopback, so
-                # dial it directly.
                 traefik_target = f"{config.alias}:{pub}"
                 dashboard_target = f"{config.alias}:{pub}"
     if (
@@ -906,7 +867,6 @@ def sync() -> int:
         written.add(FORWARD_AUTH)
     write_tunnel(tunnel_body)
     write_hosts(hosts_body)
-    # Dashboard file (tunnel-only), owned by roots so sweep keeps it.
     dashboard_body = ""
     if dashboard_target and dashboard_host:
         dashboard_body = (

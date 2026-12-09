@@ -3,7 +3,7 @@
 
   `loom` emits the edges and the mutator installs this file, which keeps the
   unprivileged renderer's output one install step away from the privileged
-  target (ADR-0011). `guarden-order.target` Wants= every enabled service's
+  target. `guarden-order.target` Wants= every enabled service's
   target, and the mutator converges the symlinks under
   /etc/systemd/system/<service>.target.wants/.
 #}

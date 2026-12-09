@@ -223,11 +223,11 @@ reaches everything the match covers. And because a granted rule renders **above*
 deny — a grant that could never match would be worse than useless — **a rule matching `-o lo`
 and accepting does reopen loopback for exactly the match it names.** The deny is still the last
 line of the chain and every other part of the loopback posture is unchanged; this is the one
-door in, and it is opened by a person with root on purpose (ADR-0013, spec §7.7).
+door in, and it is opened by a person with root on purpose.
 
 ### 2.5b The tunnel and a shared grant: a third way in, and guarden answers for it
 
-A **tunnel** (ADR-0015) is a second terminator and it is **egress-only**: it dials out and is
+A **tunnel** is a second terminator and it is **egress-only**: it dials out and is
 reached by nobody, binds no port and appears in no forwarding rule, so it adds no ingress path
 and the firewall's ingress set is unchanged by its existence. A route on a track whose `expose`
 is `tunnel` is therefore reached *through* the tunnel and not on the public edge.
@@ -281,7 +281,7 @@ construction. From `pasta(1)`, that one address is the container's **default gat
 onto the host's loopback in userspace: "Packets from the guest to `addr` will be redirected to
 the host. On the host such packets will appear to have both source and destination of `127.0.0.1`
 or `::1`." The gateway is `10.0.2.2` on every host: the `[network] pasta_options` set pins it and
-`soil install` derives `ingress.alias` from it (ADR-0018). The probe that once measured it is
+`soil install` derives `ingress.alias` from it. The probe that once measured it is
 gone — podman 5.7 refuses `--network pasta:` as root, which is what `soil install` runs as, and
 the image it needed was external — so the address is a constant, and no check reports drift
 because a constant cannot drift.
@@ -312,12 +312,12 @@ machine by reading the deny's own packet counter across one UDP send from a serv
 `127.0.0.53:53` — it moved, 0 then 1 — so the resolver was unreachable from every service uid
 and **no first deploy of a new workload could complete.** spec §7.6 renders the one accept that
 fixes it: `127.0.0.53` port 53, `udp` and `tcp`, owner-matched to the service uids and to
-root, above the deny, and nothing else on loopback (ADR-0016, amended by ADR-0023). The claim
+root, above the deny, and nothing else on loopback. The claim
 survived because the runbook told the
 operator that `iptables -S` could not see the firewall because the files were ferm source.
 Ferm compiles to iptables. The live rules are always inspectable.
 
-**Root is in that set, beside the service uids (ADR-0023).** Root's absence from it was a
+**Root is in that set, beside the service uids.** Root's absence from it was a
 side effect of where the uid list came from — the registry's service uids — and it broke the
 host: `/etc/resolv.conf` names `127.0.0.53`, so **every** name lookup on the host is a
 loopback packet *before* any outbound packet exists, and the deny was on that lookup. On a
@@ -338,7 +338,7 @@ for it to be wrong. `overrides.toml` is `[ports]`, `[firewall]`, `[retention]`, 
 manifest asked for, not destinations (§2.5). The stub resolver's accept is different in kind
 again: it is **one** destination guarden derives from the host rather than a key an operator
 fills in, so adding another is a change to the code and to the spec rather than a configuration
-change (ADR-0015). Making that daemon a service is still the right
+change. Making that daemon a service is still the right
 answer for a host loopback port that is not a publication — a granted rule is the door for the
 cases where it is not possible, and it is opened by root on purpose.
 
@@ -353,7 +353,7 @@ reconciled anywhere in guarden. SSH access is guaranteed structurally: `00-ssh.c
 `guarden-ssh` chain, and `INPUT`'s first rule after conntrack and lo is `jump guarden-ssh;`.
 `soil firewall --apply` refuses (exit 1) unless all of these hold. Every other rule on the
 host, for every service however it was deployed, is in one ferm ruleset, and that ruleset is
-inspectable with `iptables-save` because ferm compiles to iptables (ADR-0013).
+inspectable with `iptables-save` because ferm compiles to iptables.
 
 No unprivileged process on the host may bind a port below 1024, and no process is granted a
 capability. `soil firewall` writes `20-ingress-nat.conf` with address translation for 80/tcp,
@@ -471,7 +471,7 @@ running cleanup is lost with no error anywhere.
 
 `guarden.toml` is not exempt because little writes it, but it has **three** writers rather than
 the one previously claimed: `weedr module add` appends to `[modules] enabled`, and `soil install`
-writes both the derived `ingress.alias` (from the pinned `-g`, ADR-0018) and the `[modules]
+writes both the derived `ingress.alias` and the `[modules]
 enabled` list it seeds from cloud-init. Two of the three share a key, so the rule is that every
 write takes the `modules` lock, goes through the protocol, and re-reads the file under the lock
 rather than trusting what it
@@ -506,5 +506,5 @@ Stated plainly, because a reader who knows the edges can use the system correctl
 
 This system has one operator and no external users, so there is no disclosure process. If you
 find something that breaks a boundary described above, the fix is the priority: change the
-code, then change this file and the ADR it contradicts, in the same change. A boundary that is
+code, then change this file and the spec it contradicts, in the same change. A boundary that is
 documented and not implemented is worse than one that is neither, because it is trusted.

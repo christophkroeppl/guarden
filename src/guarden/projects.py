@@ -47,10 +47,6 @@ ADDED_TAG = "guarden-added-"
 OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"
 REQUIRED_OPTIONS = tuple(OPTIONS.split(","))
 
-# ADR-0009's per-project default: the three refs a new repository ships with.
-# It is a permission set an admin narrows by editing the file `add` wrote, and
-# `main` reaching `production` is the documented answer — the gate, not the
-# creation, is what stands between it and a running container.
 DEFAULT_ENVIRONMENTS = {
     "main": ["production"],
     "develop": ["staging"],
@@ -296,7 +292,6 @@ def remove(name: str) -> None:
         PROJECTS_D.rmdir() if PROJECTS_D.is_dir() and not any(PROJECTS_D.iterdir()) else None
 
 
-# --- the keys ----------------------------------------------------------------
 
 
 def _decode(pubkey: str, where: str) -> tuple[str, str]:
@@ -319,10 +314,6 @@ def _decode(pubkey: str, where: str) -> tuple[str, str]:
         raise errors.GuardenError(
             f"the public key in {where} is not base64 and cannot be an ssh key: {exc}", 2
         ) from None
-    # The blob is the SSH wire format, so it opens with a 4-byte big-endian
-    # length and then the type: \x00\x00\x00\x0bssh-ed25519. Checking for the type
-    # at offset 0 refused every real key; the length prefix is what the format
-    # puts there.
     want = KEY_TYPE.encode()
     if raw[4:4 + len(want)] != want:
         raise errors.GuardenError(
@@ -495,7 +486,6 @@ def keys_of(project_name: str) -> list[dict]:
     return out
 
 
-# --- the staging directory ---------------------------------------------------
 
 
 def staging(project_name: str) -> Path:
@@ -530,7 +520,6 @@ def _drop_staging(project_name: str) -> None:
     shutil.rmtree(target)
 
 
-# --- the verbs, as `weedr project` runs them ---------------------------------
 
 
 def _config():

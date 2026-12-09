@@ -1,6 +1,6 @@
 """The service user: one per service, allocated by the system, read back loudly.
 
-ADR-0003 and spec 4 step 2. A service owns a Linux user of the same name, a home
+spec 4 step 2. A service owns a Linux user of the same name, a home
 under the service tree, linger enabled, and a subuid/subgid range the **system**
 allocates rather than guarden inventing.
 

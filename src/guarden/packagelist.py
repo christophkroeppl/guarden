@@ -37,7 +37,7 @@ side effect.
 
 Nothing here fetches anything from PyPI and nothing fetches a wheel: the whole
 list is distribution packages, plus the pinned releases `hostprep` installs
-separately, each under its own SHA256 check (ADR-0015).
+separately, each under its own SHA256 check.
 """
 
 from __future__ import annotations
@@ -49,10 +49,6 @@ from pathlib import Path
 
 LIST_NAME = "packages.toml"
 
-# The list ships in the checkout. It is read from the source tree first and from
-# the installed copy second, for the reason `hosttool.template()` reads its
-# templates that way: a converger that read a stale installed list would be a
-# different program on a developer's box than on a host.
 SEARCHED = (
     Path(__file__).resolve().parents[2] / "packages" / LIST_NAME,
     Path(__file__).resolve().parent / LIST_NAME,
@@ -132,9 +128,6 @@ def _os_release() -> dict[str, str]:
     return values
 
 
-# `ID_LIKE` says "compatible with"; these map a declaration onto the family whose
-# names this list carries. A distribution that declares nothing is resolved by
-# the PATH probe, which is why that probe exists rather than being an error.
 _LIKE_TO_FAMILY = {
     "debian": "debian",
     "ubuntu": "debian",
@@ -146,10 +139,6 @@ _LIKE_TO_FAMILY = {
     "manjaro": "arch",
 }
 
-# The query tool per family, which is how a distribution that declares no family
-# is still resolved. It is the *query* tool and not the install tool because the
-# query is the question the phase asks on every `--check`, and a PATH that can
-# answer it is a PATH that can be trusted to install.
 _QUERY_TOOLS = {
     "debian": "dpkg-query",
     "fedora": "rpm",
@@ -266,13 +255,8 @@ def update_argv(row: dict | None = None) -> list[str]:
     return [str(part) for part in family_row.get("update", [])]
 
 
-# Closed set: `name` is what the phase says out loud, so a fourth spelling would
-# produce a diagnostic no operator can act on. An unknown name is a rejected
-# input at load time rather than a variant nobody recognises on a converged host.
 VARIANT_NAMES = ("legacy", "nft")
 
-# All three or none: a row carrying two states a preference it cannot act on,
-# which is the silent mismatch this table exists to remove.
 VARIANT_FIELDS = ("name", "set", "report")
 
 

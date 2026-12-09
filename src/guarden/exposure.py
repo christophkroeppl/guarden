@@ -34,12 +34,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-# The operator's vocabulary for a record: what `weedr expose set` accepts and
-# what `[exposure] value` holds.
 RECORD_VALUES = ("loopback", "tunnel", "public")
 
-# The slice's vocabulary for a route destination: what `roots` and the
-# firewall's `route_destinations` read today, and what keeps reading it.
 LOOPBACK = "loopback"
 TUNNEL = "tunnel"
 EDGE = "edge"
@@ -66,9 +62,6 @@ def from_record(value: str, modules: Iterable[str] | None) -> str:
         return _tunnel_or_loopback(modules)
     if value == LOOPBACK:
         return LOOPBACK
-    # An unrecognised record is the host not being in the state the caller
-    # assumed rather than a value to guess at; the verb refuses values, so this
-    # only ever sees a record a hand edited.
     raise ValueError(f"{value!r} is not an exposure record value")
 
 
@@ -95,14 +88,11 @@ def resolve(record, track, modules: Iterable[str] | None) -> str:
         return _tunnel_or_loopback(modules)
     if track_value == LOOPBACK:
         return LOOPBACK
-    # The track says nothing (ticket 293's unset default): the module set is
-    # the operator's answer, so the tunnel when it exists and private when it
-    # does not.
     return _tunnel_or_loopback(modules)
 
 
 def tunnel_credential_note(service: str) -> str:
-    """The line `weedr expose set … tunnel` adds for a service with an edge login (ADR-0024)."""
+    """The line `weedr expose set … tunnel` adds for a service with an edge login."""
     return (
         f"{service} is reached through the tunnel, and the tunnel is a different terminator: "
         f"its route carries no middleware at all — the edge's basic auth login and its "

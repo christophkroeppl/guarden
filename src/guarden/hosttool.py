@@ -39,12 +39,8 @@ MODE_DIR_LOCKS = 0o2770
 MODE_CONFIG = 0o640
 # A file under /etc/sudoers.d/: root owns it and root alone reads it. sudo
 # refuses a world-writable sudoers file, and a readable one is a grant the
-# grantee could read and edit.
 MODE_SUDOERS = 0o440
 
-# The one group the lock files belong to, spelled once here because both lock
-# implementations state it: spec 3.5's fixed set is taken by root and by
-# `guarden` in either order.
 LOCK_GROUP = "guarden"
 
 
@@ -52,9 +48,6 @@ def hostpath(*parts: str) -> Path:
     return PREFIX.joinpath(*parts)
 
 
-# --------------------------------------------------------------------------
-# diagnostics
-# --------------------------------------------------------------------------
 
 
 def warn(message: str) -> None:
@@ -92,9 +85,6 @@ def drift_line(what: str) -> None:
     error(f"drift: {what} — does not hold on this host")
 
 
-# --------------------------------------------------------------------------
-# the external tool seam
-# --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -141,9 +131,6 @@ def run_or_die(*argv: str) -> Result:
     return result
 
 
-# --------------------------------------------------------------------------
-# converging
-# --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -262,9 +249,6 @@ def directory_item(
     return Item(what, holds, lambda: install_directory(path, mode, owner, group))
 
 
-# --------------------------------------------------------------------------
-# the filesystem and the write protocol
-# --------------------------------------------------------------------------
 
 
 def install_directory(path: Path, mode: int, owner: str = "root", group: str = "root") -> None:
@@ -385,10 +369,6 @@ def lock(name: str) -> Iterator[None]:
     """
     directory = hostpath("run", "guarden", "locks")
     directory.mkdir(parents=True, exist_ok=True)
-    # The mode and the owner are stated, softly, exactly as `conf.lock` states
-    # them: the statement is owed because a lock can be taken long before
-    # `install` runs -- the storage phase takes `snapshots` on a host with no
-    # group yet -- on a directory no item can have converged, and soft so the
     # twins fail alike (`hostprep` is the only importer today; a caller that
     # cannot state either value proceeds on what exists).
     try:
@@ -413,9 +393,6 @@ def lock(name: str) -> Iterator[None]:
         handle.close()
 
 
-# --------------------------------------------------------------------------
-# the host configuration
-# --------------------------------------------------------------------------
 
 GUARDEN_TOML = ("etc", "guarden", "guarden.toml")
 

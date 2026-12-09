@@ -50,11 +50,6 @@ UMASK = 0o022
 
 DEPLOY = "deploy"
 PREVIEW_DROP = ("preview", "drop")
-# The phrase `furrow deploy` uses when a `kind = "instance"` track is handed a
-# name with no `/<ref>`. Matching on a phrase of another program's own
-# diagnostic is a heuristic, so it is the last resort: where the track table is
-# readable this program never asks, and where it is not this is the only answer
-# available without inventing a track from its name.
 INSTANCE_REFUSAL = "kind = \"instance\""
 
 GROUPS = (
@@ -115,7 +110,6 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-# --- the project, from the forced command and nowhere else --------------------
 
 
 def _project_from(argv: list[str]) -> tuple[str, list[str]]:
@@ -152,7 +146,6 @@ def _project_from(argv: list[str]) -> tuple[str, list[str]]:
     return name, argv[2:]
 
 
-# --- what a ref maps to ------------------------------------------------------
 
 
 def _track(environment: str) -> str | None:
@@ -225,7 +218,6 @@ def _sha_shape(sha: str) -> None:
         )
 
 
-# --- the archive --------------------------------------------------------------
 
 
 def _refuse(member_name: str, why: str) -> errors.GuardenError:
@@ -292,7 +284,6 @@ def _remove(path: Path) -> None:
     shutil.rmtree(path, ignore_errors=True)
 
 
-# --- the verbs ----------------------------------------------------------------
 
 
 def _sudo(argv: list[str]) -> tool.Result:
@@ -332,8 +323,6 @@ def _poke(project: projects.Project, args) -> int:
 
     files = unpack(sys.stdin.buffer, target_dir)
     sys.stdout.write(f"unpacked {files} files into {target_dir}\n")
-    # `finally`, not a following line: a refusal raised out of _deploy — a
-    # missing furrow, an unknown project — left the whole staged tree on disk,
     # and "a failed deploy is not a reason to leave one behind" has to mean it
     # on every path out, not only on the one that returns.
     try:
@@ -415,11 +404,6 @@ def _check(project: projects.Project, ref: str | None) -> int:
             f"{project.name} <pubkey>` installs one"
         )
     else:
-        # The blob is ALREADY the key field, so `_decode` — which splits
-        # `<type> <base64>` — refused every real key for having one word. What
-        # this claim is really about is that the blob decodes, and
-        # `fingerprint` is the check that makes it: b64decode with validate=True
-        # rejects anything that is not base64.
         try:
             projects.fingerprint(blob)
         except (ValueError, TypeError) as exc:
@@ -553,10 +537,6 @@ def _group_id(name: str) -> int | None:
 
 def main(argv: list[str] | None = None) -> int:
     words = list(sys.argv[1:] if argv is None else argv)
-    # A usage request is answered before the forced command is read, because the
-    # guard below refuses any line whose first pair is not `--project <name>` and
-    # `hose --help` is exactly such a line. The guard itself is unchanged: what is
-    # relaxed is only that `--help` prints and exits rather than being refused.
     if words[:1] in (["--help"], ["-h"], ["help"]):
         build_parser().print_help()
         return 0

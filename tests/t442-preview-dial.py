@@ -2,7 +2,7 @@
 """The edge's rendered file, read back the way the file provider reads it.
 
 Review r2, finding F2: two instances of one preview service produced the SAME
-router key and the SAME `Host()` rule, so a YAML map — which holds one
+router key and the SAME `Host` rule, so a YAML map — which holds one
 definition per key — served one of them and dropped the other. The file's text
 is not enough to catch that: a file with one router written once looks
 identical to a file with two routers, once you only grep for the host.

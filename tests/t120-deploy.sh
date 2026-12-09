@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Ticket 120, the deploy order: ensure, render, build, gate, stop, install,
 # start — in that order, with the build and the gate both before the stop, and
-# **a blocked gate leaving the deploy succeeding** (spec 6.6, ADR-0011).
+# **a blocked gate leaving the deploy succeeding** (spec 6.6).
 #
 # **`GUARDEN_PREFIX=/` and the machine's own tools**, the way `t30-create`,
 # `t60-gate` and `t80-edges` already do. These are real services: a real
@@ -189,7 +189,7 @@ assert_stdout_lacks "start   qapp-production"
 
 # The `9f2c1ab` tree declares no `Build*` key, so the deploy above made no build
 # call and therefore waited for no lane. A deploy that pulls a prebuilt image
-# competes for no resource with anything and does not go behind one (ADR-0010).
+# competes for no resource with anything and does not go behind one.
 #
 # **This is asserted here, above the `weedr service gate` run below, because
 # `run` overwrites the captured stdout.** Asserted after it, the assertion would

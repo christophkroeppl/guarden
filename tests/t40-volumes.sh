@@ -11,7 +11,7 @@
 # A declared volume is mounted by its own host path and there is no `.volume`
 # unit: the mutator makes the subvolume before the unit is installed, so the
 # `Volume=` line names the path it made — and a `state` volume's data lives one
-# level down in its payload (ADR-0020), so its line names the payload. The
+# level down in its payload, so its line names the payload. The
 # difference between the two kinds is whether a snapper configuration exists,
 # not whether a container can reach the data.
 #

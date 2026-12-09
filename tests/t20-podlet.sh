@@ -2,7 +2,7 @@
 # The pinned artefact installs as a **program**: the release the repository pins,
 # unpacked out of its archive, in place of its name, and running.
 #
-# (ticket 20, spec 6.1 and 3.5, ADR-0014)
+# (ticket 20, spec 6.1 and 3.5)
 #
 # **The failure this file exists to prevent is a file that is present, executable
 # and not runnable.** `soil packages` fetched, verified a digest and `os.replace`d,

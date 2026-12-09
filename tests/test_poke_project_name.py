@@ -6,7 +6,7 @@ PROJECT was not — and the project is the half that becomes a directory:
 
     paths.STAGING / project / sha
 
-So `--from poke ../../tmp/evil@9f2c1ab` assembled a path outside the staging
+So `--from poke../../tmp/evil@9f2c1ab` assembled a path outside the staging
 area, and root — reached through the mutator's sudoers rule — then read and
 rendered from a tree the caller chose.
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A sibling container named inside one unit source resolves, and a container of
 # that source which the manifest does not declare under `siblings:` is still
-# refused (ticket 316, ADR-0023, spec 7.3).
+# refused (ticket 316, spec 7.3).
 #
 # Ticket 285 refused this, and the refusal was right about the mechanism and
 # wrong about the conclusion: the alias is the host's loopback, where each
@@ -21,7 +21,7 @@
 # renderer's.
 #
 # **A name that is not a container of this source is not refused, and this is
-# the correction ADR-0023 records:** 285's loop ran over the source's own
+# the correction the spec records:** 285's loop ran over the source's own
 # container keys, so a value naming an external host was never inspected.
 # Guarden neither knows nor resolves such a name, and policing it would be a
 # check that fires on the repository's own business.

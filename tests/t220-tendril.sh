@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The second terminator: a track may carry routes that are not published on the
 # edge at all, reached instead by a tunnel that dials out and is bound by nobody
-# (ticket 220, ADR-0015, spec 3.6, 7.7).
+# (ticket 220, spec 3.6, 7.7).
 #
 # Real host, real uids, real `useradd`: `GUARDEN_PREFIX=/` and the machine's own
 # tools, as `t50-route` does. What is asserted is state — a rendered file, an
@@ -102,7 +102,7 @@ run cp "$GUARDEN_FIXTURES/guarden-tunnel.toml" "$GUARDEN_PREFIX/etc/guarden/guar
 # **`20-ingress-nat.conf` is byte-identical across the module add, and that is
 # the assertion that separates the tunnel from the edge.** The tunnel dials out,
 # so no `nat PREROUTING` DNAT exists for it and no public port forwards to it. A
-# module that added one would be a door, which ADR-0015 says it is not.
+# module that added one would be a door, which the spec says it is not.
 run soil firewall --apply
 assert_not_rejected
 nat=$GUARDEN_PREFIX/etc/guarden/firewall/20-ingress-nat.conf

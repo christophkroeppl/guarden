@@ -54,53 +54,30 @@ from pathlib import Path
 from guarden import credentials, errors, names, paths, service, tool
 from guarden import manifest as manifest_mod
 
-# --- the vocabulary ----------------------------------------------------------
-
-# The name a service carries: `^[a-z0-9][a-z0-9._-]*$` and no `..` (names.py).
 NAME_RE = names.NAME_RE
-# A volume's own name (manifest.py:VOLUME_RE).
 VOLUME_RE = manifest_mod.VOLUME_RE
-# A credential key (credentials.py:KEY_RE).
 KEY_RE = credentials.KEY_RE
-# A container's own name inside the service: a unit file's stem, so the same
-# shape as a name and no `..` in it either.
 CONTAINER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-# An image reference is podman's to validate. What this module checks is the
 # shape that keeps it an ARGUMENT and never a path: no whitespace, no shell
 # metacharacter, no leading `-` (which would make it an option), and no `/`
-# at the start (which would make it a path).
 IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")
-# A tag: what follows the last `:` of a reference, and what a moving `latest`
-# is not — but the creator accepts `latest` because the operator may want it
-# and the renderer already warns about a moving tag.
 TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
 
 PORT_MIN = manifest_mod.PORT_MIN
 PORT_MAX = manifest_mod.PORT_MAX
 
-# The kinds a provider may `provide:` (manifest.py:PROVIDES_KINDS).
 PROVIDES_KINDS = manifest_mod.PROVIDES_KINDS
 
-# The network the renderer will write, and the only one it accepts. Stated,
-# never asked (see the module docstring).
 NETWORK_BACKEND = "pasta"
 
-# A YAML plain scalar that needs no quoting: a name or a simple path, with no
-# whitespace, no colon and no leading indicator. Everything else is quoted.
 _PLAIN_SCALAR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
 
-# The tree's own layout, relative to the tree's root.
 MANIFEST_REL = manifest_mod.MANIFEST_REL
 QUADLET_REL = manifest_mod.MANIFEST_REL.parent / "quadlet"
-# The schema's path in the manifest is relative to the TREE's root, not to
-# `.guarden/` — the manifest is read from the tree's root and the schema is
-# read from the same place (`render.py:build` reads `directory / schema`).
-# The fixture says `.guarden/.env.schema` and so does this.
 SCHEMA_REL = manifest_mod.MANIFEST_REL.parent / ".env.schema"
 SCHEMA_MAML_REL = SCHEMA_REL.as_posix()
 
 
-# --- the answers -------------------------------------------------------------
 
 
 @dataclass
@@ -154,7 +131,6 @@ class Pull:
     aborted: bool = False
 
 
-# --- the validation ----------------------------------------------------------
 
 
 def validate_name(value: str, what: str = "service name") -> str:
@@ -262,7 +238,6 @@ def validate_firewall_name(value: str) -> str:
     return value
 
 
-# --- the questions -----------------------------------------------------------
 
 
 def require_terminal(what: str) -> None:
@@ -312,7 +287,6 @@ def ask_validated(question: str, validator, default: str = "", what: str = "valu
     )
 
 
-# How many times a question is re-asked before the creator gives up.
 ATTEMPTS = 5
 
 
@@ -334,7 +308,6 @@ def ask_yes_no(question: str, default: bool = False) -> bool:
     )
 
 
-# --- the questions themselves ------------------------------------------------
 
 
 def ask_provides() -> list[str]:
@@ -460,7 +433,6 @@ def ask_start() -> bool:
     return ask_yes_no("start the service now", default=False)
 
 
-# --- the tree ----------------------------------------------------------------
 
 
 def manifest_document(answers: Answers) -> dict:
@@ -481,7 +453,6 @@ def manifest_document(answers: Answers) -> dict:
     if answers.firewall:
         document["firewall"] = [dict(entry) for entry in answers.firewall]
     if answers.secrets:
-        # The schema is named, and the schema is the shape — never a value.
         document["schema"] = SCHEMA_MAML_REL
     return document
 
@@ -612,7 +583,6 @@ def _yaml_scalar(value) -> str:
     return json.dumps(text, ensure_ascii=False)
 
 
-# --- the pull ----------------------------------------------------------------
 
 
 def pull_background(
@@ -693,7 +663,6 @@ def abort_pull(pull: Pull | None) -> None:
             return
 
 
-# How long the abort waits for the pull to die before it kills it.
 PULL_ABORT_TIMEOUT = 10.0
 
 
@@ -701,7 +670,7 @@ def stage_tree(tree: Path) -> Path:
     """A copy of the tree where the RENDERER can read it, and nothing else.
 
     **The renderer runs as `guarden`, and the tree is the operator's own.**
-    `loom` is handed the tree as `guarden` (ADR-0012), and a tree the
+    `loom` is handed the tree as `guarden`, and a tree the
     operator wrote in their own home — `/root` is `0700` — is a tree the
     renderer cannot enter. So the tree is copied into a directory root owns
     and the world may read, exactly as a poke's staging tree has always been
@@ -782,7 +751,6 @@ def drop_tree(stage: Path) -> None:
     shutil.rmtree(stage, ignore_errors=True)
 
 
-# --- the verification --------------------------------------------------------
 
 
 @dataclass
@@ -856,8 +824,6 @@ def container_running(name: str, container: str, record=None) -> Check:
     if record is not None:
         result = service._podman(name, record, *argv)
     else:
-        # No record (the unit was never written): there is no service to ask,
-        # and the honest answer is that the check could not be made.
         return Check(
             what=f"the container {container} is running",
             ok=False,
@@ -952,7 +918,6 @@ def report_checks(checks: list[Check]) -> bool:
     return ok
 
 
-# --- the secret --------------------------------------------------------------
 
 
 def read_secret(service: str, key: str) -> str:
@@ -986,7 +951,6 @@ def plant_secret(service: str, key: str) -> Path:
     return blob
 
 
-# --- the commands the operator runs -----------------------------------------
 
 
 def grant_commands(name: str, answers: Answers) -> list[str]:

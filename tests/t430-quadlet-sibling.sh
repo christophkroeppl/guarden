@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A container of one unit source named as a host is refused from a hand-written
 # quadlet unit source too, unless the manifest declares it under `siblings:`
-# (ticket 299, narrowed by ticket 316, ADR-0023, spec 7.3).
+# (ticket 299, narrowed by ticket 316, spec 7.3).
 #
 # spec 7.3 states the refusal for "a unit source" and names no vocabulary:
 # `loom` refuses "such a unit source", naming the container, the sibling, the
@@ -13,7 +13,7 @@
 # **The refusal is now narrower, and the narrowing is the point.** A container
 # of THIS source resolves — but only when the manifest declares it under
 # `siblings:` with the port it serves, because the port is what guarden has to
-# translate into the container's publication (ADR-0023).
+# translate into the container's publication.
 #
 # The shapes mirror t400-sibling.sh's, one per key a repository writes a host
 # in, in the vocabulary a hand-written unit is written in.

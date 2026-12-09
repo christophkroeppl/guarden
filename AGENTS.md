@@ -3,7 +3,7 @@
 Working notes for humans and agents modifying this repo. Read [`CONTEXT.md`](CONTEXT.md)
 first — the glossary is the vocabulary, and the names are not negotiable mid-change.
 [`docs/spec.md`](docs/spec.md) is the contract; where the code and the spec disagree, the code
-is wrong. Where two documents disagree the order of authority is spec, then ADR, then ticket,
+is wrong. Where two documents disagree the order of authority is spec, then ticket,
 so a ticket that contradicts the spec is wrong until a decision says otherwise.
 
 ## Layout
@@ -23,7 +23,7 @@ fixtures/     guarden*.toml inputs and project manifests. `fixtures/bin/` and
               `fixtures/lib/` were deleted with the fakes (ticket 35) and
               stay deleted: a stand-in for a system tool is not added without being
               asked for by name
-              docs/         spec, ADRs, PRD, sysadmin, tickets, notes
+              docs/         spec, PRD, sysadmin, notes
 justfile      the task runner: `just test`, `just lint`, `just check`, `just golden-vm`
 pyproject.toml  build config, console script entry points, ruff config
 .env.schema   the tracked half of the varlock contract
@@ -35,7 +35,7 @@ recipes.
 Project repositories carry `compose.yaml` at an app's root or quadlet units in that app's
 `.guarden/quadlet/` — exactly one, enforced by pre-commit — plus the app's `.guarden/service.yml`,
 `.guarden/widgets/`, and `.guarden/.env.schema`. One app is one service; a repository that ships
-several apps has one of these blocks per app directory (ADR-0026, spec §4).
+several apps has one of these blocks per app directory.
 
 Parts talk over files and paths. There is no internal HTTP API and no socket between them
 .
@@ -43,8 +43,8 @@ Parts talk over files and paths. There is no internal HTTP API and no socket bet
 ## Binding decisions
 
 The decisions are binding. `docs/spec.md` is the contract, and where the code and the
-spec disagree the code is wrong. Do not re-litigate them in a change; if one is wrong, write
-a new ADR that supersedes it. The short version:
+spec disagree the code is wrong. Do not re-litigate them in a change; if one is wrong, amend
+the spec. The short version:
 
 - One privileged mutator. `soil` and `weedr` run as root; `loom`, `roots`, `twig`, `furrow`
   and `stakes` run as `guarden`; `hose` has its own user because it is network-facing. No
@@ -84,7 +84,7 @@ a new ADR that supersedes it. The short version:
   consumer's own units, a uid-matched firewall rule and a per-consumer credential. There is no
   shared podman network **between services**, no name map, and no per-group address space. A
   service's own containers share one **pod** — one network namespace, declared by the manifest,
-  never by a repository's `Pod=` — and nothing else joins it (ADR-0026, spec §7.1).
+  never by a repository's `Pod=` — and nothing else joins it.
 - **A host user's group membership is not a container's.** A rootless container's group numbers are
   translated through `/etc/subgid`, so container group `981` means host group `232053`, and no
   `--group-add <gid>` reaches a host group that sits below the window — the number to name does not
@@ -106,7 +106,7 @@ a new ADR that supersedes it. The short version:
   `[loopback] allow` table: a table whose whole content is a
   destination is a second way to grant one beside the publication set. What this does *not* stop
   is a service *binding* a port of its own choosing, and what it no longer forbids is an admin
-  granting a rule that matches `-o lo` (ADR-0013, spec §7.7) — a granted rule renders above the
+  granting a rule that matches `-o lo` — a granted rule renders above the
   deny, so it is reachable, and making that daemon a service stays the better answer.
 - Ports are **requested** by a manifest and **granted** by the admin in a root-owned
   `overrides.toml`. Every grant is public ingress and every one is address translation to the
@@ -185,7 +185,7 @@ a new ADR that supersedes it. The short version:
   guardrails against accidents; the isolation boundary is the per-service uid and the `0700` on
   its tree. The user-namespace directive is refused as repository input in BOTH of quadlet's
   spellings and in the Compose vocabulary; the one line that may carry it is guarden's own
-  `UserNS=keep-id:uid=…,gid=…`, rendered from the image's probed user (ADR-0019, spec §6.3).
+  `UserNS=keep-id:uid=…,gid=…`, rendered from the image's probed user.
 - There is no name map and no `/etc/hosts`. For each edge the renderer writes
   `AddHost=<provider>:<ingress.alias>` into every unit of the consumer, and a route target is
   `<name>:<publication>`. The names are service names, with no suffix and no alias. The alias is
@@ -487,10 +487,10 @@ Rules that hold for every test:
 - **There is exactly one verb alias in guarden, and it is `rm` for `remove`.** It is not derived
   from the long form, it is the only one there is, and no other verb will grow one. Every
   program's `--help` lists the alias beside the long form.
-- No code comments unless a decision needs recording. If you need a comment, write the ADR.
-  Decision-record comments — why a non-obvious choice was made, with measured facts — are
-  welcome; explanatory comments that restate what the code does are not. When in doubt, write
-  the ADR and delete the comment.
+- Comments are rare: only for what the code cannot say itself — a legal header, a constraint
+  forced by a vendor, protocol or platform, a public API contract, or a spec link carrying a
+  constraint. Explanatory comments that restate what the code does are not welcome. When in
+  doubt, delete the comment and make the code say it.
 - Logs go to the journal. The last external tool each program invoked is logged, so the exact
   commands that produced the current state can be read rather than reconstructed.
 
@@ -508,7 +508,7 @@ When implementing a ticket:
 ## What not to do
 
 - Do not add a web UI. Do not add a shared podman network **between services**. The one network
-  namespace a service's own containers share is its pod (ADR-0026, spec §7.1), and the pod is the
+  namespace a service's own containers share is its pod, and the pod is the
   renderer's: no repository names one.
 - **Do not add a fake.** Not a stand-in for a system tool, not a shim, not a fixture directory,
   and not a "harmless" call log. `fixtures/` is configuration inputs and manifests; the harness

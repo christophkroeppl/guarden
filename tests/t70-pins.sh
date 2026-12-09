@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `stakes`, `weedr pin sync`, and `chattr +i`: the three halves of a pin.
 #
-# (ticket 70, spec 8.5, 8.2, 6.8, ADR-0007)
+# (ticket 70, spec 8.5, 8.2, 6.8)
 #
 # **Retention is snapper's, and what guarden runs is a reconciler.** The pin files
 # and the registries say what is wanted; `weedr pin sync` recomputes the marks from
@@ -28,7 +28,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). Every claim below is
+# the spec). Every claim below is
 # a question to the box: a real subvolume, a real snapshot, a real mark in real
 # snapper metadata, a real `chattr`. `.venv/bin` is kept first because it is the
 # checkout's interpreter and not a stand-in for anything.

@@ -17,8 +17,6 @@ import argparse
 import sys
 from collections.abc import Sequence
 
-# spec 1.3: `remove` is the only verb that has an alias, `rm` is the only alias,
-# and neither is derived from the long form. Nothing else will grow one.
 ALIASES: dict[str, str] = {"remove": "rm"}
 
 NAME_REF = "NAME[/REF]"

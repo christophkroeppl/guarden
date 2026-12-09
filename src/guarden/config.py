@@ -75,23 +75,10 @@ TRACK_DEFAULTS = {
     "kind": SLOT,
     "fork_from": "",
     "cap": None,
-    # Ticket 293: unset is the default, and unset resolves from the module set —
-    # the tunnel when `cloudflared` is enabled, loopback-only otherwise
-    # (`guarden.exposure`). Spec 3.1's track-field list and 3.3's overrides
-    # sentence state exactly this default; the previous "defaults to edge"
-    # wording was corrected in the spec in the same change that made the code
-    # behave this way, because a ticket sits below the spec in the authority
-    # order (docs/spec.md:12) and cannot supersede a sentence of it.
     "expose": "",
 }
 NETWORK_KEYS = {"backend", "pasta_options"}
 
-# `[share]` is the root-owned table the issuance family reads and no repository
-# can write. `max` is the longest a grant may last and the one value an operator
-# decides; `account` and `app` name the vendor side the reconciler projects onto,
-# and `token_name`/`scopes` are the audit trail for the API token — the token's
-# *value* is never in this file, only the name of the file it is read from and the
-# scopes it needs, so an operator can see what a leaked one would reach.
 SHARE_KEYS = {"max", "account", "app", "token_name", "scopes"}
 SHARE_DEFAULTS = {
     "max": "168h",
@@ -101,9 +88,6 @@ SHARE_DEFAULTS = {
     "scopes": ["Access: Apps and Policies Write"],
 }
 
-# `[firewall]` is the root-owned table for admin firewall configuration.
-# `admin_dropin` controls whether the 30-admin.conf drop-in file is installed.
-# When enabled (default), the file is managed by soil and may be edited by an admin.
 FIREWALL_KEYS = {"admin_dropin"}
 EDGE_KEYS = {"dashboard", "origin_allowlist"}
 DASHBOARD_VALUES = {"tunnel", "off"}
@@ -115,28 +99,15 @@ FIREWALL_DEFAULTS = {
 
 # spec 3.1: pasta is the only backend v1 supports, and slirp4netns is refused
 # rather than degraded to. A rootless container on slirp4netns has a gateway that
-# reaches nothing on the host (ticket 15, item A), so "degrading" to it would
-# leave a box where no container can reach any other.
 BACKEND = "pasta"
 
-# spec 3.1 and ticket 15 item E: an option that removes the host mapping is exit
-# `2` naming the key. `--map-gw` is pasta's own default and is what makes the
 # host reachable at all, which is why the whole option set is written into
 # guarden.toml and refused here rather than left to `containers.conf`.
 REFUSED_PASTA_OPTIONS = ("--no-map-gw",)
 REFUSED_PASTA_PAIRS = (("--map-host-loopback", "none"),)
 
-# The pinned addressing (spec 3.1): the complete option set every configuration
-# carries and every render writes as `Network=pasta:`. `-a` is the container's
-# address, `-n` its width and `-g` the gateway pasta maps onto the host's
-# loopback, so `soil install` derives `ingress.alias` from `-g`: the alias is a
-# function of this table rather than something measured.
 PASTA_OPTIONS = ("--map-gw", "--ipv4-only", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2")
 
-# Every accepted set must carry these, because a set without them is not the
-# pinned addressing: podman appends its default `--no-map-gw` when the literal
-# `--map-gw` token is absent, and an option of the second row with no value
-# after it pins nothing at all.
 REQUIRED_PASTA_FLAGS = ("--map-gw", "--ipv4-only")
 REQUIRED_PASTA_VALUES = ("-a", "-n", "-g")
 

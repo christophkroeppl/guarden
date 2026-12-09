@@ -88,7 +88,7 @@ assert_exit 1
 # A directory row from spec 2.1's table, and one the applies above cannot have
 # converged: those ran against the real machine and this block is staged, so the
 # line can only have come from the host the prefix names. The queue's group bits
-# are `rwx` rather than `r-x` for the reason ADR-0003 gives — `furrow` enqueues
+# are `rwx` rather than `r-x` for the reason the spec gives — `furrow` enqueues
 # into it — so the string names the mode, the owner and the group.
 assert_stderr_has "drift: /var/lib/guarden/queue is 0770 root:guarden"
 assert_stderr_has "does not hold on this host"

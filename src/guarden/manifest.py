@@ -57,12 +57,6 @@ TOP_LEVEL_KEYS = {
     "ssh",
 }
 
-# Each block's own key set, closed. spec 4 is emphatic that the rule covers the
-# keys *inside* a known one as well, and says why: a typo in a nested key was
-# silently dropped, and a manifest asking for `authentification: true` got a route
-# with no auth on it and no diagnostic saying so. Only the key sets are checked
-# here — whether a container exists, whether a port is in range and whether a
-# host is a label are the checks of the tickets that consume those blocks.
 BLOCK_KEYS = {
     "needs": {"service", "app", "as", "port", "auth", "databases", "via", "hostname"},
     "ports": {"container", "port"},
@@ -76,43 +70,19 @@ BLOCK_KEYS = {
 
 # `scrub:` is a MAPPING of two lists, and it is not in BLOCK_KEYS because that
 # table is the list-of-entries blocks: the generic check there refuses anything
-# that is not a list, and running `scrub:` through it read `scrub is not a list`
-# for a block that is legal and correct. Its own closed key sets are below, and
-# `_scrub` applies them.
 
-# `pod:` is a MAPPING too, and it is out of BLOCK_KEYS for the same reason. Its
-# closed key set lives here rather than beside the block's reader, because a key
 # that is not in the table is refused as a typo for every user: the vocabulary is
 # one place (spec 4, §7.1). The block is read by the pod's own renderer, and this
-# set is what that reader closes over.
 POD_KEYS = {"name"}
 
-# `grouping:` decides how an app's containers become services (CONTEXT.md), and
-# it is a declaration the manifest makes rather than something the renderer
-# infers from the layout. `one-service-per-app` is the default: one app is one
-# service, one Linux user and one pod. `one-service` puts several apps'
-# containers into one service and one pod, and it is accepted here — the
-# cross-app checks (every app agrees, one pod name for a one-service repo) live
-# in `apps.order`, the one place that holds every manifest at once.
 GROUPING_ONE_SERVICE_PER_APP = "one-service-per-app"
 GROUPING_ONE_SERVICE = "one-service"
 GROUPING_VALUES = (GROUPING_ONE_SERVICE_PER_APP, GROUPING_ONE_SERVICE)
 GROUPING_DEFAULT = GROUPING_ONE_SERVICE_PER_APP
 
-# The `scrub:` block's own key sets, closed (ADR-0025).
-#
-# **A `tables:` entry says "every row of this table goes", and there is no
-# second answer.** The transform is a filter over a plain dump, and the restored
-# table is created and then filled from an empty COPY block either way — so a
-# `truncate`/`delete` pair would be two spellings of one result, and a mode that
-# cannot differ is a promise the verb cannot keep. A table where only SOME rows
-# go is a `keys:` rule and not this one.
 SCRUB_TABLE_KEYS = {"name"}
 SCRUB_KEYS = {"table", "column", "prefix", "equals"}
 
-# spec 4: an `environment` key is refused specifically, with a message saying who
-# decides it. It is a key a developer would reach for, and the answer is never
-# in the repository.
 REFUSED_KEYS = {
     "environment": "the host decides the environment; it is recorded in /etc/guarden/guarden.toml",
     "track": "the host decides the track; it is a row in the [[environments]] table of "
@@ -154,31 +124,14 @@ REFUSED_KEYS = {
 }
 
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-# spec 4: `as:` is the variable name uppercased, so it is a name and not a
-# string, and the closed form is what stops a manifest writing a prefix that
-# becomes an odd environment variable.
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
-# A database name: the role and the database are named after it, so it has to
-# be a valid postgres identifier.
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-# The route host, after the track's prefix, is a set of labels. The pattern is
-# closed rather than a list of prohibitions because a wildcard was the shape that
-# would have been dangerous.
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
-# A `config_files:` target: an absolute path inside the container, and the path
 # the rendered file is written under in the service home. The closed form is
 # what keeps a target from naming a path the home cannot hold — a `//`, a `.`
-# component or a trailing slash would be a path the mirror does not have.
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
-# What a provider may `provide:`. The first two are the CREDENTIAL kinds: a
-# consumer edges to them with `auth: database` or `auth: secret` and receives a
-# minted value, and the provider can verify it. The rest are REACHABILITY kinds:
-# a consumer edges to them with `auth: none` and receives only the host and the
 # port, which is what one service needs from a sibling that serves an HTTP or an
 # RPC API. A kind is in this tuple or a provider cannot name it, so adding a
-# service to the stack is adding a name here. `http` is the reachability kind a
-# sibling app of the same repository offers (spec 4, §7.3): the provider names it
-# once and every consumer of it sets its own `as:` prefix.
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
 PORT_MIN = 1
@@ -274,7 +227,7 @@ class Sibling:
     consumer dials: the renderer translates the pair into the sibling's
     **publication** — the loopback port guarden allocated for that container
     (spec 7.4) — and writes it into the environment file beside the edges'
-    variables (ADR-0023).
+    variables.
     """
 
     container: str
@@ -405,7 +358,7 @@ class ScrubKey:
     **A prefix match and an equality match, and nothing else.** A rule that
     could name a row by an arbitrary predicate would be an arbitrary database
     write dressed as a policy, and the review a manifest block is for — a diff
-    in a pull request — is worthless against arbitrary SQL (ADR-0025). A prefix
+    in a pull request — is worthless against arbitrary SQL. A prefix
     on a named column says exactly "the rows of this table whose column starts
     with this", which is the operator's own rule ("every `ir_config_parameter`
     row whose key begins with `mail.`").
@@ -614,9 +567,6 @@ def _is_declaration(path: Path) -> bool:
     if _under(resolved, paths.SERVICES):
         return False
     if _under(resolved, paths.LIB / "render-source"):
-        # `render-source/guided/` is the operator's own tree, staged for the
-        # renderer to read; `render-source/<service>/` is the copy of a document
-        # guarden already holds. Only the second one is a held document.
         relative = resolved.relative_to(paths.LIB / "render-source")
         return bool(relative.parts) and relative.parts[0] == "guided"
     return True
@@ -907,10 +857,6 @@ def _needs(value: Any, path: Path) -> list[Edge]:
     for entry in entries:
         service = entry.get("service")
         app = entry.get("app")
-        # **Exactly one of the two, and the refusal names the one that was
-        # written.** Both is two providers for one edge and neither is no
-        # provider at all, and a parser that preferred one would make the
-        # manifest's meaning depend on a key order nobody wrote down.
         if (service is None) == (app is None):
             raise errors.GuardenError(
                 f"the manifest {path}: a needs entry names a provider with `service:` (a "
@@ -950,21 +896,12 @@ def _needs(value: Any, path: Path) -> list[Edge]:
                 f"the manifest {path}: the needs entry for {subject} has `auth: {auth!r}`, "
                 f"and there is no default: it is one of {', '.join(AUTH_KINDS)}"
             )
-        # **A sibling app is reached, never provisioned.** `auth: database` makes
-        # guarden run psql inside the provider to create a role, which is a
-        # database and not an app: a sibling that wanted to offer one would offer
-        # the `db` kind through a provider of its own.
         if app is not None and auth == "database":
             raise errors.GuardenError(
                 f"the manifest {path}: the needs entry for {subject} has `auth: database`, "
                 f"and a sibling app is not a database; an app edge carries `auth: none`, or "
                 f"`auth: secret` when the two share a token"
             )
-        # **An app edge is on this host, so it has no transport of its own.** A
-        # `via: tunnel` edge names a hostname another host publishes; this one's
-        # name is `<project>-<app>-<environment>` and the renderer derives it, so
-        # a `via:` or a `hostname:` here would state a destination that is not the
-        # one guarden dials.
         if app is not None and ("via" in entry or "hostname" in entry):
             raise errors.GuardenError(
                 f"the manifest {path}: the needs entry for {subject} states `via:` or "
@@ -1160,7 +1097,7 @@ def _siblings(value: Any, path: Path) -> list[Sibling]:
     The container is a NAME in this service's own vocabulary — the same one
     `routes:` and `ports:` use — and the port is the container's own port. The
     port is NOT the port the consumer dials: the renderer translates the pair
-    into the sibling's publication (ADR-0023), and the environment file carries
+    into the sibling's publication, and the environment file carries
     the translation.
     """
     out: list[Sibling] = []
@@ -1327,15 +1264,6 @@ def _entries(value: Any, block: str, path: Path) -> list[dict]:
     return value
 
 
-# --- the `scrub:` block ------------------------------------------------------
-#
-# **The rule is a POLICY and the manifest is its home** (ADR-0025). It is the
-# operator's statement of what a cloned database must not carry, and the
-# manifest is where a project declares what it is — so the rule is versioned
-# with the deployment, reviewable in a pull request, and travels with the code
-# it describes. It is not in `overrides.toml` (that is the admin's GRANT
-# surface, and a scrub grants nothing) and not in the registry (that is the
-# host's record of a service, not a policy).
 
 
 def _scrub(value: Any, path: Path) -> Scrub:

@@ -1,6 +1,6 @@
 """The gate answers for what the units REQUEST, not only for what the schema requires.
 
-ADR-0027 says a `via: tunnel` edge plants nothing and step 9 does not mint a key
+the spec says a `via: tunnel` edge plants nothing and step 9 does not mint a key
 such an edge asks for. That makes a case reachable that was previously covered up
 by the planted value: a key the schema calls **optional** while the renderer still
 emits `Secret=<KEY>` for it. `@sensitive` alone is enough to emit the request, and
@@ -13,7 +13,7 @@ sensitive, not required, and requested.
         continue
 
 so a gated track with nothing planted reported `ready`, `unsatisfied` was empty,
-and the start reached podman's `125 no such secret` — the false green ADR-0027
+and the start reached podman's `125 no such secret` — the false green the spec
 exists to remove, reached through the schema instead of through a plant.
 
 That is a unit test rather than a suite because the subject is a decision, not a
@@ -61,7 +61,7 @@ class ARequestOutranksOptionalTest(unittest.TestCase):
         self.assertTrue(key.wanted, "sensitive is enough to emit the request")
 
     def test_a_requested_optional_key_blocks_a_gated_track(self):
-        """The defect ADR-0027 made reachable: ready, with nothing to satisfy the request."""
+        """The defect the spec made reachable: ready, with nothing to satisfy the request."""
         verdict = self.evaluate(requested=["API_SECRET"], stored={})
         self.assertEqual(verdict.state, gate.BLOCKED, verdict.reason)
         self.assertIn("API_SECRET", verdict.unsatisfied)

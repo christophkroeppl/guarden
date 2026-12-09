@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The three-file drop-in model for the keep-id pin (ADR-0019).
+# The three-file drop-in model for the keep-id pin.
 #
 # The model is three files with three writers, and this suite is what says the
 # model is the model:
@@ -146,7 +146,7 @@ assert_mode "/etc/containers/systemd/users" 755
 # under: the `--userns` flag in its `ExecStart` is the effective mapping, and
 # the `[X-Container]` section is inert (measured: probe-quadlet-dropins.md row
 # 3). The flag is on the pod and on no container of it, which is the move
-# ADR-0026 made.
+# the spec made.
 generated=/run/user/"$svc_uid"/systemd/generator/dropin-pod.service
 assert_file_exists "$generated"
 run grep -c -- "--userns" "$generated"

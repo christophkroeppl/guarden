@@ -21,7 +21,7 @@ and `/etc/guarden/edge` is `0750 root:guarden` (the auth-provider marker's own
 directory rule) — a path that uid cannot enter is a container that fails to
 start, which is exactly how this was found (t50-slice: `systemctl start` exit 1).
 The `edge` group is what the edge's own user holds (`GroupAdd=keep-groups`,
-ADR-0017), so the file is readable by the container and by nobody else.
+), so the file is readable by the container and by nobody else.
 
 The hash is `{SHA}` — base64 of SHA-1 — which traefik's BasicAuth middleware
 documents as an accepted htpasswd format, and the input it protects is a
@@ -38,7 +38,7 @@ wants no auth has nowhere to say so (spec 4's closed key sets, spec 10).
 creation — a fact about the past, and the reason `mint`/`restore`/`rotate` are
 idempotent. Whether the middleware that asks for it is attached NOW is the
 operator's decision (`opted_out`), root-owned in the service's own
-`overrides.toml` (spec 3.3 `[basicauth]`, ADR-0024), and it is read by `roots`
+`overrides.toml` (spec 3.3 `[basicauth]`), and it is read by `roots`
 at the moment the edge's own file is written. Turning it off destroys nothing:
 the blob and the entry stay, and turning it back on re-attaches the same login.
 """
@@ -52,32 +52,18 @@ from pathlib import Path
 
 from guarden import conf, credentials, errors, overrides, paths, registry, users
 
-# The schema key the minted login is planted under, and the name of the record
-# in the registry's [generated] table — the same "guarden minted this" ledger a
-# poke's values use (spec 3.4).
 KEY = "GUARDEN_BASICAUTH"
 
-# The policy marker. Its existence is the whole of the policy: `in_force()` is
-# asked at creation time, never at render time, so removing the marker never
-# surprises a running fleet with auth it was created without.
 POLICY = paths.ETC_GUARDEN / "edge" / "basicauth-policy"
 POLICY_MODE = 0o640
 POLICY_BODY = "required\n"
 
-# The host directory the edge unit mounts. It exists before any unit mounts it:
-# `soil install` converges it, and `weedr module add gate-traefik` creates it
 # before the module's own unit is installed. `0755 root:root` — the
 # directory must be traversable by the edge user (the *files* inside carry the
-# `0640 root:edge` restriction), and it sits beside `dynamic/` under
-# `/var/lib/guarden/edge` precisely because that parent is one the edge's uid
-# can enter, while `/etc/guarden/edge` is `0750 root:guarden` and is not.
 HTPASSWD_DIR = paths.LIB / "edge" / "basicauth"
 HTPASSWD_DIR_MODE = 0o755
 HTPASSWD_MODE = 0o640
 
-# The path as the edge **container** sees it: the shipped unit mounts the host
-# directory here, and `usersFile` is written against the container's own
-# filesystem like every other path in the file provider's configuration.
 MOUNT = "/etc/guarden/basicauth"
 
 
@@ -239,7 +225,7 @@ def opted_out(service: str) -> bool:
     """Whether the operator has turned the middleware OFF for this service.
 
     The setting is `[basicauth] required = false` in the service's own
-    `overrides.toml` (spec 3.3, ADR-0024), and **absent is not the same as
+    `overrides.toml` (spec 3.3), and **absent is not the same as
     `false`**: absent is the default, which is the middleware on, and a service
     whose file says nothing renders exactly what it rendered before the table
     existed. `weedr basicauth off` writes `false` and `weedr basicauth on`

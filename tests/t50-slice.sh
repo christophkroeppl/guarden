@@ -458,7 +458,7 @@ assert_file_has "$rendered" 'Host(`staging.web`)'
 # order refutes that and ticket 263 records the refutation so it is not tried
 # again.
 #
-# **The cause, measured (ticket 263; ADR-0017).** A systemd user manager's
+# **The cause, measured.** A systemd user manager's
 # supplementary groups are fixed when the manager starts, and `loginctl
 # enable-linger` starts it before `_edge_group` adds the user to `edge`. So
 # `keep-groups` -- which faithfully carries the *manager's* set -- carried one

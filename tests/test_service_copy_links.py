@@ -10,7 +10,7 @@
 `shutil.copytree` follows symlinks by default, and `shutil.copy2` follows
 them by default. So a service that plants a link in its own home —
 
-    .guarden/quadlet/x.container -> /etc/guarden/creds/<victim>/<KEY>.cred
+.guarden/quadlet/x.container -> /etc/guarden/creds/<victim>/<KEY>.cred
 
 — had root's copy write the TARGET's bytes into `render-source/<service>/`,
 which is `0755` and whose files are `0644`, under a `/var/lib/guarden` that is

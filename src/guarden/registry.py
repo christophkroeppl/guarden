@@ -125,21 +125,9 @@ class Instance:
     created: str
     publication: dict[str, int] = field(default_factory=dict)
     seed: dict[str, Seed] = field(default_factory=dict)
-    # The tree THIS ref last deployed from. The registry is one file per
-    # service and an instance's create() saves the service's record, so a
-    # hash kept only at the top was one value the service's deploys and every
-    # instance's took turns writing — and the next `add` of an unchanged
-    # service then compared the service's tree against an instance's and
-    # re-deployed, which spec 5.3's idempotency forbids.
     source_hash: str | None = None
 
     def to_document(self) -> dict[str, Any]:
-        # `ref` is stored alongside the escaped key, because the escaping is
-        # deliberately many-to-one: `feature/x` and `feature-x` both become
-        # `feature\x2dx` so that they cannot collide, which is exactly why the raw
-        # ref cannot be recovered from the key. spec 3.4's example does not list
-        # this key, and an operator shown `feature\x2dx` where they typed
-        # `feature-login` would be reading a storage detail as a name.
         document: dict[str, Any] = {"ref": self.ref, "created": self.created}
         if self.publication:
             document["publication"] = dict(self.publication)
@@ -240,7 +228,7 @@ def _probe_number(value: Any) -> int | None:
 @dataclass
 class OwnerUnit:
     """One unit's own probe answer, for a service whose units name more than one
-    image (ADR-0019): the image the pair was read from, and the pair.
+    image: the image the pair was read from, and the pair.
 
     The image is in the record because the pair is only true of the image it
     was read from — a unit whose `Image=` changes is the probe's condition
@@ -359,33 +347,15 @@ class Registry:
     created: str
     # The uid and gid guarden probed out of the service's image at its first
     # start, and the only source the renderer's `UserNS=keep-id:uid=...,gid=...`
-    # line is written from (ADR-0019). `None` is "not probed yet", which is the
-    # probe's own condition; `0` is the image declaring no user at all, whose
-    # container root the default map already moves onto the service identity.
     owner_uid: int | None = None
     owner_gid: int | None = None
-    # The image those two were read from. The pair is only true of that image,
-    # so a unit naming another one is the probe's condition again rather than a
-    # unit this pair answers (ADR-0019).
     owner_image: str | None = None
-    # Per-unit answers, written only when the service's units name MORE THAN
-    # ONE image: `owner_uid`/`owner_gid` stay the single-image record they have
-    # always been — the drift anchor and the field an operator edits by hand —
-    # and this map is what the renderer answers each unit from when the units
     # disagree about their user. An empty map writes no table at all, so a
     # single-image document gains only `owner_image` and never a table.
     owner_units: dict[str, OwnerUnit] = field(default_factory=dict)
     source: str = SOURCE_MANUAL
     installed_by: str | None = None
-    # True only for a module service that declares `api = true` (the edge's
-    # control surface). The name "api" is NOT reserved for repositories: an app
-    # may own a publication called `api`, and it gets normal grants.
     control_surface: bool = False
-    # Where the service's app sits inside the source tree, as the tree spells it
-    # (`apps/web`), and the empty string for the tree root — which is the shape
-    # every single-app repository has, and the value an older guarden's record
-    # reads back as (spec 5.3). It is a PATH and not the app's name, because it
-    # is what locates the manifest and the unit source in the home.
     app: str = ""
     grouping: str = manifest_mod.GROUPING_DEFAULT
     deployed_sha: str | None = None
@@ -398,30 +368,16 @@ class Registry:
     ports_requested: list[int] = field(default_factory=list)
     ports_granted: list[int] = field(default_factory=list)
     firewall_requested: list[RuleEntry] = field(default_factory=list)
-    # Never read when rendering: `overrides.toml` is the authority (spec 7.7).
     firewall_granted: list[str] = field(default_factory=list)
     volumes: dict[str, Volume] = field(default_factory=dict)
-    # A slot service's own seed, per state volume. An instance's is inside its
-    # own `[instances."<escaped-ref>"]` table, because an instance's volumes are
-    # the instance's and a seed recorded against the service would be ambiguous
-    # between two previews of the same workload.
     seed: dict[str, Seed] = field(default_factory=dict)
     instances: dict[str, Instance] = field(default_factory=dict)
     # `gate` is `None` when the gate has never been evaluated, and that is **not**
     # the same as `state = "ready"` (spec 3.4): the registry omits the table
-    # entirely rather than writing a verdict nobody took.
     gate: dict[str, Any] | None = None
     generated: dict[str, str] = field(default_factory=dict)
     immutable: dict[str, str] = field(default_factory=dict)
-    # Ticket 292: the basic-auth login was minted for this service. True is a
-    # record and absent is a state — a service created before the gate module
-    # generated the policy has no flag and renders without the middleware, which
-    # is the whole of what grandfathering means here (spec 3.4: only what cannot
-    # be derived is stored, and this was decided once, at creation).
     basicauth: bool = False
-    # Ticket 294: the operator's exposure record for this service in this
-    # environment — "loopback" | "tunnel" | "public". Absent means the default,
-    # and that absence is a state rather than a value, exactly like `gate`.
     exposure: str | None = None
 
     def volume_list(self) -> list[Volume]:
@@ -433,7 +389,7 @@ class Registry:
         """The pair this record holds for THIS unit when it names THIS image,
         and `None` when what the record holds was read from another image or
         from no image at all — either of which makes the unit the probe's
-        condition again (ADR-0019).
+        condition again.
 
         One predicate for the two halves that read it: the start path, which
         asks whether the record still answers a unit before deciding to probe,

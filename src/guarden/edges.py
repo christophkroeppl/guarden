@@ -31,16 +31,10 @@ PSQL_USER = "postgres"
 MIN_VERSION = 100000
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 VALUE_ALPHABET = "-_"
-# Every command below runs as the PROVIDER's own user, and a rootless podman
-# enters the working directory as that uid before it reads anything — so the cwd
-# has to be one every account can enter. The caller's is not: the first real
-# execution of the psql half answered `cannot chdir to /home/ubuntu/guarden:
 # Permission denied` with a correct DDL it never got to send, because the
 # mutator had been started from a tree that is 0700 to somebody else.
 SERVICE_CWD = "/tmp"
 # A postgres identifier is truncated at 63 BYTES, silently. A derived name over
-# that would be shortened into a name nobody chose — and two of them could be
-# shortened into one — so it is refused where it is derived (spec 4).
 MAX_IDENTIFIER = 63
 
 
@@ -399,7 +393,7 @@ def _credential(entry: registry.Registry, edge, provider, container, publication
     consumer's store alone (spec 5.3 step 10) and the role it creates is the
     consumer's own, so no two consumers of one provider can collide there.
 
-    **A tunnel edge is a request and not a plant** (ADR-0027). Its credential is a
+    **A tunnel edge is a request and not a plant**. Its credential is a
     vendor's Access token: guarden cannot mint one that authenticates, so a value
     planted here would be a value the gate counts as satisfied and the producer
     answers `401` to. The key therefore stays a request nothing satisfies — the
@@ -441,7 +435,7 @@ def provision(consumer: str, provider: registry.Registry, container: str,
     would otherwise read like a per-database secret.
 
     **The engine-aware code of the EDGE, and it is this function.** `ENGINE` is a
-    constant named here and in `clone`, the other module that speaks postgres (ADR-0025),
+    constant named here and in `clone`, the other module that speaks postgres,
     and a provider older than `MIN_VERSION` is refused rather than degraded to. A
     container which is not running is a warning and not a refusal: a poke installs the
     provider and the consumer in that order and the container starts after the command
@@ -467,10 +461,6 @@ def provision(consumer: str, provider: registry.Registry, container: str,
         ]
     psql = [*podman, "exec", "-i", container_name, "psql", "-U", PSQL_USER, "-d", PSQL_USER]
     _check_version(container_name, [*psql, "-Atc", "SHOW server_version_num"])
-    # **The ownership check runs BEFORE the DDL**, so a name this edge cannot
-    # have costs nothing: a role created for a database that is then refused
-    # would be a name with no objects behind it, and the next attempt would meet
-    # it as an existing role and have to decide what to do with it.
     _refuse_foreign(container_name, psql, role, names)
     done = tool.call(
         [*psql, "-v", "ON_ERROR_STOP=1", "-f", "-"], stdin=_ddl(role, password, names),

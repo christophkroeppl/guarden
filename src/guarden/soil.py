@@ -329,18 +329,6 @@ def _check(
     phases: list[str], family: str | None = None,
     modules: list[str] | None = None,
 ) -> int:
-    # A host whose family the list carries no row for is **exit 2**, naming the
-    # families it does have, in both modes: the list is repository input and there
-    # is no row for it, which is spec 1.2's dividing line rather than a host fact.
-    # `packages_items` resolves the family while it builds, so this is where it
-    # escapes — and uncaught it was a traceback and an exit 1, which is the wrong
-    # code for a rejected input and says nothing about which families exist. An
-    # operator on an unsupported distribution gets one line and a fix instead of a
-    # stack trace. `--apply` does not need the same guard: it builds the same
-    # items under the same rejection handler in `_apply`, and `_prepare` answers
-    # 2 for a phase step that rejects its input. The asking of each item belongs
-    # in this same guard: asking reads the host too, and a file this user may not
-    # open is a host finding rather than a stack trace.
     try:
         items = _collect(phases, family, modules)
         drifted = 0
@@ -351,11 +339,8 @@ def _check(
     except packagelist.UnknownFamily as exc:
         return _reject(str(exc))
     except errors.GuardenError as exc:
-        # A phase builds its items before `--check` asks any of them, and
-        # building them reads the host configuration — so a `[zram]` table that
         # breaks a rule the table states is refused here, with the code it
         # carries, rather than escaping as a traceback. `packages_items` already
-        # has a guard of its own for the same reason; this is the other half.
         if exc.code == errors.REJECTED_INPUT:
             return _reject(exc.message)
         error(exc.message)
@@ -379,10 +364,6 @@ def _apply(
         except packagelist.UnknownFamily as exc:
             return _reject(str(exc))
         except errors.GuardenError as exc:
-            # The same guard `_check` has, and for the same reason: a phase builds
-            # its items by reading the host configuration, and a `[zram]` table
-            # that breaks a rule the table states is a rejected input whether
-            # the mode is `--check` or `--apply`.
             if exc.code == errors.REJECTED_INPUT:
                 return _reject(exc.message)
             error(exc.message)
@@ -404,20 +385,8 @@ def _apply(
                 except packagelist.UnknownFamily as exc:
                     return _reject(str(exc))
                 except hostprep.IndexUnavailable as exc:
-                    # The packages phase's index refresh runs inside the first
-                    # install that needs it (`hostprep._ensure_index`), so its
-                    # two failures arrive here rather than from `_prepare`: the
-                    # same classification, one call site later. Rejected input
                     # stops the run; a host that cannot reach its mirror is
                     # reported the way `_prepare`'s `(False, None)` reported it
-                    # -- this phase's items are reported, not converged, the
-                    # later phases still get their turn, and the run ends `1`.
-                    #
-                    # This catches the dedicated type and nothing broader: a
-                    # converge-time `GuardenError` from any other item stays
-                    # fatal, because for a non-correctable item -- the firewall
-                    # phase's apply-time verification -- raising is its only
-                    # channel to fail the run.
                     if exc.code == errors.REJECTED_INPUT:
                         return _reject(exc.message)
                     error(exc.message)
@@ -452,10 +421,6 @@ def main(argv: list[str] | None = None) -> int:
             return _reject("--modules is `soil install`'s.")
         return _list()
 
-    # `--list` and `--render-user-data` report and exit; neither converges a
-    # phase, so neither is a mode and neither changes the host. They are on the
-    # `packages` command because that is the phase that owns the list, and the
-    # renderer reads the same file the phase converges.
     if args.list or args.render_user_data:
         if args.command not in (None, "packages"):
             return _reject("--list and --render-user-data are `soil packages`'s.")

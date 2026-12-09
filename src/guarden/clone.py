@@ -1,6 +1,6 @@
 """The snapshot-clone chain: a tmp container, a dump, a scrub and a load.
 
-ticket 327, ADR-0025. **The operation an operator performs when a production
+ticket 327,. **The operation an operator performs when a production
 database is cloned onto a staging one**, which guarden had no verb for and which
 the operator performed by hand in twelve steps
 (phase-a-snapshot-clone-testrun.md, §9).
@@ -62,29 +62,17 @@ from guarden import (
 from guarden import manifest as manifest_mod
 from guarden import snapshotid as ids
 
-# The engine, in one place (ADR-0025). `edges.ENGINE` is the other user of the
-# same name, and the two are the same engine: the edge creates a role and a
-# database in it, and this chain dumps and restores through it.
 ENGINE = "postgres"
 
-# The superuser `pg_dump`, `pg_isready` and `psql` run as inside the container.
-# The image's own superuser, which is what the edge's DDL uses (`edges.PSQL_USER`).
 PSQL_USER = "postgres"
 
-# The kind a service must provide to be dumped, transformed or loaded.
 DB_KIND = "db"
 
-# A container name podman accepts, and nothing that could be a path.
 CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 
-# How long a started container is given to accept connections. The image
-# recovers WAL after a snapshot, and the operator's own run measured 14s.
 READY_ATTEMPTS = 120
 READY_INTERVAL = 1.0
 
-# The `COPY` block's own shape in a plain SQL dump: every table's rows sit
-# between `COPY <table> (<columns>) FROM stdin;` and a lone `\.`, one row a line,
-# tab-separated.
 COPY_HEADER = "COPY "
 COPY_FOOTER = "\\."
 
@@ -232,7 +220,7 @@ def _unit_volume_sources(service: Service, unit: Path) -> list[tuple[str, str]]:
     **The installed unit does not carry the volume's NAME.** The renderer
     rewrites `Volume=<name>:<path>` into `Volume=<mounted path>:<path>`
     (`render._volume_lines`), and the mounted path for a `state` volume is its
-    payload rather than the subvolume root (ADR-0020), so the name a manifest
+    payload rather than the subvolume root, so the name a manifest
     declared appears only in the source. Both spellings are resolved here,
     against the service's own registry and through the one derivation the
     renderer also uses, because the question the verbs ask is "which container
@@ -344,9 +332,6 @@ def _snapshots_of(config: str) -> list[dict] | None:
     return snapper.entries_of(config)
 
 
-# --------------------------------------------------------------------------
-# weedr clone snapshot
-# --------------------------------------------------------------------------
 
 
 def snapshot(snapshot_id: ids.SnapshotId, as_name: str, tracks) -> list[str]:
@@ -531,7 +516,7 @@ def _run_container(
     run reached it.
 
     **The clone's DATA is mounted, not the clone's own root.** A `state`
-    volume's data lives one level down inside its subvolume (ADR-0020), and the
+    volume's data lives one level down inside its subvolume, and the
     clone of one volume root carries that same layout, so `data` is the payload
     the renderer would have written for the volume. Mounting the root instead
     would put the image's data path one level off — a postgres that initialises
@@ -666,9 +651,6 @@ def _remove_container(source: Service, container: str) -> None:
         tool.call(tool.runuser_as(source.name, "podman", verb, container), cwd="/tmp")
 
 
-# --------------------------------------------------------------------------
-# weedr clone dump
-# --------------------------------------------------------------------------
 
 
 def dump(
@@ -776,9 +758,6 @@ def _temp_for(target: Path) -> Path:
     return target.parent / f".{target.name}.{os.getpid()}.tmp"
 
 
-# --------------------------------------------------------------------------
-# weedr clone transform
-# --------------------------------------------------------------------------
 
 
 def transform(service: Service, source_name: str, out: str) -> list[str]:
@@ -786,8 +765,8 @@ def transform(service: Service, source_name: str, out: str) -> list[str]:
     removed.
 
     **The rule is the service's own manifest**, because the rule is the
-    operator's policy and the manifest is where a project declares what it is
-    (ADR-0025). A service whose manifest carries no `scrub:` block is refused:
+    operator's policy and the manifest is where a project declares what it is.
+    A service whose manifest carries no `scrub:` block is refused:
     there is nothing to do, and a verb that silently did nothing would report a
     transform it never performed.
 
@@ -937,9 +916,6 @@ def _matching_row(rule: manifest_mod.Scrub, table: str, columns: list[str], row:
     return None
 
 
-# --------------------------------------------------------------------------
-# weedr clone load
-# --------------------------------------------------------------------------
 
 
 def load(service: Service, database: str, source: str) -> list[str]:
@@ -953,7 +929,7 @@ def load(service: Service, database: str, source: str) -> list[str]:
     own — `edges.provision` creates them and converges the password — and a load
     that created the role would be doing the edge's job in a place where the edge
     is not, and the role's password would then be the dump's password rather than
-    the edge's minted one (ADR-0025).
+    the edge's minted one.
     """
     volume = _bulk_volume(service)
     path = _inside(_volume_path(service, volume), source, "--from")

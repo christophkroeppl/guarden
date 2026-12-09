@@ -496,7 +496,7 @@ Three things that bite on a first hand deployment, none of them a bug in the man
   by `[gate] reason`. There is no blocked state to look at — plant first, then start.
 * **Do not chown a volume to the image's uid.** A volume is created `0700` under the service
   uid, and that is the right owner: guarden renders `UserNS=keep-id:uid=…,gid=…` for a unit
-  whose image declares a user (ADR-0019), and the line maps that uid **onto the service
+  whose image declares a user, and the line maps that uid **onto the service
   identity** — so the container's uid 10001 *is* the service user on the host, and it writes
   the 0700 volume with no chown anywhere. Chowning the volume's tree to the image's uid
   instead — through the container's namespace, as the service user — moves the tree onto a
@@ -512,7 +512,7 @@ Three things that bite on a first hand deployment, none of them a bug in the man
   `/etc/containers/systemd/users/<uid>/<unit>.container.d/50-guarden-keepid.conf`. It is not a
   chown. The one manual step that remains is pointing the image's data directory at a
   *subdirectory* of the mount, so its entrypoint's recursive chown never reaches snapper's
-  root-owned `.snapshots` (ticket 273, ADR-0020).
+  root-owned `.snapshots`.
 * **A re-ingest after an edit redeploys** (ticket 275). `source_hash` covers the whole staged
   tree — the unit source, the compose file, the Containerfile and the application's own files
   — because the whole tree is the build's context and every file in it is a build input (spec
@@ -649,7 +649,7 @@ else moves data aside.
                                              the subvolume, and what the container
                                              mounts: snapper's .snapshots/ is the
                                              payload's sibling, so a container never
-                                             sees it (ADR-0020)
+                                             sees it
 /var/lib/guarden/registry/<name>.toml           the record
 /etc/guarden/services/<name>/overrides.toml     admin grants
 /etc/containers/systemd/users/<uid>/            admin units and drop-ins, uid-scoped
@@ -742,7 +742,7 @@ use.
 **There is no other place to put a drop-in.** This directory is the whole of the admin's
 path to a unit, and there is **no staging copy of it anywhere** on the host: guarden never
 stages your file and never copies it in from somewhere else, so what you write here is what
-the generator reads (ADR-0024). A file dropped into `/etc/guarden/services/<name>/units.d/`
+the generator reads. A file dropped into `/etc/guarden/services/<name>/units.d/`
 is a file nothing reads — that path is not created by any program and is not a second way in.
 
 ### what an override can grant
@@ -885,7 +885,7 @@ The rest of the host, and where to look when a path is not what you expected:
 | `/var/lib/systemd/credential.secret` | the encryption key, when the host is set up with `systemd-creds --with-key=host`. Absent on a `--with-key=tpm2` host, where the key is sealed to the TPM |
 | `/etc/ssh/authorized_keys.d/hose` | the poke keys, one forced command per project |
 | `guarden-firewall.service` | the unit `soil firewall` installs to load the set |
-| `/etc/containers/systemd/users/<uid>/` | where admin units and drop-ins go, and the only place — there is no staging copy of them (ADR-0024) |
+| `/etc/containers/systemd/users/<uid>/` | where admin units and drop-ins go, and the only place — there is no staging copy of them |
 | `/var/lib/guarden/removed/<service>/<time>/<vol>/` | volumes a removal moved aside |
 
 There are two groups and no per-object groups. **`soil install` creates the `guarden` group**, and

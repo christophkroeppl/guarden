@@ -20,17 +20,9 @@ from pathlib import Path
 from guarden import errors, paths
 from guarden import hosttool as h
 
-# The dedicated, uncompressed btrfs subvolume that holds the host's swapfile
-# (spec 8.7): /var/lib/guarden/swap. Compression is disabled on the subvolume
-# via `btrfs property set compression none`; NOCOW is per-inode, so the
-# swapfile itself gets `chattr -m` then `chattr +C` before allocation.
 SWAP = paths.SWAP
 SWAPFILE = "swapfile"
 
-# Tiered-by-RAM sizing (spec 8.7), whole GiB:
-#   <= 64 GiB RAM  -> 2x RAM
-#   <= 128 GiB RAM -> 1x RAM
-#   > 128 GiB RAM  -> 1/2x RAM (rounded up)
 SMALL_RAM_GIB = 64
 MEDIUM_RAM_GIB = 128
 
@@ -42,9 +34,6 @@ class SwapError(errors.GuardenError):
     """Swap provisioning cannot proceed on this host."""
 
 
-# --------------------------------------------------------------------------
-# sizing
-# --------------------------------------------------------------------------
 
 
 def read_memtotal_gib(path: Path | None = None) -> int:
@@ -91,9 +80,6 @@ def recommended_swap_size_gib(meminfo_path: Path | None = None) -> int:
     return swap_size_gib(read_memtotal_gib(meminfo_path))
 
 
-# --------------------------------------------------------------------------
-# swap subvolume
-# --------------------------------------------------------------------------
 
 
 def _swap_subvolume_exists(subvolume: Path) -> bool:
@@ -118,9 +104,6 @@ def provision_swap_subvolume(subvolume: Path = paths.SWAP) -> None:
         _set_compression_disabled(subvolume)
 
 
-# --------------------------------------------------------------------------
-# swapfile
-# --------------------------------------------------------------------------
 
 
 def _swapfile_active(swapfile: Path) -> bool:
@@ -270,9 +253,6 @@ def provision_swapfile(
     _persist_fstab(swapfile, fstab)
 
 
-# --------------------------------------------------------------------------
-# storage items (soil storage phase)
-# --------------------------------------------------------------------------
 
 
 def _swapfile_exists_sized_holds(swapfile: Path, wanted_bytes: int) -> bool:

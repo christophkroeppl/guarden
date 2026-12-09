@@ -9,7 +9,7 @@
 # installer's selection was merged" from "the file already said this" — the
 # first assertion would be satisfied before the apply ran. And `ingress.alias`
 # holds the derived value the pinned set names: `soil install` writes it from
-# the `-g` in `[network] pasta_options` (ADR-0018), so a suite that borrowed
+# the `-g` in `[network] pasta_options`, so a suite that borrowed
 # the alias item as its guaranteed non-zero exit would be asserting a state a
 # converged host does not have. The address below is the pinned one: nothing
 # measures it and nothing dials it here.

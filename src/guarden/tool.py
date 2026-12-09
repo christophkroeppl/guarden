@@ -52,19 +52,11 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
             input=stdin,
             capture_output=True,
             text=True,
-            # The encoding is named rather than left to the environment: every
-            # file guarden reads is read as UTF-8, and a tool's answer that
-            # depends on the caller's locale is an answer that changes with it —
-            # under `LANG=C` the same valid output would be refused as ASCII.
             encoding="utf-8",
             check=False,
             cwd=cwd,
         )
     except UnicodeDecodeError as exc:
-        # A tool's answer is read as text, so bytes no codec accepts are an
-        # answer this program cannot have: one line naming the tool, the same
-        # refusal `unitsource.parse` makes for a unit file it cannot read, and
-        # never a UnicodeDecodeError out of subprocess (spec 1.2).
         raise errors.GuardenError(
             f"{argv[0]} printed output that is not UTF-8: {errors.oneline(str(exc))}"
         ) from None
@@ -112,86 +104,15 @@ def path_argument(value: Path) -> str:
     return str(value)
 
 
-# --- the `runuser -u` command, and the environment it runs in ----------------
-#
-# **What `runuser` does to the environment, MEASURED on a cut of the golden VM
-# (util-linux 2.41.3, podman 5.7.0), caller root with `USER=root`,
-# `HOME=/root`:**
-#
-# ```
-# $ runuser -u probe-svc -- env | grep -E '^(HOME|USER|LOGNAME|SHELL)='
-# HOME=/var/lib/guarden/services/probe-svc/home
-# LOGNAME=probe-svc
-# SHELL=/bin/sh
-# USER=probe-svc
-#
-# $ XDG_RUNTIME_DIR=/run/user/0 runuser -u probe-svc -- env
-# ... the four above, unchanged ...
-# XDG_RUNTIME_DIR=/run/user/0        <-- INHERITED VERBATIM
-# ```
-#
-# **So `runuser` SETS `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` for a
-# non-root target, and inherits everything ELSE verbatim.** The repository
-# claimed the opposite — "swaps the uid but keeps the caller's environment, and
-# the caller is root — so podman saw `USER=root`" — and that claim was copied
-# into four places. It was refuted by measurement, and the refutation is
-# recorded in `service.py`'s docstring, in `creator.py`'s, in
-# `tests/t350-keepid.sh` and in tickets 321 and 332 so that it stops being
-# copied.
-#
-# **The measurement that produced the refuted claim was `setpriv`, not
-# `runuser`.** `tests/t350-keepid.sh` scrubs with
-# `setpriv --reuid=<svc> --regid=<svc> --clear-groups env …`, and `setpriv`
-# genuinely keeps the caller's environment — measured on the same machine:
-# `setpriv --reuid=nobody --regid=nogroup --clear-groups env` answers
 # `HOME=/root` and `USER=root`. The comment named both tools; only the second
 # behaves the way the comment describes.
-#
-# **The mechanism is still right.** Podman's keep-id mapping reads `/etc/subuid`
 # keyed by `$USER`, and forcing `USER=root` into podman answers `cannot find
 # UID/GID for user root: no subuid ranges found for user "root" in /etc/subuid`
-# — measured. So `USER` is set here, but as defence in depth against a caller
-# that reaches podman by another route, NOT as the fix for an inherited
-# `USER=root`.
-#
-# **What is genuinely inherited is what this helper removes.** Measured costs
-# of each, same machine:
-#
-#   * `XDG_RUNTIME_DIR` — the caller's own. Podman answers `Failed to obtain
-#     podman configuration: lstat /run/user/0: no such file or directory`.
-#   * `XDG_DATA_HOME` — the caller's own. **The podman STORE moves, and with it
-#     the secret database**: `containers/storage/secrets/secrets.json` and
-#     `containers/storage/secrets/filedriver/secretsdata.json` hold the
-#     materialised credential values. The files stay `0600` to the service uid,
-#     but the DIRECTORY leaves the service's `0700` home — and
-#     `credentials.materialise` names that home as the documented limit on
-#     that secret. This is the sharpest consequence, and it is why the two
-#     `podman secret` sites are the first to fix.
-#   * `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` — podman reads them.
-#   * `CONTAINERS_*` — podman fails on the file they name.
-#   * `DBUS_SESSION_BUS_ADDRESS` — inherited verbatim, and it points podman at
-#     the caller's session bus rather than the service's own manager.
-#   * `PWD` and `OLDPWD` — the caller's directory, which a service uid may not
 #     be able to enter: `cannot chdir to /root: Permission denied`.
 #
-# **`PATH` is NOT scrubbed, because `runuser` resets it** to a fixed system
-# default (`/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`),
-# measured — so there is no `PATH` hijack through this path and pretending
-# otherwise would be a claim nobody measured.
-#
-# **Reachability, measured.** `sudo -u root` RESETS the environment
 # (`XDG_RUNTIME_DIR` arrives unset), and a systemd oneshot's environment is
 # only `PWD=/` and `USER=root` with no `XDG_*` at all — so the credential
-# materialiser (`guarden-creds-boot.service`, a `Type=oneshot`) is already
-# clean. **The reachable path is an operator's ROOT SHELL**: `weedr service
-# build` and a hand-run `weedr secret materialise`.
 
-# The variables that must not be inherited at all. A name here is REMOVED
-# from the environment the command runs in, whether or not the caller had it.
-#
-# **A name in neither list is left alone** — deliberately: the environment
-# carries more than guarden knows about (a locale, a proxy), and a scrub that
-# removed everything would be a policy this module has no standing to set.
 SCRUB_REMOVE = (
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",
@@ -204,10 +125,6 @@ SCRUB_REMOVE = (
     "OLDPWD",
     # **Removed rather than only overwritten.** `XDG_RUNTIME_DIR` is SET below
     # when the account's own manager has made `/run/user/<uid>` — but it is
-    # REMOVED here regardless, because a manager that has not come up yet
-    # leaves the caller's value in place, and podman then fails on the
-    # caller's path: `Failed to obtain podman configuration: lstat
-    # /run/user/0: no such file or directory` — measured.
     "XDG_RUNTIME_DIR",
 )
 

@@ -59,25 +59,8 @@ from guarden import hosttool as h
 from guarden.config import PASTA_OPTIONS, TRACK_DEFAULTS, float_value, int_value
 from guarden.hosttool import Item, hostpath, lock
 
-# --------------------------------------------------------------------------
-# the values spec 2.1 says these phases own
-# --------------------------------------------------------------------------
-
-# spec 2.1, one row each: a directory a program writes into is 0770, one it
-# only reads is 0750, and /var/lib/guarden/services/ is 0711 so that listing it
-# would not leak every workload name on the box. **And /var/lib/guarden itself
-# is 0751 — read for `guarden`'s programs, `x` for everyone else — because a
-# service user, `hose` and the edge are none of them in `guarden`, and a
-# traverse grant on `services/` is worthless while the directory above it
-# denies one.** Measured 2026-10-12 on the first converged golden: at 0750,
-# every service user was locked out of its own home and volumes (t110's
-# `touch` as the service user, EPERM); at 0751 it works and a listing is still
-# denied, which is the whole point of the mode. The same grant is owed to
-# `shared/`: the dashboard is an ordinary service in neither group, it reads
-# `shared/dashboard` through a bind mount whose source resolves through every
 # ancestor, and at 0750 the 0755 on that directory was unreachable text -- a
 # homepage container that cannot start. `shared/<name>/` stays 0750, so
-# nothing below the pair is exposed.
 STORAGE_DIRECTORIES = (
     (("var", "lib", "guarden"), 0o751, "root", "guarden"),
     (("var", "lib", "guarden", "services"), 0o711, "root", "root"),
@@ -91,10 +74,6 @@ STORAGE_DIRECTORIES = (
 )
 
 INSTALL_DIRECTORIES = (
-    # Named from the constants rather than spelled as path tuples: spec 2's FHS
-    # rows are `paths`' to state, and a tuple here is the second copy of a
-    # layout that moved. The tuples are the phase's shape -- (parts, mode,
-    # owner, group) -- so each entry is the constant's parts under the prefix.
     (paths.USR_LIB_GUARDEN.relative_to(h.hostpath()).parts,
      0o755, "root", "root"),
     (paths.BIN.relative_to(h.hostpath()).parts, 0o755, "root", "root"),
@@ -105,17 +84,9 @@ INSTALL_DIRECTORIES = (
     (("run", "guarden"), 0o755, "root", "root"),
     # Setgid, because the lock files are created by whichever caller locks
     # first and both callers must be able to open them: the group inheritance
-    # is half of that, and `conf.lock` states the mode for the other half.
     (("run", "guarden", "locks"), 0o2770, "root", "guarden"),
-    # The /etc rows are stated here rather than left to the write protocol's
-    # `mkdir(parents=True)`, which is `0777 & ~umask`: under root's usual 022
-    # that was 0755 where the one old row promised 0750, and under a 027 umask
-    # it would produce the 0750 that locks `hose` out -- the same class of
-    # defect as `/var/lib/guarden`. `0751` on the parent is traverse for `hose`
-    # and the service users and a listing for neither; `projects.d` and
     # `services` are `0755` because both are globbed or read by a user who is
     # in neither group (`projects.py` skips nothing found by a glob that cannot
-    # even enter the directory), and `creds` stays `0700`.
     (("etc", "guarden"), 0o751, "root", "guarden"),
     (("etc", "guarden", "creds"), 0o700, "root", "root"),
     (("etc", "guarden", "edge"), 0o750, "root", "guarden"),
@@ -124,54 +95,20 @@ INSTALL_DIRECTORIES = (
     (("etc", "guarden", "services"), 0o755, "root", "root"),
 )
 
-# The only two users and the only one group this host ever gets. There is no
-# `soil users` phase, and no service identity: the two program users belong to
-# `install`, and a service's own user belongs to `weedr service add`.
 PROGRAM_USERS = ("guarden", "hose")
 PROGRAM_GROUP = "guarden"
 
-# `overrides.toml`'s mode, stated rather than inherited from the write protocol's
-# `mkdir`: the unprivileged programs read it, so the group bit is load-bearing.
 OVERRIDES_MODE = 0o640
 
-# The packages come from `packages/packages.toml` and not from a tuple here,
-# because the cloud-init user-data is rendered from the same file and a second
-# copy in code is a second copy that can drift: a host would install three
-# things and converge on a fourth, and both machines would report success.
-# Resolved per call rather than at import, so `soil --help` still answers on a
-# host whose family this list has no row for.
 def distribution_packages(family: str | None = None) -> tuple[str, ...]:
     """The packages this host's family needs, and the only list of them."""
     return packagelist.package_names(family)
 
-# Every fetch from outside a distribution repository, and the shape all of them
-# take (ADR-0015). A pin is a url and two digests: the artefact's, compared in
-# the fetch temporary before anything is unpacked out of it, and the program's,
-# re-read on every `--check` because the artefact is not kept. The mechanism is
-# named for nothing in particular, because a second pinned binary reuses all of
-# it and a second copy of a verified fetch is two places to get the property
-# wrong.
-#
-# The pin file is `<name>.release` and the fetch temporary is `<name>.fetch`.
-# Both are the artefact's own name, because two artefacts on one host are two
-# files, and a name they shared would be one file overwritten by whichever of
-# them ran last.
 ARTEFACT_RECORD_SUFFIX = ".release"
 ARTEFACT_FETCH_SUFFIX = ".fetch"
 
-# One artefact's own name. Every function below takes the name as an argument
-# rather than reading one out of this module, so the second pinned artefact is a
-# name at a call site and not an edit to the mechanism.
 PODLET = "podlet"
 
-# The record carries one row per host architecture rather than one url, because a
-# single url is a pin that cannot be correct on any host but the machine it was
-# written on: installing the wrong row's bytes produces a file that exists, is
-# executable, and is not a program, and refusing the fetch everywhere except one
-# machine tells an operator nothing about which row is missing. The host's own
-# `platform.machine()` picks the row, and both spellings of each architecture are
-# accepted because a pin written on an amd64 machine says `x86_64` and one that
-# calls itself `amd64` is the same machine. See the record's own comment.
 _ARTEFACT_MACHINES = {
     "x86_64": "x86_64",
     "amd64": "x86_64",
@@ -179,61 +116,23 @@ _ARTEFACT_MACHINES = {
     "arm64": "aarch64",
 }
 
-# What an artefact may be. A closed set, because the unpack reads the archive as
-# the format says it is and a format nobody has looked at is a format nobody can
-# claim is unpacked safely. `raw` is the vendor publishing the program itself with
-# no archive around it: there is nothing to unpack, so the reader is the identity
-# and the artefact's digest and the program's are the same number.
 ARTEFACT_FORMATS = ("tar.xz", "zip", "raw")
 
-# The four fields a row must carry, and the order a diagnostic names the first
-# missing one in. Both digests are required: one is the artefact's, checked before
-# anything is unpacked out of it, and one is the program's, re-read on every
-# `--check` because the artefact is not kept.
 ARTEFACT_FIELDS = ("format", "url", "sha256", "binary_sha256")
 
-# Every artefact this host installs a pin for, in the order the phase installs
-# them. A second name here is a second pinned artefact and nothing else: the
-# fetch, the digest comparison and the unpack are the functions below, and they
-# take the name rather than being written once per artefact.
 PINNED_ARTEFACTS = (PODLET,)
 
-# spec 6.1: the kernel owns the public ports and nothing unprivileged binds
-# below 1024. Raising the threshold to the kernel default is a tightening;
-# lowering it is what grants every unprivileged uid a privileged port.
 IP_UNPRIVILEGED_PORT_START = "1024"
 
 SNAPPER_CONFIG_DIR = ("etc", "snapper", "configs")
 
-# The host's own configuration and the subvolume it is for. `root` is the whole
-# of it: spec 6.1's layout is `@` for `/`, `@var` for `/var` and `@tmp` for
-# `/tmp`, and `/home` is inside `@` rather than a subvolume of its own. snapper
-# snapshots a subvolume, so a configuration for `/home` could not be created on
-# that layout at all, and `_btrfs_layout_holds()` accepting it is what let that
-# go unnoticed until a real machine ran the phase.
-#
-# `/tmp` is the third subvolume and it is the one with **no** configuration:
-# the operator's requirement is that `/tmp` is volatile data with no ladder, so
-# the host's configurations are `root` alone and `storage_items`' check that no
-# configuration for `/tmp` exists is what makes that a verified property.
 HOST_CONFIGURATIONS = {"root": "/"}
 
-# spec 8.1's canonical set, in the order the table gives them. A `None` is a
-# value that comes from somewhere else rather than a constant.
 CANONICAL: tuple[tuple[str, str | None], ...] = (
     ("EMPTY_PRE_POST_CLEANUP", "no"),
     ("NUMBER_MIN_AGE", "3600"),
     ("NUMBER_CLEANUP", "yes"),
     ("TIMELINE_CLEANUP", "yes"),
-    # Snapper's timeline mechanism has two halves and guarden wants one of
-    # them: the cleanup ladder ages guarden's own routine snapshots into the
-    # weekly, monthly and quarterly buckets, while `TIMELINE_CREATE` would let
-    # the distribution's `snapper-timeline.timer` take snapshots hourly on
-    # every configuration -- snapshots guarden never made, never recorded and
-    # never expected. Measured 2026-10-12: one such snapshot in an instance
-    # volume no guarden path writes, which turned a service-tree chown into an
-    # EROFS on one run in sixty. Off, explicitly, because snapper's default is
-    # `yes` -- guarden's own snapshots are the only ones the design has.
     ("TIMELINE_CREATE", "no"),
     ("TIMELINE_LIMIT_HOURLY", "0"),
     ("TIMELINE_LIMIT_DAILY", None),
@@ -246,36 +145,12 @@ CANONICAL: tuple[tuple[str, str | None], ...] = (
     ("FREE_LIMIT", None),
 )
 
-# The host's own configuration converges every canonical value that is **not**
-# derived from a track: spec 8.1 converges "this fixed set of values into *every*
-# configuration it can see", and the two that are not constants — the daily
-# bucket's maximum and the free-space floor — are read from the `[[environments]]`
-# row that owns the volume. No row owns `root`, so those two are left as the
-# distribution shipped them and the other twelve are held.
 HOST_FIXED = tuple(key for key, value in CANONICAL if value is not None)
 
 PACKAGED_CLEANUP = ("snapper-cleanup.timer", "snapper-cleanup.service")
 
-# The distribution's own apt timers, which mutate the index and the package set
-# on a schedule. They are the packages phase's `PACKAGED_CLEANUP`, for the reason
-# ADR-0007 gives snapper's: a packaging timer running on its own schedule is the
-# same overlap as any other writer, and `apt-get` does not wait for a lock it
 # cannot take — two concurrent `apt-get update` runs on the golden VM, one
 # succeeded and the other answered `E: Could not get lock /var/lib/apt/lists/lock`
-# and exit 100 rather than blocking, so a `soil packages` that met a timer mid
-# refresh would fail the run rather than queue behind it.
-#
-# The `.service` names are here for the same reason `PACKAGED_CLEANUP` carries
-# them: they are `static`, `systemctl disable` cannot act on them, and the check
-# asks for "not enabled" rather than for one exact word.
-#
-# **This does not disable `unattended-upgrades.service`,** which measures enabled
-# and active on the golden. That unit installs security updates unattended, and
-# switching it off is a security-posture decision this phase does not get to make
-# on an operator's behalf; `apt-daily-upgrade.timer` is what triggers it on a
-# schedule, and that is the trigger this removes. The limit is real and it is
-# stated: anything that starts that service deliberately can still meet a
-# `soil packages` run, and the run reports it rather than retrying.
 PACKAGED_APT = (
     "apt-daily.timer",
     "apt-daily.service",
@@ -287,9 +162,6 @@ PACKAGED_APT = (
 
 SYSCTL_FILE = ("etc", "sysctl.d", "90-guarden.conf")
 SYSTEMD_DIR = ("etc", "systemd", "system")
-# **The tmpfiles entry has to live where tmpfiles reads.** `systemd-tmpfiles`
-# reads `/etc/tmpfiles.d`, `/run/tmpfiles.d` and `/usr/lib/tmpfiles.d` and never
-# `/etc/systemd/system`. The entry must be in one of the three directories it scans.
 TMPFILES_DIR = ("etc", "tmpfiles.d")
 APT_DIR = ("etc", "apt", "apt.conf.d")
 FIREWALL_DIR = ("etc", "guarden", "firewall")
@@ -305,17 +177,9 @@ UNITS = (
     "guarden-share-reconcile.timer",
 )
 
-# The one module whose presence makes the share reconciler's timer meaningful. A
-# host with no tunnel has no route a grant could name, so enabling the timer there
-# would be a unit that runs every ten minutes to warn that `[share]` is unset —
-# the ambient diagnostic `be4e498` removed for `tunnel_domain`. The units are
-# installed everywhere (the tree ships them) and **enabled** only with the module.
 SHARE_MODULE = "cloudflared"
 
 
-# --------------------------------------------------------------------------
-# packages
-# --------------------------------------------------------------------------
 
 
 def _installed(package: str, row: dict) -> bool:
@@ -409,10 +273,6 @@ def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-# curl's exit codes that are the network's moment rather than anything about the
-# record: a name that would not resolve, a connection that would not open, a
-# transfer that timed out, a TLS handshake that failed. Every one can pass a
-# second later. `--fail`'s 22 is deliberately absent: it collapses every HTTP
 # error into one code, and a 404 can be a wrong pin -- waiting does not fix a
 # wrong pin, it only delays the report.
 _TRANSIENT_CURL_CODES = frozenset({6, 7, 28, 35})
@@ -638,8 +498,6 @@ def packages_items(family: str | None = None) -> list[Item]:
         for package in distribution_packages(family)
     ]
 
-    # The zram generator is the substrate's exception and the reason is the
-    # knob's: "absent means absent — no package". So the item is only built when
     # the operator's own configuration asks for a device, and a host that never
     # asked carries no item, installs nothing and reports nothing about zram.
     if zram.knob(h.read_config(h.config_path())) is not None:
@@ -683,10 +541,6 @@ def packages_items(family: str | None = None) -> list[Item]:
         record_path = hostpath(*artefact_record(name))
         record = _artefact_record(name)
         if not record_path.is_file():
-            # Absent and unfilled are different faults with different fixes, so
-            # they are different messages, and both are exit 2: the record is a
-            # repository input, and a record nobody filled in is not a host that
-            # is out of state.
             raise IncompleteRecord(
                 f"the pinned {name} record is absent: {record_path}, and `soil install` "
                 f"seeds it from the template"
@@ -694,16 +548,7 @@ def packages_items(family: str | None = None) -> list[Item]:
         version, pin = _artefact_pin(name, record, record_path)
         binary = _artefact_binary(name)
         binary.parent.mkdir(parents=True, exist_ok=True)
-        # A sibling of the installed program rather than a path under /tmp: its
-        # digest is compared from there, before anything is unpacked out of it,
-        # and a file another process could see is not where that happens.
         fetched = binary.parent / f"{name}{ARTEFACT_FETCH_SUFFIX}"
-        # One lock per artefact over the read of the record, the fetch, the unpack
-        # and the install, because the installed program is a file `loom` reads
-        # while this replaces it: spec 3.5 says every file one process may read
-        # while another writes is written that way, with no exceptions. The write
-        # itself goes through `write_bytes`, which is the same protocol — a
-        # temporary in the target's own directory, fsync, rename.
         with lock(name):
             try:
                 _fetch_artefact(name, fetched, version, pin)
@@ -716,8 +561,6 @@ def packages_items(family: str | None = None) -> list[Item]:
             finally:
                 # Both temporaries, on every path. A failed unpack must leave
                 # nothing that could be mistaken for an install: the `.fetch`
-                # next to the programs and `.<name>.new` beside it are both
-                # plausible-looking, and the second is a rename waiting to happen.
                 _discard(fetched)
                 _discard(binary.parent / f".{binary.name}.new")
 
@@ -774,10 +617,6 @@ def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | N
     return None
 
 
-# The two phases that write a unit file into the system manager's search path.
-# Neither reloaded afterwards, so a unit one of them wrote was on disk and unknown
-# to systemd until the next boot: ADR-0011 step 5 assumes a reload and there was
-# none anywhere in `src/`.
 UNIT_PHASES = ("install", "units")
 
 
@@ -897,9 +736,6 @@ class IncompleteRecord(Exception):
     """A pinned artefact guarden cannot install because its record is not filled in."""
 
 
-# --------------------------------------------------------------------------
-# storage
-# --------------------------------------------------------------------------
 
 
 def _subvolumes() -> list[str]:
@@ -939,8 +775,6 @@ def _tmp_configuration() -> str | None:
 def _boot_is_ext4() -> bool:
     result = h.run("findmnt", "-no", "FSTYPE", "/boot")
     if not result.ok:
-        # No separate /boot is the ordinary case and there is then nothing to
-        # keep on ext4.
         return True
     return result.line == "ext4"
 
@@ -950,13 +784,6 @@ def _converged(values: dict[str, str], desired: dict[str, str]) -> bool:
 
 
 def _snapper_values(name: str) -> dict[str, str]:
-    # snapper 0.10.6 renders `get-config` as a two-column table:
-    #
-    #     Key                    | Value
-    #     -----------------------+------
-    #     EMPTY_PRE_POST_CLEANUP | no
-    #
-    # with a header row, a rule row and padded empty values.
     result = h.run("snapper", "-c", name, "get-config")
     values: dict[str, str] = {}
     for line in result.out.splitlines():
@@ -1031,19 +858,7 @@ def _retention_for(service: str, config: dict) -> tuple[int, str, dict[str, str]
     """
     registry = h.read_config(hostpath(*REGISTRY_DIR, f"{service}.toml"))
     row = h.track(config, registry.get("environment", ""))
-    # The row's `where` names the track and not a file on purpose: when
-    # `/etc/guarden/guarden.toml` is absent this reader falls back to the
-    # shipped template (see `_desired_for`'s caller), so naming a file here
-    # would sometimes lie.
     where_row = f"the {registry.get('environment', '')} track"
-    # Through the same strict readers and the same normaliser the create path
-    # uses: a TOML number of the key's type, refused otherwise by
-    # `config.int_value`/`config.float_value` (TOML types are distinct; no
-    # coercion), defaulted from `TRACK_DEFAULTS` when a row omits a key, and
-    # normalised through `volumes.percentage` so both paths spell every
-    # free_limit the same way. Measured 2026-10-12: the two paths once
-    # disagreed on spelling, and `soil storage --check` reported the drift on
-    # a volume the check had just converged itself.
     keep_last = int_value(row, "keep_last", where_row) if row else 0
     free_limit = volumes.percentage(
         float_value(row, "free_limit", where_row) if row else TRACK_DEFAULTS["free_limit"]
@@ -1087,9 +902,6 @@ def _desired_for(name: str, config: dict) -> dict[str, str]:
 
 
 def _create_configuration(name: str) -> None:
-    # The subvolume is positional. snapper 0.10.6 has no `-p` for create-config
-    # and answers "Unknown option '-p'", which a fake built to match this call
-    # hid: the fake accepted the flag because the code used it.
     h.run_or_die("snapper", "-c", name, "create-config", "-f", "btrfs",
                  HOST_CONFIGURATIONS[name])
 
@@ -1332,17 +1144,10 @@ def storage_items(family: str | None = None) -> list[Item]:
             )
         )
 
-    # Every configuration soil can see: the host's own, and whatever else
-    # the directory carries. The existence item above has already created the
-    # host's by the time this converges them, because `--apply` walks the
-    # list in order and re-checks each item.
     for name in _visible_configurations():
         if name in HOST_CONFIGURATIONS:
             desired = {k: v for k, v in CANONICAL if k in HOST_FIXED}
         elif _service_for_configuration(name, _registry_services()) is None:
-            # spec 8.1's third case, and it is a warning rather than a skip in
-            # silence: a rule that skipped whatever it did not recognise would
-            # silently drop a configuration the operator owns.
             h.warn(f"the snapper configuration {name} is not guarden's; left alone")
             continue
         else:
@@ -1375,10 +1180,6 @@ def storage_items(family: str | None = None) -> list[Item]:
 
 
 def _converge_configuration(name: str, desired: dict[str, str]) -> None:
-    # The converged keys and nothing else. Reading the whole configuration back
-    # and handing it to `set-config` again looks like the polite thing to do and
-    # is what put `SUBVOLUME` and `FSTYPE` in an argv snapper refuses; see
-    # `_write_snapper`, and spec 8.1's "rewrites nothing else in them".
     with lock("snapshots"):
         _write_snapper(name, desired)
 
@@ -1387,9 +1188,6 @@ def _template(name: str) -> str:
     return h.template(name)
 
 
-# --------------------------------------------------------------------------
-# sysctl
-# --------------------------------------------------------------------------
 
 
 def _sysctl_value(key: str) -> str:
@@ -1405,21 +1203,10 @@ def sysctl_items() -> list[Item]:
         ("net.ipv6.conf.default.disable_ipv6", "1"),
     ]
     if zram.knob(config) is not None:
-        # `vm.swappiness` is in the canonical set rather than beside it, and it
-        # is here **only when the knob is**, for the reason the rest of the phase
         # is "never from a manifest" in reverse: a zram device is faster than a
         # disk swap, so the kernel's default of 60 would keep preferring the disk
-        # and leave the device idle. Absent means absent down to the last sysctl,
-        # so a host with no device does not get soil writing a knob that only
-        # means something when the device exists. The value is guarden's and not
-        # the operator's: it is a property of having a compressed device at all,
-        # and one knob an operator cannot state is one knob they cannot break.
         wanted.append(("vm.swappiness", zram.SWAPPINESS))
     if interface:
-        # Scoped to the ingress interface and never to conf.all: the deny is
-        # scoped to one interface because a packet DNATed to 127.0.0.1 that
-        # arrives on any other interface is a martian, and the key that stops
-        # that is per-interface.
         wanted.insert(0, (f"net.ipv4.conf.{interface}.route_localnet", "1"))
 
     items = []
@@ -1443,8 +1230,6 @@ def sysctl_items() -> list[Item]:
     )
     # The pinned addressing's one host-side hazard, reported and never
     # corrected: the host's own on-link routes against the reserved subnet.
-    # The remedy is the operator's choice of another `-a`/`-g` range, so this
-    # is a warning rather than drift (ADR-0018, spec 6.1).
     _warn_on_pinned_overlap()
     return items
 
@@ -1462,19 +1247,12 @@ def _sysctl_file_content(wanted: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
-# --------------------------------------------------------------------------
-# firewall
-# --------------------------------------------------------------------------
 
                                                                           
                                                             
 FRAMEWORK_CHAIN = "guarden-in"
-# The SSH accept chain - separate so the operator can edit the port without
-# it being overwritten. 00-ssh.conf is seed-once, mode 0600 root:root.
 SSH_CHAIN = "guarden-ssh"
 
-# What `iptables --version` prints for each variant. Measured on the golden:
-# `iptables v1.8.11 (nf_tables)` and `iptables v1.8.11 (legacy)`.
 _VARIANT_MARKERS = {"legacy": "(legacy)", "nft": "(nf_tables)"}
 
 
@@ -1569,29 +1347,14 @@ def _seed_ssh_conf() -> None:
     """Seed 00-ssh.conf only on first-ever apply. Never recreate if deleted later."""
     path = _ssh_conf_path()
     if path.is_file():
-        # File exists (possibly edited by operator) - seed-once: do not overwrite
         return
     
-    # Check if this is the first apply by looking for other firewall files
-    # If 10-framework.conf exists, this is not the first apply - the file was deleted
     framework_path = hostpath(*FIREWALL_DIR, "10-framework.conf")
     if framework_path.is_file():
-        # Firewall has been applied before but 00-ssh.conf is missing - do not recreate
-        # This will cause verification to fail
         return
     
-    # First ever apply - create the file. The directory is stated too: the write
-    # protocol's mkdir is umask-dependent, and an 027 root mkdir gives
-    # `root:root 0750` where this row states `root:guarden` -- the old
-    # `/etc/guarden/**` catch-all's value, kept because every /etc directory
     # guarden owns is at least group-readable to the programs and root is the
     # only reader of the rule files. **The chown is soft because this phase runs
-    # before `install`, which is what creates the `guarden` group**:
-    # `shutil.chown` looks the group up and raises `LookupError` when it is
-    # absent, and a bare `users.group_id` raises `GuardenError`, which escaped
-    # the item and aborted a `soil firewall --apply` on a group-less host with
-    # a traceback. The install phase's own row for this directory converges the
-    # owner once the group exists.
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o750)
@@ -1615,7 +1378,6 @@ def _verify_ssh_accept_position() -> bool:
     This is the whole point: do not trust position, verify it as root at apply time.
     A missing, mis-owned, or reordered file must fail loudly.
     """
-    # 1. Check file exists with correct mode and ownership
     if not _ssh_conf_exists():
         return False
 
@@ -1625,7 +1387,6 @@ def _verify_ssh_accept_position() -> bool:
     except OSError:
         return False
 
-    # Check guarden-ssh chain has an accept as first rule (any port)
     lines = content.splitlines()
     in_ssh_chain = False
     first_rule_in_ssh_chain = None
@@ -1649,9 +1410,6 @@ def _verify_ssh_accept_position() -> bool:
     ):
         return False
 
-    # Now check the assembled ruleset via ferm --shell /dev/null
-    # We need to verify the first rule in INPUT after conntrack+lo is 'jump guarden-ssh'
-    # The framework file is 10-framework.conf which we control
     framework_path = hostpath(*FIREWALL_DIR, "10-framework.conf")
     if not framework_path.is_file():
         return False
@@ -1690,7 +1448,6 @@ def _verify_ssh_accept_position() -> bool:
                         found_ssh_jump = True
                         continue
                     return False
-                # After finding the ssh jump, we can stop checking order
                 break
 
     if not (found_conntrack and found_lo and found_ssh_jump):
@@ -1972,11 +1729,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
         ),
     ]
 
-    # The drop-in is on by default and is a table in guarden.toml, so it is read
-    # from the same dict every other table is read from. An admin who turns it
-    # off is saying "no sibling files in the firewall directory", which is a
-    # legitimate posture for a host that wants the directory to be guarden's
-    # alone.
     if config.get("firewall", {}).get("admin_dropin", True):
         items.append(
             h.text_item(
@@ -1985,10 +1737,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
                 _admin_dropin(),
             )
         )
-    # Ordering, not a filter: the variant is selected before the unit starts,
-    # because starting it is what makes ferm resolve the binary and load the
-    # policy. The readability check follows the start, because before it there
-    # is nothing to read.
     items.append(
         Item(
             f"this host's own iptables is the {packagelist.variant_name(family)} variant "
@@ -2009,8 +1757,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
 
     # Apply-time verification: refuse to apply unless 00-ssh.conf is present,
     # mode 0600, owned root:root, and the first rule of INPUT is the jump to
-    # guarden-ssh, and the first rule of guarden-ssh is the SSH accept.
-    # This is the whole point -- do not trust position, verify it as root at
     # apply time. A missing, mis-owned or reordered file must fail loudly
     # rather than silently load a ruleset that can lock someone out.
     def _verify_and_raise() -> None:
@@ -2030,12 +1776,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
             correctable=False,
         )
     )
-    # Ticket 293: exposure drift is a fact about the record and the
-    # configuration beside it, so `--check` reports it and `--apply` leaves it
-    # alone — an operator who changed a track on purpose is not a machine to
-    # argue with, and the service's posture is the record's until the act says
-    # otherwise. The offenders are named in the line itself, because a drift
-    # an operator cannot attribute to a service is a drift they cannot act on.
     offenders = _exposure_offenders()
     items.append(
         Item(
@@ -2111,17 +1851,10 @@ def firewall_items(family: str | None = None) -> list[Item]:
     return items
 
 
-# --------------------------------------------------------------------------
-# install
-# --------------------------------------------------------------------------
 
 _PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes",
              "cfranges")
 
-# The interpreter line the installed programs carry. The programs are modules in
-# the checkout (spec 11: a Python module with a `main`, exposed as a console
-# script, and no shell entry point), and a module has no shebang because nothing
-# executes it directly. The *installed* copy is executed directly, through
 # spec 2's `/usr/bin` symlink, and a symlink to a file with no interpreter line
 # is a link to something the kernel cannot run.
 SHEBANG = "#!/usr/bin/env python3"
@@ -2184,7 +1917,6 @@ def _install_programs() -> None:
     for program in _PROGRAMS:
         h.write_file(binaries / program, _program_bytes(program), 0o755)
     h.run_or_die("chown", "-R", "root:root", str(binaries))
-    # The whole package, not just cli.py: every program imports more of it.
     h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
                  str(paths.LIBDIR / "guarden"))
     for module in sorted((source / "guarden").glob("*.py")):
@@ -2591,10 +2323,6 @@ def _admin_user() -> str:
 
 
 def _record_admin_user(user: str) -> None:
-    # A write to guarden.toml takes the modules lock and rewrites one key, like
-    # every other writer of that file: three of them share it and two of them
-    # share `[modules] enabled`, so a write re-reads under the lock rather than
-    # trusting what it saw before it.
     with lock("modules"):
         gid = users.group_id(PROGRAM_GROUP)
         conf.write_file(
@@ -2606,51 +2334,18 @@ def _record_admin_user(user: str) -> None:
 
 
 def install_items(modules: list[str] | None = None) -> list[Item]:
-    # Nothing in here touches the filesystem while the list is being built. An
-    # item that seeded a file on the way to asking whether the file was there
-    # would make `--check` write, and `--check` changes nothing.
     modules = list(modules or [])
     config_path = h.config_path()
 
-    # A stated configuration is read and validated before any item runs: the
-    # alias item is last, and a refusal that arrived after the items before it
-    # had converged would be a phase that did half its work on input it should
-    # never have started. A host with no file yet is not refused -- the shipped
-    # template is what it is about to get.
     if config_path.is_file():
         config.load(config_path)
 
-    # The `guarden` group comes first, before anything that names it: a directory
-    # is installed `root:guarden` and a program user is created `--gid guarden`,
-    # and `install -d -g guarden` fails with `invalid group` and `useradd --gid`
-    # fails with `invalid group` on a host where the group does not exist yet.
-    # The golden VM found this; the fast harness stages a `guarden` group already,
-    # so it could not.
-    #
-    # Ordering rather than a filter, because a thing this run cannot own yet still
-    # has to be created — dropping it from the list would leave a fresh host
-    # without `/var/lib/guarden` and report a clean phase.
-    #
-    # The program users come second, and before the directories for the same
-    # reason one step further along: `/var/lib/guarden/render` is `guarden:guarden`
-    # (spec 2.1), and `install -d -o guarden` fails with `invalid user` on a host
-    # where `guarden` does not exist yet. So a converge in the other order left
-    # the one directory whose owner is a program user missing from a fresh host,
-    # while every later item succeeded and the phase still reported its drift —
-    # which is the shape of a report nobody reads. Group, users, directories: the
-    # only order in which all three fit.
     items: list[Item] = [
         Item(
             f"the {PROGRAM_GROUP} group exists, and it is the only group this phase makes",
             lambda: _group_exists(PROGRAM_GROUP),
             lambda: h.run_or_die("groupadd", "--system", PROGRAM_GROUP),
         ),
-        # **`hose` gets its own group.** It is the poke's account, and the
-        # `guarden` group is the mutator's — a group that reaches the host's
-        # configuration, every service's grant surface, and two directories a
-        # root unit watches. `hose` needs none of that (its key file is `0644`
-        # and the project config `0444`), and the four places in `hose.py`
-        # that read the host's configuration all rely on it not being a member.
         Item(
             "the hose group exists, so the poke's account has one of its own",
             lambda: _group_exists("hose"),
@@ -2662,38 +2357,12 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
                 lambda user=user: _user_exists(user),
                 lambda user=user: h.run_or_die(
                     "useradd", "--system", "--no-create-home", "--shell", "/usr/sbin/nologin",
-                    # **`hose` gets its OWN group, and not `guarden`.** The four
-                    # places in `hose.py` that read the host's configuration
-                    # (hose.py:162, 354, 382, 430) all say "`hose` is
-                    # deliberately not in the `guarden` group, so on a
-                    # conforming host the registry is unreadable here" — and
-                    # the install phase made it a member anyway.
-                    #
-                    # MEASURED on a live host: `id -nG hose` was `guarden`, and
-                    # `runuser -u hose -- cat /etc/guarden/guarden.toml` SUCCEEDED.
-                    # So the poke's account could read the host's configuration,
-                    # every service's `overrides.toml` (the operator's whole
-                    # grant surface), every registry record, and the share
-                    # issuance record — and could WRITE `/var/lib/guarden/queue`
-                    # and `/var/lib/guarden/stakes`, which are `0770
-                    # root:guarden`, and the second of those is watched by
-                    # `guarden-pins.path`, so a write there makes a ROOT unit
-                    # run.
-                    #
-                    # `hose` needs none of it: its own key file is `0644` and
-                    # the project config `0444` (projects.py:41-42), and
-                    # `/var/lib/guarden` is `0751` so traverse is free.
                     "--gid", user if user != "guarden" else PROGRAM_GROUP,
                     user,
                 ),
             )
             for user in PROGRAM_USERS
         ],
-        # **The group membership itself is a fact the phase checks**, so a host
-        # that already has `hose` in the `guarden` group is CORRECTED rather
-        # than left as it is. `_user_exists` only asks whether the account is
-        # there, so without this item the old membership would survive every
-        # install and every `--check` would call the host converged.
         Item(
             "the hose account's primary group is its own, and not the mutator's",
             lambda: _user_primary_group("hose") == "hose",
@@ -2714,22 +2383,10 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             )
             for parts, mode, owner, group in INSTALL_DIRECTORIES
         ],
-        # The sudoers rule, after the users it names (spec 5.1, 6.6).
-        #
-        # **This file is the boundary the whole capability argument rests on**,
-        # and until this row existed it was described in nine places and written
-        # in none. The rule grants the POKE — the `hose` account a poke arrives
-        # as — the mutator's deploy verbs and nothing else, running as the
-        # mutator's own identity.
-        #
         # It names the verbs WHOLE, because a sudoers rule cannot tell one
         # argument from another: a rule naming a bare program matches any
-        # arguments, and an argument is a capability. And it names no mutating
-        # `weedr` verb, so the request/grant split survives — a push can
         # deploy, and it cannot grant a port, grant a firewall rule, destroy
         # data or roll anything back.
-        #
-        # The mode is part of the row: `0440`, so the grantee cannot read or
         # edit the grant it runs under, and sudo does not refuse the file for
         # being writable.
         h.sudoers_item(
@@ -2740,14 +2397,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
     ]
     items += [
         Item("the host configuration exists", lambda: config_path.is_file(), _seed_config),
-        # The operator's edge overrides, seeded **only when absent** by the item
-        # above, and this row states the mode and the owner the file has to
-        # carry. It is separate from that item rather than part of it because a
-        # pin an operator wrote is not something a converge may rewrite: the
-        # seed checks `exists()` and leaves the file alone, and this row is what
-        # notices when the mode or the owner says otherwise. `loom` runs as
-        # `guarden` and reads the file, so a `0640 root:root` is a pin that
-        # silently does nothing — the exact failure the mode exists to prevent.
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
             "as guarden can read a pin",
@@ -2756,61 +2405,37 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         ),
         Item("guarden's programs are installed root-owned", _programs_installed,
              _install_programs),
-        # The installed copies carry an interpreter line, which is what makes
-        # spec 2's `/usr/bin` symlinks into working commands rather than links to
         # files the kernel cannot execute. Separate from "installed" because they
         # are different facts about the same file and a host can hold one without
-        # the other.
         Item(
             "every installed program starts with an interpreter line, so /usr/bin "
             "runs it rather than the shell quoting it",
             _programs_runnable,
             _make_programs_runnable,
         ),
-        # One symlink per program in /usr/bin, so each is runnable by name. The
-        # eight are the interface and they are listed together because a
-        # partially-linked set is a box where some commands work and others do
-        # not, which is the worst shape for an operator to discover.
         Item(
             "every program is on PATH as a symlink into /usr/lib/guarden/bin",
             lambda: all(_program_linked(program) for program in _PROGRAMS),
             _link_programs,
         ),
         Item("guarden's templates are installed", _templates_installed, _install_templates),
-        # Ticket 292: the directory the edge unit mounts for the per-service
-        # htpasswd entries. Converged here rather than created on demand,
-        # because the unit's bind source has to exist before an unprivileged
-        # edge user is asked to mount it — podman's auto-mkdir runs as that
         # user and cannot write under a root-owned parent.
         Item(
             "the edge's basic-auth directory exists at the path the edge unit mounts",
             lambda: basicauth.HTPASSWD_DIR.is_dir(),
             basicauth.ensure_directory,
         ),
-        # The one package list, where the installed programs read it: a host whose
-        # `/usr/bin/soil` answers "the package list is missing" has a broken
-        # interface, and the checkout's `packages/` is not on an installed
-        # program's path — it reads `parents[2]/packages/` from itself.
         Item(
             "the package list is installed where the installed programs read it",
             _packagelist_installed,
             _install_packagelist,
         ),
-        # The module directory is guarden's own installation and root-owned: a
-        # module is data that ships with the programs, and `weedr module add`
-        # reads it months after this phase last ran.
         Item(
             "guarden's module definitions are installed, and a module can be added without "
             "re-running this phase",
             _modules_installed,
             _install_modules,
         ),
-        # The pins are seeded, not converged: an operator fills in a digest once
-        # and it is theirs from then on, so a converge to the shipped template
-        # would erase the only thing that makes the fetch reachable. Same rule as
-        # guarden.toml's `admin_user`: this phase fills a value that is empty and
-        # leaves it alone afterwards. One item per artefact, because each is its
-        # own file and its own template.
         *[
             Item(f"the pinned {name} record exists, and a missing digest means no fetch",
                  lambda name=name: hostpath(*artefact_record(name)).is_file(),
@@ -2823,8 +2448,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         h.text_item("the tmpfiles entry recreates /run/guarden at every boot",
                     hostpath(*TMPFILES_DIR, "guarden-tmpfiles.conf"),
                     _template("guarden-tmpfiles.conf")),
-        # spec 6.9 / ADR-0005: two units do this for the whole host. This is the
-        # instantiable one the `.path` triggers per blob; `guarden-creds-boot` is
         # the boot oneshot. It is triggered by the path unit, never enabled, so
         # it carries no [Install].
         h.text_item(
@@ -2852,28 +2475,12 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             "directory is the reason",
             hostpath(*CREDS_DIR), 0o700, "root", "root",
         ),
-        # Enabled here rather than in `units`, because `install` is the phase that
-        # installs the two units: enabling a unit this phase has not written yet
-        # is a phase asking its predecessor for something. A rotated value would
-        # otherwise sit in a blob until the next boot.
         Item(
             "the credential materialiser's path unit is enabled, or a rotated value "
             "would sit in a blob until the next boot",
             lambda: h.run("systemctl", "is-enabled", "guarden-creds.path").line == "enabled",
             lambda: h.run("systemctl", "enable", "guarden-creds.path"),
         ),
-        # **The path unit is started, and it was not.** `enable` writes a
-        # symlink; it does not start anything. A `.path` unit that is enabled
-        # but not running watches nothing, so the automation the unit exists
-        # for — materialise a blob as soon as it changes — engaged on the NEXT
-        # BOOT and not before, and a first `weedr secret set` on a freshly
-        # converged box left no podman secret at all (ticket 314, measured).
-        #
-        # `start` rather than `restart`: the unit is a watcher, not a job, and
-        # restarting one that is already running is a way to make it stop
-        # watching for a moment. The predicate asks systemd whether the unit is
-        # ACTIVE, which is the state the trigger depends on, and the answer is
-        # the machine's.
         Item(
             "the credential materialiser's path unit is running, or a blob written "
             "outside the mutator is materialised at the next boot and not before",
@@ -2884,10 +2491,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         # `WantedBy=multi-user.target`, so `enable` is the only thing that makes
         # boot materialisation happen: the path unit answers a *change* under
         # /etc/guarden/creds/ and never fires on a host nobody wrote to, so after
-        # a reboot every planted value stayed encrypted and unread. Not `--now`:
-        # the oneshot re-materialises the whole tree, and this item is a claim
-        # about the unit being wanted, not about running it on services that may
-        # not exist yet.
         Item(
             "the credential materialiser's boot oneshot is enabled, or a reboot "
             "materialises nothing and every planted value stays unread",
@@ -2897,10 +2500,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         ),
     ]
 
-    # The module selection, when the caller gave one. It is an item rather than a
-    # write so that `--check` reports it and changes nothing, and it holds as
-    # soon as any choice is recorded so that a later `weedr module add` is not
-    # drift that the next apply would erase.
     if modules:
         items.append(
             Item(
@@ -2918,16 +2517,6 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
         ),
     ]
 
-    # The zram device, when the operator asked for one and when they did not.
-    # `zram.items` returns nothing at all for a host with no knob and no marker,
-    # which is what makes "absent means absent: no package, no unit, no config,
-    # no sysctl write, and `--check` reports nothing" a property of the shape
-    # rather than of a conditional in each of the five places it could have gone.
-    #
-    # **Before the alias item, so it stays last.** Two suites assert that the
-    # item is last in the phase by counting the drift lines on a host where
-    # everything else has converged, and an item appended after it would make
-    # that count a property of whether the knob was present.
     items += zram.items(h.read_config(h.config_path()))
     items.append(
         Item(
@@ -3051,9 +2640,6 @@ def _write_derived_alias() -> None:
         )
 
 
-# --------------------------------------------------------------------------
-# units
-# --------------------------------------------------------------------------
 
 
 def units_items() -> list[Item]:
@@ -3061,11 +2647,6 @@ def units_items() -> list[Item]:
         h.text_item(f"/{unit} is installed", hostpath(*SYSTEMD_DIR, unit), _template(unit), 0o644)
         for unit in UNITS
     ]
-    # spec 6.9's trigger table: the marks are recomputed when a pin or a seed
-    # changes, and the pin store and the registry are the two places either does.
-    # A `.path` rather than a longer timer period, because a pin is a thing an
-    # operator does at three in the morning and expects to have taken effect
-    # before the next command they type.
     items.append(
         Item(
             "the pin path unit is enabled, or a mark an operator just wrote waits for "
@@ -3085,11 +2666,6 @@ def units_items() -> list[Item]:
             ],
         )
     )
-    # The share reconciler runs only on a host that has the tunnel module: a
-    # grant names a tunnel route, and a host with no tunnel has no such route. The
-    # module is read from `[modules] enabled` here rather than passed in, because
-    # `soil units` is a phase an operator runs on its own and it has to converge
-    # the same host `soil --apply` would.
     if SHARE_MODULE in _enabled_modules():
         items.append(
             Item(
@@ -3107,9 +2683,6 @@ def _enable_share_reconciler() -> None:
     h.run_or_die("systemctl", "enable", "--now", "guarden-share-reconcile.timer")
 
 
-# --------------------------------------------------------------------------
-# the phases
-# --------------------------------------------------------------------------
 
 PHASES = ("packages", "storage", "sysctl", "firewall", "install", "units")
 

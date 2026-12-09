@@ -213,7 +213,7 @@ def create(config: str, description: str, algorithm: str) -> None:
 
     **`--no-dbus` is never passed.** Without the snapperd daemon there is no
     inter-process coordination at all, so a write made that way can be lost with
-    nothing reporting an error anywhere (spec 8.2, ADR-0007).
+    nothing reporting an error anywhere (spec 8.2).
 
     `algorithm` is the whole difference between the two kinds of snapshot: a
     routine one is `timeline` and lives by the ladder, an on-demand one is

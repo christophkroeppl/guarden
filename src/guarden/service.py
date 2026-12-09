@@ -84,64 +84,16 @@ def _in_podman_store(path: Path, root: Path) -> bool:
 ADMIN_UNITS_MODE = 0o755
 GUARDEN_GROUP = "guarden"
 
-# The files a RENDER reads besides the unit source.
-#
-# `_render_source` stages a tree the renderer (`loom`, running as `guarden`)
-# can read, and it stages only what the renderer reads: the unit source, the
-# compose file, and the two files a build needs. The Containerfile is the
-# thing `weedr service build` exists to read and it is not the unit source,
-# so a staged tree without it has no build context at all — `podman build .`
-# in it answers `125` (no such file or directory) on every run. The file's own
-# name is the one podman resolves when no `-f` is given, so it is the entry in
-# this list. A `.dockerignore` is listed too, because a build that copies the
-# whole home needs it to leave the rootless image store and the secret
-# database out of the context — those are the two things in the home that are
-# large and not the build's.
-#
-# **This is the RENDER's list and not the COPY's.** The build's context is the
-# whole staged tree (spec 6.6), and the copy carries all of it — see
-# `_copy_tree`. The two are different questions: the renderer reads a named
-# few, and the build reads everything.
 BUILD_INPUTS = (Path("Containerfile"), Path(".dockerignore"))
 
-# **The two names podman reads a context's ignore rules from, and the
-# exclusion guarden writes into them.**
-#
-# Measured on podman 5.7.0 (2026-10-20, `probe-t317`): buildah reads
-# `.containerignore` **in preference to** `.dockerignore` — a context holding
-# both is filtered by the `.containerignore` alone and the `.dockerignore` is
-# never consulted. So an exclusion written to only one of the two names is
-# read only when the repository shipped the other, and a repository that
-# ships `.containerignore` would put the podman store into the context. Both
-# names therefore carry guarden's exclusion, and the list is in the order
-# podman reads them.
-#
-# The patterns are the ones that name the store, and the store holds the
-# per-user secret database in cleartext
 # (`<home>/.local/share/containers/storage/secrets/secrets.json`, measured),
 # so one exclusion covers both of the things spec 6.6 names as never in the
-# context. The rendered units are named too: they are the service's own
-# declarations, not the build's, and `COPY .` would otherwise carry them into
-# the image.
-#
-# **The patterns are appended LAST, and the last matching pattern wins**
-# (measured: `*.txt` then `!plain.txt` re-includes the file; `!plain.txt` then
-# `*.txt` excludes it). Guarden's lines are therefore last, so a source-side
-# `!` negation cannot re-include the store — and because podman reads the
-# context's own file rather than one named by `--ignorefile`, the source's
-# own narrowing is honoured in the same file.
 BUILD_EXCLUSIONS = (
     ".local/share/containers",
     ".config/containers",
 )
-# The names the exclusion is written under. Both, because podman reads the
-# first that is present, and the order is podman's own preference.
 BUILD_IGNORE_NAMES = (".containerignore", ".dockerignore")
-# The line that separates the source's own patterns from guarden's, so a
-# merge is idempotent and the source's part is recognisable as the source's.
 BUILD_MARKER = "# guarden: the podman store and the rendered units are never in the build context"
-# The mode the context's ignore file carries: the build runs as the service
-# user, so it has to read it.
 IGNORE_MODE = 0o644
 
 
@@ -154,24 +106,13 @@ class Source:
     sha: str | None = None
     service: str | None = None
     module: str | None = None
-    # A tree the operator built by hand, or with the guided creator: an
-    # absolute path to a directory that holds `.guarden/service.yml` and
-    # `.guarden/quadlet/`. It is the third shape of `--from` and it is the one
-    # `weedr service add --from <tree>` has always taken by path — the
-    # difference is that the guided creator WRITES the tree and then hands it
-    # over, so the mutator still reads it from a path it was given rather than
-    # from a location the caller can influence.
     tree: Path | None = None
 
     def directory(self) -> Path:
         if self.kind == "poke":
             path = paths.STAGING / str(self.project) / str(self.sha)
-            # **The path is contained, and the containment is asserted here.**
-            # The project and the sha are both validated as NAMES by the
             # callers, so this cannot be reached with a path today — and the
             # point of the belt is that the next caller need not know that.
-            # The staging area is the system's own directory, and a source
-            # that points outside it is not a poke.
             root = paths.STAGING.resolve()
             try:
                 resolved = path.resolve()
@@ -228,19 +169,6 @@ def parse_from(values: list[str], verb: str) -> Source:
                 )
             # **The project is a NAME and not a path, and it is checked as one.**
             # The sha is refused a `/` and a `..`; the project was not, and the
-            # project is the half that becomes a directory:
-            #
-            #     paths.STAGING / project / sha
-            #
-            # so `--from poke ../../tmp/evil@9f2c1ab` resolved to a tree
-            # OUTSIDE the staging area, and root — reached through the mutator
-            # rule — then read and rendered from a tree the caller chose. The
-            # module's own docstring claims "nothing here distinguishes a path
-            # from a name, because no caller can name a path", and a caller
-            # could.
-            #
-            # The rule is the one a service name gets (`names.NAME_RE`), which
-            # is closed and takes no `/` and no `..`.
             if not names.NAME_RE.match(project):
                 raise errors.GuardenError(
                     f"--from poke takes <project>@<sha>, and the project {project!r} "
@@ -432,27 +360,8 @@ def create(
     tree = _deploy_tree(source, resolved.name)
     app = _deploy_root(source, resolved, tree)
     directory = tree.joinpath(*app.split("/")) if app else tree
-    # **The ACCEPTANCE, and it is `accept()` and not `read()`.** This is where
-    # guarden takes a manifest as the shape of a service, and the `db`-provider
-    # rule is about the declaration rather than about the document (spec 4):
-    # a `db` provider declares a volume or it is refused. `read()` alone would
-    # skip the rule here, because the directory is the source's home when the
-    # source is another service (`weedr service add --from <service>`) or when
-    # the poke's staging tree is gone — and both are acceptances, not
-    # read-backs of a document guarden holds.
-    #
-    # **`held` is that case exactly**: the document is a held one, and it is
-    # being taken as the declaration of a new service. A poke's staging tree
-    # and a tree an operator wrote are declarations by where they live, and
-    # the path says so.
     held = source.kind == "service"
     shipped = apps_mod.discover(tree, resolved.track.name)
-    # `order()` validates cross-app consistency (grouping, pod names, dependency
-    # cycles) and is only meaningful for a whole-repository deploy, where every
-    # app in the tree is being created.  A deploy that names a single app of a
-    # multi-app repository sees the whole tree but creates only that one app, so
-    # the global checks are not applicable and would reject valid single-app
-    # deploys (t307).
     if not app or len(shipped) <= 1:
         apps_mod.order(shipped)
     one_service = len(shipped) > 1 and shipped[0].grouping == manifest_mod.GROUPING_ONE_SERVICE
@@ -471,33 +380,14 @@ def create(
     project = manifest.project or _project_from(source)
     outcome = Outcome(resolved=resolved, app=app)
 
-    # Before identity, before the volumes, before the home: an edge the provider
-    # does not offer, a route host another service already holds, and a tunnel
-    # route with no zone to name it in, are the things in this ordering that
-    # would otherwise leave a system user and a subvolume behind on the way out.
-    # The hosts come back from the check because they are what the record has to
-    # carry: a name an older guarden allocated without the tunnel's zone makes a
-    # re-ingest deploy rather than converge, which is the only way such a record
-    # is ever repaired.
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
-    # spec 5.3: "`add` requires `--from`, and is also the reconcile command: run
-    # either again to apply an edited manifest", so the hash that makes an edit
-    # visible to the convergence check is computed for `add` as well as for a
-    # poke (ticket 297): without it an edited source still answered `converged`
-    # and installed nothing. A module's source is guarden's own shipped tree and
-    # no caller edits it, so it stays unhashed. Where the hash is RECORDED is
-    # the deploy's own: the service's at the top of the record, an instance's
-    # under its ref — the registry is one file per service, and one shared
-    # field was a value an instance's ingest wrote over the service's own
-    # (review finding 1).
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
         if source.kind in ("poke", "service", "tree")
         else ""
     )
-    # Before the convergence answer: a converged reconcile applies grants too.
     granted = overrides_mod.load(resolved.name)
     _check_volume_owners(manifest, resolved.name, granted)
     converged = existing is not None and _converged(
@@ -510,17 +400,6 @@ def create(
     if converged and existing is not None:
         outcome.converged = True
         outcome.uid = existing.uid
-        # **A converged create still REPAIRS the tree (ticket 334).** The
-        # convergence check answers "the deploy is what the record says it is",
-        # and it says nothing about the host's modes: a host that ran an older
-        # guarden carries unit directories that are root-owned with the
-        # mutator's umask, and the create that reconciles the service is the
-        # only thing that runs on every deploy.
-        #
-        # **The repair runs here and not at the end of the create**, because
-        # the end of the create is where the units are INSTALLED, and a
-        # converged deploy installs nothing — so a repair placed there would
-        # never run on the deploy it is for.
         outcome.notes += _repair(existing, resolved)
         outcome.notes += _apply_volume_owners(
             manifest, resolved.name, granted, resolved.escaped_ref
@@ -529,8 +408,6 @@ def create(
         # still records the sha the operator pointed at (t362): the convergence
         # answer is about the tree, not about which commit, so a nudge reaches
         # only this path. Option B's `weedr service commit` updates the sha
-        # again after a successful build, so a failed build never claims a
-        # commit that did not run.
         if source.kind == "poke" and source.sha and not resolved.escaped_ref:
             existing.deployed_sha = source.sha
         with conf.lock("registry"):
@@ -544,20 +421,8 @@ def create(
         outcome.notes += previews.admit(resolved, existing, now)
     outcome.fresh_instance = fresh
 
-    # **The LABEL is read HERE — after the converged return and before the
-    # identity — and it is read only for a service that does not exist yet.**
-    #
-    # Two things are true of the label and this is where both of them hold.
-    # It is written once, at record creation, and a later ingest does not
-    # rewrite it — so a converged service never needs the projects
-    # configuration read at all, and a re-ingest is not held up by a broken
-    # one. And it is a RECORD (spec 3.4: "recorded, and it changes nothing"),
     # so it cannot be the thing that decides whether the deploy happens: read
     # at the record's own construction, it sat AFTER the system user, the home
-    # and the copied tree, and a malformed projects configuration failed the
-    # ingest and left a service on the box that no registry entry named.
-    #
-    # The read is total — a configuration that cannot be read records
     # `manual` and is reported as a warning — so the label never vetoes the
     # deploy in either direction.
     label, label_warnings = _source_label(source) if existing is None else (
@@ -574,13 +439,6 @@ def create(
     _make_tree(resolved.name, owner, resolved.escaped_ref)
     _copy_source(tree, resolved.name, owner, manifest.config_files)
 
-    # **Per-environment manifest normalization.** A repository may ship an
-    # environment-specific manifest (e.g. `.guarden/service.staging.yml`) that
-    # selects a different host/exposure set for this track. The deploy reads it
-    # above; everything downstream reads the canonical `.guarden/service.yml`
-    # from the service's home, so the selected document is copied over that
-    # name here, and the home carries one manifest under its canonical name
-    # regardless of which environment selected it.
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
     if manifest_path != base_manifest_path and manifest_path.is_file():
         home_manifest = paths.service_home(resolved.name) / ".guarden" / "service.yml"
@@ -588,28 +446,9 @@ def create(
         shutil.copy2(manifest_path, home_manifest, follow_symlinks=False)
         conf.set_owner(home_manifest, owner)
 
-    # **The read, the seed and the write are one act under the `overrides`
-    # lock.** Every other writer of this file takes it — `weedr port open`,
-    # `weedr port close`, `weedr firewall open`, `weedr firewall close`,
-    # `weedr basicauth on/off` and `units.allow_mounts` — and this one did not,
-    # so a deploy that read the file before an operator's verb wrote it and
-    # saved after installed a document seeded from its own stale read: the
-    # setting is gone, silently, and the one whose loss turns a login back on
-    # is `[basicauth] required = false`.
-    #
-    # It is legal under `conf.LOCK_ORDER`: `overrides` is rank 2 and is taken
-    # here while nothing is held, and the `registry` lock below is rank 3 and
-    # is taken after this `with` has closed. Nothing earlier on this path holds
-    # a lock at all — `previews.admit`'s `preview-cap` is for an instance and
-    # the `deploy-<service>` locks are elsewhere and later (spec 5.3 step 12).
     with conf.lock("overrides"):
         granted = overrides_mod.seeded(resolved.track, overrides_mod.load(resolved.name))
         overrides_mod.save(resolved.name, granted, root_owner)
-    # **The group warnings JOIN the label's and are not a replacement for
-    # them.** This line assigned `outcome.warnings` outright, so a warning
-    # raised before it — the label's, on a host whose projects configuration
-    # could not be read — was discarded on the way out, and the operator saw
-    # a deploy succeed with no word about the configuration that was broken.
     outcome.warnings += users.reconcile_groups(resolved.name, granted.groups)
 
     record = existing or registry.Registry(
@@ -625,26 +464,14 @@ def create(
     record.environment = resolved.track.name
     record.uid = identity.uid
     record.app = app
-    # A poke deploy records the commit SHA at creation (spec 3.4), so
-    # `weedr service list` can report it without waiting for a successful build.
-    # `weedr service commit` (option B) overwrites it after a successful build,
-    # so a failed build never claims a sha that did not run.
     if source.kind == "poke" and source.sha and not resolved.escaped_ref:
         record.deployed_sha = source.sha
-    # `provides` is written by the mutator at creation from the manifest, and it
-    # is the only copy a consumer can read: the provider's own tree is 0700 to
-    # the provider and loom runs as guarden.
     record.provides = list(manifest.provides)
-    # `deployed_sha` is set by `weedr service commit` after a successful build
-    # (option B). A fresh create does not set it here: a failed build must not
-    # leave the record claiming a sha that did not run.
     if source_hash and not resolved.escaped_ref:
         record.source_hash = source_hash
     # spec 3.4: what the manifest asked for, in manifest order. A grant is matched
     # against this and against nothing else, so `weedr port open` can refuse a port
-    # no repository asked for.
     record.ports_requested = [entry.port for entry in manifest.ports]
-    # spec 5.3 step 7: requests only, so re-ingesting must not withdraw a grant.
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
         for entry in manifest.firewall
@@ -657,12 +484,6 @@ def create(
     else:
         record.installed_by = None
     record.control_surface = bool(control_entry and control_entry.api)
-    # Ticket 292: the basic-auth login is minted once, for a brand-new service,
-    # while the gate module's policy marker exists. `existing is None` is the
-    # grandfathering: a re-ingest or a redeploy of a running fleet mints
-    # nothing, so no surprise auth arrives on a service created before the
-    # policy — and a service without routes has nothing the edge would serve,
-    # so it holds no login at all.
     if existing is None and manifest.routes and basicauth_mod.in_force():
         basicauth_mod.mint(record, now)
     _ensure_admin_units(identity.uid)
@@ -670,28 +491,14 @@ def create(
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         # Recorded before the volumes exist, not after: an instance that is not in
         # the registry cannot be counted against the cap, reported by `list`, or
-        # have a seed written against it by the fork in spec 5.3 step 12. `seed`
-        # stays empty here — no fork has taken yet — and the instance's
-        # publications are allocated below, once it exists.
         previews.register(resolved, record, now)
     if source_hash and resolved.escaped_ref:
-        # The instance's own tree, under its own ref, once the entry exists
-        # (register, above, creates it on the first deploy): the service's top-
-        # level hash stays the tree the SERVICE's deploys recorded, so the next
-        # `add` of an unchanged service still converges instead of re-deploying
-        # against a hash an instance's poke left behind (review finding 1,
-        # spec 5.3's idempotency).
         record.instances[resolved.escaped_ref].source_hash = source_hash
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
     # spec 5.3 step 9: on an ungated track every `@sensitive` key nothing has been
     # planted for gets a value minted once, so a poke is never blocked on a human.
-    # A gated track gets none — there a missing key is a gate failure, and
-    # generating one would hide exactly what the gate is for. **A key a `via:
-    # tunnel` edge asks for is the vendor's and is not minted either** (ADR-0027):
-    # the edge plants nothing, and a minted value of the same name would be the
-    # placeholder this ticket removed, reached through the schema instead.
     if not resolved.track.gated:
         external = tuple(
             edges.credential_key(edge.auth, edge)
@@ -703,15 +510,6 @@ def create(
     retention = volumes.retention_from(resolved.track, granted)
     for vol in manifest.state:
         volumes.create_state(resolved.name, vol, retention, owner, resolved.escaped_ref)
-        # The volume table is the SERVICE's: an instance's snapper
-        # configuration is `<service>-<ref>-<vol>` and is derived from the ref
-        # wherever it is needed (`paths.snapper_config`), so an instance's
-        # deploy records nothing over the name the service's own deploys
-        # wrote. Recording `None` here overwrote it, and the next
-        # service-level `add` compared the service's volumes against an
-        # instance's configuration — never equal — so a converged service
-        # re-deployed in full (review finding 1, spec 5.3's idempotency:
-        # observed red with only the per-ref hash fix in place).
         if not resolved.escaped_ref or vol not in record.volumes:
             _record(
                 record,
@@ -727,34 +525,12 @@ def create(
         manifest, resolved.name, granted, resolved.escaped_ref
     )
 
-    # spec 5.3 step 10, after step 9: a `@sensitive` key nothing has planted for is
-    # minted first, so an edge adopting `DB_PASSWORD` reuses that value rather than
-    # minting a second one over it. On a gated track step 9 mints nothing and a local
-    # edge's own value is what exists; a `via: tunnel` edge plants nothing at all
-    # (ADR-0027).
     outcome.warnings += edges.install(record, manifest, config)
 
     with conf.lock("registry"):
         registry.save(record, root_owner)
 
-    # spec 5.3 step 11: the service's own units are installed, so a deploy has
-    # something to start. Without this a service existed, was listed and held its
-    # volumes, and `weedr service start` refused it with "has no unit to start".
-    # **After** the registry is saved: `units.install` reads the record for the
-    # uid it installs under, and rendering before the entry exists answered "there
-    # is no registry entry for <service>".
     if source.kind != "module":
-        # `_render_source`, not `directory`: `units.install` hands this to `loom`
-        # as `guarden` (ADR-0012), and a home is `0700` to its own service. The
-        # tree is the invocation's own and is taken away with it, so a second
-        # run staging from the same source has nothing to delete out from under
-        # this render (ticket 301).
-        #
-        # `resolved.escaped_ref` is the other half of the same call: without it
-        # `loom` is never given `--instance`, so the render has no instance
-        # context and lands in the service's shared quadlet directory instead of
-        # the instance's own (spec 5.2) — `units_of(<name>, <ref>)` then finds
-        # nothing and `weedr service start <name>/<ref>` answers 1 (ticket 295).
         with _render_source(directory) as staged:
             if one_service:
                 _flatten_one_service(staged, tree, shipped, resolved.track.name)
@@ -794,10 +570,6 @@ def require_template(template_name: str | None) -> Path:
     if directory is not None and directory.is_dir():
         return directory
 
-    # If template_name looks like a path (contains /), try it as a local
-    # directory instead of an installed template name. This lets operators
-    # point --template at any directory they own, without installing it
-    # into /usr/lib/guarden/templates/services/ first.
     if template_name is not None and "/" in template_name:
         candidate = Path(template_name)
         if candidate.is_dir():
@@ -946,9 +718,6 @@ def create_service(
             errors.REJECTED_INPUT,
         )
 
-    # A service created from a template has no manifest yet — it gets one when
-    # a poke or `add` brings one in. Create the tree and the identity now, and
-    # leave the manifest, the volumes and the units for that later step.
     outcome = Outcome(resolved=resolved)
 
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
@@ -958,21 +727,6 @@ def create_service(
 
     _make_tree(resolved.name, owner, resolved.escaped_ref)
 
-    # Copy the template's quadlet files into the service's own quadlet
-    # directory, **as the service user and the tree's own `0700`** — the way
-    # `units.install` lands every rendered unit. The template is root-owned and
-    # installed, and a copy that kept its `root:root 0644` was a file inside a
-    # `0700` home that the service could neither read, chown nor remove —
-    # including from the service's own podman generator, which is the process
-    # that has to read it (AGENTS.md: nothing root-owned inside a service's
-    # home). This copy is what `weedr service start` finds.
-    #
-    # **The directory each file lands in is owned too.** A template that ships
-    # `<unit>.container.d/<file>` has a directory in it, and `conf.write_file`
-    # would create that directory with the mutator's umask and root's
-    # ownership — the same defect the install path closes, in the one place
-    # that writes a template's tree. The shipped templates are flat today, so
-    # this is latent, and a latent hole in the same class is still the hole.
     quadlet_dir = units_dir(resolved.name, resolved.escaped_ref)
     quadlet_dir.mkdir(parents=True, exist_ok=True)
     for path in sorted(template_dir.rglob("*")):
@@ -1011,7 +765,7 @@ def _wanted(manifest: manifest_mod.Manifest, source: Source) -> list[str]:
     and, when it declares an API, the API — which is a control surface on its own
     publication and is never forwarded.
 
-    **A `siblings:` entry's container gets one too** (ADR-0023): a sibling is
+    **A `siblings:` entry's container gets one too**: a sibling is
     reached on its publication, because the host binds each container's
     publication and forwards the container's port to it — so a sibling with no
     publication has no address to answer on.
@@ -1055,10 +809,6 @@ def _allocate(resolved, record, manifest, config, source: Source,
     """
     records = _others(record.service)
     wanted = _wanted(manifest, source)
-    # This service's own instances are in `used` as well as everybody else's: a
-    # preview's publication is allocated in the same namespace as the rest of the
-    # box, and `records` deliberately excludes this service, so without this a
-    # second preview of one service is handed the number the first holds.
     others = publications.held(records)
     instance_pubs = _instance_publications(record)
     # Only this service's own persisted ports are trusted as owned: a port that
@@ -1069,23 +819,10 @@ def _allocate(resolved, record, manifest, config, source: Source,
     record.publication = publications.allocate(
         wanted, record.publication, taken, config.publication_range, record.service,
     )
-    # A label the manifest dropped stops being claimed — and stops being
-    # carried. The table is rebuilt from the destinations, which are keyed to
-    # the manifest's routes, so this record, the expose verbs and the drift item
-    # (all of which key off `route_hosts`) compute over one host set rather than
-    # an accumulating one that is a second place to be wrong (tickets 293/294).
     claim_route_hosts(
         record, resolved.track, destinations, config,
         holders=publications.host_holders(records),
     )
-    # Ticket 293/294: the destinations are resolved and written into the
-    # registry, and the slice and the firewall both read that record — one
-    # answer, one writer (spec 3.4: only what cannot be derived is stored, and
-    # once stored it is the record). The first answer **stands**: a host the
-    # record already holds keeps the posture it was created under, so
-    # installing a module or editing a track re-postures services that do not
-    # exist yet and never a running fleet. A label the manifest dropped stops
-    # being carried, because the answer is over the manifest's hosts.
     record.route_destinations = dict(destinations)
 
     if resolved.escaped_ref:
@@ -1307,20 +1044,12 @@ def _converged(
 ) -> bool:
     if record.project != project or record.environment != resolved.track.name:
         return False
-    # The app root is part of what the record IS: two apps of one project are
-    # two services, and a record whose root no longer matches the one its name
-    # resolves is a record for a tree this deploy is not.
     if record.app != app:
         return False
     if source_hash and _deployed_hash(record, resolved.escaped_ref) != source_hash:
         return False
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         return False
-    # The route host is an ALLOCATION, like a publication, and a record that
-    # holds a name this manifest would no longer be allocated is not converged:
-    # the slice is rendered from the record, so without this the record keeps a
-    # name in no zone forever and a re-ingest answers "converged" while the
-    # tunnel publishes a hostname no DNS can answer (ticket 324).
     if hosts is not None and dict(record.route_hosts) != hosts:
         return False
     declared = dict.fromkeys(manifest.state, "state")
@@ -1410,18 +1139,6 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
         tree / volumes.BULK,
     ]
     if escaped_ref:
-        # An instance's unit directory lives under the service's home and its
-        # volumes under `instances/`, a sibling of the service's own and never a
-        # child of them (spec 2 and 5.2).
-        #
-        # **The instance's own quadlet directory is created here, and it is
-        # the service's own user who owns it.** Without this the directory was
-        # created by the first `units.install` — by `conf.write_file`'s
-        # `path.parent.mkdir` — so it was root-owned with the mutator's umask
-        # (0755, typically) inside a `0700` home, and the spec's "nothing
-        # root-owned lives inside a service's home" was false for it. The
-        # service could not write its own unit directory, and the mode depended
-        # on who invoked the mutator.
         directories += [
             paths.instance_home(name, escaped_ref),
             paths.instance_home(name, escaped_ref) / paths.QUADLET,
@@ -1432,38 +1149,12 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
         directory.mkdir(parents=True, exist_ok=True)
     for path in [tree, *sorted(tree.rglob("*"))]:
         if paths.SNAPSHOTS in path.parts:
-            # snapper's subtree: the snapshots are read-only btrfs subvolumes
-            # (a chown raises EROFS -- measured 2026-10-12, `weedr service
-            # ingest` reconciling a service whose instance already carried a
-            # snapshot: `/var/lib/.../state/data/.snapshots/1/snapshot`,
             # `OSError: [Errno 30] Read-only file system`) and their ownership
             # is snapper's, not the service user's.
             continue
         if _in_podman_store(path, paths.service_home(name)):
-            # Podman's store is podman's to own. Its overlay carries the
-            # image's own modes and owners, and re-moding it to 0700 under the
-            # service uid left the container unable to stat its own entrypoint
-            # -- the container's root is subuid-mapped, not the service uid -- so
-            # `postgres:17-alpine` died with `permission denied` on
-            # `/usr/local/bin/docker-entrypoint.sh` (measured 2026-10-18,
-            # app-vm). See `_in_podman_store`.
-            #
-            # The root is the **home**, because podman resolves the store from
-            # `HOME`, which every unit pins to the home (render.py). Rooted at
-            # the tree instead, the guard asked for `.local/share/containers`
-            # beside the home and matched nothing, so this walk went on
-            # re-moding the store -- the line `tests/t380-store-walk.sh` fails
-            # on without it.
             continue
         if path.is_symlink():
-            # A link's target is not the tree's to own, and may not exist at
-            # all: podman's image store carries links such as
-            # `/usr/bin/pinentry` whose target the image does not ship, and a
-            # chown follows a link by default -- so walking into one raised
-            # FileNotFoundError and stopped the whole create (measured
-            # 2026-10-18, `weedr service ingest postgres-staging` after the
-            # first pull had populated `home/.local/share/containers`). The
-            # link itself is the tree's; it is owned, and not followed.
             conf.set_owner(path, owner, follow=False)
             continue
         conf.set_owner(path, owner)
@@ -1474,7 +1165,7 @@ def _check_volume_owners(manifest, name: str, granted) -> None:
     """The `[ownership]` grants a service's manifest cannot host, refused by name.
 
     A `state` volume is refused — its tree carries snapper's `.snapshots` and its
-    image may chown its data (ADR-0020), and whether an image chowns is not
+    image may chown its data, and whether an image chowns is not
     knowable before it runs — and so is a name the manifest does not declare,
     because a grant on no volume is a grant that does nothing.
 
@@ -1496,7 +1187,7 @@ def _check_volume_owners(manifest, name: str, granted) -> None:
             raise errors.GuardenError(
                 f"{name}: overrides.toml grants [ownership] on the state volume "
                 f"{volume!r}; a state volume is refused, because its tree carries "
-                f"snapper's {paths.SNAPSHOTS} and its image may chown its data (ADR-0020), "
+                f"snapper's {paths.SNAPSHOTS} and its image may chown its data, "
                 f"so an owner the service user does not hold is a chown that fails",
                 errors.HOST_NOT_AS_ASSUMED,
             )
@@ -1533,7 +1224,6 @@ def _apply_volume_owners(manifest, name: str, granted,
             pair,
             # The bound the walk must stay inside. A symlink above the volume
             # would otherwise resolve out of the service's tree, and this walk
-            # chowns as root.
             base=paths.mount_base(name, escaped_ref),
         )
     return notes
@@ -1616,36 +1306,17 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
     _copy_tree(directory, home)
     for path in [home, *sorted(home.rglob("*"))]:
         if paths.SNAPSHOTS in path.parts:
-            # The same snapper subtree the service walk skips: read-only, and
-            # snapper's to own. The home is not snapshotted today, and the
-            # guard keeps the two walks agreeing if that changes.
             continue
         if _in_podman_store(path, home):
-            # The same store the service walk leaves alone, and for the same
-            # reason: a re-ingest walks a home that already carries it.
             continue
         if path.is_symlink():
-            # The same link the service walk will not follow. The home already
-            # carries podman's image store by the time a service is re-ingested,
-            # and that store holds links whose target the image does not ship
-            # (`usr/bin/pinentry -> pinentry-curses` in postgres:17-alpine,
-            # measured 2026-10-18): a chown follows a link by default, so
-            # walking into one ended the create with FileNotFoundError. The
-            # link is the tree's; its target is the image's.
             conf.set_owner(path, owner, follow=False)
             continue
         conf.set_owner(path, owner)
 
 
-# The paths in a service's home that are guarden's or podman's and not the
-# source's. They are the paths a tree read from a service's OWN home carries
-# and a poke's staging tree does not.
-#
-# **The parts, and not the paths, because a path is not a sequence of parts.**
-# `Path(".config/containers") in (".config", "containers", "systemd")` is
 # False — a `Path` is never equal to a string — so a check written that way
 # matched nothing and the exclusion was silently inert. The comparison is
-# against the tuple of the path's own parts.
 _PODMAN_STORE_PARTS = paths.PODMAN_STORE.parts
 _PODMAN_CONFIG_PARTS = paths.QUADLET.parts[:2]
 
@@ -1781,8 +1452,6 @@ def _source_ignore_lines(body: str) -> list[str]:
         if line.strip() == BUILD_MARKER:
             break
         lines.append(line)
-    # A trailing blank line is the source's own spacing; it is dropped so the
-    # marker is the one thing between the two halves.
     while lines and not lines[-1].strip():
         lines.pop()
     return lines
@@ -1831,9 +1500,6 @@ def _reap_staging(parent: Path) -> None:
             except PermissionError:
                 continue
             except (OverflowError, ValueError):
-                # Not a pid this machine can hold: wider than a pid_t (the
-                # conversion raises before the syscall) or longer than int()
-                # takes. The name promised a run and names none — take it.
                 pass
             except OSError:
                 # Anything else the kernel might answer, which for signal 0
@@ -1895,8 +1561,8 @@ def _flatten_one_service(staged: Path, tree: Path, shipped: list[apps_mod.App], 
 def _render_source(directory: Path) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
-    `units.install` hands its source to `loom` through `runuser -u guarden`
-    (ADR-0012), and a source inside a service's own tree is `0700` to that
+    `units.install` hands its source to `loom` through `runuser -u guarden`,
+    and a source inside a service's own tree is `0700` to that
     service (`TREE_MODE`, spec 2.1): the renderer got `EACCES`, `Path.is_file()`
     swallowed it as "not there", and `render` answered that a manifest which is
     present "does not exist" (measured 2026-10-18, `weedr service add
@@ -1947,20 +1613,10 @@ def _render_source(directory: Path) -> Iterator[Path]:
             source = directory / relative_input
             target = stage / relative_input
             if source.is_dir():
-                # **A link is not dereferenced, and one is refused.** The source
-                # is the SERVICE's own home, so the service can plant a link in
-                # it — and `copytree` follows links by default, so root would
-                # have copied the TARGET's bytes into a `0755` directory every
-                # local uid can traverse, which is how one service's credential
-                # blob reaches another. The copy carries the link instead.
                 shutil.copytree(source, target, symlinks=True)
             elif source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
-        # The copies carry the home's modes — `0700` all the way down, because
-        # `_make_tree` modes every file and not only every directory — so the
-        # staged tree is re-moded as it is written: directories traversable,
-        # files readable, and nothing writable by the renderer.
         for path in [stage, *sorted(stage.rglob("*"))]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage
@@ -1971,7 +1627,7 @@ def _render_source(directory: Path) -> Iterator[Path]:
 def _ensure_admin_units(uid: int) -> None:
     """Reconcile the existence of podman's uid-scoped search path and create
     nothing in it: a regenerated unit must not clobber a root-owned drop-in, which is
-    what that path being searched after the home's own directory buys (ADR-0003).
+    what that path being searched after the home's own directory buys.
 
     **The path's own directories are created with a stated mode**, because the
     generator walks them as the service user: a directory the umask made
@@ -1986,7 +1642,7 @@ def _ensure_admin_units(uid: int) -> None:
     with the name it has.
 
     **This is the mutator's half of the admin path, and the renderer reads
-    the directory too** (ADR-0024). `render._dropins` merges every `*.conf`
+    the directory too**. `render._dropins` merges every `*.conf`
     in a unit's drop-in directory into the unit before generation, so an
     operator's `MemoryMax=` reaches the rendered unit. That read is the
     renderer's and not this function's: the mutator reconciles the EXISTENCE
@@ -2028,7 +1684,7 @@ def pods_of(name: str, escaped_ref: str | None = None) -> list[str]:
 
 def refuse_legacy_volumes(name: str, escaped_ref: str | None = None) -> None:
     """Refuse a `state` volume whose data is at the root, at the START and not
-    only at the ingest (ADR-0020).
+    only at the ingest.
 
     **Why the start needs it too.** The mutator refuses at ingest, so a fresh
     deployment never carries the wrong shape. But a service deployed before
@@ -2065,7 +1721,6 @@ def ensure_volumes(
     The owner comes from the record's keep-id pair, and retention from the
     track's defaults.
     """
-    # Read the manifest from the service home
     homes = [paths.service_home(name)]
     if escaped_ref:
         homes.insert(0, paths.instance_home(name, escaped_ref))
@@ -2095,8 +1750,7 @@ def ensure_volumes(
 
 def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
     """Probe what the record does not answer yet, record it, and put guarden's
-    `UserNS=` line where the generator reads it, before the units are started
-    (ADR-0019).
+    `UserNS=` line where the generator reads it, before the units are started.
 
     `weedr service start` calls this in front of `start_units`. A first start
     probes each DISTINCT image the installed units name, as the service user,
@@ -2159,13 +1813,8 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
             units.install(source, name, escaped_ref)
 
 
-# The spellings of one declaration: no `USER` at all, the number, and the name.
-# All three say "this container runs its entrypoint as container root", so all
 # three take the probe's root row and no other — a group part cannot make a
 # root declaration non-root. Reading `root` through the passwd row while `0`
-# took the entrypoint's handoff was two paths for one declaration, and the
-# second path recorded root without ever asking the entrypoint who it hands
-# off to (ADR-0019's Consequences).
 ROOT_DECLARATIONS = frozenset({"", "0", "root"})
 
 
@@ -2177,7 +1826,7 @@ def _is_root_declaration(declared: str) -> bool:
 def _installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
     """Every installed unit and the image it names, keyed by unit.
 
-    The probe's question is per unit (ADR-0019): two units of one service may
+    The probe's question is per unit: two units of one service may
     name two images, and each image's user is its own answer, so this is the
     lookup the plan and the record are both built from — not the first file the
     directory hands back. A unit that names no image is answered the reference
@@ -2214,7 +1863,7 @@ def _record_owners(current, name: str, escaped_ref: str | None,
                    probed: dict[str, tuple[int, int]]) -> None:
     """Write the probe's answers into the record: the service-level anchor and,
     when the units name more than one image, the per-unit map the renderer
-    answers each unit from (ADR-0019).
+    answers each unit from.
 
     Two shapes on purpose. A service whose units name one image keeps exactly
     the record it has always had — `owner_uid`/`owner_gid`, the drift anchor
@@ -2254,9 +1903,6 @@ def _record_owners(current, name: str, escaped_ref: str | None,
     if pairs:
         image, uid, gid = next(iter(pairs.values()))
     else:
-        # No unit installed at all: the reference this service's build tags,
-        # which is the answer the single-image probe gave a directory with no
-        # `Image=` in it.
         image = images.reference_for(name)
         uid, gid = probed[image]
     current.owner_uid, current.owner_gid = uid, gid
@@ -2266,10 +1912,10 @@ def _record_owners(current, name: str, escaped_ref: str | None,
 
 def probe_image(name: str, record, reference: str) -> tuple[int, int]:
     """The uid and gid THIS image declares, read at first start — one image at
-    a time, because a service's units may name several (ADR-0019).
+    a time, because a service's units may name several.
 
     `podman image inspect` gives `Config.User` — a number, a `uid:gid`, a name,
-    or nothing — and every shape is resolved by ONE table (ADR-0019):
+    or nothing — and every shape is resolved by ONE table:
 
         `Config.User`     the answer
         ----------------  --------------------------------------------------
@@ -2293,22 +1939,12 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
     user, entrypoint, command = _image_config(name, record, reference)
     declared = user
     if _is_root_declaration(declared):
-        # The stock postgres and alpine shape, and the two spellings of it: no
-        # `USER` at all, `USER 0`, and `USER root` are one declaration — this
-        # container runs its entrypoint as container root — so all three take
-        # this row. The answer is the handoff the entrypoint names (the app
         # user a gosu or su-exec would switch to) and never a passwd row picked
         # by itself: every row of a base image is a system account, and a pin
         # on one would put init on a uid the application never asked for — on
         # an image with no `USER` line the pin IS what pid 1 runs as (measured,
-        # t351: 2000 under `keep-id:uid=2000`), and on `USER root` the line
-        # would map a number the entrypoint drops away from while init stays
         # root (measured, t352: pid 1 = 0 under `keep-id:uid=3000`). Either
         # way the application never asked for that account. Nothing defensible
-        # falls out, and this is the record for it:
-        # container root, which the default map already moves onto the service
-        # identity, so no line is rendered and the service runs exactly as it
-        # did before ADR-0019 (the keep-id map for uid=0 was measured to carry
         # only the pinned pair, which would stop an entrypoint that drops
         # privileges rather than fix its owner).
         handoff = _entrypoint_user(name, record, reference, [*entrypoint, *command])
@@ -2323,8 +1959,6 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
                 return (uid, int(gid_text))
             # A numeric uid with a name for its group. The group database is
             # the only one this row reads: /etc/passwd is not opened for a
-            # `uid:groupname` declaration, which is one `podman run` per probe
-            # saved on the shape that declares its group by name.
             group = _image_file(name, record, reference, "/etc/group")
             if group is None:
                 raise _cannot_run(name, record, reference, gid_text)
@@ -2335,19 +1969,12 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
             return (uid, _number(name, reference, found[2], where))
         passwd = _image_file(name, record, reference, "/etc/passwd")
         if passwd is None:
-            # The read FAILED, which is not "this uid has no passwd row": the
-            # row is what says whether the image carries one, and a file the
-            # host could not read leaves the question unanswered (spec 1.2).
             raise _cannot_run(name, record, reference, declared)
         entry = _uid_entry(passwd, uid)
         if entry is not None:
             where = f"the gid of uid {uid} in /etc/passwd"
             return (uid, _number(name, reference, entry[3], where))
-        # A number the image's passwd does not carry is what podman runs the
-        # container with a gid of 0 for, and the line has to map the gid the
-        # container will actually have.
         return (uid, 0)
-    # A name: the image's own databases decide both numbers.
     passwd = _image_file(name, record, reference, "/etc/passwd")
     if passwd is None:
         raise _cannot_run(name, record, reference, declared)
@@ -2362,9 +1989,6 @@ def probe_image(name: str, record, reference: str) -> tuple[int, int]:
     # — where the declaration names no group of its own — the gid at index 3.
     # A row that stops short of the gid (`app:x:1000`) is the image's own
     # declaration, incomplete, and an incomplete declaration is refused where
-    # it is visible, the same way a gid that is not a number is (spec 1.2: one
-    # line, exit `2`). It used to be an `IndexError` out of the probe instead
-    # (measured, t352).
     uid_where = f"the uid of the user {uid_text!r} in /etc/passwd"
     uid_text_read = _row_field(name, reference, entry, 2, "uid", "/etc/passwd", uid_text)
     if not separator:
@@ -2406,7 +2030,7 @@ def warn_root_magic(name: str, record, reference: str) -> None:
                 f".guarden/service.yml to bypass it.\n"
             )
     except errors.GuardenError:
-        pass  # Image not yet pulled or unreadable; warning is best-effort
+        pass
 
 
 def _row_field(name: str, reference: str, row: list[str], index: int, field: str,
@@ -2505,8 +2129,8 @@ def _named(document: str, name: str) -> list[str] | None:
     traceback where spec 1.2 promises one line.
 
     A missing field is the same class of the image's own declaration as a
-    field that is not a number, and the refusal is the same refusal
-    (ADR-0019). So the reader answers with the row it found and the CALLER
+    field that is not a number, and the refusal is the same refusal.
+    So the reader answers with the row it found and the CALLER
     checks that the row carries the fields it is about to read, naming the
     service and the field when it does not.
     """
@@ -2582,30 +2206,11 @@ def _strlist(value) -> list[str]:
     return []
 
 
-# The handoff a root-then-drop entrypoint makes: `gosu postgres …` or
-# `su-exec app …`, the two spellings that mean "and then run as this user".
-# The token after the command is the whole answer, and it is looked up in the
-# image's own passwd rather than trusted as a number.
-#
-# **The target may carry a group after a colon** — `postgres:postgres` is what
-# `gosu` and `su-exec` both accept, and the stock postgres image spells its
-# entrypoint that way. The resolver already understands the colon (the
-# declaration is split on its first colon before the number and the name
-# branches are taken), so the two spellings of this rule — the in-word form
 # and the exec form — must accept the SAME set of targets. They used not to:
 # the in-word form took the user part and went on, and the exec form's
-# pattern had no colon in it at all, so `ENTRYPOINT ["su-exec",
-# "postgres:postgres"]` was SKIPPED — the probe answered "no handoff",
-# recorded root, rendered no line and printed nothing, and the application's
-# uid landed in the subuid band (ticket 277). A silent wrong answer, where
-# the rule's own table promises a refusal.
-#
-# One pattern, used by both, so the two spellings cannot drift apart again.
 HANDOFF_TARGET = r"(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+)(?::(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+))?"
 HANDOFF = re.compile(r"(?:^|[\s;|&])(?:gosu|su-exec)\s+(" + HANDOFF_TARGET + ")")
 
-# The same command and the same user as TWO argv elements, which is how an OCI
-# image spells them: `ENTRYPOINT ["su-exec", "app"]` puts them in separate
 # elements, so a scan that looks for `gosu <user>` inside one word never sees
 # them together — the probe answered "no handoff" without having looked and
 # recorded root as an answer (t351's kidexec). The next element is taken only
@@ -2617,7 +2222,7 @@ HANDOFF_USER = re.compile(HANDOFF_TARGET)
 
 
 def _entrypoint_user(name: str, record, reference: str, argv: list[str]) -> str | None:
-    """The user the entrypoint hands execution to, and only that (ADR-0019).
+    """The user the entrypoint hands execution to, and only that.
 
     Asked of the words of `Entrypoint`/`Cmd` first — `sh -c 'exec gosu app …'`
     carries the name inside one element, and the exec form
@@ -2658,15 +2263,6 @@ def _entrypoint_user(name: str, record, reference: str, argv: list[str]) -> str 
     return None
 
 
-# The entrypoint name resolved before `cat` is handed it: PATH first, then the
-# name itself. A bare entrypoint — `docker-entrypoint.sh`, the stock postgres
-# and mysql shape — is a name the image carries on its PATH while its WORKDIR
-# is somewhere else entirely, and `cat` alone resolves that name against the
-# WORKDIR instead, so the read failed for exactly the images ADR-0019 exists
-# for: the failure was read as "no handoff", and the record settled on root
-# with nothing printed. The literal-name fallback is the other half of what a
-# name means — `bin/entry.sh` is read against the WORKDIR, where a shell would
-# read it too.
 RESOLVE_THEN_CAT = """found=$(command -v "$1")
 if [ -n "$found" ]; then
     target=$found
@@ -2725,7 +2321,7 @@ def _podman(name: str, record, *argv: str):
     """podman as the service user, from the service's own home.
 
     The probe runs unprivileged as the service identity; the mutator's own hand
-    stays on the unit write (ADR-0001).
+    stays on the unit write.
 
     **`USER` and `LOGNAME` are named for the service, and that is measured
     rather than decoration — but the reason is NOT the one this file used to
@@ -2770,10 +2366,6 @@ def _podman(name: str, record, *argv: str):
     try:
         return tool.call(tool.runuser_as(name, "podman", *argv), cwd=home)
     except errors.GuardenError as exc:
-        # Every failure `tool.call` reports here is bytes it could not read —
-        # an image's own file or podman's own answer, which is what this run
-        # was asked about — and the probe's contract is one line NAMING THE
-        # SERVICE (spec 1.2), so the name is put on before it leaves.
         raise errors.GuardenError(f"{name}: {exc.message}", exc.code) from None
 
 
@@ -2838,7 +2430,7 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
 
     A CONTEXT MANAGER, because the service's own home is not readable by the
     renderer (it is `0700` to that service) and has to be staged for it
-    (ADR-0012, ticket 301): the staged tree must exist for the whole install
+    (ticket 301): the staged tree must exist for the whole install
     and go away with it. Handing the caller the staged PATH without staging it
     would read a tree that is not there, and handing over the manager object
     instead of entering it would read a path named
@@ -2849,15 +2441,6 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     if escaped_ref:
         homes.insert(0, paths.instance_home(name, escaped_ref))
     for home in homes:
-        # **The manifest is at the app's root, not at the home's.** A service
-        # that deploys one app of a multi-app repository has its whole tree in
-        # `home` and its manifest at `home/apps/web/.guarden/service.yml`, so a
-        # lookup that only tried `<home>/.guarden/service.yml` found nothing and
-        # answered "no manifest in <home> and no module source" — on the first
-        # `start` of every such service. `record.app` is where the registry says
-        # the app sits (empty for a single-app repository, which is the tree
-        # root), and `paths.app_root` is the one rule for turning that into a
-        # path.
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
             with _render_source(root) as staged:
@@ -2876,10 +2459,6 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
 
 
 def stop_units(name: str, escaped_ref: str | None = None) -> None:
-    # `units_of` reports what the instance's own directory holds — `web` — while
-    # the entry podman's generator turned into a unit is `web-<escaped-ref>`, so
-    # every start and stop translates the one into the other through
-    # `units.entry_stem`, the rule's one home, and nowhere else.
     for unit in units_of(name, escaped_ref):
         _unit(name, "stop", units.entry_stem(unit, escaped_ref))
     for pod in pods_of(name, escaped_ref):
@@ -2898,9 +2477,6 @@ def start_units(name: str, escaped_ref: str | None = None) -> None:
     """
     # Reload first: a `.container` file is a DECLARATION, and the unit exists only
     # once quadlet's generator has run. The manager has not reloaded since the
-    # units were installed, so `systemctl --user start` answers "Unit not found"
-    # for a service that is fully declared — which is the first of the two cases
-    # _unit's own docstring names and says is the host, not the program.
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
     for unit in units_of(name, escaped_ref):
         _unit(name, "start", units.entry_stem(unit, escaped_ref))
@@ -2937,7 +2513,6 @@ def _unit(name: str, verb: str, unit: str) -> None:
         return
     if result.returncode == 5 and verb == "stop":
         return
-    # Manager not running: service was never started, units are effectively stopped.
     if result.returncode == 1 and verb == "stop":
         stderr = result.stderr.strip()
         if "Transport endpoint is not connected" in stderr:
@@ -3030,7 +2605,7 @@ def _drop(path: Path) -> None:
 
 
 def _drop_admin_units(uid: int, printed: list[str]) -> None:
-    """The uid's admin path, with the human's own files left in it (ADR-0019).
+    """The uid's admin path, with the human's own files left in it.
 
     **The removal takes guarden's own file and leaves the admin's.** A
     `rmtree` of `/etc/containers/systemd/users/<uid>/` would delete the
@@ -3062,10 +2637,6 @@ def _drop_admin_units(uid: int, printed: list[str]) -> None:
     for path in sorted(root.rglob("*")):
         if path.is_file() and path.name == paths.KEEPID_DROPIN:
             path.unlink()
-    # The directories guarden created for its own file go with it; a directory
-    # that still holds one of the admin's files stays. Deepest first, so an
-    # inner directory is gone before the one above it is asked whether it is
-    # empty.
     for path in sorted(root.rglob("*"), key=lambda item: len(item.parts), reverse=True):
         if path.is_dir() and not any(path.iterdir()):
             shutil.rmtree(path, ignore_errors=True)

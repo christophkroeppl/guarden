@@ -63,7 +63,7 @@ stage_quadlet()
     mkdir -p "$GUARDEN_PREFIX/var/lib/guarden/staging/$project/HEAD"
 }
 
-# The machine's own tools. Nothing is faked (ADR-0014), so this line is a
+# The machine's own tools. Nothing is faked, so this line is a
 # statement rather than a mechanism: `useradd`, `systemd-creds` and `snapper` are
 # the machine's, and `.venv/bin` is kept first because it is the checkout's
 # interpreter and not a stand-in for anything.
@@ -211,7 +211,7 @@ run soil install --check
 assert_exit 1
 assert_stderr_has "the credential materialiser's path unit"
 
-# ADR-0005's two units, and the shape spec 6.9 pins for them: the oneshot is root
+# the spec's two units, and the shape spec 6.9 pins for them: the oneshot is root
 # and runs the one program that decrypts, and the path unit triggers that oneshot.
 #
 # The instantiable `guarden-credential-materialiser@.service` is the third template
@@ -219,7 +219,7 @@ assert_stderr_has "the credential materialiser's path unit"
 # path unit triggers per blob, and it carries no `[Install]` precisely because a
 # `WantedBy=` would fire it at boot and double-materialise against the oneshot.
 # (Ticket 221 removed it on the reading that it did nothing; it was restored,
-# because the mechanism is the ADR's and the real defect was that
+# because the mechanism is the spec's and the real defect was that
 # `credentials.value()` ignored the `$CREDENTIALS_DIRECTORY` systemd handed it.)
 oneshot=$PWD/src/guarden/templates/guarden-creds-boot.service
 path_unit=$PWD/src/guarden/templates/guarden-creds.path
@@ -379,7 +379,7 @@ assert_stdout_has "DB_PASSWORD"
 # `guarden-creds-boot.service: failed`).
 #
 # Both halves are asked of the machine below, and of the real podman as the
-# service user (ADR-0014: no stand-in for a system tool).
+# service user.
 home=$GUARDEN_PREFIX/var/lib/guarden/services/qapp-production/home
 
 # The premise, measured here rather than quoted from the ticket. The secret the

@@ -1,6 +1,6 @@
 """stakes — the pin registry, and the only part of it that needs no privilege.
 
-spec 6.8, 8.5 and ADR-0007. `stakes` records **intent** and nothing else: a pin
+spec 6.8, 8.5. `stakes` records **intent** and nothing else: a pin
 file under `/var/lib/guarden/stakes/`, one per snapshot, with no lock and no
 aggregate file. That is not a simplification — a directory of independent files
 has no read-modify-write to lose, and a program that maintained a shared index
@@ -91,9 +91,6 @@ def _pin(args) -> int:
 def _unpin(args) -> int:
     snapshot = ids.parse(args.id)
     if not pins.remove(snapshot):
-        # Already true is not a failure: `unpin` on a snapshot nothing pins is
-        # the state the caller asked for, and a nonzero exit would make a script
-        # that unpins defensively look like it had found something.
         sys.stdout.write(f"{snapshot} is not pinned; nothing to do\n")
         return 0
     sys.stdout.write(f"unpinned {snapshot}\n")

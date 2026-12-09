@@ -51,53 +51,28 @@ from dataclasses import dataclass
 from guarden import errors
 from guarden import hosttool as h
 
-# The table's name in guarden.toml, and the only shape it has.
 ZRAM_TABLE = "zram"
 ZRAM_KEYS = {"algorithm", "level", "size_percent"}
 
-# One device, and the one the generator makes by default. guarden configures
-# zram0 or nothing: a second device is a second thing whose size is an operator's
-# arithmetic and is not this design's.
 DEVICE = "zram0"
 DEVICE_PATH = f"/dev/{DEVICE}"
 SYSFS = ("sys", "block", DEVICE)
 SETUP_UNIT = f"systemd-zram-setup@{DEVICE}.service"
 SWAP_UNIT = f"dev-{DEVICE}.swap"
-# The generator's hotplug control, and the device number it takes. A reset leaves
-# `/sys/block/zram0` behind, which is a device an operator finds and a checker
-# reads as still there, so the teardown has to take the node away as well.
 ZRAM_CONTROL = ("sys", "class", "zram-control")
 
-# The only algorithm offered. zstd is the one worth it on a small box; lz4 buys
-# CPU and gives up most of the ratio, and offering it would be offering a
-# tradeoff guarden cannot make for somebody.
 ALGORITHMS = ("zstd",)
-# zstd's own range, from the driver's own bounds check in `backend_zstd.c`.
 LEVEL_MIN = 1
 LEVEL_MAX = 22
 LEVEL_DEFAULT = 6
 
-# The generator's default priority, and the kernel's own default. Both are 100,
-# so this value changes nothing about which device is preferred — zram is ahead
-# of a disk swapfile whatever this says. It is written and checked anyway,
-# because a value that is only a default can be changed by a package and this is
-# what the comparison is against.
 SWAP_PRIORITY = "100"
-# Above 100 means "use this device in preference to disk, and do not use disk
-# while this device has room". The kernel's default of 60 would keep preferring a
-# disk swapfile over a RAM-backed device and leave the device idle, which is the
-# one thing an operator who asked for it did not ask for.
 SWAPPINESS = "180"
 KERNEL_DEFAULT_SWAPPINESS = "60"
 
-# The generator's main configuration file, the one an administrator owns, and
-# the marker this module writes to say the device is guarden's.
 CONF = ("etc", "systemd", "zram-generator.conf")
 MARKER = ("var", "lib", "guarden", "soil", "zram")
 
-# The role the package list carries the generator under. It is not in the
-# substrate list because "absent means absent: no package", so it is installed by
-# the phase that owns packages, and only when the knob is there.
 PACKAGE_ROLE = "zram"
 
 
@@ -158,7 +133,6 @@ def _read(path) -> str:
         return ""
 
 
-# --- the knob ---------------------------------------------------------------
 
 
 def knob(config: dict, where: str = "guarden.toml") -> Zram | None:
@@ -213,7 +187,6 @@ def _zram(table: dict, where: str) -> Zram:
     return Zram(algorithm=algorithm, level=level, size_percent=percent)
 
 
-# --- what the host holds ----------------------------------------------------
 
 
 def conf_path():
@@ -269,7 +242,6 @@ def swap_priority() -> str:
     return ""
 
 
-# --- the two files ----------------------------------------------------------
 
 
 def generator_conf(device: Zram) -> str:
@@ -317,7 +289,6 @@ def marker(device: Zram) -> str:
     ) + "\n"
 
 
-# --- converge ---------------------------------------------------------------
 
 
 def items(config: dict) -> list[h.Item]:
@@ -463,9 +434,6 @@ def _tear_down() -> None:
     try:
         control.write_text(f"{DEVICE.removeprefix('zram')}\n", encoding="utf-8")
     except OSError as exc:
-        # ENODEV is the goal reached by another road: the reset can take the
-        # device with it, and this write then has nothing left to remove. Any
-        # other errno is a state worth saying out loud.
         if exc.errno != errno.ENODEV:
             h.warn(f"the zram device {DEVICE_PATH} was reset but not hot-removed: {exc.strerror}")
 
@@ -514,11 +482,6 @@ def _teardown_item() -> h.Item:
 
 
 def _gone() -> bool:
-    # Presence is the device's size and not the node's existence: `present()` is
-    # `disksize() > 0` by design (caa414d), and `zramctl --reset` leaves
-    # `/sys/block/zram0` behind with a size of zero. A device that has gone away
-    # is one whose size is zero, whose config is the neutralizing one, and whose
-    # marker is removed.
     return (
         _read(conf_path()) == teardown_conf()
         and not marker_path().exists()

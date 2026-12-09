@@ -25,8 +25,6 @@ URLS = (
     "https://www.cloudflare.com/ips-v6",
 )
 
-# Cloudflare's edge answers a bare `Python-urllib/3` client with 403. The
-# request identifies the caller and the project, nothing more.
 USER_AGENT = "guarden-cfranges/1 (+https://github.com/christophkroeppl/guarden)"
 
 HEADER = (

@@ -16,7 +16,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). Every claim below is a question to the machine: a
+# the spec). Every claim below is a question to the machine: a
 # passwd entry from the real user database, a real `loginctl` on the real
 # systemd, a real btrfs subvolume, a real snapper configuration. Under the fakes
 # the `useradd` wrote a line with uid 0 and the `loginctl` knew only
@@ -51,7 +51,7 @@ assert_stderr_empty
 # arithmetic, so the start is read back rather than pinned and the width is the
 # one the design allocates (users.SUBUID_SIZE). The tree is `0700` to the service
 # user with no carve-out for the home — the `0700` is what every per-consumer
-# credential and every uid-matched firewall rule rests on (ADR-0003).
+# credential and every uid-matched firewall rule rests on.
 assert_passwd myapp-production
 service_uid=$(getent passwd myapp-production | cut -d: -f3)
 subuid_start=$(awk -F: '$1 == "myapp-production" { print $2 }' /etc/subuid)

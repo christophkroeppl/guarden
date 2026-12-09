@@ -448,5 +448,5 @@ assert_stdout_has "tests/lxc.sh"
 #   * `_failure_message` (t10), the cache key, the ledger and the report
 #     (t210), and the aptlock probe contract (t370) are already driven where
 #     they live; this file does not re-drive them.
-#   * Repository hygiene (t35-env-schema.sh) is a unit test under just unit, not a VM suite (ADR-0025).
+#   * Repository hygiene (t35-env-schema.sh) is a unit test under just unit, not a VM suite.
 echo "t420-harness-paths: ok"

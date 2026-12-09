@@ -626,7 +626,7 @@ That directory is podman's rootless quadlet search path and is scoped by uid, so
 service's units pick the drop-in up. It is root-owned, and **guarden reads the drop-ins in it
 and puts them back into the rendered unit** — that is what makes a cap survive a regeneration
 — but it writes exactly one file there itself: `50-guarden-keepid.conf`, the keep-id pin
-ADR-0019 renders for a container whose image declares a non-root user. A manifest cannot
+the spec renders for a container whose image declares a non-root user. A manifest cannot
 state a weight or a cap; both come from the host.
 
 **Your own file beside it is yours, and it wins.** Drop-ins merge in alphabetical order by

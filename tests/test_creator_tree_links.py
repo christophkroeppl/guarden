@@ -5,7 +5,7 @@ the new creator.** The tree is a path the CALLER named, and the root half
 copied it into a `0755` staging directory that every uid on the box can read.
 `shutil.copytree` follows symlinks by default, so a tree holding
 
-    .guarden/leak -> /etc/guarden/creds
+.guarden/leak -> /etc/guarden/creds
 
 would have had the root half COPY the target's bytes into a world-readable
 directory — and between the unprivileged half's write and the root half's

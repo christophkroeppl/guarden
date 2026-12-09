@@ -9,9 +9,9 @@ it does not leave the service's tree".
 
 Measured before these checks existed, with `pathlib` alone:
 
-    link = tmp/link -> tmp/real        link.is_dir()      True
+    link = tmp/link -> tmp/real        link.is_dir      True
                                        link.rglob("*")    real's entries
-    link = tmp/rootlink -> /           link.rglob("*")    /bin  /boot  /dev  /etc  ...
+    link = tmp/rootlink -> /           link.rglob("*")    /bin  /boot  /dev  /etc...
 
 and `own_tree` ran `set_owner` on every one of those entries, as root. A volume
 root that is a symlink to `/` therefore chowned `/`.

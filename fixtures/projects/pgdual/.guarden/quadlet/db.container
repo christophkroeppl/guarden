@@ -9,7 +9,7 @@ Image=docker.io/library/postgres:17
 #
 # **The mount target is the image's own data path and nothing else is set.**
 # A `state` volume's data lives in its payload, one level down inside the
-# subvolume, and the container mounts THAT (ADR-0020) — so the container never
+# subvolume, and the container mounts THAT  — so the container never
 # sees snapper's root-owned `.snapshots` subtree, and the image's entrypoint's
 # recursive `chown $PGDATA` never reaches it.
 #
@@ -20,7 +20,7 @@ Image=docker.io/library/postgres:17
 Volume=pgdata:/var/lib/postgresql/data
 
 # The bulk volume the manifest declares: the landing area the snapshot-clone
-# chain writes a dump into (ticket 327, ADR-0025).
+# chain writes a dump into (ticket 327).
 Volume=bulk:/var/lib/guarden/bulk
 
 # A fixture's superuser password, in the clear on purpose. The image refuses to

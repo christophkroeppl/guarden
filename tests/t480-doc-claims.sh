@@ -260,7 +260,7 @@ assert_stdout_has "git"
 # code against, so a fragment there is a claim about the code that nobody can
 # read.
 #
-# **It happened four times in one commit.** `67740995` folded the ADRs into
+# **It happened four times in one commit.** `67740995` folded the decisions into
 # the spec, and in four places it rewrote a paragraph's opening and left the
 # tail behind: the `stakes query` field set, the instance-volumes layout, the
 # route-host paragraph, and the alias-probe paragraph. All four were repaired,

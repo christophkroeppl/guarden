@@ -1,7 +1,7 @@
 """A service's volumes: a subvolume each, and a snapper configuration for the
 state ones only.
 
-spec 8.1 and ADR-0003. A `state` volume is snapshotted, a `bulk` volume is not,
+spec 8.1. A `state` volume is snapshotted, a `bulk` volume is not,
 and the difference is the whole reason they are **separate directories**
 (`state/` and `bulk/`) rather than one list: a snapshotted tree and an
 unsnapshotted one in the same directory is how an instance's volumes came to be
@@ -31,8 +31,6 @@ from guarden import conf, errors, paths, snapper, tool
 
 # The two kinds and the directories they live under are `paths`' to state (spec 2):
 # `state/` and `bulk/` are split precisely so a snapshotted subvolume is never a
-# parent of an unsnapshotted one, and that is a layout fact rather than a volume
-# fact, so the constants live with the rest of the layout.
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
 
@@ -71,12 +69,6 @@ def canonical_values(retention: Retention) -> list[tuple[str, str]]:
         ("NUMBER_MIN_AGE", NUMBER_MIN_AGE),
         ("NUMBER_CLEANUP", "yes"),
         ("TIMELINE_CLEANUP", "yes"),
-        # The creation-time set is the same fixed set `soil storage` converges
-        # (spec 8.1), and this one has to be here as much as there: snapper's
-        # default is `yes`, and the distribution's `snapper-timeline.timer`
-        # would start taking snapshots guarden never made the moment a service
-        # was ingested -- before any storage apply reached the configuration.
-        # The EROFS of 2026-10-12 was written by exactly such a snapshot.
         ("TIMELINE_CREATE", "no"),
         ("TIMELINE_LIMIT_HOURLY", "0"),
         ("TIMELINE_LIMIT_DAILY", f"0-{retention.keep_last}"),
@@ -127,7 +119,7 @@ def create_state(
     """A subvolume and a snapper configuration of its own, named for this service.
 
     **The subvolume carries a payload directory, and the container mounts that
-    rather than the subvolume** (ADR-0020). The payload is where the data
+    rather than the subvolume**. The payload is where the data
     lives, one level down, so the container never sees snapper's `.snapshots`
     subtree and the image's own recursive chown never reaches it.
 
@@ -151,7 +143,7 @@ def _payload(
     name: str, vol: str, owner: tuple[int, int], escaped_ref: str | None
 ) -> None:
     """The payload directory inside a `state` volume, and the one refusal that
-    says the data is somewhere else (ADR-0020).
+    says the data is somewhere else.
 
     **Three shapes, and only three.** A payload directory that is already
     there is the ordinary case -- the second ingest of a service whose volumes
@@ -174,8 +166,7 @@ def _payload(
 
 
 def refuse_root_data(name: str, vol: str, escaped_ref: str | None = None) -> None:
-    """Refuse a `state` volume whose data is at the root, and say what to do
-    (ADR-0020).
+    """Refuse a `state` volume whose data is at the root, and say what to do.
 
     **The refusal is one line and it moves nothing.** Guarden does not move
     the data down a level: a move renames live data under a running process, it
@@ -209,7 +200,7 @@ def refuse_root_data(name: str, vol: str, escaped_ref: str | None = None) -> Non
             f"the state volume {vol} of {name} holds data at the root of "
             f"{subvolume}, and guarden mounts the data one level down in "
             f"{payload} so that the container never sees snapper's "
-            f"{paths.SNAPSHOTS} subtree (ADR-0020); stop the service and move "
+            f"{paths.SNAPSHOTS} subtree; stop the service and move "
             f"everything except {paths.SNAPSHOTS} into {payload} yourself -- the "
             f"volume starts EMPTY and the data does not follow the change",
             errors.HOST_NOT_AS_ASSUMED,
@@ -238,7 +229,7 @@ def own(target, owner: tuple[int, int]) -> None:
 def own_tree(target, owner: tuple[int, int], *, base=None) -> list[str]:
     """A volume's whole tree handed to one owner, and only when its root is not already.
 
-    The grant ADR-0021 decided is applied here: the admin names a uid, and the
+    The grant decided is applied here: the admin names a uid, and the
     mutator walks the volume the manifest declared and gives every entry to it.
     The walk is guarden's own -- a container never chowns its tree to a host uid
     -- and the entries keep the tree's `0700`, so the granted uid is the one that

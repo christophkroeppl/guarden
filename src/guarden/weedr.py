@@ -67,21 +67,11 @@ from guarden import (
 
 EDGE_GROUP = "edge"
 EDGE_MODE = 0o2750
-# The module whose installation generates the basic-auth policy marker (ticket
-# 292). Named here beside the other module-name constants rather than inline in
-# two functions that must agree about which module it is.
 GATE_MODULE = "gate-traefik"
 
 DASHBOARD_MODE = 0o755
 DASHBOARD_MODULE = "homepage"
 
-# The reference prefix a built image is tagged with, and the name it is tagged
-# after (spec 6.6 step 2, spec 6.2). `localhost/` says the image is local and
-# needs no registry, which is the one thing a rootless `podman build` in a
-# service's own store guarantees; the tag is the service, so two services' images
-# cannot collide and a redeploy overwrites the one it is replacing. Both halves
-# are pinned here because the mutator's build and the renderer's `Image=` have to
-# name the same image, and two literals would be the copy that drifts.
 LOCAL_REFERENCE = "localhost"
 BUILD_TAG = "latest"
 
@@ -152,13 +142,6 @@ FIREWALL = (
 
 PIN = (("sync", "recompute the snapper marks from the pin files and the registries"),)
 
-# The snapshot-clone chain (ticket 327, ADR-0025).
-#
-# **A separate group, and not four more verbs on `weedr service`.** A `service`
-# verb acts on a service; these act on a SNAPSHOT (a `<service>:<volume>@<n>`
-# id), on a DATABASE inside a service, and on a DUMP file. The chain crosses
-# services — the snapshot belongs to one, the load happens in another — and no
-# single one of the four steps has "a service" as its subject.
 CLONE = (
     ("snapshot", "a throwaway container cut from a snapshot"),
     ("dump", "a dump out of a service's running database"),
@@ -391,7 +374,6 @@ def build_parser() -> argparse.ArgumentParser:
         verb_parser.add_argument("name", metavar="NAME", help="the service")
         verb_parser.add_argument("public_port", metavar="PUBLIC_PORT", help="the public port")
 
-    # --- the snapshot-clone chain (ticket 327, ADR-0025) --------------------
     clone_snapshot = top["clone"]["verbs"]["snapshot"]
     clone_snapshot.add_argument(
         "id", metavar="SNAPSHOT", help="<service>:<volume>@<number>, the clone's source"
@@ -479,7 +461,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     show_parser = top["firewall"]["verbs"]["show"]
     show_parser.add_argument("name", metavar="NAME", help="the service")
-    # `check` takes no arguments
 
     expose_set = top["expose"]["verbs"]["set"]
     _add_service_name(expose_set, "the service whose exposure is recorded")
@@ -675,14 +656,10 @@ def _filter_set(name: str) -> None:
 
 
 def _ingest(args) -> int:
-    # spec 5.1: the default-environment exception belongs to `add` alone, so a
-    # poke can never choose the track its service lands in.
     return _create(args, allow_default=False, verb="ingest")
 
 
 def _add(args) -> int:
-    # `add` is not on the sudoers rule — it needs a real root shell. What is
-    # gathered first is the configuration and the entry (spec 5.1): both read
     # and validated while nothing has changed, so the credential is asked for
     # only once the request is known to be well-formed.
     config = config_mod.load()
@@ -782,23 +759,8 @@ def _create_service(args) -> int:
             errors.REJECTED_INPUT,
         )
     if getattr(args, "guided", False):
-        # The guided mode has two halves, and the split is by ROLE and not by
-        # privilege: this half asks the questions and writes the tree, the root
-        # half creates the service from it.
-        #
-        # **The questions are asked BEFORE root is asked for**, which is the
-        # whole of the security argument — and it holds whether the operator
         # was already root or not. `create` is root-only and off the sudoers
         # rule, so a mode of it is too, and the platform's doctrine ("a flag on
-        # a granted verb would grant the capability with it") does not apply
-        # to it because it is not a granted verb.
-        #
-        # **The root half is recognised by `--plant` or `--start`, and not by
-        # the tree's existing.** A tree directory that exists says nothing
-        # about whether the questions were asked — the creator makes the
-        # directory itself — so keying the dispatch on it would skip the
-        # questions entirely and read an empty tree. The two flags are the
-        # root half's own: they carry the answers that the re-exec brought.
         if os.geteuid() == 0 and (
             getattr(args, "plant", None) is not None or getattr(args, "start", False)
         ):
@@ -822,10 +784,6 @@ def _create_service(args) -> int:
             "environment; a create request names each environment once",
             errors.REJECTED_INPUT,
         )
-    # An absent flag asks the chooser; an empty value is an answer and reaches
-    # `require_template` as "no name", where a set to choose from makes naming
-    # nothing the input's fault (exit 2, spec 1.2) — `or` swallowed it and
-    # handed over the set's only entry.
     template = service.require_template(
         args.template if args.template is not None else _choose_template()
     ).name
@@ -837,15 +795,9 @@ def _create_service(args) -> int:
     now = _now()
     # Every name at once, and only now that root is held: a `--env` list that
     # names one service the registry already holds refuses **before** any of
-    # them is created, rather than creating the rest and stopping halfway. The
-    # mutator asks the same question for its own name on the way in, so the
-    # refusal cannot be reached by a caller that skips this verb.
     service.refuse_existing([entry.name for entry in resolved])
     for entry in resolved:
         outcome = service.create_service(entry, config, now, template)
-        # The same render `_create` reaches after `ingest` and `add`: the new
-        # uid's stub-resolver accepts have to be in force before anything of
-        # this service is started, and nothing else renders them (ticket 296).
         _filter_set(entry.name)
         sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {template}\n")
     return 0
@@ -897,17 +849,10 @@ def _create_guided(args) -> int:
             errors.REJECTED_INPUT,
         )
 
-    # The name first: it is the value every other answer is filed under, and a
-    # name that does not fit is refused before anything is asked after it. The
-    # environment is the verb's own `--env` flag rather than a second question
-    # about the same thing.
     name = creator.validate_name(args.name)
     environment = args.environments.split(",")[0].strip() or "production"
     creator.validate_name(environment, "environment")
 
-    # The image and the tag, and then the pull starts — as soon as those two
-    # are known, not at the end, so the image is downloading while the operator
-    # answers the rest.
     image = creator.ask_validated("image", creator.validate_image, "", "the image")
     tag = creator.ask_validated("tag", creator.validate_tag, "latest", "the tag")
     pull = creator.pull_background(f"{image}:{tag}")
@@ -927,20 +872,12 @@ def _create_guided(args) -> int:
         answers.start = creator.ask_start()
         creator.write_tree(tree, answers)
     except BaseException:
-        # The pull is aborted on the way out, whatever ended the run: an
-        # exception, a refusal, or a Ctrl-C. The abort cannot be guaranteed
-        # against a SIGKILL, and the cost of an uncleaned pull is DISK.
         creator.abort_pull(pull)
         raise
     creator.abort_pull(pull)
 
-    # The requests the service ASKS for, and the commands the operator runs to
-    # grant them. Printed, never run.
     creator.report_grants(name, answers)
 
-    # The re-exec. The answers travel as arguments, so the root half receives
-    # a request that is already well-formed — this is the same shape every
-    # other verb keeps, and the flow the design's earlier draft had inverted.
     words = [
         "service",
         "create",
@@ -953,17 +890,9 @@ def _create_guided(args) -> int:
     ]
     if answers.start:
         words.append("--start")
-    # `--plant` is carried even when there is no key to plant, because it is
-    # what tells the root half that the questions have ALREADY been asked. A
-    # re-exec without it would ask them again — and the second round would
-    # happen after the re-exec, at a terminal that may not be one.
     words.append("--plant")
     words.extend(secret.key for secret in answers.secrets)
     if os.geteuid() == 0:
-        # Already root: there is no re-exec to do and no second round of
-        # questions to ask. The tree is written, so the root half runs here —
-        # and it is recognised by the same flags the re-exec would have
-        # carried, so the two paths are the same code.
         args.tree = str(tree)
         args.start = answers.start
         args.plant = [secret.key for secret in answers.secrets]
@@ -995,7 +924,6 @@ def _create_guided_root(args) -> int:
         )
     manifest_path = tree / manifest_mod.MANIFEST_REL
     if not manifest_path.is_file():
-        # An environment-specific manifest may be the only one shipped.
         env_manifests = list(tree.rglob(".guarden/service.*.yml")) + list(
             tree.rglob(".guarden/*.service.yml")
         )
@@ -1005,12 +933,8 @@ def _create_guided_root(args) -> int:
                 "create the service from",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-    # The manifest is READ, and the read is the validation: a manifest that does
-    # not parse, names a volume that is not a name, or carries a `provides:`
-    # that is not a kind is refused here, before the service exists.
     validation_manifest = manifest_path
     if not manifest_path.is_file():
-        # fallback to any env-specific manifest shipped
         _envs = list(tree.rglob(".guarden/service.*.yml")) + list(tree.rglob(".guarden/*.service.yml"))
         if _envs:
             validation_manifest = _envs[0]
@@ -1028,9 +952,6 @@ def _create_guided_root(args) -> int:
     ]
     service.refuse_existing([entry.name for entry in resolved])
     now = _now()
-    # The tree is the operator's own, and the RENDERER runs as `guarden` — so
-    # the tree is staged where the renderer can read it, and the staged copy
-    # is this invocation's own and goes away with it.
     stage = creator.stage_tree(tree)
     try:
         source = service.Source(kind="tree", tree=stage)
@@ -1039,22 +960,13 @@ def _create_guided_root(args) -> int:
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
 
-            # The secrets are planted HERE, at this terminal, with the echo
-            # off, through the existing `credentials.prompt()` and the existing
             # `credentials.plant()`. The value never reaches the tree, an
             # argument or a file: it goes straight into the root-owned
-            # encrypted blob.
             for key in args.plant or []:
                 creator.plant_secret(entry.name, key)
 
             if not args.start:
                 continue
-            # The start, and then the verification: EXACTLY three checks — the
-            # unit is active, the container is running, and the publication is
-            # listening. There is no fourth check: "the service answers" is not
-            # implementable for an arbitrary image without a per-service probe,
-            # and a false positive there is the exact failure the verification
-            # exists to catch.
             _start_guided(entry.name)
     finally:
         creator.drop_tree(stage)
@@ -1117,9 +1029,6 @@ def _choose_template() -> str | None:
     try:
         choice = input("template (name or number): ").strip()
     except EOFError:
-        # stdin ended where a terminal was promised: an `input()` that raised
-        # here would have left a traceback on stderr instead of the one line
-        # the contract promises.
         raise errors.GuardenError(
             "create needs a terminal to answer its prompts; stdin ended before one",
             errors.HOST_NOT_AS_ASSUMED,
@@ -1134,11 +1043,6 @@ def _remove(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     for line in service.remove(resolved, config, _now()):
         sys.stdout.write(f"{line}\n")
-    # Spec 5.3: a removal releases every grant the service held and the
-    # firewall is re-rendered (§7.7) — the record is out of the registry by
-    # now, so this render drops the removed uid's accepts and any forwarded
-    # port (and, for one instance, its released publication's accepts) instead
-    # of leaving them for a recycled uid to inherit (review finding 6).
     firewall.print_diff(firewall.install(config))
     _sync_dashboard()
     return 0
@@ -1163,7 +1067,6 @@ def _purge(args) -> int:
 
     # Every volume is named before any of it is destroyed, and the confirmation
     # is at a terminal: this is the only path in guarden that deletes data, and
-    # it is not reachable from a sudoers rule at all.
     sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1175,12 +1078,6 @@ def _purge(args) -> int:
         )
     for volume in record.volume_list():
         if volume.kind == volumes.SUBVOLUME:
-            # The snapper configuration goes first, exactly as instance
-            # removal does it (`previews.forget`): `delete-config` removes the
-            # configuration and its `.snapshots` subtree, and that subtree can
-            # hold read-only snapshot subvolumes a plain `rmtree` cannot touch
-            # -- measured 2026-10-12 after the distribution's timeline timer
-            # was found writing snapshots guarden never made.
             config = paths.snapper_config(resolved.name, volume.name)
             if snapper.configuration_exists(config):
                 tool.run(["snapper", "--config", config, "delete-config"])
@@ -1286,28 +1183,13 @@ def _start(args) -> int:
             f"{_plant_tail(resolved.name, verdict.unsatisfied)}",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    # The SLOT first: a name that names no instance on an instance track has
-    # no unit to start at all, and a unit that does not exist cannot ask for a
-    # credential either. (review r2, finding F3)
     _refuse_slot_start(resolved, record)
 
-    # **A credential the units ask for and nothing planted stops the start on
-    # an ungated track too.** The gate's state on that track is `not-required`
     # and the gate's own phase does not block — but the START refuses, because
     # a container whose unit carries `Secret=<KEY>` and whose store has no
     # `<KEY>` is refused by podman with a raw `125 no such secret`: a runtime
     # error, naming a podman message, where the operator needs the key (tickets
-    # 305 and 313). The difference between the tracks is what the *deploy* does
-    # with the gate's state (spec 6.6 step 3), and it is not what changes here.
-    #
-    # **The refusal is one line and it names the keys**, so the operator knows
-    # what to plant. It is the host not being in the state the request assumed
-    # — the podman secret does not exist — so it is exit `1` and not `2` (spec
-    # 1.2), the same code a blocked gate's start answers with.
     _refuse_unplanted(resolved.name, verdict)
-    # `started <name>` is a claim about the host, so it needs a unit to be true of.
-    # A quadlet directory with nothing in it is a service whose units were never
-    # installed, and reporting success there is the false report spec 1.2 forbids.
     if not service.units_of(resolved.name, resolved.escaped_ref):
         directory = service.units_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
@@ -1317,33 +1199,12 @@ def _start(args) -> int:
         )
     # **A `state` volume whose data is at the root is refused here too**, and
     # the start is where the operator meets it. The mutator refuses at ingest,
-    # but a service that was deployed before this change carries a volume with
-    # its data at the root, and the operator who re-runs `weedr service start`
     # on it gets podman's own answer — the image's chown error, in a
     # container's log, naming nothing that can be acted on. The refusal here
-    # names the volume, the payload directory and the work, and it is the same
-    # refusal the mutator makes (ADR-0020).
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
-    # Auto-create volume directories for template-created services that never
-    # went through ingest's volume provisioning. Idempotent: existing volumes
-    # are left alone.
     service.ensure_volumes(resolved.name, record, resolved.track, resolved.escaped_ref)
-    # **Step 10 again, and here because the ingest that ran it may have been too
-    # early** (ticket 284). A consumer's ingest normally runs before its
-    # provider's container is up, so `edges.provision` warns and creates no role —
-    # and the deploy that would have re-run it answers `converged` and installs
-    # nothing, so the credential and the role it names could part company for
-    # good. This is the later command: the provider is up by now, the container
-    # that needs the role is about to run, and the creation is idempotent. After
-    # the volume refusal above, so a service that cannot start this way does not
-    # get a role minted for it first.
     for warning in edges.provision_pending(record):
         sys.stderr.write(f"{warning}\n")
-    # ADR-0019: the probe, the record and guarden's own `UserNS=keep-id` line
-    # come before the units are handed to systemctl — the line has to be in
-    # the file the generator reads, and `start_units` reloads the manager
-    # after it is written. The line is a drop-in in the uid-scoped search
-    # path, not a line in the base unit.
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
     # Warn about root-magic entrypoints (su-exec/gosu) that fail under
@@ -1351,8 +1212,6 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
-    # Autostart on boot: a wants symlink in the user's default.target.wants
-    # so a lingering manager pulls the service up without a manual start.
     uid, gid = users.passwd_entries()[resolved.name]
     home = Path(pwd.getpwnam(resolved.name).pw_dir)
     wants_dir = home / ".config" / "systemd" / "user" / "default.target.wants"
@@ -1437,9 +1296,6 @@ def _restart(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     record = _record_for(resolved.name)
-    # The SLOT first, and before the stop: a refusal that arrives after the
-    # units are down leaves a service stopped when the operator asked for a
-    # restart and got a refusal.
     _refuse_slot_start(resolved, record, "restart")
     now = _now()
     verdict = gate.evaluate(
@@ -1456,8 +1312,6 @@ def _restart(args) -> int:
         )
     _refuse_unplanted(resolved.name, verdict)
     service.stop_units(resolved.name, resolved.escaped_ref)
-    # The same step-10 re-attempt as `_start`, for the same reason: a restart is
-    # the other way an operator says "now it can run" (ticket 284).
     for warning in edges.provision_pending(record):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
@@ -1473,7 +1327,7 @@ def _restart(args) -> int:
 def _stop(args) -> int:
     """Stop a service's units, and say what it was asked to stop.
 
-    The deploy order stops between the gate and the install (ADR-0011), so this
+    The deploy order stops between the gate and the install, so this
     is the verb that half of it calls; `service.remove` and the fork reach the
     same function rather than a second stop path.
 
@@ -1517,7 +1371,6 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    # The service's home is the build context: it holds the staged source tree.
     home = paths.service_home(resolved.name)
     if not home.is_dir():
         raise errors.GuardenError(
@@ -1525,20 +1378,11 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    # Read the manifest to find the unit source and the containers it declares.
-    # The app root is where a service's manifest and its Containerfile live
-    # (spec 5.3): a repository that ships several apps holds one of each per app,
-    # and the home's root holds neither. The BUILD CONTEXT stays the home — the
-    # whole copied tree — so a Containerfile that COPYs a path outside its app
-    # still builds (spec 6.6).
     app_dir = paths.app_home(resolved.name, record.app)
     manifest = manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
     source = render.resolve_unit_source(app_dir, manifest)
 
     built: list[str] = []
-    # A `one-service` service holds every app in one home, so the root manifest
-    # may be a combined one that names no containers of its own. Build each
-    # app's own directory instead.
     if manifest.grouping == manifest_mod.GROUPING_ONE_SERVICE and not source.containers():
         shipped = apps.discover(home)
         for app in shipped:
@@ -1568,13 +1412,6 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    # A rebuilt reference is a different image under the same tag, and the
-    # pair the record holds is only true of the image it was read from: left
-    # answered, the next render writes the OLD user's pair into a unit whose
-    # container now runs the NEW user, and that uid's writes land in the
-    # service's subuid band (ticket 277) while the record and ADR-0019's
-    # "an image that changed is the probe's condition again" both claim the
-    # opposite. The image changes here, so the answer goes here.
     _invalidate_owner(resolved.name, built)
 
     for ref in built:
@@ -1686,13 +1523,10 @@ def _secret_set(args) -> int:
             f"nothing was typed for {key} of {args.name}, so there is nothing to encrypt"
         )
     blob = credentials.plant(args.name, key, stored)
-    # The line is printed before the materialiser is asked, because it is true
-    # either way: the value is encrypted on the box from this moment on, and an
     # operator told only that this verb failed would re-type a credential that is
     # already written. What the ask adds is immediacy — the blob reaches the
     # service's podman store without waiting for the path unit to notice the
     # change (spec 6.2) — and a box that cannot make that happen is told which
-    # unit is missing or which one failed.
     sys.stdout.write(f"planted {key} of {args.name} in {blob}\n")
     credentials.ask_materialiser(args.name, key, blob)
     return 0
@@ -1841,9 +1675,6 @@ def _pin_sync(args) -> int:
     return 0
 
 
-# --------------------------------------------------------------------------
-# the snapshot-clone chain (ticket 327, ADR-0025)
-# --------------------------------------------------------------------------
 
 
 def _clone_snapshot(args) -> int:
@@ -1990,9 +1821,6 @@ def _module_add(args) -> int:
                 0o640,
                 (0, gid),
             )
-        # Re-read under the lock: `soil install` writes this file too, and a
-        # merge from a copy read before the lock was taken would drop whatever
-        # it appended in the meantime.
         config = config_mod.load()
         if module.name not in config.modules:
             raise errors.GuardenError(
@@ -2014,22 +1842,13 @@ def _requirements(module: modules.Module, config) -> None:
 
 
 def _install_module(module: modules.Module, config) -> int:
-    # Ticket 292: installing the gate generates the basic-auth policy, before
-    # any of the module's services is created — the marker is the reason a
     # service created afterwards carries the credential, so it must exist first.
     # The edge's own service declares no `routes:`, so this act mints nothing
-    # for it; the directory the edge unit mounts is created here as well, for
-    # the host whose `soil install` predates the unit that mounts it.
     if module.name == GATE_MODULE:
         basicauth.ensure_directory()
         if not basicauth.in_force():
             sys.stdout.write(f"basic auth policy in {basicauth.POLICY}\n")
             basicauth.write_policy()
-        # Re-adding the module dropped every entry with the policy while the
-        # registries kept their flags (ticket 292), so each flagged service's
-        # entry is put back from its own minted blob before any unit reads it:
-        # a flagged service whose htpasswd is missing is a login nobody can
-        # use and nothing else in guarden reports it.
         for name in registry.names():
             record = registry.load(name)
             if record is not None and basicauth.restore(record):
@@ -2037,9 +1856,6 @@ def _install_module(module: modules.Module, config) -> int:
     found: dict[str, dict] = {}
     for entry in module.services:
         source = modules.source_of(module.name, entry.name)
-        # Only the service that declares ingress has traefik entrypoints to check:
-        # a module that ships a service which is not the edge must not have to
-        # declare one for `module add` to succeed.
         if entry.ingress:
             found[entry.name] = edgeconf.of_source(source, entry.name)
             modules.check_entrypoints(module, entry.name, found[entry.name])
@@ -2054,9 +1870,6 @@ def _install_module(module: modules.Module, config) -> int:
         for allowed in units.allow_mounts(source, entry.name):
             sys.stdout.write(f"{entry.name} may bind {allowed}\n")
         units.report(units.install(source, entry.name))
-        # Ticket 50: the edge's quadlet mounts volume/acme as ACME storage,
-        # but nothing creates that directory — podman's rootless bind-mount
-        # does not auto-create the missing leaf, so the container exits 125.
         if module.name == GATE_MODULE:
             acme_dir = paths.service_tree(entry.name) / "volume" / "acme"
             acme_dir.mkdir(parents=True, exist_ok=True)
@@ -2068,9 +1881,6 @@ def _install_module(module: modules.Module, config) -> int:
     if provider:
         sys.stdout.write(f"auth provider {provider} in {edgeconf.MARKER}\n")
     firewall.print_diff(firewall.install(config))
-    # Auto-grant firewall rules requested by module services: a module is
-    # installed by the admin, so its requested rules are granted in the same
-    # act (spec 3.6, ADR-0008).
     for entry in module.services:
         record = registry.load(entry.name)
         if record is not None:
@@ -2116,23 +1926,14 @@ def _edge_group(module: modules.Module) -> None:
         tool.run(["groupadd", "--system", EDGE_GROUP])
         sys.stdout.write(f"created the {EDGE_GROUP} group\n")
     for entry in module.services:
-        # Only the service that declares ingress is the edge. A module may ship
-        # services that are ordinary services — `homepage` is — and adding those
-        # to `edge` would hand them a read on /var/lib/guarden/edge/dynamic.
         if not entry.ingress:
             continue
         if registry.load(entry.name) is None:
             continue
         tool.run(["usermod", "--append", "--groups", EDGE_GROUP, entry.name])
         sys.stdout.write(f"added {entry.name} to the {EDGE_GROUP} group\n")
-        # A systemd user manager's supplementary groups are fixed at its
-        # creation time. If the manager was started before the user was added
         # to `edge` (e.g. by `loginctl enable-linger` during `service.create`),
         # it never picks up the group, and a container launched with
-        # `--group-add keep-groups` inherits no `edge` — so it is denied a read
-        # on /var/lib/guarden/edge/dynamic and the file provider never loads.
-        # The restart is skipped when the manager already carries the group, so
-        # a converged host is not disturbed.
         _restart_user_manager(entry.name)
 
 
@@ -2291,9 +2092,6 @@ def _sync_hosts() -> None:
         text,
         flags=re.DOTALL,
     )
-    # Also include .guarden hostnames from the edge's dynamic files, so the
-    # Traefik dashboard (traefik.guarden) and any other .guarden route that
-    # is not a cloudflared tunnel entry stays resolvable on the box.
     edge_dynamic = Path("/var/lib/guarden/edge/dynamic")
     if edge_dynamic.is_dir():
         for edge_file in sorted(edge_dynamic.glob("*.yml")):
@@ -2412,7 +2210,6 @@ def _module_remove(args) -> int:
             sys.stderr.write(failure.report("weedr") + "\n")
             return failure.code
 
-    # If removing the cloudflared module, delete the Access application
     if module.name == "cloudflared":
         from guarden import vendor as vendor_mod
         status, lines = vendor_mod.delete_application(config)
@@ -2425,12 +2222,6 @@ def _module_remove(args) -> int:
 
     _remove_module(config, module)
     if module.name == GATE_MODULE:
-        # Ticket 292: the policy goes with the module that generated it, and
-        # the entries with it — a host with no edge has no login in front of
-        # nothing. The records keep their flags; re-adding the module restores
-        # each flagged service's entry from its own minted blob
-        # (`basicauth.restore`), and a service that no longer exists has no
-        # record, so nothing is restored for it.
         basicauth.drop_policy()
         sys.stdout.write(f"removed the basic auth policy from {basicauth.POLICY}\n")
     remaining = config_mod.load()
@@ -2665,7 +2456,7 @@ def _basicauth_set(args, required: bool) -> int:
     **The setting goes into `overrides.toml` and nothing else is written.** The
     credential is not un-minted and no htpasswd entry is touched: the mint is a
     fact about the past (spec 3.4) and the opt-out is a decision about the
-    present (ADR-0024), so turning the middleware off leaves the operator's
+    present, so turning the middleware off leaves the operator's
     login where it is and turning it back on re-attaches the same one.
 
     **A service that was never minted one is already in the requested state.**
@@ -2939,22 +2730,13 @@ def _guarden_may(call: str) -> None:
     sudo_uid = os.environ.get("SUDO_UID")
     # Root's own call: the process IS root. `real_uid` (os.geteuid())
     # cannot be forged by a non-root user.
-    #
-    # When root runs weedr directly (no sudo), SUDO_UID is None → unrestricted.
-    # When root runs weedr via sudo (sudo_uid == "0"), → unrestricted.
-    # When the guarden account runs weedr as root via the second sudoers
     # rule (sudo -u guarden ... weedr), SUDO_UID is the guarden user's uid
     # → narrowed to GUARDEN_MAY only.
-    # When an admin runs weedr as root via sudo (sudo_uid is any other
-    # non-zero uid), → unrestricted (admin has root access).
-    # Resolve the guarden user's uid. On hosts without a guarden user
-    # (dev machines, test runners) this raises KeyError — degrade to
     # None so the narrowed path simply never matches the guarden uid.
     try:
         guarden_uid = pwd.getpwnam(sudoers.GUARDEN_USER).pw_uid
     except KeyError:
         guarden_uid = None
-    # Guard against a non-numeric (spoofed) SUDO_UID.
     sudo_uid_int = None
     if sudo_uid is not None:
         try:
@@ -2976,12 +2758,10 @@ def _guarden_may(call: str) -> None:
             + ", ".join(sorted(sudoers.GUARDEN_MAY)),
             errors.REJECTED_INPUT,
         )
-    # Root's own call (direct root, sudo by root, or admin via sudo) — unrestricted.
     if real_uid == 0:
         return
     # A narrowed caller: only the mutator's own account (direct, not via
     # sudo) may reach the narrowed verbs. SUDO_UID is NOT trusted here —
-    # it can be set by any user, and sudo sets real_uid=0 when it mediates.
     if real_uid == guarden_uid and guarden_uid is not None and call in sudoers.GUARDEN_MAY:
         return
     raise errors.GuardenError(

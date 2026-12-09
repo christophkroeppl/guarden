@@ -35,10 +35,6 @@ class Listing:
     services: list[dict]
     warnings: list[str]
     removed: list[tuple[str, str, str]]
-    # The values guarden minted rather than a human planted. Spec 1.2's field set
-    # is closed and has no room for them, and adding one would be a change to that
-    # table; `weedr secret list --json` carries the same fact per key in its
-    # `source`, so the human report is where `list` mentions it.
     generated: dict[str, dict[str, str]] = field(default_factory=dict)
 
 

@@ -8,16 +8,16 @@
 # `/etc/guarden/services/<name>/units.d/` "until the mutator installs them into
 # `/etc/containers/systemd/users/<uid>/`", and no code had ever read or
 # written `units.d`. In the same breath the spec's mode table had no row for
-# that path, ADR-0019's three-file model had replaced the design it belonged
+# that path, the spec's three-file model had replaced the design it belonged
 # to, and README.md claimed "nothing in guarden reads or rewrites it" — which
 # was false, because `render._dropins` reads the admin path and merges what
 # it finds into the rendered unit.
 #
-# The decision (ADR-0024) is the second option: **the admin path is the
+# The decision  is the second option: **the admin path is the
 # injection point, and there is no staging copy of it anywhere.** The
 # alternative — implementing the `units.d` → admin-path copy — was refused
 # because it would give the admin's own configuration TWO ways to reach a
-# unit, and the whole of ADR-0019's model is that every file has exactly one
+# unit, and the whole of the spec's model is that every file has exactly one
 # writer.
 #
 # So this suite pins the ONE path, and it pins it three ways:
@@ -28,7 +28,7 @@
 #   * **the admin's own file in the admin path is read and merged** — the
 #     claim that was false in README.md, measured on the render's own output.
 #   * **guarden writes exactly one file in that directory** and leaves the
-#     admin's beside it alone — ADR-0019's half that is still true.
+#     admin's beside it alone — the spec's half that is still true.
 #
 # The first is a claim about a directory that must NOT be there, so it is
 # checked on a real host after a real ingest: the path is asserted absent
@@ -41,7 +41,7 @@
 #
 # machine: fresh
 #
-# reads: docs/spec.md README.md docs/sysadmin.md docs/adr/0024-admin-units-path-is-the-only-injection-point.md
+# reads: docs/spec.md README.md docs/sysadmin.md
 
 . "$(dirname "$0")/lib.sh"
 
@@ -51,7 +51,6 @@ export GUARDEN_PREFIX=/
 SPEC=$GUARDEN_ROOT/docs/spec.md
 README=$GUARDEN_ROOT/README.md
 SYSADMIN=$GUARDEN_ROOT/docs/sysadmin.md
-ADR=$GUARDEN_ROOT/docs/adr/0024-admin-units-path-is-the-only-injection-point.md
 
 stage_config guarden.toml
 stage_podlet_release
@@ -124,7 +123,7 @@ echo "MEASURE: guarden's own drop-in is not merged into the base unit"
 # units.d/` was where an admin's units were supposed to be staged "until the
 # mutator installs them into" the admin path. No code ever read it and no
 # code ever wrote it, and the decision is that it stays unwritten — a second
-# way in is what ADR-0019's one-writer-per-file model exists to prevent.
+# way in is what the one-writer-per-file model exists to prevent.
 #
 # The absence is asserted AFTER the mutator has run on a real service, so the
 # assertion is about the mutator's behaviour and not about a tree nobody
@@ -165,7 +164,7 @@ assert_file_has "$README" "there is no staging copy of it anywhere on the host"
 # The spec says the admin path is the only path, and says where the
 # promised one went.
 assert_file_has "$SPEC" "no staging copy of an admin's units"
-assert_file_has "$SPEC" "ADR-0024"
+assert_file_has "$SPEC" "/etc/containers/systemd/users/"
 # **The promised path is named as a refusal and not as a promise.** A
 # document that still said the units "live in" that path would be the old
 # story in a new file.
@@ -175,9 +174,5 @@ assert_file_lacks "$SPEC" "they live in \`/etc/guarden/services/<name>/units.d/\
 # path — which is the operator's actual question.
 assert_file_has "$SYSADMIN" "no staging copy of it anywhere"
 assert_file_has "$SYSADMIN" "is a file nothing reads"
-
-# And the decision is recorded, so the next reader finds the reasoning
-# rather than the outcome.
-assert_file_has "$ADR" "accepted"
 
 echo "t306-admin-units-path: ok"

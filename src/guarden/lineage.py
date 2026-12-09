@@ -1,6 +1,6 @@
 """Snapshots, forks and rollbacks: the verbs that move a service's data around.
 
-spec 8.2, 8.3, 8.4 and 8.6, and ADR-0007. Everything here is a deliberate act by
+spec 8.2, 8.3, 8.4 and 8.6. Everything here is a deliberate act by
 root, and the parts that are easy to get wrong are the parts that fail silently
 otherwise.
 
@@ -61,14 +61,9 @@ from guarden import (
 )
 from guarden import snapshotid as ids
 
-# The two kinds, as snapper's cleanup tag. Nothing else distinguishes them.
 ROUTINE = "timeline"
 ON_DEMAND = "number"
 
-# What a state volume's snapper configuration lives in, and what `snapper
-# create-config` makes of it: a btrfs subvolume, `root:root`, `0750`. The
-# name itself is `paths.SNAPSHOTS` -- one constant for the three modules
-# that match on it.
 SNAPSHOTS_MODE = 0o750
 
 
@@ -126,9 +121,6 @@ def _save(record) -> None:
         registry.save(record, _root_owner())
 
 
-# --------------------------------------------------------------------------
-# weedr service snapshot
-# --------------------------------------------------------------------------
 
 
 def snapshot(record, now: str) -> list[str]:
@@ -157,8 +149,6 @@ def snapshot(record, now: str) -> list[str]:
         record.volumes[volume.name].snapshots = number
         lines.append(f"snapshotted {ids.format_id(record.service, volume.name, number)}")
     for volume in _bulk(record):
-        # Named rather than passed over in silence: "skipped" is the word, and a
-        # bulk volume's whole meaning is that nothing snapshots it.
         lines.append(f"skipped the bulk volume {volume.name} of {record.service}")
     return lines
 
@@ -180,9 +170,6 @@ def snapshot_all(now: str) -> list[str]:
     return lines
 
 
-# --------------------------------------------------------------------------
-# the source a fork reads from
-# --------------------------------------------------------------------------
 
 
 @dataclass(frozen=True)
@@ -244,9 +231,6 @@ def lineage_of(resolved) -> Source:
     return Source(service=f"{workload}-{fork_from}")
 
 
-# --------------------------------------------------------------------------
-# weedr service fork
-# --------------------------------------------------------------------------
 
 
 def fork(resolved, source: Source, now: str) -> list[str]:
@@ -258,21 +242,12 @@ def fork(resolved, source: Source, now: str) -> list[str]:
             f"bulk volume is created empty and is never a fork source"
         )
 
-    # Validate the complete set **before** anything is changed. A partial set is
-    # refused with the volumes named, and the target is left untouched.
     plan = _plan(target, source, state, _recorded_seed(target, resolved.escaped_ref), now)
     wanted = _ids(plan)
 
-    # Step 2: the pin, created before a subvolume moves. It is released on every
-    # path out of here, so a failed clone leaves nothing pinned forever.
     for item in wanted:
         pins.write(item, f"held for a fork of {resolved.name}")
     try:
-        # `deploy-<service>` bounds the swap and is released before the registry is
-        # written, because the lock order puts `registry` first and holding both
-        # would make every deploy of every service serialise on one file. The seed
-        # is a record of what was just cloned, not part of the swap, so a second
-        # deploy interleaving here costs a duplicate fork and nothing else.
         with conf.lock(f"deploy-{resolved.name}"):
             lines = _swap(resolved, target, state, plan, now)
     finally:
@@ -396,9 +371,6 @@ def _recorded_seed(target, escaped: str | None) -> dict:
     return dict(target.seed)
 
 
-# --------------------------------------------------------------------------
-# the swap, shared by fork and rollback
-# --------------------------------------------------------------------------
 
 
 def _swap(
@@ -422,10 +394,6 @@ def _swap(
     stamp = _stamp(now)
 
     service.stop_units(resolved.name, escaped)
-    # Bound before the first move, so the handler below is correct when the very
-    # first rename fails: an unbound name in the error path is a traceback instead
-    # of the diagnostic, and the traceback is what an operator sees at three in the
-    # morning with a service stopped.
     swap = Swap()
     try:
         swap = _move_aside(resolved, state, _bulk(target), escaped, stamp)
@@ -442,12 +410,6 @@ def _swap(
                 owner,
             )
             swap.made.append(live)
-        # A bulk volume is a subvolume on **every** path, the fork included, and
-        # it is **empty**: a copy as of an instant is not reproducible afterwards,
-        # and two targets that quietly disagreed would be worse than two empty
-        # ones. The old one is moved aside rather than deleted, so nothing here
-        # destroys data and the verb is not `weedr service purge` with extra
-        # steps.
         for volume in _bulk(target):
             volumes.create_bulk(resolved.name, volume.name, owner, escaped)
             swap.made.append(paths.volume(resolved.name, volume.kind, volume.name, escaped))
@@ -516,10 +478,6 @@ def _undo(swap: Swap, resolved, escaped: str | None) -> None:
     for live, aside in swap.moved:
         if aside.exists() and not live.exists():
             os.rename(aside, live)
-    # Best effort, and deliberately so. This runs while an exception from the
-    # caller is already propagating, and the start is the very thing that failed
-    # in the case that matters — raising here would replace a diagnostic naming
-    # what went wrong with one naming the unwind, which is the wrong way round.
     try:
         service.start_units(resolved.name, escaped)
     except Exception:
@@ -541,7 +499,7 @@ def _clone(source: Path, target: Path, owner: tuple[int, int]) -> None:
     never written to.
 
     **The payload directory exists and is owned**, because it is what the
-    container mounts (ADR-0020): a clone carries the SOURCE's ownership on
+    container mounts: a clone carries the SOURCE's ownership on
     everything inside it, and a mount source the target's container cannot
     write is a service that starts and cannot store anything. A source whose
     data was at the root — a volume made before this change — has no payload
@@ -659,9 +617,6 @@ def seed_instance(resolved, now: str) -> list[str]:
     ]
 
 
-# --------------------------------------------------------------------------
-# weedr service rollback
-# --------------------------------------------------------------------------
 
 
 def rollback(resolved, when: datetime, now: str) -> list[str]:
@@ -701,8 +656,6 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
         )
         for volume in state
     ]
-    # A rollback is not a fork: the source is the service's own history and the
-    # seed is not rewritten, because nothing was forked from.
     with conf.lock(f"deploy-{resolved.name}"):
         lines = _swap(resolved, target, state, plan, now)
     return [f"rolled {resolved.name} back to {_describe(plan)}", *lines]
@@ -714,9 +667,6 @@ def _describe(plan: list[Plan]) -> str:
     ) or "nothing"
 
 
-# --------------------------------------------------------------------------
-# weedr service immutable / mutable
-# --------------------------------------------------------------------------
 
 
 def immutable(snapshot: ids.SnapshotId, reason: str) -> str:

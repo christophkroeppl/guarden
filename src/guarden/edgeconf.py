@@ -23,30 +23,13 @@ from guarden import conf, errors, names, paths, registry, unitsource, users
 
 ARGUMENT = re.compile(r"^--entrypoints\.(?P<name>[A-Za-z0-9_-]+)\.(?P<rest>.+)$")
 
-# Traefik v3.2 spells this flag `--entrypoints`, all lowercase: `traefik --help`
-# carries 41 of them and no `--entryPoints`. A capital P is not a flag traefik
-# recognises, and an unrecognised flag is not a declaration -- it is ignored. That
-# is how the gate-traefik module's nine PascalCase flags went unread: every entrypoint
-# still parsed from guarden's own (wrong) spelling, every port still bound on
-# traefik's defaults, and every suite that checked a bound port passed.
 MISSPELLED = re.compile(r"^--entryPoints\.")
 ADDRESS = re.compile(r"^:(?P<port>\d+)$")
 
-# The entrypoint traefik serves an insecure API on, by traefik's own decision
-# rather than guarden's: `--api.insecure` is documented as "Activate API directly
-# on the entryPoint named traefik". There is no flag that names another one.
 API_ENTRYPOINT = "traefik"
 
-# `entrypoints.<name>.http.api` and its children. Not fields in traefik v3 --
-# traefik answers `failed to decode configuration from flags: field not found,
-# node: api` and refuses to start -- so they are refused here rather than parsed.
 API_NOT_A_FIELD = ("http.api", "http.api.dashboard", "http.api.insecure")
 
-# `/etc/guarden/edge/auth-provider`: the one file connecting the auth-authelia module to
-# `roots`. The middleware is defined in a file of its own rather than inside
-# every rendered route file, because a route with no `auth:` must render byte for
-# byte what it rendered before — a definition in the template would be in all of
-# them, and the file provider merges the directory so one definition serves all.
 MARKER_NAME = "auth-provider"
 MARKER = paths.ETC_GUARDEN / "edge" / MARKER_NAME
 MARKER_MODE = 0o640
@@ -78,10 +61,6 @@ def entrypoints(unit: unitsource.Unit, where: str) -> dict[str, Entrypoint]:
     for argument in _arguments(unit):
         flag, _, value = argument.partition("=")
         if flag == "--api.insecure":
-            # Top-level, and the only flag that decides *where* the API is served:
-            # "Activate API directly on the entryPoint named traefik". A bare
-            # `--api.insecure` is enabled, which is why only an explicit false
-            # turns it off.
             insecure_api = value.strip().lower() not in ("false", "0")
             continue
         match = ARGUMENT.match(argument)
@@ -107,15 +86,6 @@ def entrypoints(unit: unitsource.Unit, where: str) -> dict[str, Entrypoint]:
         elif key == "http3":
             entry.http3 = True
         elif key in API_NOT_A_FIELD:
-            # **`entrypoints.<name>.http.api` is not a traefik field in v3.** It
-            # was never one, and it went unnoticed while every flag arrived as a
-            # single unparsed token that traefik discarded whole. Once the flags
-            # arrived properly traefik refused to start at all:
-            #
-            #   failed to decode configuration from flags: field not found, node: api
-            #
-            # So a unit source that asks for it is refused rather than read as a
-            # declaration, exactly like the capital-P spelling above.
             raise errors.GuardenError(
                 f"{where}: --entrypoints.{name}.{key} is not a traefik field, and traefik "
                 f"refuses to start on it (`field not found, node: api`). The API is top-level: "
@@ -242,11 +212,8 @@ def write_marker(service: str) -> None:
     host that has no auth provider rather than a file it is about to get.
     """
     conf.write_file(MARKER, f"{service}\n", MARKER_MODE, (0, users.group_id("guarden")))
-    # The directory is stated too: it is created by the write protocol's
-    # umask-dependent mkdir, and `roots` (the `guarden` user) reads the marker
     # through it -- under an 027 umask that is a `0750 root:root` directory it
     # cannot traverse. `shutil.chown` raises `LookupError` for a group that
-    # does not exist, which is the same soft shape the firewall's seed uses.
     try:
         os.chmod(MARKER.parent, 0o750)
         shutil.chown(MARKER.parent, group="guarden")

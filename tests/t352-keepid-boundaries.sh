@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADR-0019's probe where the image itself is the boundary: every number and
+# the spec's probe where the image itself is the boundary: every number and
 # every byte the resolver answers from comes out of the image's OWN files, so
 # an image that answers with something else is a one-line refusal (spec 1.2) —
 # never a traceback out of the resolver — and the three spellings of "this
@@ -19,12 +19,12 @@
 #     walking out of the probe.
 #   * `USER root` with a gosu handoff — the row that was read differently from
 #     `USER 0` (which took the handoff) and from no `USER` at all (which is the
-#     ADR's own case). One table now: root, `0` and empty are one declaration —
+#     spec's own case). One table now: root, `0` and empty are one declaration —
 #     and the two fixtures below read pid 1 to say what each spelling RUNS as,
 #     which is where they turn out to differ (asserted in t351 too).
 #   * `USER 0` with the same handoff — the row no suite covered before this
 #     file, and the one that must not move.
-#   * no `USER` and no handoff — the row the ADR promises a NO line for: the
+#   * no `USER` and no handoff — the row the spec promises a NO line for: the
 #     default mapping already puts container root on the service identity.
 #   * `USER root` with no handoff — the third spelling of the root row, which
 #     takes the same branch as the empty one and had no fixture at all.
@@ -215,7 +215,7 @@ stage_root_subject() {
 # row for `root` and record container root without ever asking the entrypoint.
 stage_root_subject kidroot root
 unit_root=/var/lib/guarden/services/kidroot-staging/home/.config/containers/systemd/app.container
-# ADR-0019's drop-in model: the pin is a drop-in of guarden's own, and the
+# the spec's drop-in model: the pin is a drop-in of guarden's own, and the
 # base unit carries no `UserNS=` line at all.
 pin_root=/etc/containers/systemd/users/"$(id -u kidroot-staging)"/kidroot.pod.d/50-guarden-keepid.conf
 record_root=$registry/kidroot-staging.toml
@@ -245,7 +245,7 @@ done
 
 # What podman is actually running here, read off the container's own pid 1.
 #
-# This is the fixture that can tell the two sides of ADR-0019's amendment
+# This is the fixture that can tell the two sides of the spec's amendment
 # apart for an image that NAMES its user, so the reading is ASSERTED rather
 # than echoed: the image's `USER` is `root` and the pin is
 # `keep-id:uid=3000,gid=3000`, so pid 1 answering `0` settles that an
@@ -267,9 +267,9 @@ assert_exit 0
 echo "MEASURE: pid 1 of the USER root container under its pin: $(cat "$GUARDEN_STDOUT")"
 pid1_uid=$(awk '/^Uid:/ { print $2 }' "$GUARDEN_STDOUT")
 [ "$pid1_uid" = 0 ] \
-    || _fail "pid 1 under keep-id:uid=3000 answers uid $pid1_uid, and ADR-0019 says a pin does not override the image's USER — this measurement is what settles which side of the contradiction is true"
+    || _fail "pid 1 under keep-id:uid=3000 answers uid $pid1_uid, and the spec says a pin does not override the image's USER — this measurement is what settles which side of the contradiction is true"
 
-# `USER 0` + the same handoff: the row the ADR never named and no suite
+# `USER 0` + the same handoff: the row the spec never named and no suite
 # covered. It already took the handoff, and the table is what keeps it there.
 stage_root_subject kidzero 0
 unit_zero=/var/lib/guarden/services/kidzero-staging/home/.config/containers/systemd/app.container
@@ -311,7 +311,7 @@ pid1_zero=$(awk '/^Uid:/ { print $2 }' "$GUARDEN_STDOUT")
 
 # No `USER` at all and no handoff anywhere: the record says root (0) and the
 # unit carries no line, because the default map already moves container root
-# onto the service identity (ADR-0019's promise, now asserted).
+# onto the service identity (now asserted).
 stage_kid kidplain localhost/kidplain-staging:latest \
     "FROM docker.io/library/alpine:3.20" \
     "CMD [\"sleep\", \"3600\"]"
@@ -507,7 +507,7 @@ assert_stdout_lacks "started kidemptygid-staging"
 # The entrypoint names a script the image does not carry, so the probe's read
 # of it fails — the host cannot answer the question, which is exit `1` and one
 # line naming the service (spec 1.2). What it must never become is the answer
-# "no handoff": that settles the record on `owner_uid = 0`, the line this ADR
+# "no handoff": that settles the record on `owner_uid = 0`, the line this spec
 # exists for never renders, and the record claims the question was answered
 # while nothing printed. The record's own state is read first, because that is
 # the claim.

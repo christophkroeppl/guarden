@@ -12,7 +12,7 @@
 # stdout, stderr and the exit code, so an assertion never has to re-run the
 # command.
 #
-# **There is no stand-in on `PATH` and there is no call log** (ADR-0014, spec
+# **There is no stand-in on `PATH` and there is no call log** (the spec, spec
 # §11). A helper here that needs the machine's answer reads the machine: the
 # "real-host state" section at the bottom is what replaced the call-log
 # assertions, because a call log records an intent and these record an outcome.
@@ -289,7 +289,7 @@ assert_file_exists() {
 
 # assert_dir_exists <dir>: the directory is there. The pair to
 # `assert_file_exists` for a directory a program creates — the payload
-# directory inside a `state` volume is one (ADR-0020), and "the file exists"
+# directory inside a `state` volume is one, and "the file exists"
 # would answer a different question than "the directory is there".
 assert_dir_exists() {
     [ -d "$1" ] || _fail "$1 is not a directory"
@@ -620,8 +620,8 @@ stage_poke() {
 # A suite that feeds a `compose.yaml` to the renderer needs a converter, and the
 # renderer resolves it at the pinned path under `GUARDEN_PREFIX` rather than on
 # PATH — the fetch is digest-verified, and a PATH lookup would run whatever a
-# repository put first on the renderer's path (spec 6.3, ADR-0012). There is no
-# second way to get one: no stand-in and nothing on `PATH` (ADR-0014), no
+# repository put first on the renderer's path (spec 6.3). There is no
+# second way to get one: no stand-in and nothing on `PATH`, no
 # hand-copied binary, and no flag that skips the digest. So this seeds the record
 # this repository ships and runs `soil packages --apply`, which fetches, compares
 # the artefact's digest before it unpacks anything, and installs the one member

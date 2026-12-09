@@ -14,7 +14,7 @@
 #
 # What is asserted is the state of the machine: which units are enabled, which
 # are running, and whether the podman secret exists in the service's own
-# store. No call log and no stand-in (ADR-0014).
+# store. No call log and no stand-in.
 #
 # machine: fresh
 

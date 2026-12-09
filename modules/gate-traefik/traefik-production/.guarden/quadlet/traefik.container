@@ -20,7 +20,7 @@ Description=the edge
 # `keep-groups` is the one mechanism that carries the user's own supplementary
 # groups into the container, undoing the translation for them. It is on this
 # unit and not on every unit: the edge is the service that reads a directory it
-# does not own, and this user holds exactly two groups. ADR-0017.
+# does not own, and this user holds exactly two groups..
 GroupAdd=keep-groups
 Image=docker.io/library/traefik:v3.2
 Exec=--providers.file.directory=/etc/guarden/edge --providers.file.watch=true --entrypoints.web.address=:80 --entrypoints.web.http.redirections.entrypoint.to=websecure --entrypoints.websecure.address=:443 --entrypoints.websecure.http3 --entrypoints.cloudflared.address=:8081 --entrypoints.traefik.address=:8080 --api=true --api.dashboard=true --api.insecure=true --certificatesresolvers.le.acme.httpchallenge=true --certificatesresolvers.le.acme.httpchallenge.entrypoint=web --certificatesresolvers.le.acme.email=ch.kroeppl@gmx.at --certificatesresolvers.le.acme.storage=/etc/guarden/acme/acme.json --accesslog=true --log.level=INFO

@@ -27,7 +27,7 @@
 # two tracks still differ only in what they do about it.
 #
 # What is asserted here is state: the exit code, the diagnostic, and the
-# registry's `[gate]` table. No call log and no stand-in (ADR-0014).
+# registry's `[gate]` table. No call log and no stand-in.
 #
 # machine: fresh
 

@@ -34,37 +34,16 @@ from guarden import errors, paths
 
 COMPOSE_REL = Path("compose.yaml")
 
-# The pinned artefact's own name, resolved the way `soil packages` installs it.
-#
-# **Not a bare `podlet` from PATH.** Two reasons, and the second is the one that
-# matters: the fetch is pinned and digest-verified, and a lookup that consulted
-# PATH would run *any* executable called `podlet` a unprivileged repository could
-# put on the renderer's PATH, which is exactly the "unverified third-party binary"
-# the pin exists to prevent. `soil packages` installs it at
-# `/usr/lib/guarden/bin/podlet`; this is that path, under `GUARDEN_PREFIX`.
 PODLET = paths.BIN / "podlet"
 
-# The record `soil packages` reads the release, the artefact and its SHA256 out of,
-# plus the row for this host's architecture. Named here rather than typed into the
-# diagnostic, so a message and the file agree.
 PODLET_RECORD = paths.ETC_GUARDEN / "podlet.release"
 
-# The pinned release's translation entry point, verbatim: the subcommand is
-# `compose`, and the output directory is the **global** `--file` option, which
-# has to precede the subcommand. `podlet quadlet --outdir <dir> <file>` was the
-# shape the retired fake modelled and the shape no podlet release has ever had —
-# every release answers `error: unrecognized subcommand 'quadlet'` — so a fill
-# alone would not have made this work.
 PODLET_ARGV = ("--file", "{outdir}", "compose")
 
-# podlet renders its diagnostics through `color_eyre`, so its cause chain arrives
-# with SGR escapes on it. Stripping them is what makes `_detail` able to collapse
-# the chain into the one line spec 1.2 asks for.
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 # The refusal list (spec 6.3), in the vocabulary a Compose file is written in. The
 # value is the predicate, because `privileged: false` and `pid: something-else`
-# are not the thing being refused.
 REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "cap_add": "any value",
     "cap_drop": "any value",
@@ -75,12 +54,8 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "podman_args": "any value",
 }
 
-# Host memory knobs, refused in the Compose vocabulary for the reason the same
-# thing is refused in the manifest's: a zram device or a swappiness value is
 # host configuration, it is in the root-owned `/etc/guarden/guarden.toml`, and
 # `sysctls:` here would be a repository stating a value the host owns. Refused
-# by name rather than left to the closed key set's "unknown key", because a
-# developer who reaches for this wants to be told who owns it.
 REFUSED_COMPOSE_HOST: dict[str, str] = {
     "zram": "a zram device is host configuration, in the root-owned "
             "/etc/guarden/guarden.toml, and it is the operator's",
@@ -89,20 +64,6 @@ REFUSED_COMPOSE_HOST: dict[str, str] = {
                "`soil sysctl` from the root-owned guarden.toml",
 }
 
-# **A resource cap or a weight is the operator's, and the Compose vocabulary
-# refuses it here** (spec 4, ticket 272). The manifest vocabulary already
-# refused `memory:`, `memory_max:`, `memory_high:`, `weight:`, `cpu_weight:` and
-# `io_weight:`; a compose file could carry `mem_limit: 2g` instead and the cap
-# reached the generated unit, because the pinned converter writes it as
-# `[Container] Memory=` and `Memory=` is not a key the renderer owns.
-#
-# **The family is refused whole, and its membership is measured rather than
-# guessed.** The converter turns most of these into `PodmanArgs=--…`, which the
-# renderer drops, so most of them are neutralised incidentally today —
-# `mem_limit:`, `pids_limit:` and `ulimits:` are not: they become `Memory=`,
-# `PidsLimit=` and `Ulimit=`, and each really caps the container. A rule that
-# held only because an incidental drop removed it would be a rule a converter
-# change removes silently.
 CAP_OWNER = (
     "a resource cap is the operator's, in the admin's own drop-in "
     f"{paths.ADMIN_UNITS}/<uid>/<unit>.container.d/, and never the repository's"
@@ -136,25 +97,8 @@ REFUSED_COMPOSE_CAPS: dict[str, str] = {
     "cpu_shares": WEIGHT_OWNER,
 }
 
-# **A `networks:` claim resolves to the app's own pod** (spec 6.3, 7.1, ticket
-# 272, ADR-0026). Every container of a service runs in the same pasta namespace,
 # and the only namespace a name here can resolve to is the app's pod. A compose
 # file that declares a network name that is not the pod's is therefore refused
-# by name, with the pod named in the diagnostic.
-#
-# The document-level `networks:` table is accepted when its only key is the
-# pod's name and it states no options. A service's `networks:` list is accepted
-# when it names the pod; the implicit default network (no `networks:` key)
-# resolves to the same pod. Every other name is refused by name.
-#
-# **This is a refusal of a false claim rather than of a value the host owns**,
-# which is what separates it from a cap: there is no operator's drop-in to grant
-# a network in, because the network does not exist.
-#
-# `volumes:` is not here, and neither is `secrets:`: the document-level
-# `volumes:` table is ordinary Compose and is how a named volume is declared,
-# and a top-level `secrets:` with `external: true` is how a podman secret is
-# named. Refusing either would refuse every project.
 NETWORK_NOT_POD = (
     "there is no shared podman network on a guarden host: the only namespace a "
     "name here can resolve to is the app's own pod {pod!r}"
@@ -178,7 +122,7 @@ REFUSED_COMPOSE_TABLES: dict[str, str] = {}
 class Mount:
     """One `volumes:` entry, resolved as far as the renderer needs it."""
 
-    kind: str  # "volume" (a named volume) or "bind" (a host path)
+    kind: str
     source: str
     target: str
     mode: str = ""
@@ -265,7 +209,7 @@ def refuse_document(doc: dict[str, Any], path: Path, pod_name: str) -> None:
     driven, so the diagnostic is guarden's and the exit is `2` (spec 1.2).
 
     A document-level `networks:` table is accepted when its only key is the
-    pod's name and it states no options (ADR-0026). Every other name is refused
+    pod's name and it states no options. Every other name is refused
     by name, with the pod named in the diagnostic.
     """
     networks = doc.get("networks")
@@ -364,7 +308,7 @@ def _check_networks(
     The consumer half of the membership claim: a service may be on only the
     app's own pod, and the implicit default network (no `networks:` key) is
     that pod. Every other name is refused by name, with the pod named in the
-    diagnostic (ADR-0026). Refused on the repository's own declaration, so the
+    diagnostic. Refused on the repository's own declaration, so the
     exit is `2` rather than the converter's `1` for what is rejected input
     (spec 1.2).
     """
@@ -455,12 +399,8 @@ def _refuse_templated_ports(body: dict[str, Any], container: str, path: Path) ->
         else:
             shown = str(entry)
         if "$" in shown:
-            # The message names every form and the whole entry, because the
-            # test above IS the whole entry — all keys of a long-syntax dict —
             # and the rule refuses the `$$` escape too: a repository that
             # wrote `$$` was told about two forms it did not use, and one
-            # that templated `published:` was told about the host-IP (review
-            # finding 5).
             raise errors.GuardenError(
                 f"the unit source {path}: the service {container!r} has a ports entry "
                 f"{shown!r} carrying a $: no field of a ports entry may be templated — "
@@ -475,7 +415,7 @@ def check_siblings(
 ) -> None:
     """A container of this source named as a host, and not declared as one.
 
-    **Decision, ticket 316: a name inside one unit source resolves** (ADR-0023,
+    **Decision, ticket 316: a name inside one unit source resolves** (,
     spec 7.3) — but only when the manifest says which container it is and what
     port that container serves, because the port is what guarden has to
     translate.
@@ -702,9 +642,6 @@ def _long_mount(entry: dict, container: str, path: Path) -> Mount:
 
 
 def _mount(source: str, target: str, mode: str, container: str, path: Path) -> Mount:
-    # A relative source is a host path too, and a worse one: it is resolved
-    # against whatever directory podman is started in, which is not something a
-    # manifest gets to choose.
     kind = "bind" if source.startswith(("/", "./", "../", "~")) else "volume"
     if kind == "bind" and not source.startswith("/"):
         raise errors.GuardenError(
@@ -731,7 +668,7 @@ def convert(path: Path) -> list[Translation]:
 
     The call is `podlet --file <dir> compose <file>`, the pinned release's
     translation entry point, and it runs as the unprivileged renderer, which is
-    what ADR-0012 is about: who runs the converter, not whether the renderer
+    what is about: who runs the converter, not whether the renderer
     writes the unit itself. A temporary directory is the converter's scratch
     space and is removed as soon as the files are read; nothing rendered is left
     outside `--out`.
@@ -764,12 +701,6 @@ def convert(path: Path) -> list[Translation]:
                 check=False,
             )
         except OSError as failure:
-            # Executable bit set and still not runnable: a truncated fetch, an
-            # archive installed as though it were a binary, a wrong
-            # architecture. `OSError` from exec is the same class of fact as a
-            # missing file — this host does not have a working pinned converter —
-            # and it belongs in the same one-line diagnostic rather than in a
-            # traceback, which is what a truncated `curl` leaves behind.
             raise errors.GuardenError(
                 f"the pinned podlet at {PODLET} could not be run: "
                 f"{getattr(failure, 'strerror', failure)}; it is not an executable "

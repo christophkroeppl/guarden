@@ -14,7 +14,7 @@ half is written. `manifest` validates through `parse` and the mutator renders
 through `ferm_line`, so the shape that was checked is the shape that is written.
 
 The one rule here that is not a request is `resolver_lines`: the accept the host
-itself needs for its own stub resolver (spec §7.6, ADR-0016). It is a rendered
+itself needs for its own stub resolver (spec §7.6). It is a rendered
 accept in the mutator's dialect, drawn from guarden's knowledge of the host and
 from no configuration, and no key anywhere adds one.
 """
@@ -29,9 +29,6 @@ from guarden import errors
 
 DEFAULT_CHAIN = "guarden-svc"
 
-# systemd-resolved's stub listener. One address, not the loopback network the
-# default deny covers, and one port on both protocols because the stub listens on
-# both — ADR-0016.
 RESOLVER_ADDRESS = "127.0.0.53"
 RESOLVER_PORT = 53
 RESOLVER_PROTOCOLS = ("udp", "tcp")
@@ -39,12 +36,9 @@ RESOLVER_PROTOCOLS = ("udp", "tcp")
 # The uid that resolves names on the host's own behalf. Root is not a service
 # uid and never is — but every name lookup on a systemd-resolved host goes to
 # the stub, so refusing root's query breaks the box's own tooling rather than
-# only the workloads. ADR-0023.
+# only the workloads..
 ROOT_UID = 0
 
-# The chains guarden renders, and the only two a request may name. `guarden-in`
-# is soil's skeleton in 10-framework.conf and `guarden-svc` is the mutator's own
-# in 50-services.conf; growing this set is a change to spec 7.7.
 GRANTABLE_CHAINS = (DEFAULT_CHAIN, "guarden-in")
 
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
@@ -80,13 +74,8 @@ VALUES = {
     "--out-interface": ("outerface", INTERFACE_RE),
 }
 
-# The options whose ferm spelling carries its module. Each keyword below is the
-# WHOLE ferm phrase, module included: `mod owner uid-owner 1001`, not a bare
 # `uid-owner 1001`, because ferm only reads a match as belonging to a module it
 # was told to load and a rule naming a module it was not is a rule the whole
-# file fails to load. `-m` is deliberately absent — naming a module is what these
-# do, and a bare `-m` whose module this program does not spell out would be the
-# one option that could produce a rule iptables refuses.
 MODULED = {
     "--tcp-flags": ("mod tcp tcp-flags", r"^[A-Za-z0-9_,!]+$"),
     "--icmp-type": ("mod icmp icmp-type", TOKEN_RE),
@@ -96,10 +85,6 @@ MODULED = {
     "--limit-burst": ("mod limit limit-burst", TOKEN_RE),
 }
 
-# The targets a rule in the filter table's own chain may carry: the built-in
-# verdicts, `LOG`, and a chain guarden renders. `DNAT`, `SNAT` and `MASQUERADE`
-# are nat targets and would not load in this chain, and a jump to any other
-# chain is a jump guarden does not render.
 TARGETS = frozenset(
     {
         "ACCEPT",
@@ -112,9 +97,6 @@ TARGETS = frozenset(
     }
 )
 
-# Refused by name, so the diagnostic can say what the key does rather than only
-# that it is unknown. The decision is the closed table above; this is why a
-# developer can act on the answer.
 REFUSED = {
     "-N": "creates a chain",
     "--new-chain": "creates a chain",
@@ -170,10 +152,6 @@ class Request:
     rule: str
 
     def ferm_line(self) -> str:
-        # **The `!` goes between the keyword and its value**, which is where
-        # ferm reads it: `dport ! ftp`, `saddr ! 192.0.2.0/24`, and
-        # `mod owner uid-owner ! 1001`. A `!` before the keyword is not a
-        # negation in ferm's dialect and a rule carrying one does not load.
         words: list[str] = []
         for match in self.matches:
             words.append(match.keyword)
@@ -191,9 +169,9 @@ def resolver_lines(uids: Iterable[int]) -> list[str]:
     `podman pull` runs on the host as the service user, so its DNS query leaves
     through `OUTPUT` and meets the default deny — pasta's exclusion from the
     loopback mapping is about traffic from *inside* a container and says nothing
-    about this path (spec §7.6, ADR-0016). One address, one port, both
+    about this path (spec §7.6). One address, one port, both
     protocols, owner-matched to service uids like every other accept and to root
-    beside them (ADR-0023), and no key anywhere that adds another.
+    beside them, and no key anywhere that adds another.
 
     **The reply accept belongs here, in `OUTPUT`, and not in `INPUT`.** The
     query is sent by the service uid, so it carries the owner match. The reply
@@ -205,7 +183,7 @@ def resolver_lines(uids: Iterable[int]) -> list[str]:
     source cannot be forged from a service uid.
 
     **Root is in the set, and it is the host's own fact rather than the
-    registry's** (ADR-0023). The uid list this function takes is the service
+    registry's**. The uid list this function takes is the service
     uids; root is not one and never will be — the registry is a record of the
     workloads, and root is not a workload. But a name lookup on a
     systemd-resolved host goes to the stub at `127.0.0.53`, so refusing root's

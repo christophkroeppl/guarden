@@ -30,10 +30,6 @@ from pathlib import Path
 
 from guarden import errors
 
-# Keys whose value may contain a space, and which systemd therefore lets be
-# quoted. Anything else with a space in its value is a malformed unit rather than
-# something to guess at: `AddHost=a:1 2` has two meanings and neither is written
-# down anywhere.
 QUOTABLE = frozenset(
     {
         "Description",
@@ -242,33 +238,10 @@ def format_line(key: str, value: str, path: Path) -> str:
             f"quoted value: {value!r}"
         )
     if key in ("Exec", "Environment"):
-        # **Refuse a value that is ONE quoted argument, which is the shape that
-        # collapses.** Quadlet passes a quoted value through as a single argv
-        # token, so `Exec="--a=1 --b=2"` hands the process one flag it does not
-        # recognise and it discards all of it -- measured by running the generator
-        # on both shapes.
-        #
-        # **`Environment=` has the identical trap and it is not a command line.**
-        # `Environment="A=1 B=2"` renders as `--env "A=1\x20B=2"` -- ONE variable
-        # named `A` whose value is `1 B=2`, and neither `B` nor anything after it
-        # exists. Measured: the unquoted form renders `--env A=1 --env B=2` and
-        # the container sees both. A Compose file's `environment:` map is several
-        # assignments, the converter joins them with spaces, and quoting that
-        # join is what silently dropped every key but the first -- which is how a
-        # real service was deployed with one malformed variable.
-        #
-        # **Segment quoting is a different thing and must be allowed.** An earlier
         # version of this refused any one-token value containing a space, which
         # fired on `Exec=--flag="a b"` -- a legitimate value the generator emits
-        # correctly as one argument. The discriminator is therefore not the token
-        # count alone: the value has to *begin* with the quote, which is what
-        # makes it one quoted string rather than a flag with a quoted tail.
-        #
-        # **The guard this replaces could not fire at all.** It tested each token
-        # of `value.split()` for a space, and `str.split()` never yields a token
         # containing one -- a refusal that was unreachable while reading like a
         # check, which is worse than no check at all. `shlex` asks the question the
-        # generator answers: how many arguments does this value name?
         try:
             arguments = shlex.split(value)
         except ValueError as exc:

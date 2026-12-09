@@ -10,7 +10,7 @@ The escape is a Python fact rather than a guess:
 
     >>> Path("/a/b") / "/etc/passwd"
     PosixPath('/etc/passwd')
-    >>> (Path("/a/b") / "../../etc/passwd").resolve()
+    >>> (Path("/a/b") / "../../etc/passwd").resolve
     PosixPath('/etc/passwd')
 
 An absolute right operand discards the left one, and a `..` component climbs

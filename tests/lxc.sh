@@ -102,7 +102,7 @@ APT_LOCK_GUEST=''
 PROBE_CUT=$REPO/tests/probecut.sh
 
 # **Every suite in the selection runs in a cut machine, and there is no list
-# that can skip one** (ADR-0025). A suite whose subject a machine cannot see
+# that can skip one**. A suite whose subject a machine cannot see
 # fails there rather than vanishing from a run: the host-only allowlist this
 # used to carry made an unrun check read as a green one, and a check that
 # cannot fail is not a check. A claim about the checkout is a unit test under

@@ -12,8 +12,8 @@ install; `[expose] tunnel` names route LABELS published through the tunnel
 INSTEAD of the edge, and `[expose] tunnel_only` names a subset of them that
 renders on the `cloudflared` entrypoint alone; `[basicauth] required` is the
 operator's per-service
-opt-out from the default basic-auth middleware (ADR-0024); and `[ownership]
-volumes` names the host uid that owns a volume's tree ON THE HOST (ADR-0021).
+opt-out from the default basic-auth middleware; and `[ownership]
+volumes` names the host uid that owns a volume's tree ON THE HOST.
 There is deliberately no `[expose] edge` because
 "not through the tunnel" is what the track's `expose` already says.
 
@@ -30,13 +30,13 @@ them — so a key here that is not one of the eight tables is refused by name
 rather than ignored, because a silently ignored grant is a grant an operator
 believes is in effect.
 
-**`[ownership] volumes = { "<vol>" = <uid> }` is the eighth table** (ADR-0021).
+**`[ownership] volumes = { "<vol>" = <uid> }` is the eighth table**.
 The manifest names the volume and this file names the uid, so a repository
 cannot declare one; a name the manifest does not declare is refused, because a
 grant on no volume is a grant an operator would believe is in effect; a uid the
 host does not have is refused, because a number nobody owns is not an owner; and
 a `state` volume is refused, because its tree carries snapper's `.snapshots` and
-its image may chown its data (ADR-0020) — whether an image chowns is not knowable
+its image may chown its data  — whether an image chowns is not knowable
 before it runs. The owner is applied by guarden's own walk at the reconcile,
 never by a chown a container performs.
 
@@ -332,11 +332,8 @@ def seeded(track, overrides: Overrides | None = None) -> Overrides:
 
 def save(service: str, overrides: Overrides, owner: tuple[int, int]) -> None:
     conf.write_toml(paths.overrides(service), overrides.to_document(), OVERRIDES_MODE, owner)
-    # The service's configuration directory is created by the write protocol's
-    # umask-dependent mkdir; it is stated here because a service whose unit
     # bind-mounts a source under `/etc/guarden` resolves the path as its own
     # user, and under an 027 umask the directory would be one that user cannot
-    # traverse (spec 2.1's row: `0755`, a listing of names and no secrets).
     try:
         os.chmod(paths.overrides(service).parent, 0o755)
     except OSError:

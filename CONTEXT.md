@@ -234,7 +234,7 @@ no capability: `soil firewall` forwards 80/tcp, 443/tcp and 443/udp to its publi
 ports with `DNAT`, each relying on the `route_localnet` set once on the ingress interface, so
 the kernel owns the public ports and it binds only loopback ones. It is the **only door**: the
 kernel forwards public ports to it, so anything on the internet can address it. A **tunnel**
-(ADR-0015) terminates traffic too and is **not a door** — it dials out and is reached by nobody,
+terminates traffic too and is **not a door** — it dials out and is reached by nobody,
 so it binds no port and no forwarding rule names it.
 _Avoid_: gate, proxy, ingress controller
 
@@ -243,7 +243,7 @@ The one address a rootless container can reach the host on. Pasta maps the conta
 gateway to the host's loopback, so the alias is that gateway address and it is a *name a consumer
 resolves* — `AddHost=<provider>:<alias>` — never a firewall destination. It is pinned, not
 measured: `soil install` derives it from the `-g` in `[network] pasta_options` and writes it into
-`guarden.toml`, so it is a constant no host's route can drift (ADR-0018).
+`guarden.toml`, so it is a constant no host's route can drift.
 _Avoid_: host-gateway, host.containers.internal, publication
 
 **probe**:

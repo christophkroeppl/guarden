@@ -290,8 +290,6 @@ def _ensure_user(user: str, service: str | None = None) -> None:
     existing = users.passwd_entries().get(user)
     _ensure_empty_home()
     if existing is not None:
-        # A pre-existing account must not keep a login shell just because it
-        # predates this grant; the forced command is its only allowed action.
         passwd = (paths.PREFIX / "etc" / "passwd").read_text().splitlines()
         shell = next(
             (line.split(":")[6] for line in passwd

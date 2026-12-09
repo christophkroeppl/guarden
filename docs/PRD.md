@@ -53,8 +53,7 @@ rather than a mechanism, and a distinction enforced by nothing has to be enforce
 - Rolling deploys, blue-green, canary.
 - Migrations as a separate step; a service migrates on start.
 - Multi-host, Kubernetes, Swarm.
-- Drift correction. A poke is the truth; a lost poke is fixed with an empty commit
-  (ADR-0009).
+- Drift correction. A poke is the truth; a lost poke is fixed with an empty commit.
 - A second database engine. Postgres is the only engine-aware code in guarden, and it is one
   function.
 - SELinux or AppArmor policy. The architecture must not block it: no guarden program runs a
@@ -62,9 +61,8 @@ rather than a mechanism, and a distinction enforced by nothing has to be enforce
   user. `snapperd` is a root daemon the distribution ships and the snapshot design depends on,
   so the claim is about guarden's own processes.
 - A shared podman network between services. Rootless podman networks are per-user, and that is
-  the reason the connectivity design is what it is (ADR-0004). The one network namespace a
-  service's own containers share is its **pod**, and it is not a network another service can join
-  (ADR-0026).
+  the reason the connectivity design is what it is. The one network namespace a
+  service's own containers share is its **pod**, and it is not a network another service can join.
 - Remote backup of snapshots, and off-box copies generally. The one off-box copy guarden assumes
   is the operator's own copy of the production credentials, because the host key is single and
   has no second copy anywhere.
@@ -103,8 +101,8 @@ small as it is; the fifth says which firewall this host runs.
 nobody reads, a convention in a manifest: each has to be checked twice, and a check that is
 only in one code path is a habit rather than a rule. So there is one class of deployable thing
 and every remaining distinction is enforced by something that can fail: the environment is
-parsed from the name and resolved against a root-owned table of tracks (ADR-0002), an edge is a
-list in the manifest, a port is a grant in a root-owned file (ADR-0006), a data lineage is
+parsed from the name and resolved against a root-owned table of tracks, an edge is a
+list in the manifest, a port is a grant in a root-owned file, a data lineage is
 decided by the track.
 
 **Two facts about rootless containers decide connectivity.** A rootless container cannot join
@@ -112,8 +110,7 @@ another user's podman network, and a container's `127.0.0.1` is its own loopback
 exposes the host's loopback at exactly one alias. So there is one shared namespace, and the
 name a consumer resolves is written by the renderer as `AddHost=` into the consumer's own
 units, with no name map and no `/etc/hosts`. The isolation that exists is uid-matched firewall
-rules on declared edges, whose exact limits are stated in the ADR rather than implied
-(ADR-0004).
+rules on declared edges, whose exact limits are stated in the spec rather than implied.
 
 **A security property is only as strong as the mechanism that enforces it, and the mechanism
 is written down or it does not exist.** Root-owned configuration lives outside every user-owned
@@ -121,7 +118,7 @@ directory, because a mode on a file inside one says nothing about unlinking it. 
 encrypted blobs rather than files, and are scoped one per edge rather than protected by secrecy.
 No unprivileged process can bind a privileged port, because the kernel forwards the public
 ports instead of the whole host being granted the capability. Each of these has a named
-mechanism in the spec and a named limit in `SECURITY.md` (ADR-0003, 0005, 0006).
+mechanism in the spec and a named limit in `SECURITY.md`.
 
 **One firewall engine, installed by displacing the other one.** The host firewall is `ferm` and
 there is no second manager anywhere on the box. `soil packages` installs `ferm`; `ufw` is
@@ -133,7 +130,7 @@ from the same render whichever way it was deployed, so there is no per-service f
 in step with the host's.
 
 **A test that cannot fail is worse than no test.** The harness is a real machine — a throwaway
-LXD VM cut from a golden snapshot, with the real tools and no fakes anywhere (ADR-0014) — and it
+LXD VM cut from a golden snapshot, with the real tools and no fakes anywhere — and it
 proves behaviour at the command line. The claims that need a machine are proven on one or not
 claimed at all: that a rootless container reaches a dependency by name, that a non-member cannot
 connect to a declared port, that a clone of a live data volume starts and recovers (spec §11).
@@ -161,11 +158,11 @@ directory `roots` writes.
 The reconciler that writes snapper's marks is `weedr pin sync`, a root action, and deliberately
 not part of `stakes`: pins live in files and are queried unprivileged, writing snapper's metadata
 is root, and one program running as two users on a schedule is how a privilege boundary quietly
-stops being one (ADR-0007).
+stops being one.
 
 The mutator is python today and will probably not be tomorrow. Bash is for invoking programs and
 sequencing them. The interface is the command line and the file formats, and the spec is written
-so that it can be implemented twice (ADR-0012).
+so that it can be implemented twice.
 
 The environment set is a root-owned table in `/etc/guarden/guarden.toml`, not a list in the
 code. Each row is a **track**, and it carries a name, a `host_prefix` for its route hosts, whether
@@ -207,13 +204,12 @@ phrase usually attached to it, that is the phrase's fault.
   unprivileged. A poke cannot reach a shell, and cannot name a removal verb that removes a
   service in a gated track.
 - A repository cannot open a host port and cannot choose its own environment: both are
-  root-owned decisions (ADR-0006). It also cannot install a firewall rule: a `firewall:` entry
-  is a request with an admin's grant behind it, and the grant is a root verb on no sudoers rule
-  (ADR-0013). It cannot state a build priority, a snapshot priority, a
+  root-owned decisions. It also cannot install a firewall rule: a `firewall:` entry
+  is a request with an admin's grant behind it, and the grant is a root verb on no sudoers rule. It cannot state a build priority, a snapshot priority, a
   data source, a lineage, a resource cap or a weight. Those are spec rules (spec §10, §6.6,
-  §8.1, §8.3) and there is no ADR behind them.
+  §8.1, §8.3) and nothing else grants them.
 - A service that did not declare an edge cannot *connect* to the provider, enforced by
-  uid-matched firewall rules, and authenticates with its own minted credentials (ADR-0004).
+  uid-matched firewall rules, and authenticates with its own minted credentials.
   Bindings are the exception: nothing polices what a service listens on at runtime, so two
   compromised services can talk over any port they both choose. Install-time refusal of a
   duplicate publication is all that is there.
@@ -282,7 +278,7 @@ covers — and because a granted rule renders above the default deny, a rule tha
 and accepts **does** reopen loopback for exactly the match it names. Accepted, because the
 alternative is that a service needing a protocol the edge cannot speak has no way to ask for it,
 and because the request is inert until somebody with root types the verb. Making that daemon a
-service stays the better answer wherever it is possible (ADR-0013).
+service stays the better answer wherever it is possible.
 
 **Nothing polices what a service binds.** The firewall restricts who may *connect*, not what
 may listen. Two compromised services can talk over any port they both choose, and a service
@@ -383,7 +379,7 @@ install path is not yet).*
 
 ## 11. Open questions
 
-- **Answered (ADR-0018): the pasta host-loopback alias is the whole of inter-service name
+- **Answered: the pasta host-loopback alias is the whole of inter-service name
   resolution, and no loopback DNS server is needed.** The alias is the container's default
   gateway; it used to be derived from the host's route and to drift, and it is now pinned — the
   `[network] pasta_options` set fixes the gateway at `10.0.2.2` and `soil install` derives

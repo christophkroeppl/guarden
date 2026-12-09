@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Ticket 221: the three ADR-0005/ADR-0011 credential-unit defects, found by
+# Ticket 221: the three the spec/the spec credential-unit defects, found by
 # reading and unfixable by any suite that did not already have them fixed.
 #
 # Each defect is a unit that exists on disk and does nothing, or a unit that
@@ -9,7 +9,7 @@
 #      install` and `weedr secret materialise` never read
 #      `$CREDENTIALS_DIRECTORY` -- so the credential systemd had already
 #      decrypted for the unit was discarded and `systemd-creds decrypt` ran
-#      again on the on-disk blob. The unit is ADR-0005's mechanism and stays:
+#      again on the on-disk blob. The unit is the spec's mechanism and stays:
 #      it is an instantiable unit the `.path` triggers per blob and carries no
 #      `[Install]`, because a `WantedBy=` would fire it at boot and
 #      double-materialise against the boot oneshot.
@@ -18,7 +18,7 @@
 #      answers a *change* under the blob directory and never fires on a host
 #      nobody wrote to, so a reboot left every planted value encrypted and
 #      unread by the service that owns it.
-#   3. Nothing in `src/` reloaded the system manager and ADR-0011 step 5
+#   3. Nothing in `src/` reloaded the system manager and the spec step 5
 #      assumes one. A unit file systemd has not read is not a unit, which is
 #      what made (2) invisible: `enable` writes the symlink either way, so the
 #      manager said `not-found` for both units and nothing said so.
@@ -26,7 +26,7 @@
 # These are asserted as the state of a machine, which is the only seam there
 # is: which units are installed, which are enabled, and whether the manager
 # knows about a unit it was handed a minute ago. Nothing here asks a stand-in
-# what it had been asked to do (ADR-0014), and nothing here repairs the reload
+# what it had been asked to do, and nothing here repairs the reload
 # by hand -- a suite that did would be testing its own line.
 
 . "$(dirname "$0")/lib.sh"
@@ -42,13 +42,13 @@ templates=$GUARDEN_ROOT/src/guarden/templates
 # ---- the shipped units --------------------------------------------------
 #
 # The per-blob template exists, is installed, and is what the path unit
-# triggers. It is not one of ADR-0005's two host-wide units and carries no
+# triggers. It is not one of the spec's two host-wide units and carries no
 # `[Install]`, so it cannot fire at boot on its own.
 assert_file_exists "$templates/guarden-credential-materialiser@.service"
 
-# Two units for the whole host, and two in total (ADR-0005). Asserted by name
+# Two units for the whole host, and two in total. Asserted by name
 # rather than by count, because the claim is about what exists and not about a
-# tally: the per-blob template is not one of the two ADR-0005 counts, because
+# tally: the per-blob template is not one of the two the spec counts, because
 # it is what the path unit triggers rather than a host-wide trigger of its own.
 assert_file_exists "$templates/guarden-creds.path"
 assert_file_exists "$templates/guarden-creds-boot.service"
@@ -122,7 +122,7 @@ assert_link /etc/systemd/system/multi-user.target.wants/guarden-creds-boot.servi
 
 # ---- the reload ---------------------------------------------------------
 #
-# ADR-0011 step 5 assumes a reload after the units are installed. **There is no
+# the spec step 5 assumes a reload after the units are installed. **There is no
 # observable way to prove the reload happened from a unit's LoadState**, and this
 # file tried: seed a unit, ask, reload, ask again. Measured on the golden
 # (systemd 259):

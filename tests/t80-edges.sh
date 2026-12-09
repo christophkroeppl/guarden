@@ -283,7 +283,7 @@ assert_file_lacks "$render/units/web.container" "$vault_own"
 assert_file_lacks "$render/units/web.container" "LoadCredentialEncrypted="
 assert_file_missing "$GUARDEN_PREFIX/etc/guarden/hosts"
 # A down provider must not stop its consumers: the edges are `Wants=`, never
-# `Requires=` (spec 6.10, ADR-0011).
+# `Requires=` (spec 6.10).
 assert_file_has "$render/system/guarden-order.target" "Wants=pgprov-staging.target"
 assert_file_lacks "$render/system/guarden-order.target" "Requires="
 

@@ -1,6 +1,6 @@
 """`weedr share`: a time-bounded grant to reach a tunnel route, and its projection.
 
-Ticket 220, ADR-0015, spec 6.2. A **grant is an issuance**, and an issuance
+Ticket 220, spec 6.2. A **grant is an issuance**, and an issuance
 always expires: there is no spelling of "never", because a grant that cannot be
 time-bounded is a grant whose expiry is somebody's memory.
 
@@ -64,9 +64,6 @@ APPLIED = paths.SHARE / "applied"
                                                                      
 TUNNEL = "tunnel"
 
-# The login method a projected policy requires, in guarden's own vocabulary. The
-# vendor's id for it lives in `vendor.py` and nowhere else, because it is the
-# vendor's number and this document is guarden's.
 LOGIN_METHOD = "one_time_pin"
 
 

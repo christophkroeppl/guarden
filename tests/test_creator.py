@@ -318,7 +318,7 @@ class StagingTest(unittest.TestCase):
     """The tree is staged where the RENDERER can read it.
 
     **The renderer runs as `guarden`** (`loom` is handed the tree as
-    `guarden`, ADR-0012), and the tree the operator wrote is in their own
+    `guarden`, the spec), and the tree the operator wrote is in their own
     home — `/root` is `0700` — so a tree handed to the renderer as it stands
     is a tree the renderer cannot enter.
     """
@@ -494,7 +494,7 @@ class DispatchTest(unittest.TestCase):
     the questions were asked — the creator makes the directory itself — so
     keying the dispatch on it would skip the questions entirely and read an
     empty tree. That was a real defect: the suite caught it in the VM, where
-    the creator refused with "the tree carries no .guarden/service.yml" after
+    the creator refused with "the tree carries no.guarden/service.yml" after
     the questions had been skipped.
     """
 

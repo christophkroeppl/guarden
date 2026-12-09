@@ -40,22 +40,12 @@ from guarden import errors, paths, tool
 
 API_BASE = "https://api.cloudflare.com/client/v4"
 
-# The vendor's own id for the one-time-PIN login method. It is the vendor's
-# number, so it lives here and nowhere else: the projection carries guarden's
-# vocabulary (`one_time_pin`) and this is the one place the two are translated.
 ONE_TIME_PIN_ID = "699d98642c564d2e855e9661899b7252"
 
-# The three outcomes of an apply. `UNCONFIGURED` is a state and `FAILED` is a
-# failure, and the difference is the whole of "a failed API call leaves the local
-# record and warns" — a host with no vendor account has not failed at anything.
 APPLIED = "applied"
 UNCONFIGURED = "unconfigured"
 FAILED = "failed"
 
-# Every policy this module creates is named `<PREFIX><hostname>`, so the list
-# call can find guarden's own policies and leave an operator's hand-made ones
-# alone. A reconciler that deleted every policy on the application would remove
-# access somebody configured by hand and never wrote in guarden's record.
 NAME_PREFIX = "guarden share "
 
 

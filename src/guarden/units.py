@@ -7,7 +7,7 @@ root-owned `<name>.target` into the system path podman's generator reads, and
 installs the shared slice `roots` and `twig` read.
 
 The renderer runs as `guarden` and never as root, including over a module's own
-shipped source: ADR-0012 is about who runs the code that reads configuration,
+shipped source: is about who runs the code that reads configuration,
 and the mutator itself never runs a converter over anything.
 """
 
@@ -28,23 +28,9 @@ LOOM = paths.BIN / "loom"
 SHARED_MODE = 0o750
 SHARED_FILE_MODE = 0o640
 SYSTEM_UNIT_MODE = 0o640
-# The keep-id drop-in, in podman's uid-scoped search path (ADR-0019).
-#
-# **The mode is `0644`, and the reason is who reads it.** The generator reads
-# this path as the SERVICE user, and so does the edge — the probe measured
-# that a `root:root 0600` base unit in the system dir yields NO generated
-# unit at all (`probe-quadlet-dropins.md` row 10). The service-owned `0640`
 # would refuse the edge and every other uid the generator runs as, and the
 # service-owned owner would refuse the generator too, because the generator
-# runs as the service and the file is root-owned.
-#
-# So the file is `root:root 0644`: readable by every uid the generator may
-# run as, writable by root alone, and nothing secret in it — a `UserNS=`
-# line names a uid and a gid and is not a credential.
 ADMIN_DROPIN_MODE = 0o644
-# The directories of the search path, and the mode each one needs: the
-# generator walks them as the service user, so every one of them is
-# traversable (`0755`) and none of them is writable by anybody but root.
 ADMIN_DIR_MODE = 0o755
 
 
@@ -176,10 +162,6 @@ def _converge(path: Path, owner: tuple[int, int], home: Path) -> bool:
         conf.set_owner(path, owner)
         os.chmod(path, paths.TREE_MODE)
     except OSError as exc:
-        # **A repair that CANNOT correct a directory says so, and it says it
-        # as a diagnostic.** `weedr.main` catches `errors.GuardenError` and
-        # nothing else, so an `OSError` here escapes as a traceback — which is
-        # not a diagnostic, and a stack trace is not something an operator can
         # act on. The `stat` above is swallowed because a path that cannot be
         # read is a path that cannot be corrected and there is nothing to
         # say; a path that CAN be read and cannot be CHANGED is a fact about
@@ -384,7 +366,6 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         body = path.read_text(encoding="utf-8")
         target = unit_dir(service, escaped_ref) / relative
         own_directory(target.parent, owner)
-        # 0700 is the tree's mode (spec 2.1); a unit file has no exception.
         conf.write_file(target, body, paths.TREE_MODE, owner)
         written.append(str(target))
         entry = search_entry(relative, escaped_ref)
@@ -406,11 +387,6 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
     shared = out / "shared"
     if shared.is_dir():
         gid = users.group_id(GUARDEN_GROUP)
-        # The slice target carries the instance: an instance's render installs
-        # under `shared/<service>/instances/<escaped-ref>/` and the service's
-        # own files stay the slot's (spec 2), so two instances of one service
-        # neither clobber each other's routes nor overwrite the slot's slice —
-        # which is ticket 295's folded-in wrong-path finding (264:87).
         service_dir = paths.SHARED / service
         directories = [service_dir]
         if escaped_ref:
@@ -437,7 +413,7 @@ QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")
 def _install_admin_dropins(
     out: Path, service: str, escaped_ref: str | None, written: list[str]
 ) -> None:
-    """Guarden's own drop-in, into podman's uid-scoped search path (ADR-0019).
+    """Guarden's own drop-in, into podman's uid-scoped search path.
 
     **One file, one writer, one place.** The render's `admin/` directory
     holds `50-guarden-keepid.conf` and nothing else, and this writes it into
@@ -660,7 +636,7 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
 
 
 def _drop_instance_admin_dropins(service: str, escaped_ref: str) -> None:
-    """An instance's keep-id drop-in, gone with the instance (ADR-0019).
+    """An instance's keep-id drop-in, gone with the instance.
 
     **An instance OWNS its drop-in directory, and the service's own is a
     different one.** The instance's units are given an entry in the service's

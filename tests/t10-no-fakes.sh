@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A stand-in does not come back, and this is where that is held.
 #
-# (ticket 35, ADR-0014, spec §11)
+# (ticket 35, spec §11)
 #
 # **`fixtures/` is retired and there is no second tier.** `tests/lib.sh` used to
 # export `PATH="$GUARDEN_ROOT/fixtures/bin:$PATH"` unconditionally, and the LXD

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The gate-traefik module: `weedr module list`, `weedr module add gate-traefik`, and the state
-# the add leaves behind (ticket 50, spec 3.6, 6.2, 7.4, 7.5, ADR-0008).
+# the add leaves behind (ticket 50, spec 3.6, 6.2, 7.4, 7.5).
 #
 # There is no staged host here and that is the whole of what this file is about:
 # a module's service is a real `useradd`, a real uid and a real delegated

@@ -76,7 +76,7 @@ assert_stderr_empty
 # the whole subject of the next block.
 #
 # **A `state` volume's data lives in its payload, one level down inside the
-# subvolume** (ADR-0020), so the file goes there and not at the subvolume's
+# subvolume**, so the file goes there and not at the subvolume's
 # root: the root carries snapper's `.snapshots` subtree, which the container
 # cannot chown and which is therefore not part of what a container sees.
 run runuser -u myapp-staging -- touch /var/lib/guarden/services/myapp-staging/state/data/data/staged

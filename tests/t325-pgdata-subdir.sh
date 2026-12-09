@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A postgres whose data is a guarden `state:` volume starts, and snapper's
-# `.snapshots` is never reached (ticket 325, ADR-0020).
+# `.snapshots` is never reached (ticket 325).
 #
 # **What was false.** The postgres image's own entrypoint runs
 # `find "$PGDATA" \! -user postgres -exec chown postgres '{}' +` as root. A
@@ -15,17 +15,17 @@
 # The operator measured it on a real host (phase-a-snapshot-clone-testrun.md,
 # finding F1).
 #
-# **The answer is ADR-0020's: the CONTENTS MOUNT.** A `state` volume's data
+# **The answer is the spec's: the CONTENTS MOUNT.** A `state` volume's data
 # lives one level down inside the subvolume, in a payload directory, and THAT
 # is what the container mounts — so the container never sees `.snapshots` at
-# all, and the image's chown never reaches it. The alternative ADR-0020
+# all, and the image's chown never reaches it. The alternative the spec
 # refused — making `.snapshots` ownable by the service user — would hand the
 # service write access to the marks that protect its own snapshots, and the
 # `0700` home is the isolation boundary this platform rests on.
 #
 # **The `bulk` volume is untouched.** It carries no snapper configuration and
 # therefore no `.snapshots` subtree, so its mount source is still the subvolume
-# root. ADR-0020 says so, and this file asserts it: a rule that changed every
+# root. the spec says so, and this file asserts it: a rule that changed every
 # volume would be a rule about a problem only `state` has.
 #
 # **The image's own convention wins, and guarden's layout makes room for it.**

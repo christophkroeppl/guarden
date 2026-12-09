@@ -26,7 +26,7 @@ installs it:
     <out>/shared/    the slices `roots` and `twig` read (spec 2)
 
 **A fourth directory, `admin/`, holds the one file the mutator writes in
-podman's uid-scoped search path** (ADR-0019): the keep-id pin's
+podman's uid-scoped search path**: the keep-id pin's
 `50-guarden-keepid.conf`. It is not in the service's home — nothing
 root-owned lives there — and the mutator installs it into
 `/etc/containers/systemd/users/<uid>/<unit>.container.d/`, where the
@@ -78,10 +78,6 @@ ORDER_DROPIN = "10-guarden-order.conf"
 ORDER_TARGET = "guarden-order.target"
 DROPDIN_SECTION = "Service"
 
-# The fields guarden owns, removed from whatever the unit source said before
-# anything is emitted. The same set for a translated Compose file and a
-# hand-written quadlet file, because a converter that passed one through must
-# not be a boundary and a hand-written one is a repository asking out loud.
 OWNED_KEYS = (
     "AddHost",
     "PodmanArgs",
@@ -96,24 +92,9 @@ OWNED_KEYS = (
     "AddDevice",
     "HostUsers",
     "Rootfs",
-    # ADR-0019: the keep-id pin lives in a drop-in of its own, and the base
-    # unit carries no `UserNS=` line at all. A source's own line is refused
-    # by name (`REFUSED_DIRECTIVES` and the spelling check beside it), and
-    # the admin's drop-in is never merged into the base either — so the only
-    # way a `UserNS=` reaches a unit is the file guarden writes.
     "UserNS",
 )
 
-# The refusal list (spec 6.3) in the vocabulary a hand-written quadlet file is
-# written in. A Compose file's spelling of the same requests is refused in
-# `compose.refuse`, before the converter ever sees it.
-#
-# `Sysctl=` is here for the same reason as `zram:` is refused in the Compose
-# vocabulary and `zram:` in the manifest: `vm.swappiness` and its neighbours are
-# the host's kernel knobs and `soil sysctl` converges them from the root-owned
-# guarden.toml, so a `Sysctl=` line is a repository stating a value the host
-# owns. It is the one way a unit source names a host knob at all, which is
-# exactly why it needs refusing by name rather than an "unknown key".
 REFUSED_DIRECTIVES = (
     "PodmanArgs",
     "BindPaths",
@@ -129,36 +110,6 @@ REFUSED_DIRECTIVES = (
     "Sysctl",
 )
 
-# **A resource cap or a weight is the operator's in this vocabulary too**
-# (spec 4, spec 6.3, ticket 350). The Compose spelling is refused on the
-# repository's own declaration in `compose._refuse_caps`; these are the same
-# statement written in quadlet's tables, and until ticket 350 neither table had a
-# refusal — every key below reached the generated unit verbatim, because none is
-# a key the renderer owns.
-#
-# **The lists are measured against the machine, not transcribed** (the ticket's
-# point 3: a list written from memory during ticket 272 carried manager-level
-# names — `DefaultMemoryLow=`, `DefaultStartupMemoryLow=`, `MemoryPressureWatch=`,
-# `DefaultTasksMax=` — that are not per-unit settings at all, so it refused
-# nothing while reading like a refusal).
-#
-# - `[Container]`: `podman-systemd.unit(5)` (podman 5.7.0) documents `Memory=`,
-#   `PidsLimit=` and `Ulimit=` as the table's resource-carrying keys, and no
-#   other; quadlet has no CPU or IO weight spelling at all, so those are reached
-#   only through `PodmanArgs=`, refused above.
-# - `[Service]`: `systemd.resource-control(5)`'s per-unit directives and
-#   `systemd.exec(5)`'s `Limit…=` set, each of them accepted in a `[Service]`
-#   section by the machine's own parser (`systemd-analyze verify`), which is the
-#   check a remembered list fails. The `Default…` prefix and
-#   `MemoryPressureWatch=` are left out: the parser accepts them in a
-#   `[Service]` section, but they default settings for a unit's *children* and a
-#   service has none, so refusing them would refuse nothing and claim to.
-#
-# **`CPUWeight=` and `IOWeight=` are NOT here, and the exemption is the model**:
-# `_service_keys` overwrites both with the track's weight before the unit is
-# emitted, so a source's value never reaches it. A key is refused where it would
-# otherwise arrive — `StartupCPUWeight=` and `StartupIOWeight=` are the same
-# statement that does survive, so they are refused.
 CONTAINER_CAPS = ("Memory", "PidsLimit", "Ulimit")
 
 SERVICE_CAPS = (
@@ -207,8 +158,6 @@ SERVICE_CAPS = (
 
 SERVICE_WEIGHTS = ("StartupCPUWeight", "StartupIOWeight")
 
-# `oom_score_adj:` in the Compose vocabulary, and the same statement about
-# whether a container may outlive a host under memory pressure.
 SERVICE_OOM = ("OOMScoreAdjust",)
 
 LOOPBACK = "127.0.0.1"
@@ -217,16 +166,6 @@ SUBSTITUTION = "${domain}"
 BACKEND = "pasta"
 ABSENT = Path("/nonexistent/guarden/nothing")
 
-# The order the renderer's own keys are written in, after the repository's. Fixed
-# so a regenerated unit is byte-identical when nothing changed.
-#
-# **`UserNS` is not in this list, and its absence is the model** (ADR-0019):
-# the keep-id pin lives in a drop-in of guarden's own —
-# `/etc/containers/systemd/users/<uid>/<unit>.container.d/50-guarden-keepid.conf`
-# — and the base unit carries no `UserNS=` line at all. The pin therefore
-# survives a regeneration of the unit, an admin's own `90-admin.conf` in the
-# same directory overrides it by name order alone, and no render can carry
-# the line twice.
 GUARDEN_OWNED_ORDER = (
     "ContainerName",
     "Pod",
@@ -242,7 +181,7 @@ GUARDEN_OWNED_ORDER = (
 
 def owner_line(record: Registry, unit: str, image: str) -> str | None:
     """The `UserNS=` value the renderer writes for THIS unit, and `None` when it
-    writes none — the one spelling of the line, answered per unit (ADR-0019).
+    writes none — the one spelling of the line, answered per unit.
 
     `image` is the reference THIS unit names, and it is part of the answer:
     the pair is only true of the image it was read from, so a unit naming
@@ -324,8 +263,7 @@ def _unit_image(source: Source, container: str, context: Context) -> str:
 
 
 def refuse_pinned_user(unit: Unit, pinned: str, origin: str) -> None:
-    """A source's own `User=` refused while a keep-id pin is in force
-    (ADR-0019).
+    """A source's own `User=` refused while a keep-id pin is in force.
 
     The line maps exactly ONE uid — the probed pair — onto the service
     identity, and `User=` decides the uid the container actually runs as: any
@@ -422,7 +360,7 @@ class Context:
         """The host path a declared volume is mounted from.
 
         **A `state` volume is mounted from its PAYLOAD, one level down inside
-        the subvolume** (ADR-0020), so the container never sees snapper's
+        the subvolume**, so the container never sees snapper's
         `.snapshots` subtree and the image's own recursive chown never reaches
         it. A `bulk` volume is mounted from the subvolume itself, because it
         carries no snapper configuration and therefore no such subtree.
@@ -468,7 +406,6 @@ class Plan:
         return sorted(self.files)
 
 
-# --- templates ---------------------------------------------------------------
 
 
 def template_dir() -> Path:
@@ -523,7 +460,6 @@ def render_template(name: str, **fields) -> str:
     return template.render(**fields)
 
 
-# --- the unit source ---------------------------------------------------------
 
 
 def resolve_unit_source(directory: Path, document: manifest_mod.Manifest) -> Source:
@@ -589,9 +525,6 @@ def _check_declared(document: manifest_mod.Manifest, present: Path) -> None:
 
 def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "") -> Source:
     document = compose.document(path)
-    # The document-level tables are checked before the services are, because a
-    # `networks:` table is a claim about the whole document and not about one
-    # container (spec 6.3, ticket 272).
     compose.refuse_document(document, path, pod_name)
     declared = compose.services(document, path)
     warnings: list[str] = []
@@ -608,9 +541,6 @@ def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "
             )
         mounts[container] = compose.mounts(body, container, path)
 
-    # Checked once the whole container set is known and before the converter is
-    # driven: a sibling name is a fact about two services in this file, and the
-    # refusal belongs on the repository's own declaration (spec 7.3, ADR-0023).
     compose.check_siblings(declared, path, known)
 
     units: dict[str, Unit] = {}
@@ -664,11 +594,6 @@ def _quadlet_source(directory: Path, known: set[str] | None = None) -> Source:
         unit = unitsource.parse(path)
         units[unit.stem()] = unit
     mounts = {name: _mounts_of_unit(unit) for name, unit in units.items()}
-    # Checked once the whole set is known and before anything is written: spec
-    # 7.3 states the refusal for a unit source and names no vocabulary, so a
-    # hand-written unit reaches the check a Compose file reaches (ticket 299 —
-    # it was wired into `_compose_source` only, and a `.guarden/quadlet/` source
-    # rendered names that resolve to nothing).
     compose.check_siblings(
         {name: _unit_body(unit) for name, unit in units.items()}, directory, known
     )
@@ -697,12 +622,6 @@ def _unit_body(unit: Unit, domain: str = "") -> dict:
     """
     environment: dict[str, str] = {}
     for line in unit.get("Container", "Environment"):
-        # systemd splits a value on whitespace, so one line carries several
-        # assignments, and a quoted stretch is ONE string holding whatever it
-        # holds: `Environment="A=1 B=2"` is the single variable `A` with the
-        # value `1 B=2`, and `B` does not exist (systemd.syntax). Splitting on
-        # whitespace and unquoting each token is what read the quoted form as
-        # two assignments and refused files on dials systemd would never make.
         for assignment in _assignments(_substitute(line, domain)):
             key, separator, value = assignment.partition("=")
             if separator:
@@ -814,7 +733,6 @@ def _quadlet_long_mount(value: str, unit: Unit) -> Mount:
     return Mount(kind=kind, source=source, target=fields.get("destination", ""), mode=mode)
 
 
-# --- the checks that need no host --------------------------------------------
 
 
 def refuse_directives(source: Source) -> None:
@@ -823,7 +741,7 @@ def refuse_directives(source: Source) -> None:
     These are guardrails against accidents and not a boundary against a hostile
     repository: the repository's code runs as the service user, which can write
     files in its own home. What actually holds is the per-service uid and the
-    `0700` on its tree (ADR-0003).
+    `0700` on its tree.
 
     **A resource cap or a weight is refused here as well as in the Compose
     vocabulary** (spec 4's one statement, ticket 350), which is why
@@ -852,11 +770,6 @@ def refuse_directives(source: Source) -> None:
         return
     for container in source.containers():
         unit = source.units[container]
-        # `REFUSED_DIRECTIVES` stays the list it is, and `UserNS` is checked
-        # beside it because that is quadlet's own spelling of the directive
-        # (podman-systemd.unit(5)) — a source writing it would otherwise pass
-        # the refusal and reach the generated unit, where the invariant is
-        # that only guarden's renderer emits a line at all (ADR-0019).
         for key in (*REFUSED_DIRECTIVES, "UserNS"):
             for value in unit.get("Container", key):
                 raise errors.GuardenError(
@@ -1027,7 +940,7 @@ def check_mount_paths(mounts: list[Mount], source: Source, context: Context | No
 
     A repository cannot widen its own mounts: `overrides.toml` is root-owned and
     outside the service's tree, and an entry in `[mounts] allow` is a grant in the
-    same sense a port is (ADR-0006).
+    same sense a port is.
     """
     allowed = context.granted.mounts if context else []
     where = paths.overrides(context.service) if context else "the root-owned overrides.toml"
@@ -1054,7 +967,6 @@ def _under(path: str, root: str) -> bool:
     return path == root or path.startswith(root.rstrip("/") + "/")
 
 
-# --- the checks that need the host -------------------------------------------
 
 
 def check_edges(document: manifest_mod.Manifest, context: Context) -> None:
@@ -1234,7 +1146,7 @@ def check_ingress(document: manifest_mod.Manifest, context: Context) -> str:
     refused for a missing alias.
 
     **A service with a `siblings:` entry needs a name** — the sibling's own —
-    so the alias is required for it too (ADR-0023). A `via: tunnel` edge needs
+    so the alias is required for it too. A `via: tunnel` edge needs
     none: the name it dials is in public DNS.
     """
     local = any(not edge.tunnelled for edge in document.needs)
@@ -1244,7 +1156,7 @@ def check_ingress(document: manifest_mod.Manifest, context: Context) -> str:
         raise errors.GuardenError(
             f"{context.config.path}: ingress.alias is empty and {context.service} renders host "
             f"entries, so every rendered AddHost= would resolve to nothing; `soil install` "
-            f"derives the alias from the pinned -g and writes it there (ADR-0018)",
+            f"derives the alias from the pinned -g and writes it there ",
             errors.HOST_NOT_AS_ASSUMED,
         )
     return context.config.alias
@@ -1329,7 +1241,6 @@ def ingress_ports(service: str) -> list[str]:
     return out
 
 
-# --- the render --------------------------------------------------------------
 
 
 def check_publish_ports(lines: list[str]) -> None:
@@ -1417,14 +1328,8 @@ def build(
     ports = _publications(document, context)
     domain = context.config.domain if context else ""
     if context is not None:
-        # The same rule, once more, on the values the render will actually
-        # write: `${domain}` is still literal when `_quadlet_source` and
         # `_compose_source` refuse the literal forms, so
         # `Environment=APP_HOST=${domain}` beside a `domain.container` rendered
-        # APP_HOST=<domain> — the same dead dial — and was refused by nothing
-        # (review finding 4). `check` reads no host (loom, spec 6.3) and cannot
-        # know the domain; `render` can, and refuses. One reader of the rule —
-        # `compose.check_siblings` — on the same vocabulary, once more.
         compose.check_siblings(
             {name: _unit_body(unit, domain) for name, unit in source.units.items()},
             source.origin,
@@ -1498,7 +1403,7 @@ def _dropins(context: Context | None, source: Source) -> dict[str, Unit]:
     systemd keys are the only way to express a soft and a hard limit together.
 
     **Guarden's own file is NOT merged, and the base unit carries no
-    `UserNS=` line** (ADR-0019). Merging it would put the pin into the base
+    `UserNS=` line**. Merging it would put the pin into the base
     unit, and the base unit would then carry the line twice over — once from
     the admin merge and once from the drop-in the generator reads — which is
     the two-writers-one-key shape the whole drop-in model exists to avoid.
@@ -1511,8 +1416,8 @@ def _dropins(context: Context | None, source: Source) -> dict[str, Unit]:
     carry a `UserNS=` line is refused by the base unit's own filter instead
     (the `UserNS` entry in `OWNED_KEYS`).
 
-    **This directory is the only path to the admin's own configuration**
-    (ADR-0024). There is no staging copy of it anywhere: guarden never
+    **This directory is the only path to the admin's own configuration**.
+    There is no staging copy of it anywhere: guarden never
     stages the admin's file and never copies it in, so what the admin writes
     here is what the generator reads, and what this merge reads.
     """
@@ -1552,7 +1457,7 @@ def _publications(
     in the unit source was removed before this ran, and the whole set comes from
     the allocations and the grants: a `ports:` entry in a Compose file would
     otherwise become a `PublishPort=` line verbatim, and the grant ceiling would
-    be advisory (ADR-0006).
+    be advisory.
 
     Every one is a **loopback** publication, written `PublishPort=<address>:<pub>:<port>`.
     A granted public port never appears here at all — it becomes a `PREROUTING`
@@ -1691,23 +1596,12 @@ def _container_unit(
     unit = merged if merged is not None else _merged(source.units[container])
     service = context.service if context else ""
     sibling_names = list(siblings or [])
-    # **A tunnel edge allocates no publication, so it is not in `edge_ports`.**
-    # The set that decides whether this unit loads `units/guarden.env` therefore
     # cannot be the published edges alone: a consumer whose ONLY edge is
     # `via: tunnel` would render the file with its `API_HOST`/`API_PORT` — the
-    # build adds it for `tunnelled` — and reference it from no unit at all, so
-    # the container would start with neither value and the feature would be
-    # inert while both suites passed on the file's contents.
     tunnelled_edges = list(tunnelled or [])
     for key in OWNED_KEYS:
         unit.drop("Container", key)
 
-    # Manifest entrypoint/command override: bypass the image's default
-    # entrypoint (e.g. su-exec/gosu that fails under rootless podman).
-    # These are repository-owned fields — guarden passes them through
-    # without validation, the operator is responsible for correctness.
-    # It does not depend on `context`: `check` renders the same units, so the
-    # override must appear there too, byte-identical with `render`.
     if document.entrypoint:
         unit.put("Container", "Entrypoint", document.entrypoint)
     if document.command:
@@ -1721,27 +1615,14 @@ def _container_unit(
     # as its working directory and refuses to start with "cannot chdir to /root:
     # Permission denied", exit 125 — a unit that is installed correctly and cannot
     # run. HOME goes with it for the same reason: podman resolves its rootless
-    # storage from it. These belong under [Service], not [Unit] (systemd ignores
-    # unknown keys in [Unit]).
 
-    # The repository's own fields first, in the order the source wrote them, and
-    # then the fields guarden owns in a fixed order — so a regenerated unit
-    # differs from the last one only where something actually changed.
     container_keys = _lines(unit, "Container", domain)
 
     if not unit.one("Container", "ContainerName"):
         unit.put("Container", "ContainerName", [f"{service}-{container}".lstrip("-")])
     if context is not None and context.instance:
-        # One instance, one container name: the computed
-        # `<service>-<container>` (and a repository-declared ContainerName
-        # alike) is the same for every instance of the service, so the second
-        # `podman run` is refused with the name already in use — two previews
         # of one service could never run at once (spec 5.2). The suffix is the
         # instance's registry key in hex: podman's container-name grammar takes
-        # `[A-Za-z0-9][A-Za-z0-9_.-]*` only, where systemd's `\xNN` key carries
-        # a backslash podman refuses and no dashed encoding is unambiguous at
-        # the component boundary, while hex of the key is injective and always
-        # valid (spec 5.2).
         named = unit.one("Container", "ContainerName")
         unit.put(
             "Container",
@@ -1751,16 +1632,8 @@ def _container_unit(
     unit.put("Container", "Pod", [f"{pod}.pod"])
     if context is not None:
         if edge_ports or sibling_names or tunnelled_edges:
-            # **The value is escaped, and the path on disk is not.** Quadlet
-            # reads `EnvironmentFile=` by C-unescaping its value, and the
-            # instance's directory is named by the escaped ref — `feature/x` is
-            # `feature\x2fx` — so an unescaped value names a path that does not
             # exist and podman refuses the container with
             # `parsing file "...": no such file or directory` (ticket 315).
-            # `unitsource.escape_path` is the rule, and its docstring carries
-            # the measurement: the value has to survive quadlet's unescape
-            # AND systemd's, so it carries a doubled backslash and the
-            # directory on disk keeps its one.
             unit.put(
                 "Container",
                 "EnvironmentFile",
@@ -1846,17 +1719,9 @@ def _volume_lines(
         if mount.is_path:
             out.append(f"{mount.source}:{mount.target}{mode}")
         elif mount.source in declared:
-            # `Volume=<subvolume>:<target>` — a bind mount of the path the mutator
-            # made. Create-before-install already orders it: the subvolume exists
-            # before the unit is installed, so no `.volume` unit is needed and the
-            # dependency edge it would have provided is already held.
             if context is not None:
                 path = context.volume_path(declared[mount.source], mount.source)
             else:
-                # No host to read, so the path is the one the host would hold:
-                # the same rule, applied to a tree that does not exist. The
-                # `state` volume's mount source is its payload (ADR-0020) and
-                # the `bulk` volume's is the subvolume itself.
                 path = paths.mount_source_at(
                     ABSENT, declared[mount.source], mount.source
                 )
@@ -1876,7 +1741,7 @@ def _secret_requests(
     own key under the `as` prefix — `<AS>_PASSWORD` for `auth: database`,
     `<AS>_SECRET` for `auth: secret` — so the credential the mutator plants is
     a credential the unit actually asks for. **A `via: tunnel` edge is the one
-    edge whose plant never happens** (ADR-0027): its token is the vendor's, so
+    edge whose plant never happens**: its token is the vendor's, so
     the request is written and nothing satisfies it until an operator plants it.
 
     **There is no `LoadCredentialEncrypted=`**, and a test asserts the absence.
@@ -1926,7 +1791,7 @@ def _environment_file(
     **A sibling's rows are `<NAME>_HOST` and `<NAME>_PORT`** — the same two
     keys an edge gets, from a different source. The host is the container's own
     name, which the unit resolves through the `AddHost=` the renderer writes,
-    and the port is the **publication** (ADR-0023), so the pair is the address
+    and the port is the **publication**, so the pair is the address
     another container of this source dials.
 
     **A tunnel edge's port is `443` and is not an allocation.** The consumer
@@ -1982,7 +1847,7 @@ def sibling_publications(
     so from inside another container of the same service the address that
     answers is the publication. The container's own port is what the
     application listens on, and the sibling's entry in the manifest says so —
-    the port the application inside it serves (ADR-0023).
+    the port the application inside it serves.
 
     **The publication is the same service's own allocation**, so a sibling
     needs no new number and no new grant: it is in the service's own record,
@@ -2008,7 +1873,6 @@ def sibling_publications(
     return out
 
 
-# --- inserted from feat/config-files: config file rendering helpers ----------
 
 def _edge_rows(
     document: manifest_mod.Manifest, edge_ports: list[tuple[str, str, int]]
@@ -2113,9 +1977,6 @@ def _render_config_file(
             f"and it does not exist in {directory}"
         ) from None
     except jinja2.TemplateError as exc:
-        # A syntax error is raised here rather than at render time: `get_template`
-        # parses the template, and a file that is not a template is refused with
-        # its own name rather than reaching the home as a file that is not one.
         raise errors.GuardenError(
             f"the config file {entry.source!r} declared by the manifest {document.source} "
             f"is not a template: {errors.oneline(str(exc))}"
@@ -2162,19 +2023,8 @@ def _routes(
     """The route slice `roots` reads. The target is `<name>:<publication>` — the
     service's own name, with no suffix and no alias — and the full host is the
     one the mutator allocated from the manifest's label and the track's prefix."""
-    # Ticket 293: the slice carries what the **mutator recorded**, and only a
-    # host the registry has never seen falls back to the resolver (ticket 294's
-    # one function, which the mutator, this slice and the firewall all ask).
-    # Rendering the default live would make it a per-render vote: installing
-    # the cloudflared module would re-posture every running service on the next
-    # render, which is the surprise ticket 293's grandfathering forbids. The
-    # first answer stands until `weedr expose set` gives another, and
-    # `soil firewall --check` reports a default that moved underneath a record.
     hosts = [route.host for route in document.routes]
     recorded = context.record.route_destinations if context else {}
-    # The context-less path is `loom check`, which writes nothing; its fallback
-    # is still the fail-closed one, because `edge` is the answer nothing may
-    # default to (tickets 293/294).
     fallback = (
         exposure.resolve(context.record, context.track, context.config.modules)
         if context else exposure.LOOPBACK
@@ -2201,13 +2051,6 @@ def _routes(
         service=context.service if context else "",
         project=context.record.project if context else "",
         track=context.track.name if context else "",
-        # Ticket 292: the basic-auth login MINTED for this service at creation
-        # (registry `basicauth`), carried to `roots` in the slice. It is the
-        # fact about the past and it never changes. Whether the middleware that
-        # asks for the login is attached is the operator's setting in the
-        # root-owned `overrides.toml` (ADR-0024), which `roots` reads beside
-        # this flag — so neither half is a manifest key, and a slice that
-        # predates the table renders byte for byte what it rendered before.
         basicauth=bool(context.record.basicauth) if context else False,
         rows=rows,
     )
@@ -2340,7 +2183,6 @@ def _image_warnings(source: Source, context: Context | None) -> list[str]:
     return out
 
 
-# --- the verbs' bodies -------------------------------------------------------
 
 
 def load_manifest(directory: Path) -> manifest_mod.Manifest:
@@ -2350,13 +2192,6 @@ def load_manifest(directory: Path) -> manifest_mod.Manifest:
             f"the manifest {path} does not exist; a project's manifest is "
             f"{manifest_mod.MANIFEST_REL} at its root"
         )
-    # **`accept()` and not `read()`, because this is where the render is asked
-    # whether a tree is renderable** — and the `db`-provider rule is about the
-    # DECLARATION rather than about the document (spec 4). `accept()` applies
-    # the rule for the trees that are declarations; for the staged copy of an
-    # installed service's home — the same document under another name, staged
-    # because the renderer cannot enter a `0700` home (ADR-0012) — the rule
-    # does not fire, and the re-render of an installed service keeps working.
     return manifest_mod.accept(path)
 
 

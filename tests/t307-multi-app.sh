@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One manifest per app: a repository may ship several, and one app is one
-# service (ticket 307a, ADR-0028, spec 5.1 / 5.3 / 6.6 / 7.3).
+# service (ticket 307a, spec 5.1 / 5.3 / 6.6 / 7.3).
 #
 # **The three facts this suite pins, in the order it pins them.**
 #
@@ -317,7 +317,7 @@ assert_json in_flight 0
 # --- 6. two apps may not name one pod ---------------------------------------
 #
 # A pod is a per-user podman object — one network namespace a SERVICE's
-# containers share (spec §7.1, ADR-0026). Two apps naming one `[pod] name` are
+# containers share (spec §7.1). Two apps naming one `[pod] name` are
 # asking for a pod holding both apps' containers, and the answer is two services,
 # two Linux users and two pods: the name cannot mean one pod across them. So the
 # repository is REFUSED rather than deployed as two pods wearing one name, which

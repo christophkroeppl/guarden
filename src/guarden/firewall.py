@@ -153,8 +153,6 @@ def collect() -> list[Grant]:
         except errors.GuardenError:
             # One service's unresolvable grant must not block every other
             # service's accept rule from being rendered. Skip it — the
-            # operator will see the missing DNAT rule at start time via
-            # ensure_firewall_convergence.
             continue
     return sorted(found, key=lambda grant: (grant.port, grant.protocol, grant.service))
 
@@ -314,8 +312,6 @@ def _service_accept_map(
         record for record in (registry.load(n) for n in registry.names())
         if record is not None
     ]
-    # Ticket 293: only the routes recorded `edge` — only what the edge
-    # actually serves — take an edge accept on their publication.
     routed = {
         record.service: route_publications(record, "edge") for record in everything
     }
@@ -323,7 +319,6 @@ def _service_accept_map(
     consumers = consumer_uids(everything)
     admin: int | None = None
 
-    # uid -> service name, used to build human-readable reason strings.
     uid_to_name: dict[int, str] = {}
     for record in everything:
         if record.uid:
@@ -372,8 +367,6 @@ def _service_accept_map(
         for instance in record.instances.values():
             for name, port in sorted(instance.publication.items()):
                 if registry.is_control_surface(record) and name == publications.API:
-                    # An instance never holds the API: the API belongs to the
-                    # edge's own service, and the edge is not a preview.
                     continue
                 _add(port, record.uid, "own")
                 if record.uid in edge or name in edge_names:
@@ -531,11 +524,8 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "# number. An accept on the public port matches no packet in either",
         "# direction and the grant delivers nothing from off the box.",
     ]
-    # Collect all (protocol, publication) pairs: granted ports plus the edge
-    # module's ingress publications.  The edge declares ingress ports
     # (80, 443) that DNAT to its publications (20006, 20007); those are
     # module-level, not service port grants, so they must be added here or
-    # external traffic is DNAT'd and then dropped by this chain.
     publications: set[tuple[str, str | int]] = {
         (g.protocol, g.publication) for g in grants
     }
@@ -581,49 +571,16 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         f"chain {OUTPUT_CHAIN} {{",
         # Bind policing (gap G3): a socket bound to one of this host's
         # publication ports must be owned by that publication's service uid.
-        # A hostile service that squats on another service's publication
-        # answers from that port with its own uid; its reply carries the
-        # publication as its source port and is dropped here, before the
-        # ESTABLISHED accept can let it through, and the attempt is logged.
-        # The owner match is negated, so a socket owned by the
-        # publication's own uid is untouched and legitimate binds keep
-        # working.
         *bind_policing_lines(),
-        # The reply half of a connection that was just permitted. A reply's
-        # destination is an ephemeral port on loopback, so it lands inside the
-        # deny's `127.0.0.0/8` range and is dropped without this: the request
-        # passes, the SYN-ACK does not, and the client sees a timeout rather
-        # than an answer. INPUT has carried this rule since the first commit.
-        #
-        # It widens nothing. ESTABLISHED is conntrack's word for "this packet
-        # belongs to a connection that already exists", so the rule cannot
         # open a path — it can only let the far side of one answer.
         "    mod conntrack ctstate (ESTABLISHED RELATED) jump ACCEPT;",
         f"    mod owner uid-owner 0 daddr {LOOPBACK} proto tcp jump ACCEPT;",
-        # The stub resolver, with the per-publication accepts and above the granted
-        # rules — guarden's own accepts first, then what an admin granted, then the
-        # single default deny last. `service_uids()` is the registry's uids and
-        # nothing else: `users.passwd_entries()` would sweep in `guarden`, `hose`,
-        # `operator` and every package's system user, and a rule meant for a service
-        # would become a host-wide one. Root is not one of them: it is added inside
-        # `rules.resolver_lines`, beside the service uids and not as one of them
-        # (ADR-0023), so the resolver's uid set is the service uids and root.
         *rules.resolver_lines(service_uids()),
-        # Per-service jumps: every registered service gets its own chain in
-        # services/<name>.conf, and this chain jumps to it.  An accept then
-        # cannot land below the deny — that stops being a line-ordering
-        # convention in one renderer and becomes a property of the chain graph.
         *(
             f"    jump {service_chain_name(name)};"
             for name in sorted(registry.names())
             if registry.load(name) is not None
         ),
-        # A granted rule renders ABOVE the deny and never after it: position is
-        # guarden's, and a grant that landed below a default deny would be
-        # unreachable while still appearing in the file.
-        # Cloudflared dials the host's port 80 (Traefik's web entrypoint) for WARP
-        # private hostname routing; allow it through the loopback deny. Also allow
-        # port 443 (websecure entrypoint) since the CF WARP origin defaults to
         # https://10.0.2.2 (port 443) and cannot be changed.
         *(
             f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport 80 jump ACCEPT;"
@@ -719,8 +676,6 @@ def _cloudflare_ranges() -> list[str]:
                 f"{path}: {line!r} is not a CIDR prefix",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from exc
-        # The host firewall is iptables-legacy: an IPv6 prefix reaches
-        # iptables-restore and fails the whole ruleset. IPv6 is a host
         # invariant (`report` pins it off), so only IPv4 ranges are rendered.
         if network.version != 4:
             continue
@@ -801,22 +756,18 @@ def install(config) -> str:
     with conf.lock("firewall"):
         main_body, service_bodies = render(config, collect())
 
-        # Ensure the services directory exists.
         SERVICES_DIR.mkdir(parents=True, exist_ok=True)
 
-        # Remove service files for services that no longer exist in the registry.
         current_services = set(registry.names())
         for path in SERVICES_DIR.glob("*.conf"):
             if path.stem not in current_services:
                 path.unlink()
 
-        # Write the main file if it changed.
         before_main = _read_file(SERVICES_CONF)
         main_changed = main_body != before_main
         if main_changed:
             conf.write_file(SERVICES_CONF, main_body, SERVICES_MODE, owner=owner())
 
-        # Write each per-service file if it changed.
         service_changed = False
         for name, body in service_bodies.items():
             path = SERVICES_DIR / f"{name}.conf"
@@ -894,9 +845,6 @@ def as_text(services: list[dict]) -> str:
         )
         api = _api_publication(entry["name"])
         if api:
-            # On its own line because it is not a grant and never will be: a
-            # control surface on loopback, reachable by `host.admin_user` and by
-            # nobody else, and never forwarded from outside.
             lines.append(
                 f"{''.ljust(width)}  api {api} on loopback, host.admin_user only, "
                 f"never forwarded"

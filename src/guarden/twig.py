@@ -37,8 +37,6 @@ from guarden import config as config_mod
 
 GROUPS = (("sync", "merge every service's widgets into the dashboard's directory", None),)
 
-# The one slice `twig` reads beside the copied files; `loom` renders it and the
-# mutator installs it, and `twig` is its only reader.
 SLICE = "widgets.toml"
 GROUPS_TEMPLATE = "dashboard-groups.yml.j2"
 LINKS_TEMPLATE = "dashboard-links.yml.j2"
@@ -46,8 +44,6 @@ GROUPS_FILE = "layout.yml"
 LINKS_FILE = "links.yml"
 WIDGETS_DIR = "widgets"
 
-# `twig` runs as `guarden` and the dashboard is a service in neither group, and
-# the design keeps two groups, so the directory is world-readable (spec 2.1).
 FILE_MODE = 0o644
 
 MODULE = "homepage"

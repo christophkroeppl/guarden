@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ADR-0019 end to end: guarden probes the image's declared user at first start,
+# the spec end to end: guarden probes the image's declared user at first start,
 # renders `UserNS=keep-id:uid=...,gid=...` into the generated unit from that
 # probe alone, records it in the registry as `owner_uid`/`owner_gid` — and no
 # file is ever chowned. Ticket 277's `Permission denied` is the failure this
@@ -8,7 +8,7 @@
 #
 # Five claims, each where its evidence lands:
 #
-#   * **the write** (the ADR's headline): a service whose Containerfile sets a
+#   * **the write** (the spec's headline): a service whose Containerfile sets a
 #     NON-ROOT `USER`, deployed through create/ingest, started with no manual
 #     chown anywhere in this file — an in-container write succeeds and the file
 #     it leaves on the host is owned by the SERVICE uid, while the container
@@ -110,7 +110,7 @@ home=/var/lib/guarden/services/kid-staging/home
 unit=$home/.config/containers/systemd/app.container
 record=$registry/kid-staging.toml
 svc_uid=$(id -u kid-staging)
-# ADR-0019's drop-in model: the pin lives in a drop-in of guarden's own in the
+# the spec's drop-in model: the pin lives in a drop-in of guarden's own in the
 # uid-scoped search path, and the BASE unit carries no `UserNS=` line at all.
 # Every assertion below about "the line" is about the drop-in, and the base
 # unit's own absence of the line is asserted where the line is.
@@ -247,7 +247,7 @@ run_in "$home" setpriv --reuid=kid-staging --regid=kid-staging --clear-groups \
 assert_exit 0
 
 # **The file lands in the volume's PAYLOAD, one level down inside the
-# subvolume** (ADR-0020): the unit mounts `state/data/data`, so a write at
+# subvolume**: the unit mounts `state/data/data`, so a write at
 # `/data` inside the container is a write into the payload and never into the
 # subvolume root that carries snapper's root-owned `.snapshots` subtree.
 written=/var/lib/guarden/services/kid-staging/state/data/data/written-by
@@ -261,7 +261,7 @@ owner=$(stat -c %u "$written")
 
 # --- the drop-in carries the line, and the record carries the numbers ---------
 #
-# **The base unit carries NO `UserNS=` line** (ADR-0019's drop-in model): the
+# **The base unit carries NO `UserNS=` line**: the
 # pin is the drop-in, and a base unit that carried the line as well would
 # have two writers for one key. The absence is asserted, not the presence of
 # something else.
@@ -273,7 +273,7 @@ assert_file_lacks "$unit" "Userns="
 assert_file_has "$pin" "UserNS=keep-id:uid=10001,gid=$kid_gid"
 assert_file_has "$record" "owner_uid = 10001"
 assert_file_has "$record" "owner_gid = $kid_gid"
-# ADR-0019's two record shapes: this service's units name ONE image, so its
+# the spec's two record shapes: this service's units name ONE image, so its
 # document keeps the scalar pair and never grows the per-unit table — the map
 # is written only when the units disagree about their user, and the other half
 # of that claim (a two-image service whose record DOES carry the table) is
@@ -413,7 +413,7 @@ assert_file_lacks "$record" "owner_uid = 10001"
 # The read the claim in this file's header needed: this image DECLARES its
 # user (10001) while the record pins another pair (4242), so pid 1 says which
 # of the two the container runs as. The rule both readings of the measurement
-# agree on, and what ADR-0019 now states: an image's explicit `USER` is what
+# agree on, and what the spec now states: an image's explicit `USER` is what
 # init runs as under a pin — t352 measures the root spelling the same way
 # (pid 1 = 0 under `keep-id:uid=3000`) — while an image with no `USER` line
 # runs the pinned pair (t351 measures 2000 under `keep-id:uid=2000`). What is
@@ -610,7 +610,7 @@ owner=$(stat -c %u "$written")
 #
 # The claim above is one image for one service. This is the shape it has to
 # survive: a service whose units name TWO images. **A pod shares ONE user
-# namespace, so it carries exactly one `keep-id` pair** (ADR-0026, spec §6.3):
+# namespace, so it carries exactly one `keep-id` pair** (spec §6.3):
 # both images declare the same non-root user here, the probe asks each distinct
 # image, and the renderer writes the ONE line the pod's own drop-in carries.
 # The pair below is asserted next to the uid_map row that says it landed on the
@@ -688,7 +688,7 @@ worker_gid=$(image_gid kidpair-staging localhost/kidpair-worker:latest 10011)
 
 # unit_line <path>: the file's own rendered line, or `none`. A red that prints
 # what the file actually carries is evidence; a grep that only says the
-# pattern is missing is not. **The path is a drop-in**, not a base unit: ADR-0019
+# pattern is missing is not. **The path is a drop-in**, not a base unit: the spec
 # puts the pin in `50-guarden-keepid.conf` and the base unit carries no line.
 unit_line() {
     grep -m1 '^UserNS=' "$1" || printf 'none\n'
@@ -713,7 +713,7 @@ done
 unit_web=$home_pair/.config/containers/systemd/web.container
 unit_worker=$home_pair/.config/containers/systemd/worker.container
 record_pair=$registry/kidpair-staging.toml
-# ADR-0019's drop-in model with ADR-0026's correction: the pin is the POD's,
+# the spec's drop-in model with the spec's correction: the pin is the POD's,
 # so there is ONE file — `<pod>.pod.d/50-guarden-keepid.conf` in the
 # uid-scoped search path — and the base units carry no `UserNS=` line at all.
 pair_uid=$(id -u kidpair-staging)
@@ -898,7 +898,7 @@ after_pair=$(sha256sum "$unit_web" "$unit_worker" "$pin_pod" | sha256sum | cut -
 #
 # `weedr service start` probes what the record does not answer before it
 # renders, so the start path never meets this question; `loom render` on its
-# own — the deploy path — does, and ADR-0019's rule is that a unit the record
+# own — the deploy path — does, and the spec's rule is that a unit the record
 # does not answer renders NO line rather than the pair read from another
 # image, with the next start probing it. This service's record answers
 # `localhost/kid-staging:latest` (owner_image), so a source naming any other
@@ -917,7 +917,7 @@ cp -R "$home/.guarden/." "$changed/.guarden/"
 run loom render "$changed" --service kid-staging --out "$changed/out-own"
 assert_exit 0
 [ "$(unit_line "$changed/out-own/units/app.container")" = "none" ] \
-    || _fail "the base unit renders $(unit_line "$changed/out-own/units/app.container") and must render no line at all: the pin is a drop-in (ADR-0019)"
+    || _fail "the base unit renders $(unit_line "$changed/out-own/units/app.container") and must render no line at all: the pin is a drop-in "
 [ "$(unit_line "$changed/out-own/admin/kid.pod.d/50-guarden-keepid.conf")" = "UserNS=keep-id:uid=10001,gid=$kid_gid" ] \
     || _fail "the record's own image renders $(unit_line "$changed/out-own/admin/kid.pod.d/50-guarden-keepid.conf") and the pair it holds is keep-id:uid=10001,gid=$kid_gid"
 
@@ -926,7 +926,7 @@ sed -i 's|^Image=localhost/kid-staging:latest$|Image=localhost/kid-other:latest|
 run loom render "$changed" --service kid-staging --out "$changed/out-other"
 assert_exit 0
 [ "$(unit_line "$changed/out-other/units/app.container")" = "none" ] \
-    || _fail "a unit naming localhost/kid-other:latest renders $(unit_line "$changed/out-other/units/app.container") from a record whose owner_image is localhost/kid-staging:latest, and a unit the record does not answer renders no line (ADR-0019) — the render alone never probes, so a line here is another image's pin installed until the next start repairs it"
+    || _fail "a unit naming localhost/kid-other:latest renders $(unit_line "$changed/out-other/units/app.container") from a record whose owner_image is localhost/kid-staging:latest, and a unit the record does not answer renders no line  — the render alone never probes, so a line here is another image's pin installed until the next start repairs it"
 assert_file_missing "$changed/out-other/admin/kid.pod.d/50-guarden-keepid.conf"
 
 # --- a rebuild under the same tag is a DIFFERENT image -----------------------

@@ -32,8 +32,6 @@ from typing import Any
 from guarden import errors, paths
 from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 
-# modules > projects > overrides > registry > preview-cap > queue > firewall > ssh > snapshots
-# > swap-fstab > deploy-*
 LOCK_ORDER = (
     "modules",
     "projects",
@@ -77,10 +75,6 @@ def lock(*names: str) -> Iterator[None]:
     if _held and ranks and _held[-1][1] > ranks[0]:
         raise AssertionError(f"lock {names[0]!r} taken while {sorted(_held)[-1][0]!r} is held")
     paths.LOCKS.mkdir(parents=True, exist_ok=True)
-    # The same statement `hosttool.lock` makes, for the same reason: a
-    # directory this creates is umask-mode and root-owned, and both lock
-    # implementations serve one directory. The twin is recorded in ticket 268;
-    # until they are one, they agree.
     try:
         os.chmod(paths.LOCKS, MODE_DIR_LOCKS)
     except OSError:
@@ -95,14 +89,6 @@ def lock(*names: str) -> Iterator[None]:
     try:
         for name in names:
             handle = open(paths.lock_path(name), "a")  # noqa: SIM115 - closed below
-            # `open`'s mode argument is filtered by the caller's umask, so the
-            # creating caller under the usual 022 would leave `0644` and the
-            # other caller could not open it for append -- and the names both
-            # take, `deploy-<service>` above all, are taken by `weedr` (root)
-            # and `furrow` (guarden) in either order. The setgid on the
-            # directory supplies the group; this states the mode. Only the
-            # creator sets it: the other caller is not the file's owner, and
-            # a mode already stated must not be a failure.
             try:
                 os.chmod(paths.lock_path(name), 0o664)
             except OSError:
@@ -134,11 +120,6 @@ def read_toml(path: Path) -> dict[str, Any]:
     except FileNotFoundError:
         return {}
     except tomllib.TOMLDecodeError as exc:
-        # `TOMLDecodeError` has carried only `args` since 3.11, and has no `.msg`
-        # or `.lineno` attribute on any version. Reading them raised AttributeError
-        # from inside the handler, so a malformed root file escaped as a traceback
-        # instead of the one diagnostic the contract promises. Take the message
-        # from str(), which formats the position itself.
         raise errors.GuardenError(
             f"{path} is not valid TOML: {exc}", errors.HOST_NOT_AS_ASSUMED
         ) from exc
@@ -238,9 +219,6 @@ def _is_table(value: Any) -> bool:
 
 
 def _emit_table(table: Mapping[str, Any], prefix: list[str], lines: list[str]) -> None:
-    # Every scalar of a table comes before its sub-tables: TOML reads a bare key
-    # as belonging to the header it is under, so a sub-table header in the middle
-    # of a table's own keys would reassign them.
     for key, value in table.items():
         if value is None or _is_table(value):
             continue
@@ -249,11 +227,6 @@ def _emit_table(table: Mapping[str, Any], prefix: list[str], lines: list[str]) -
         if not _is_table(value):
             continue
         path = [*prefix, key]
-        # A table of tables has no header of its own: `[state]` immediately
-        # followed by `[state.data]` is a valid document and a confusing one, and
-        # the spec's registry writes the leaf. An *empty* table is a leaf, not a
-        # table of tables: `[bulk.chainstate]` is how a bulk volume is recorded as
-        # having no configuration.
         has_scalars = any(not _is_table(item) and item is not None for item in value.values())
         if not value or has_scalars:
             if lines and lines[-1] != "":

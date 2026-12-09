@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A pod is one network namespace per service, and the renderer builds it
-# (ticket 307c, ADR-0026, spec §4/§6.3/§7.1).
+# (ticket 307c, spec §4/§6.3/§7.1).
 #
 # What this proves, in four parts:
 #
@@ -190,7 +190,7 @@ assert_stdout_has "$svc-web"
 assert_stdout_has "$svc-worker"
 
 # **Does a member accept `--add-host`?** §7.3's name map is `AddHost=` on the
-# member container, and ADR-0026 keeps it there because `/etc/hosts` belongs to
+# member container, and the spec keeps it there because `/etc/hosts` belongs to
 # the container. That is measured here rather than assumed: if podman refuses
 # the flag on a container joining a pod, the name map has to move to the pod.
 podman_as run --rm --pod systemd-podprobe --add-host edge:10.0.2.2 \
@@ -207,7 +207,7 @@ podman_as exec -d "$svc-web" sh -c \
 assert_exit 0
 
 # A container-to-container fetch over 127.0.0.1 is what the shared namespace
-# buys (ADR-0026's traded property). The server's `nc` needs a moment to bind,
+# buys. The server's `nc` needs a moment to bind,
 # and the poll asks for the PAYLOAD rather than for a connect.
 trip=0
 for _ in $(seq 1 20); do

@@ -11,7 +11,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014), and both the assertions below and the programs under them have to
+# the spec), and both the assertions below and the programs under them have to
 # reach the real `getent`, `dpkg-query`, `systemctl`,
 # `snapper`, `sysctl` and `install` -- otherwise this file is asking a fake what
 # it had been asked to do, which is the whole thing the rewrite exists to stop.
@@ -123,7 +123,7 @@ assert_sysctl net.ipv6.conf.all.disable_ipv6 1
 # on-link routes overlap the reserved 10.0.2.0/24 makes the host and every
 # container disagree about what the range means. `soil sysctl --check` warns —
 # once, naming the remedy — rather than reporting drift, because the host is
-# not in a wrong state: its LAN is simply in the way (ADR-0018). The route is
+# not in a wrong state: its LAN is simply in the way. The route is
 # planted and taken back, so the claims around this block run on a host that
 # has none.
 ip -4 route add 10.0.2.0/24 dev "$interface" scope link

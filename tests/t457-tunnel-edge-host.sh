@@ -18,7 +18,7 @@
 #      and no rule in `50-services.conf` names `443`. (The suite loads that set
 #      later, for the lookup below — loading it is what makes the measurement
 #      mean anything, and the set it loads carries no rule for this edge.)
-#   4. **the credential is a request and not a plant** (ADR-0027). The vendor
+#   4. **the credential is a request and not a plant**. The vendor
 #      issues the token, so guarden mints nothing: a gated consumer's gate holds
 #      and names the key, an ungated one's start refuses with the key and the
 #      command that plants it, and the operator's `weedr secret set` is what
@@ -178,7 +178,7 @@ assert_file_lacks /etc/systemd/system/guarden-order.target "orders"
 
 # --- 4. the credential is a request, and guarden plants nothing --------------
 #
-# **ADR-0027.** The token on this edge is a Cloudflare Access service token, so
+# **the spec.** The token on this edge is a Cloudflare Access service token, so
 # the vendor issues it: guarden cannot mint one that authenticates, and a minted
 # value would be one the gate counts as present and the producer answers `401`
 # to. The absence is the assertion.
@@ -203,7 +203,7 @@ assert_file_missing "/etc/guarden/creds/$consumer/API_SECRET.cred"
 # **A schema key with the same NAME is not a second credential.** The renderer
 # derives `Secret=API_SECRET` from the edge, and a repository also declaring the
 # key it reads is a natural shape; step 9 mints every `@sensitive` key on an
-# ungated track (spec 5.3), so without ADR-0027's second half the mint would
+# ungated track (spec 5.3), so without the spec's second half the mint would
 # plant the placeholder the edge no longer plants — through the schema rather
 # than the edge. The key is the vendor's, so nothing mints it.
 seed "$tree/.guarden/service.yml" "project: tunneled" "units: .guarden/quadlet/" \

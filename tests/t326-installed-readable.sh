@@ -103,7 +103,7 @@ assert_file_missing "$tree/pg-production"
 
 # **The staged copy of a held document is a held document too.** The renderer
 # cannot enter a service's `0700` home, so the mutator stages the tree under
-# `render-source/<service>/` and hands THAT to `loom` (ADR-0012, ticket 301).
+# `render-source/<service>/` and hands THAT to `loom` (ticket 301).
 # The staged copy is the same document under another name, so the rule must not
 # fire on it either — or every re-render of an installed service would fail.
 staged=$GUARDEN_PREFIX/var/lib/guarden/render-source/pg-staging/pid-1

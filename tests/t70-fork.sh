@@ -29,7 +29,7 @@
 
 # The machine's own tools, not the stand-ins that used to be in fixtures/bin:
 # that directory and its PATH entry were deleted with the fake tier (ticket 35,
-# ADR-0014). Every claim below is
+# the spec). Every claim below is
 # a question to the box: a real subvolume, a real clone, a real `btrfs property`,
 # a real snapper configuration. `.venv/bin` is kept first because it is the
 # checkout's interpreter and not a stand-in for anything.
@@ -66,7 +66,7 @@ config=myapp-production-data
 # and one made from its snapshot are otherwise indistinguishable here.
 #
 # **The file is written in the PAYLOAD, one level down inside the volume**
-# (ADR-0020), because that is where a `state` volume's data lives and what the
+#, because that is where a `state` volume's data lives and what the
 # container mounts. A file at the subvolume's root would be outside the
 # snapshot's content and outside what a service could read back.
 printf 'the source data\n' >"$production/state/data/data/pgdata"

@@ -31,7 +31,7 @@
 #   2. **The pod's own pin does the work, and only for one uid.** A pod created
 #      with `--userns keep-id:uid=33,gid=33` puts a container running as 33 AND
 #      a container running as root onto the service user (rootless podman's
-#      default mapping is container root → the calling user, which is ADR-0019's
+#      default mapping is container root → the calling user, which is the spec's
 #      no-`USER` case), and REFUSES a container running as 999 writing into the
 #      same 0700 directory. The same uid-33 container in a pod with no pin is
 #      refused too, which is what says the POD's pin is the thing doing it.
@@ -142,7 +142,7 @@ podman_as pull docker.io/library/alpine:3.20
 assert_exit 0
 
 # The directory the containers write into. A plain directory in the service's
-# own tree rather than a declared volume: the volume's layout is ADR-0020's
+# own tree rather than a declared volume: the volume's layout is the spec's
 # subject and not this one's, and what this measurement needs is the ownership
 # and the 0700, which are the same either way.
 vol=$tree/bulk/podprobe
@@ -165,7 +165,7 @@ assert_exit 0
 # --- 1. no container in a pod can carry its own user namespace --------------
 #
 # The three spellings: the pin itself, the same pin with the uid named (which is
-# exactly what ADR-0019 has the renderer write), and a hand-written uid map,
+# exactly what the spec has the renderer write), and a hand-written uid map,
 # which is the only other way to express one. Each is refused by podman before
 # anything is created, and each refusal is read rather than assumed.
 podman_as run --rm --userns keep-id --pod podplain docker.io/library/alpine:3.20 true

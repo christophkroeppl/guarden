@@ -3,7 +3,7 @@
 # The `ports:` entry is here on purpose: podlet turns it into a `PublishPort=`
 # line verbatim, and the renderer's whole job on that field is to strip it and
 # regenerate the set from the allocations. A repository cannot publish a port by
-# asking for one in a Compose file (ADR-0006).
+# asking for one in a Compose file.
 services:
   web:
     image: docker.io/library/nginx:1.27
