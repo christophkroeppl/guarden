@@ -1686,7 +1686,7 @@ A service's tree comes from exactly one of three places, and never from a path a
   weedr service add <name[/ref]> --from <service>  root only
   └ copy that service's manifest and unit source
 
-  weedr service create <name> [--env <environments>] [--template <template>]  root only
+  weedr service create <name> [--env <environments>] [--template <template>]  on the guarden rule
   └ manually create a new service from a template
 ```
 
@@ -2989,19 +2989,20 @@ sudo: I'm sorry guarden. I'm afraid I can't do that                    <- THE RE
 ```
 
 So the rule cannot name the verbs, and the verbs are named by the mutator: `weedr` reads
-`SUDO_USER` — the account sudo ran as — and refuses every verb outside this list when the
+`SUDO_UID` — the account sudo ran as — and refuses every verb outside this list when the
 caller is `guarden`:
 
 ```
-weedr service ingest      weedr secret list        weedr firewall list
-weedr service remove      weedr port list          weedr service list
-weedr service gate        weedr service status     weedr module list
-weedr service start
-weedr service stop        weedr service build
-weedr service restart     weedr service snapshot
+weedr service create     weedr secret list        weedr firewall list
+weedr service ingest     weedr port list          weedr firewall show
+weedr service remove     weedr service list       weedr firewall sync
+weedr service gate       weedr service status     weedr module list
+weedr service start      weedr service commit
+weedr service stop       weedr service build
+weedr service restart    weedr service snapshot
 ```
 
-A call that did not come through sudo has no `SUDO_USER` and is root's own call, which is
+A call that did not come through sudo has no `SUDO_UID` and is root's own call, which is
 unrestricted — that is the case the VM harness exercises, and the case the operator's own
 `sudo weedr …` is not.
 

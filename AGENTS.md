@@ -15,8 +15,9 @@ creates the first directory.
 ```
 src/guarden/  the eight programs: soil, weedr, loom, roots, twig, furrow, hose, stakes
               (pyproject.toml maps each to a console script `guarden.<name>:main`)
-tools/        golden-vm, the throwaway-machine harness, check-deps, pre-commit, cloud-init/
-modules/      shipped module definitions: gate-traefik, homepage, auth-authelia, cloudflared
+tools/        golden-vm, the throwaway-machine harness, check-deps, pre-commit, install.sh,
+              render-user-data
+modules/      shipped module definitions, one directory per module
 packages/     packages.toml — the distribution packages per family
 tests/        the one test seam: lxc.sh (the VM runner), lib.sh (helpers), suitecache.py
 fixtures/     guarden*.toml inputs and project manifests. `fixtures/bin/` and
