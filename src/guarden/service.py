@@ -2494,13 +2494,13 @@ def _gated_refusal(name: str, track_name: str) -> None:
 
     spec 5.3: there is no flag that overrides this, because a sudoers rule
     granting the verb cannot tell that flag from any other argument. The only way
-    to make it possible is for the operator to remove the root-owned marker, and
+    to make it possible is for the operator to create the root-owned marker, and
     `hose` never reads it: the refusal is enforced here, root-side.
     """
     if not paths.ALLOW_GATED_DROP.exists():
         raise errors.GuardenError(
             f"{name} is on the gated track {track_name!r}, so removing it is refused; the "
-            f"only way to allow it is for the operator to remove {paths.ALLOW_GATED_DROP}",
+            f"only way to allow it is for the operator to create {paths.ALLOW_GATED_DROP}",
             errors.HOST_NOT_AS_ASSUMED,
         )
 

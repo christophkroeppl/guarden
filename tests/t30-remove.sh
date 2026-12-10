@@ -109,7 +109,7 @@ assert_file_exists /etc/snapper/configs/myapp-staging-data
 
 # A gated track is refused, and no flag overrides it: a sudoers rule granting the
 # verb cannot tell a flag from any other argument, so the only way to allow it is
-# for the operator to remove the root-owned marker.
+# for the operator to create the root-owned marker.
 stage_poke myapp 9f2c1ab
 run weedr service ingest myapp-production --from poke myapp@9f2c1ab
 assert_exit 0
@@ -125,7 +125,7 @@ assert_file_exists /var/lib/guarden/registry/myapp-production.toml
 # the override, and it is root-owned and outside any track's reach.
 #
 # The verb leaves the marker where the operator put it — spec 5.3 says the
-# *operator* removes it, and the file is present only while a poke may drop a
+# *operator* creates it, and the file is present only while a poke may drop a
 # service in a gated track, so it is a standing statement about the host rather than
 # a token for one drop. What this file has to clean up afterwards is therefore its
 # own making: the path is captured where the file is created rather than read back at
@@ -137,7 +137,7 @@ trap 'rm -f "$marker"' EXIT
 run weedr service remove myapp-production
 assert_exit 0
 assert_stdout_has 'snapper configurations are left for `soil storage`'
-# **The verb does not take the marker with it.** spec 5.3: the operator removes the
+# **The verb does not take the marker with it.** spec 5.3: the operator creates the
 # marker, and it is *present only if a poke may drop a service in a gated track* —
 # so it is a standing statement about this host, not a token for one drop. A verb
 # that deleted a root-owned operator's file as a side effect would be doing exactly
@@ -145,7 +145,7 @@ assert_stdout_has 'snapper configurations are left for `soil storage`'
 # un-gated again the moment the next poke needed it.
 assert_file_exists "$marker"
 # ...and the operator takes it away again, because that is the whole of the
-# override: spec 5.3's way to make the drop possible is for an operator to remove
+# override: spec 5.3's way to make the drop possible is for an operator to create
 # the marker, so every later block in this file that needs a gated track refused has
 # to start from a host where the marker is not there. It is removed here rather than
 # at the end so that the state under test is the one the verb is asked about.

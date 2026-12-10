@@ -622,7 +622,7 @@ is exit `1` naming that fact rather than a silent choice of a gated track. The e
 that exist are the `[[environments]]` entries in `/etc/guarden/guarden.toml`; a name whose last
 segment is not one of them is refused. **Two** operations on a track with `gated = true` are
 refused outright with no flag that overrides them — `weedr service remove` and `weedr service
-purge` — and the only way to allow either is for you to remove the root-owned
+purge` — and the only way to allow either is for you to create (touch) the root-owned
 `/etc/guarden/allow-gated-drop` marker yourself. Nothing else about a gated track is refused:
 creating one, deploying to it, building it and snapshotting it are ordinary work, and the
 credential gate is what stands between a push and a running container.

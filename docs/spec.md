@@ -1909,9 +1909,9 @@ released and the firewall is re-rendered (§7.7). It is
 instance track still exists, with the instance names named — remove those first.
 
 There is no flag that overrides the gated refusal. The only way to make it possible is for an
-operator to remove the root-owned `/etc/guarden/allow-gated-drop` marker, which is the point: a
-refusal that a caller can switch off with an argument is not a refusal, and a sudoers rule
-granting this verb cannot tell that argument from any other.
+operator to create (touch) the root-owned `/etc/guarden/allow-gated-drop` marker, which is the
+point: a refusal that a caller can switch off with an argument is not a refusal, and a sudoers
+rule granting this verb cannot tell that argument from any other.
 
 `weedr service remove <name>/<ref>` removes **one instance** of an instance track, and is the
 verb the preview cap's eviction and `furrow preview drop` both call. It stops that instance's
