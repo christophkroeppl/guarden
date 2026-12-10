@@ -195,7 +195,7 @@ weedr project rm. Nothing else in guarden has one, and nothing else will.
 Not on the guarden sudoers rule, and not reachable from a deploy:
 `weedr port open`, `weedr port close`, `weedr firewall open`,
 `weedr firewall close`, `weedr service purge`,
-`weedr service rollback`, `weedr service add`, `weedr service create`,
+`weedr service rollback`, `weedr service add`,
 `weedr module add`, `weedr expose set`, `weedr expose unset`,
 `weedr basicauth off`, `weedr basicauth on`,
 `weedr ssh enable`, `weedr ssh disable`, `weedr ssh authorize`,
@@ -203,7 +203,8 @@ Not on the guarden sudoers rule, and not reachable from a deploy:
 `weedr project add`,
 `weedr project grant`, `weedr project revoke`, every `weedr share` verb,
 and every `weedr clone` verb: a clone reads production data and a load
-writes it, so neither is reachable from a poke. A customer-facing grant is
+writes it, so neither is reachable from a poke. `weedr service create` is on
+the mutator's list, but no deploy reaches it either. A customer-facing grant is
 safe to have precisely because a poke can deploy to a preview and cannot
 mint, extend or revoke access to one.
 """
@@ -706,6 +707,11 @@ def _become_root(verb: str, words: list[str]) -> None:
 def _create_service(args) -> int:
     """`weedr service create` — manually create a new service from a template.
 
+    A narrowed caller (the `guarden` account) may run this verb but may not
+    plant credentials through it: `--plant` is refused there, because planting
+    is `weedr secret set`'s capability and that verb is not on the mutator's
+    list.
+
     Everything is gathered and validated before root is asked for: the
     configuration, the environments, the names they resolve to, and the
     template the operator chooses here. Root is obtained after all of that, so
@@ -717,9 +723,12 @@ def _create_service(args) -> int:
     `--guided` asks the operator the questions HERE — at this terminal, by this
     unprivileged process — and the answers travel with the re-exec as
     arguments, so the root half receives a request that is already
-    well-formed. `create` is root-only and off the sudoers rule, so a mode of
-    it is too, and the platform's doctrine — "a flag on a granted verb would
-    grant the capability with it" — does not apply: it is not a granted verb.
+    well-formed. `create` is on the mutator's list but no poke reaches it.
+    `--guided` asks the questions at the terminal and passes the answers to
+    the same re-exec; in the root half it also plants the keys named by
+    `--plant` and starts the service when `--start` is given. `--plant` is
+    refused for a narrowed caller (see the first paragraph); `--start` is
+    already `weedr service start`, which is on the list.
 
     What it creates is the identity, the service tree, a copy of the template's
     quadlet files and the registry record. It creates **no manifest and no
@@ -757,6 +766,24 @@ def _create_service(args) -> int:
             errors.REJECTED_INPUT,
         )
     if getattr(args, "guided", False):
+        # The guided mode has two halves, and the split is by ROLE and not by
+        # privilege: this half asks the questions and writes the tree, the root
+        # half creates the service from it.
+        #
+        # **The questions are asked BEFORE root is asked for**, which is the
+        # whole of the security argument — and it holds whether the operator
+        # was already root or not. `create` is on the mutator's list but no
+        # poke reaches it. `--guided` passes the answers to the same re-exec,
+        # and `--plant` is refused for a narrowed caller: planting is
+        # `weedr secret set`'s capability, and that verb is not on the list.
+        # `--start` is `weedr service start`, which is.
+        #
+        # **The root half is recognised by `--plant` or `--start`, and not by
+        # the tree's existing.** A tree directory that exists says nothing
+        # about whether the questions were asked — the creator makes the
+        # directory itself — so keying the dispatch on it would skip the
+        # questions entirely and read an empty tree. The two flags are the
+        # root half's own: they carry the answers that the re-exec brought.
         if os.geteuid() == 0 and (
             getattr(args, "plant", None) is not None or getattr(args, "start", False)
         ):
@@ -909,7 +936,18 @@ def _create_guided_root(args) -> int:
     The manifest RECORDS the request; the operator's `weedr port open` and
     `weedr firewall open` are the grant, and they are a separate act that this
     verb does not perform.
+
+    **A narrowed caller may not plant credentials here.** `--plant` reaches
+    the root-owned secret store, and `weedr secret set` is not one of the
+    verbs the `guarden` account may run; refusing it here keeps the list
+    whole rather than letting a flag on a granted verb grant it.
     """
+    if getattr(args, "plant", None) and _caller_is_narrowed():
+        raise errors.GuardenError(
+            f"the {sudoers.GUARDEN_USER} account may not plant credentials through "
+            f"`weedr service create --guided`; `weedr secret set` is not one of its verbs",
+            errors.REJECTED_INPUT,
+        )
     tree = Path(args.tree)
     if not tree.is_dir():
         raise errors.GuardenError(
@@ -2667,6 +2705,25 @@ HANDLERS = {
     "weedr share list": _share_list,
     "weedr share reconcile": _share_reconcile,
 }
+
+
+def _caller_is_narrowed() -> bool:
+    """Whether this invocation reached the mutator through a restricted account.
+
+    It mirrors the decision `_guarden_may` makes: root's own call (real uid 0
+    with no sudo, or sudo by root or an admin) is unrestricted; anything else
+    is narrowed, including the `guarden` account running the mutator as root.
+    """
+    if os.geteuid() != 0:
+        return True
+    try:
+        guarden_uid = pwd.getpwnam(sudoers.GUARDEN_USER).pw_uid
+    except KeyError:
+        return False
+    try:
+        return int(os.environ.get("SUDO_UID", "")) == guarden_uid
+    except ValueError:
+        return False
 
 
 def _guarden_may(call: str) -> None:

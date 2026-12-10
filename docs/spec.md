@@ -1569,8 +1569,8 @@ never create a gated service.
 `weedr service create <name> [--env <environments>]` is that exception. Its `--env` is a
 comma-separated list, and with no flag it defaults to `production`. It may
 default where `add` may not because of what the verb is: an operator at a terminal, asking by
-hand for a service that does not exist, through a verb on no sudoers rule that needs a real
-root shell. The name it created is printed with the uid
+hand for a service that does not exist, through a verb the mutator's own account may run but
+that no poke reaches (§6.6). The name it created is printed with the uid
 (`created myapp-production uid 123 from <template>`), so a default that resolved to a gated
 track is seen in the output rather than inferred.
 
@@ -1597,7 +1597,7 @@ flag therefore do not have one, and each capability is a separate verb instead:
 | read the deploy lanes | `furrow status` | **yes** |
 | read the projects | `weedr project list` | **yes** |
 | create a service from another service's tree | `weedr service add` | **no** |
-| create a new service from a template | `weedr service create` | **no** |
+| create a new service from a template | `weedr service create` | **yes** |
 | fork, with a chosen source | `weedr service fork` | **no** |
 | grant a public port | `weedr port open` | **no** |
 | install a requested firewall rule | `weedr firewall open` | **no** |
@@ -2987,7 +2987,7 @@ sudo: I'm sorry guarden. I'm afraid I can't do that                    <- THE RE
 ```
 
 So the rule cannot name the verbs, and the verbs are named by the mutator: `weedr` reads
-`SUDO_UID` — the account sudo ran as — and refuses every verb outside this list when the
+`SUDO_UID` — the uid sudo ran as — and refuses every verb outside this list when the
 caller is `guarden`:
 
 ```

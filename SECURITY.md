@@ -449,8 +449,9 @@ them is a location: a poke's staged tree, via `weedr service ingest <name> --fro
 `projects.toml` and a hex sha; a copy of another service's, via `weedr service add <name>
 --from <service>`, which is root-only; or a template guarden ships root-owned in
 `/usr/lib/guarden/templates/services/`, via `weedr service create <name> [--template
-<template>]`, which is root-only, takes no `--from` at all and refuses a name the registry
-already holds rather than overwriting it. `weedr service build` takes no `--from` at all, which
+<template>]`, which takes no `--from` at all, refuses a name the registry already holds
+rather than overwriting it, and is a verb the mutator's own account may run although no poke
+reaches it. `weedr service build` takes no `--from` at all, which
 also closes the
 `podman-build` escalation it previously was — a build may only ever build the service's own tree.
 
