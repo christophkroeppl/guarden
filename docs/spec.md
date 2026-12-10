@@ -1034,8 +1034,9 @@ takes the `modules` lock, goes through this protocol, and rewrites only the keys
 read-modify-write of `[modules] enabled` re-reads the file under the lock rather than trusting
 what it saw before it, so `soil install` seeding the list and `weedr module add` appending to it
 cannot lose one another. Two writers of one key is legal here because both take the lock; two
-writers of one key with neither taking it would not be. There is no `hosts` lock, because nothing
-writes a name map: names go into the consumer's own unit (§7.3). The pin
+writers of one key with neither taking it would not be. There is no `hosts` lock: a service's
+name goes into the consumer's own unit (§7.3), and the one `/etc/hosts` writer is `weedr`'s
+fenced block, which is rewritten whole on each sync (§7.3). The pin
 store is deliberately exempt from the protocol's locking: one file per snapshot, created and
 removed by name, never aggregated, so there is no read-modify-write to lose.
 
@@ -3288,7 +3289,8 @@ route for, and **pasta performs the translation itself, in userspace, at layer 4
 kernel's packet path and therefore before any firewall rule is consulted. guarden installs no
 rule of any kind for this hop. The three consequences that shape the rest of this section:
 
-- **The alias belongs in `AddHost=` and nowhere else.** At the point the host's `OUTPUT` chain
+- **The alias is a name, never a firewall destination.** It appears in `AddHost=` and in the
+  fenced `/etc/hosts` block (§7.3). At the point the host's `OUTPUT` chain
   sees the connection it is already `127.0.0.1:<publication>`, so every rendered rule's
   destination is `127.0.0.1`. `ingress.alias` is a *name the consumer resolves*; it is never a
   firewall destination, and a rule that matches on it matches nothing.
@@ -3361,10 +3363,8 @@ services **must not** be given the same publication, and the allocator refuses t
 
 ### 7.3 Names
 
-There is no name map and no `/etc/hosts`. For each edge, the renderer writes into the consumer's
-pod — its `[Pod]` table, which every member inherits (see above): (the
-cloudflared service retains `/etc/hosts` entries mapping private hostnames to the ingress alias,
-because it has no `AddHost` and resolves through the system resolver; this is the sole exception.)
+There is no name map between services. For each edge, the renderer writes into the consumer's
+pod — its `[Pod]` table, which every member inherits (see above):
 
 ```
 AddHost=<provider-service>:<ingress.alias>
@@ -3375,6 +3375,28 @@ no alias — to the host's loopback alias. The edge's route target is
 `<provider-service>:<publication>`, resolved the same way inside the edge's own units. A
 generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for a database
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
+
+**The only `/etc/hosts` content guarden writes is the edge's, and it is not a service name map.**
+`weedr` rewrites a single fenced block in the host's `/etc/hosts` after `roots sync`:
+
+```
+# BEGIN guarden cloudflared (managed — do not edit)
+10.0.2.2 <name>
+# END guarden cloudflared
+```
+
+One sorted line per name. The names are the cloudflared `host` values in
+`/var/lib/guarden/shared/*/routes.toml` plus the `.guarden` hosts named by the edge's dynamic
+files (`traefik.guarden`, the dashboard, among them), because cloudflared and other consumers
+resolve through the system resolver and cannot use `AddHost=`. Three limits are
+part of the mechanism:
+
+- The block is **fenced and managed**: everything outside the fence is the operator's and is
+  never touched, and the block is removed when nothing needs it.
+- The address is the literal **`10.0.2.2`**, not `ingress.alias` read from `guarden.toml`, so a
+  changed `[network] pasta_options` range does not move it.
+- It is **resolution, not reach**: it adds no firewall accept and no publication, and a
+  container's service name still resolves through its pod's `AddHost=`.
 
 **The name is the concrete one, and the concrete one is what the consumer's track resolves
 the manifest's logical name to** (§3.1). A manifest that names `postgres` renders

@@ -109,7 +109,9 @@ decided by the track.
 another user's podman network, and a container's `127.0.0.1` is its own loopback — pasta
 exposes the host's loopback at exactly one alias. So there is one shared namespace, and the
 name a consumer resolves is written by the renderer as `AddHost=` into the consumer's own
-units, with no name map and no `/etc/hosts`. The isolation that exists is uid-matched firewall
+units. There is no name map between services; the only `/etc/hosts` content guarden writes is
+the edge's fenced block for names the system resolver must answer (cloudflared and `.guarden`
+hosts), which is resolution and not reach. The isolation that exists is uid-matched firewall
 rules on declared edges, whose exact limits are stated in the spec rather than implied.
 
 **A security property is only as strong as the mechanism that enforces it, and the mechanism

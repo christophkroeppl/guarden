@@ -1184,13 +1184,32 @@ grep -A3 '^\[ingress\]' /etc/guarden/guarden.toml   # alias = "10.0.2.2"
 grep -A4 '^\[network\]' /etc/guarden/guarden.toml   # the pinned set the alias is derived from
 ```
 
-`ingress.alias` appears in exactly one place — the `AddHost=` line `loom` writes into a
-consumer's units, so `<provider>` resolves — and in **no firewall rule**, because pasta has
-already translated the address to `127.0.0.1` by the time the kernel's packet path sees the
-connection. It is a constant and it cannot drift: it does not come from the host's route, and a
-new gateway, a VPS migration or a VPN changes nothing about it. The one host state that can
-collide with it is a route of your own inside the reserved `10.0.2.0/24`; `soil sysctl --check`
-warns when one exists, and the remedy is the range change below — not an edit to the alias.
+`ingress.alias` appears in the `AddHost=` line `loom` writes into a consumer's units, so
+`<provider>` resolves, and as the literal `10.0.2.2` in the fenced `/etc/hosts` block `weedr`
+rewrites for consumers that cannot use `AddHost=` (below) — and in **no firewall rule**, because
+pasta has already translated the address to `127.0.0.1` by the time the kernel's packet path
+sees the connection. It is a constant and it cannot drift: it does not come from the host's
+route, and a new gateway, a VPS migration or a VPN changes nothing about it. The one host state
+that can collide with it is a route of your own inside the reserved `10.0.2.0/24`;
+`soil sysctl --check` warns when one exists, and the remedy is the range change below — not an
+edit to the alias.
+
+The `/etc/hosts` block is fenced and managed, and it does not follow the alias:
+
+```sh
+sed -n '/^# BEGIN guarden cloudflared/,/^# END guarden cloudflared/p' /etc/hosts
+```
+
+```
+# BEGIN guarden cloudflared (managed — do not edit)
+10.0.2.2 <a tunnel hostname>
+10.0.2.2 <a .guarden name>
+# END guarden cloudflared
+```
+
+`weedr` writes the address as the literal `10.0.2.2` rather than reading `ingress.alias`, so a
+range change moves every `AddHost=` line and not this block. Your own entries outside the fence
+are never touched, and the block is resolution only: it adds no firewall rule and no publication.
 
 **A mapping that stops working has no host-side check.** The trade is stated plainly: with
 the alias derived from configuration, nothing on the host can tell a working mapping from a broken

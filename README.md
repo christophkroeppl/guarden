@@ -296,6 +296,13 @@ the host can bind below 1024 — the edge is not an exception, it is a service l
 separate file, `50-services.conf`, for the uid-matched filter set and any service's own granted
 forwarding; `soil` owns the other two, and neither file is written by both.
 
+The edge's names also resolve on the box. `weedr` keeps one fenced block in `/etc/hosts`
+(`# BEGIN guarden cloudflared` … `# END guarden cloudflared`): one `10.0.2.2 <name>` line for
+each cloudflared tunnel host and each `.guarden` name the edge serves, because those consumers
+resolve through the system resolver and cannot use `AddHost=`. It is the only `/etc/hosts`
+content guarden writes, your own entries outside the fence are untouched, and it is resolution
+only. The address is written literally, so it does not follow a changed gateway range.
+
 **There is no masquerade, and the `DNAT` plus `route_localnet` is the whole mechanism.** An
 earlier draft of this document said otherwise and was wrong:
 

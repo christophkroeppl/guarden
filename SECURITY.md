@@ -290,7 +290,11 @@ Two things follow, and the second is the one that has been got wrong before:
 
 - The alias is a **name the consumer resolves** in `AddHost=`, and it is derived from the pinned
   option set rather than from the host's route. `soil install` records it as `ingress.alias`, and
-  the edge does not start without it.
+  the edge does not start without it. The root mutator also rewrites a fenced `/etc/hosts` block
+  for the names the system resolver must answer (cloudflared's tunnel hosts and the `.guarden`
+  edge names), with `10.0.2.2` written literally rather than read from `ingress.alias`. The
+  fence leaves an operator's own entries alone, and the block adds no firewall accept and no
+  publication.
 - **Every host-side rule matches `127.0.0.1`, not the alias.** The translation is done by pasta
   in userspace before the kernel's packet path, so no rule in any table could match the alias
   even in principle, and the only host control that sees this hop at all is the `owner` match in

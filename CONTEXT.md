@@ -241,10 +241,20 @@ _Avoid_: gate, proxy, ingress controller
 **alias**:
 The one address a rootless container can reach the host on. Pasta maps the container's default
 gateway to the host's loopback, so the alias is that gateway address and it is a *name a consumer
-resolves* — `AddHost=<provider>:<alias>` — never a firewall destination. It is pinned, not
+resolves* — `AddHost=<provider>:<alias>`, and the fenced `/etc/hosts` block for consumers that
+have no `AddHost` (see **hosts block**) — never a firewall destination. It is pinned, not
 measured: `soil install` derives it from the `-g` in `[network] pasta_options` and writes it into
 `guarden.toml`, so it is a constant no host's route can drift.
 _Avoid_: host-gateway, host.containers.internal, publication
+
+**hosts block**:
+The fenced `# BEGIN guarden cloudflared` / `# END guarden cloudflared` region of the host's
+`/etc/hosts` that `weedr` rewrites after `roots sync`, one sorted `10.0.2.2 <name>` line per
+cloudflared tunnel host and per `.guarden` name the edge serves. It exists for consumers that
+resolve through the system resolver and cannot use `AddHost=`; it is not a service name map and
+grants no reach. Everything outside the fence is the operator's. The address is the literal
+`10.0.2.2`, not the configured alias, so it does not follow a range change.
+_Avoid_: name map, DNS, resolver
 
 **probe**:
 The one reading of an image's own user, done at a start that has no answer yet: `podman image

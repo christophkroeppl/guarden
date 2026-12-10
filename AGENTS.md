@@ -83,9 +83,9 @@ the spec. The short version:
   between a push and a running production container is the gate, not the creation.
 - Connectivity is one loopback namespace. A declared edge produces an `AddHost=` entry in the
   consumer's own units, a uid-matched firewall rule and a per-consumer credential. There is no
-  shared podman network **between services**, no name map, and no per-group address space. A
-  service's own containers share one **pod** — one network namespace, declared by the manifest,
-  never by a repository's `Pod=` — and nothing else joins it.
+  shared podman network **between services**, no name map between them, and no per-group address
+  space. A service's own containers share one **pod** — one network namespace, declared by the
+  manifest, never by a repository's `Pod=` — and nothing else joins it.
 - **A host user's group membership is not a container's.** A rootless container's group numbers are
   translated through `/etc/subgid`, so container group `981` means host group `232053`, and no
   `--group-add <gid>` reaches a host group that sits below the window — the number to name does not
@@ -187,18 +187,24 @@ the spec. The short version:
   its tree. The user-namespace directive is refused as repository input in BOTH of quadlet's
   spellings and in the Compose vocabulary; the one line that may carry it is guarden's own
   `UserNS=keep-id:uid=…,gid=…`, rendered from the image's probed user.
-- There is no name map and no `/etc/hosts`. For each edge the renderer writes
+- There is no name map between services. For each edge the renderer writes
   `AddHost=<provider>:<ingress.alias>` into every unit of the consumer, and a route target is
   `<name>:<publication>`. The names are service names, with no suffix and no alias. The alias is
   a normative key in the `[ingress]` table of `guarden.toml`: empty until `soil install` derives
   it from the pinned `-g` in `[network] pasta_options`, and the edge does not start
-  without it. There is therefore no `hosts` lock, because nothing writes a name map.
+  without it. The only `/etc/hosts` content guarden writes is a fenced block `weedr` rewrites after
+  `roots sync`: `10.0.2.2 <name>` lines for the cloudflared tunnel hosts and the `.guarden` names
+  the edge serves, because those consumers resolve through the system resolver and cannot use
+  `AddHost=`. The fence leaves an operator's entries alone, the address is the literal
+  `10.0.2.2` rather than the configured alias, and it is resolution only. There is no `hosts`
+  lock; a service's name still goes into the consumer's own unit.
 - **The alias is the container's default gateway, and every host-side rule matches `127.0.0.1`
   instead.** Pasta maps the gateway onto the host's loopback in userspace — "on the host such
   packets will appear to have both source and destination of `127.0.0.1`" — before the kernel's
   packet path, so a rule matching the alias matches nothing. The alias appears in `AddHost=` and
-  nowhere else. It is **pinned, not derived**: the `[network] pasta_options` set fixes the
-  container's gateway at `10.0.2.2` and `soil install` derives `ingress.alias` from it
+  in the fenced `/etc/hosts` block, and in no firewall rule. It is **pinned, not derived**: the
+  `[network] pasta_options` set fixes the container's gateway at `10.0.2.2` and `soil install`
+  derives `ingress.alias` from it
   so it cannot drift and no check reports one; `soil sysctl --check` instead warns
   when the host's own routes overlap the reserved `10.0.2.0/24`. The set is what the renderer
   writes as `Network=pasta:`, its shape is validated — a set missing `--map-gw`, `--ipv4-only`,
@@ -540,7 +546,8 @@ When implementing a ticket:
   user manager, which cannot read the system host key. Decrypt once, root-side, in the
   credential materialiser; the renderer names the secret.
 - Do not let a manifest widen its own mounts: `[mounts] allow` is root-owned.
-- Do not add a `.internal` suffix, a name map, or an `/etc/hosts` write. Names are service names.
+- Do not add a `.internal` suffix or a second name map, and do not add a **new** `/etc/hosts`
+  write: the one that exists is `weedr`'s fenced managed block (above). Names are service names.
 - Do not write a root-owned file inside a service's home, and do not put a root-owned unit in a
   path systemd does not search. Admin units and drop-ins live in
   `/etc/containers/systemd/users/<uid>/`, which is podman's rootless search path and is
