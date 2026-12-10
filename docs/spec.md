@@ -66,10 +66,10 @@ is the informative half and the clause is what makes it actionable; there is one
 the line and both `--check` and `--apply` go through it, so the two modes cannot differ.
 
 `--json` is available on exactly these verbs, and on no other: `weedr service list`, `weedr
-service status`, `weedr secret list`, `weedr secret materialise`, `weedr port list`, `weedr firewall list`, `weedr module
+secret list`, `weedr secret materialise`, `weedr port list`, `weedr firewall list`, `weedr module
 list`, `weedr project list`, `weedr project keys`, `weedr share list`, `weedr basicauth list`, `stakes list`, `stakes query`, `furrow queue
 list`, `furrow status`. `--json` on a write verb, and `--json` on a verb not in this list, is
-exit `2`.
+exit `2`; `weedr service status` parses the flag but is not implemented and exits `1` (§6.2).
 
 **Each `--json` output has a named field set, and an unknown field is never emitted and never
 read.** The fields below are the whole of each object's shape, so adding one to a program is a
@@ -78,7 +78,6 @@ change to this table and not a compatible addition.
 | verb | top-level fields |
 |---|---|
 || `weedr service list` | `services` — one object per service, each with `name`, `workload`, `project`, `environment`, `uid`, `source`, `deployed_sha`, `publication`, `edges`, `ports`, `volumes`, `instances`, `gate`, `warnings`, `route_hosts`, `route_destinations`. The nested objects are specified too, because a top-level name whose contents are open is not a field set: `publication` is `{ container, port }` pairs plus `api`; `edges` is `{ service, port, as, auth, publications }` per declared edge; `ports` is `{ requested, granted, pending }`; `volumes` is `{ name, kind, config, snapshots: { total, marked, oldest, newest, limits }, removed }` per declared volume; `instances` is `{ ref, created, seed }` per instance; `gate` is the `[gate]` table verbatim — `{ state, reason?, checked? }` — or `null` when the gate has never been evaluated, and `null` is **not** the same as `state: "ready"`. This is the field the runbook's "blocked, never started, crashed" triage reads, so it is in the table rather than folded into a status string. And `warnings` is a list of one-line strings, **including the two host invariants and the two host-lock state reports**, because those are what §6.2 says this verb reports ||
-| `weedr service status` | one object: `name`, `ref` (null on a slot track), `unit_state`, `active_state`, `sub_state`, `publications`, `edges`, `snapshots`, `instances`, `gate`, `warnings` |
 || `weedr secret list` | `secrets` — one object per key, each with `name`, `set` (bool), `source` (`planted` \\| `generated`), `example` (bool). **Never a value** ||
 || `weedr secret materialise` | `materialised` — one object per key, each with `name`, `service`, `blob`, `status` ||
 | `weedr port list` | `services` — one object per service, each with `name`, `requested`, `granted`, `pending` |
@@ -102,11 +101,10 @@ survived the number cleaner, and the field set says so rather than implying othe
 
 `marked` is a statement about **what `weedr pin sync` will write**, not about the filesystem: a
 pin is a priority with a budget and not a promise (§8.5), and under real disk pressure a marked
-snapshot can be reaped. A caller wanting the truth about the filesystem asks root, and the
-read that gets it — `snapper --machine-readable json --config <config> list`, which is §8.2's
-read in full, where `userdata` renders as an object and `important` is therefore a key rather
-than part of a comma-joined CSV string — is `weedr service status --json`'s `snapshots` field
-(§6.2), which runs as root. §8.2 is about that read, not about `stakes`.
+snapshot can be reaped. A caller wanting the truth about the filesystem asks root for
+`snapper --machine-readable json --config <config> list`, which is §8.2's read in full, where
+`userdata` renders as an object and `important` is therefore a key rather than part of a
+comma-joined CSV string. §8.2 is about that read, not about `stakes`.
 
 ### 1.3 Verb aliases
 
@@ -2109,7 +2107,7 @@ weedr service gate <name>  # evaluate the credential gate; change nothing else.
   # every instance shares the service's secret store
 weedr service start|stop|restart <name[/ref]>  # start re-evaluates the gate
 weedr service list [--json]
-weedr service status <name[/ref]> [--json]
+weedr service status <name[/ref]> [--json]  # not implemented yet (exits 1)
 weedr service snapshot <name> [--all]
 weedr service immutable <snapshot-id> <reason>  # the chattr +i escalation; sets the
   # flag AND records it, so the two cannot disagree
@@ -3001,6 +2999,9 @@ weedr service start      weedr service commit
 weedr service stop       weedr service build
 weedr service restart    weedr service snapshot
 ```
+
+`weedr service status` is in this list and in the parser, but it has no handler yet: it prints
+`error: weedr service status is not implemented.` and exits `1`.
 
 A call that did not come through sudo has no `SUDO_UID` and is root's own call, which is
 unrestricted — that is the case the VM harness exercises, and the case the operator's own

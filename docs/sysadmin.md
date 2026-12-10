@@ -377,7 +377,7 @@ weedr service remove <name[/ref]>      # alias: rm
 weedr service purge <name>             # the only destructive verb
 weedr service start|stop|restart <name[/ref]>
 weedr service list [--json]
-weedr service status <name[/ref]> [--json]
+weedr service status <name[/ref]> [--json]  # not implemented yet (exits 1)
 ```
 
 `--from` is **required** on `ingest` and `add`, and each verb accepts exactly one form.
@@ -995,7 +995,7 @@ Queue state lives in `/var/lib/guarden/queue`, on disk. The locks that protect i
 `/run/guarden/locks`, which is the right split: a request that was acknowledged must not be
 lost because the box rebooted, and a lock that outlives a reboot would only be a stale lock.
 
-Every read verb takes `--json`: `weedr service list`, `weedr service status`, `weedr port list`,
+Every read verb takes `--json`: `weedr service list`, `weedr port list`,
 `weedr firewall list`, `weedr module list`, `weedr project list`, `stakes list`, `stakes query`,
 `furrow queue list` and `furrow status`. When you are writing a check, use the JSON.
 
@@ -1950,7 +1950,10 @@ operator acceptance step. `just test` does not depend on it.
 
 ## When nothing makes sense
 
-1. `weedr service status <name>` — the registry record, its edges, its ports, its snapshots.
+1. `weedr service list` for the service's identity, ports and volumes. `weedr service status <name>`
+   is not implemented yet (exits 1): read the registry record at
+   `/var/lib/guarden/registry/<name>.toml`, and the snapshots with
+   `snapper --machine-readable json --config <config> list` as root.
 2. `journalctl --user -M <name>@ -u <unit> -n 200` for the failing unit.
 3. `loom check <source-dir>` — validate a manifest without writing anything. Most "it worked
    yesterday" reports are a manifest that no longer renders.
@@ -1969,7 +1972,6 @@ So a service can sit waiting, and that is a state you can see:
 
 ```sh
 weedr service list                 # blocked services say so, and give the reason
-weedr service status myapp-production
 ```
 
 Three different things look alike from a distance, and the listing tells them apart:
