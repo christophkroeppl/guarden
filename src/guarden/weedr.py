@@ -608,6 +608,7 @@ def _create(args, allow_default: bool, verb: str) -> int:
         outcome.notes += lineage.seed_instance(resolved, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
+    _sync_routes()
     _sync_dashboard()
     return _emit(outcome, "created" if not outcome.converged else "converged")
 
@@ -1092,6 +1093,7 @@ def _remove(args) -> int:
     for line in service.remove(resolved, config, _now()):
         sys.stdout.write(f"{line}\n")
     firewall.print_diff(firewall.install(config))
+    _sync_routes()
     _sync_dashboard()
     return 0
 
@@ -1709,6 +1711,7 @@ def _fork(args) -> int:
         source = lineage.lineage_of(resolved)
     for line in lineage.fork(resolved, source, _now()):
         sys.stdout.write(f"{line}\n")
+    _sync_routes()
     _sync_dashboard()
     return 0
 
@@ -1725,6 +1728,7 @@ def _rollback(args) -> int:
         )
     for line in lineage.rollback(resolved, when, _now()):
         sys.stdout.write(f"{line}\n")
+    _sync_routes()
     _sync_dashboard()
     return 0
 

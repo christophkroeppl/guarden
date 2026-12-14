@@ -22,6 +22,7 @@ After=guarden-pin-sync.service
 PathChanged=/var/lib/guarden/stakes
 PathChanged=/var/lib/guarden/registry
 PathModified=/var/lib/guarden/stakes
+Unit=guarden-pin-sync.service
 
 [Install]
 WantedBy=multi-user.target

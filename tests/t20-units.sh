@@ -62,6 +62,7 @@ assert_file_has /etc/systemd/system/guarden-snapshot.service \
     "ExecStart=/usr/lib/guarden/bin/weedr service snapshot --all"
 assert_file_has /etc/systemd/system/guarden-pin-sync.service \
     "ExecStart=/usr/lib/guarden/bin/weedr pin sync"
+assert_file_has /etc/systemd/system/guarden-pins.path "Unit=guarden-pin-sync.service"
 assert_file_lacks /etc/systemd/system/guarden-snapshot.service \
     "ExecStart=/usr/bin/flock"
 assert_file_lacks /etc/systemd/system/guarden-pin-sync.service \

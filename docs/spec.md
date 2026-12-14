@@ -3281,15 +3281,23 @@ is not a surprise in a monitoring script.
 | trigger | runs |
 |---|---|
 | end of `weedr service ingest` / `add` / `remove` / `fork` / `rollback` | `roots sync` and `twig sync`, as the `guarden` user |
-| `guarden-sync.path` on `/var/lib/guarden/shared/` | the same, so an edit made outside the mutator still converges |
 | `guarden-pins.path` on `/var/lib/guarden/stakes/` and `/var/lib/guarden/registry/` | `weedr pin sync`, under the `snapshots` lock |
-| `guarden-snapshots.timer`, daily | `weedr service snapshot --all`, then `weedr pin sync` |
-| `guarden-snapshots-cleanup.timer`, every 15 minutes | snapper's cleanup, under the `snapshots` lock, replacing the packaged unit |
+| `guarden-pin-sync.timer`, hourly at `:45` | the same `weedr pin sync`: the path unit's safety net, so a missed change waits about an hour at most |
+| `guarden-snapshot.timer`, daily at 03:15 | `guarden-snapshot.service`: `weedr service snapshot --all`, then `weedr pin sync` |
+| `guarden-snapper-cleanup.timer`, daily at 04:30 | snapper's cleanup, under the `snapshots` lock, replacing the packaged unit |
+| `guarden-share-reconcile.timer`, every 10 minutes (`soil units` enables it when the `cloudflared` module is enabled) | `weedr share reconcile`: recompute the vendor's Access policies from the issuance record, so an expiry is enforced near its deadline |
+| `guarden-cloudflare-ips.timer`, weekly, enabled only with `[edge] origin_allowlist = "cloudflare"` | `cfranges`, then `weedr firewall sync`: refresh the origin ranges the allowlist renders |
 | `guarden-creds.path` on `/etc/guarden/creds/`, and `guarden-creds-boot.service`, a boot-time oneshot | the credential materialiser. Both are named here because a runbook that told an operator to `systemctl start guarden-creds.service` would name a unit that does not exist, and this pair is the only place a blob is decrypted. **`soil install` starts the `.path` unit as well as enabling it**: an enabled `.path` unit watches nothing until it runs, so a box whose install only enabled it materialised nothing on its first plant and waited for the next boot |
 | a poke | `furrow deploy` |
 
 There is no long-running daemon. Every recurring job is a `.path` or a `.timer` unit running a
 oneshot.
+
+There is no `guarden-sync.path` on `/var/lib/guarden/shared/`. `shared/<name>/` is `root:guarden`
+`0750` and the mutator is what writes it, while the one thing `guarden` may write beneath
+`shared/` is `shared/dashboard/`, whose contents `twig sync` itself produces: a path unit on that tree
+would retrigger on its own output. An operator who edits a rendered slice by hand runs the sync
+themselves.
 
 ### 6.10 Start order
 

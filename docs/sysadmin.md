@@ -1628,6 +1628,13 @@ cleaner only when its cleanup tag is `number`. It is idempotent, it adds before 
 its own state is unreadable it stops rather than clearing marks it cannot justify — a missing
 registry directory means every existing mark stays.
 
+Four units keep this moving, and a runbook should use these names: `guarden-pins.path` watches
+the pin store and the registry and runs `weedr pin sync`; `guarden-pin-sync.timer` runs the same
+reconciler hourly at `:45` as the safety net; and `guarden-snapshot.timer` at 03:15 daily starts
+`guarden-snapshot.service`, which runs `weedr service snapshot --all` and then `weedr pin sync`. Snapper's own cleanup is
+`guarden-snapper-cleanup.timer` at 04:30 daily, under the same lock. The whole trigger table is
+spec §6.9.
+
 **Writes never use `--no-dbus`.** Without the snapperd daemon there is no inter-process
 coordination at all, so a write made that way can be lost with nothing reporting an error
 anywhere. **If a mark or a snapshot does not appear to have landed, look for `--no-dbus` in a
@@ -1938,8 +1945,8 @@ One file per issuance lives in `/var/lib/guarden/share/`, holding an **absolute*
 deadline computed at issue time. `weedr share reconcile` recomputes the union of
 the live issuances per hostname into one `Allow` policy, writes it to
 `/var/lib/guarden/share/projection.json`, and copies it to Cloudflare. It runs on
-`guarden-share-reconcile.timer`, every ten minutes, and it is enabled only on a
-host that has the `cloudflared` module.
+`guarden-share-reconcile.timer`, every ten minutes; `soil units` enables it
+when the `cloudflared` module is enabled.
 
 **If that timer stops, a grant outlives its deadline.** The vendor has no expiry
 field, so removing the address from the policy is the act that ends a grant and it
