@@ -29,13 +29,13 @@ stage_config guarden-nomodules.toml
 run soil install --apply
 assert_not_rejected
 
-# The module ships, and it declares one service and the program it switches on.
+# The module ships, and it declares one service and the program it relies on.
 assert_file_exists /usr/lib/guarden/modules/auth-authelia/module.toml
 assert_file_exists /usr/lib/guarden/modules/auth-authelia/authelia-production/.guarden/service.yml
 assert_file_exists /usr/lib/guarden/modules/auth-authelia/authelia-production/.guarden/quadlet/authelia.container
 assert_file_has /usr/lib/guarden/modules/auth-authelia/module.toml 'program = "roots"'
 # **No new program and no code.** `roots` is the only program a module may
-# switch on that writes the edge's routes, and the whole connection between the
+# rely on that writes the edge's routes, and the whole connection between the
 # module and the middleware is the one marker file below: no plugin interface,
 # no per-module code path, and nothing in the module's own tree but declarations
 # and a shipped service.

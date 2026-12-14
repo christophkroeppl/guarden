@@ -21,7 +21,7 @@ requires = []
 service = "homepage-production"
 
 [[switches]]
-# The shared program this module switches on. `twig` writes the dashboard's
+# The shared program this module relies on. `twig` writes the dashboard's
 # configuration into `/var/lib/guarden/shared/dashboard/`, the one directory it
 # may write, which `weedr module add homepage` creates `guarden:guarden`.
 program = "twig"

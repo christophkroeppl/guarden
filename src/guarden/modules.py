@@ -4,7 +4,7 @@ spec 3.6. There is no registry file: the directory is the
 registry, and `weedr module list` reads that directory plus `[modules]
 enabled` in `guarden.toml` and nothing else.
 
-A module declares the services it installs, the shared programs it switches on,
+A module declares the services it installs, the shared programs it relies on,
 the ingress it declares for forwarding, whether the service has an API, and the
 modules it requires. It declares no path, no mode and no grant, and it
 contributes no code.

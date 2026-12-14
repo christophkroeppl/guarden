@@ -2243,7 +2243,7 @@ def _remove_module(config, module: modules.Module) -> None:
     if module.name in config_mod.load().modules:
         raise errors.GuardenError(
             f"{paths.GUARDEN_TOML} still records the module {module.name!r} after the write, so "
-            f"the module would be removed with its ingress and its switches still on",
+            f"the module would be removed with its ingress still configured",
             errors.HOST_NOT_AS_ASSUMED,
         )
 
@@ -2332,12 +2332,13 @@ def _drop_dashboard() -> None:
 
 
 def _switches(module: modules.Module, config) -> None:
-    """Reference-count `[[switches]]` by module name (spec 6.2 step 7).
+    """Report the shared programs a removed module declared (spec 6.2 step 7).
 
-    Two modules may switch the same program on — `gate-traefik` and `auth-authelia` both switch
-    on `roots` — so removing one must not switch it off under the other. A
-    program another enabled module still names stays, with a `warning:` naming
-    the module that still wants it.
+    `[[switches]]` is declarative metadata: the programs ship with guarden and are
+    never switched on or off. Two modules may rely on the same program --
+    `gate-traefik` and `auth-authelia` both rely on `roots` -- so the count is by
+    module name, and a program another enabled module still names is reported with
+    a `warning:` naming it.
     """
     if not module.switches:
         return
@@ -2356,8 +2357,8 @@ def _switches(module: modules.Module, config) -> None:
         if holders:
             sys.stderr.write(
                 errors.warn(
-                    f"the program {program} stays switched on: "
-                    f"{', '.join(repr(name) for name in holders)} still names it"
+                    f"the program {program} is still named by "
+                    f"{', '.join(repr(name) for name in holders)}"
                 ) + "\n"
             )
 

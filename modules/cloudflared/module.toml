@@ -28,7 +28,7 @@ requires = []
 service = "cloudflared-production"
 
 [[switches]]
-# The shared program this module switches on, and it is the existing one: a route
+# The shared program this module relies on, and it is the existing one: a route
 # naming the tunnel as its destination is rendered by the program that already
 # renders routes, into a second directory it owns. There is no second renderer
 # and no per-module code path, so the whole connection between this module and

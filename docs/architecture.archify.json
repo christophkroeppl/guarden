@@ -457,8 +457,8 @@
       "dot": "slate",
       "title": "Modules",
       "items": [
-        "gate-traefik ships traefik-production and switches roots on",
-        "homepage ships homepage-production and switches twig on",
+        "gate-traefik ships traefik-production and relies on roots",
+        "homepage ships homepage-production and relies on twig",
         "cloudflared is an optional outbound terminator with no forwarded port",
         "modules talk through documented root-owned files and write none of each other's"
       ]

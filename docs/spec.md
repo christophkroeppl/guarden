@@ -1081,10 +1081,10 @@ tcp_ingress = [ "tcp0:1080/tcp" ]  # a TCP slot pool: allocated and bound, forwa
 api = true  # the service publishes an API/dashboard, restricted to admin_user
 
 [[switches]]
-program = "roots"  # the shared programs this module switches on
+program = "roots"  # the shared program this module relies on
 ```
 
-A module declares the services it installs, the shared programs it switches on, the ingress it
+A module declares the services it installs, the shared programs it relies on, the ingress it
 declares for forwarding, the TCP slot pool its routes may claim, whether the service has an API,
 and the modules it requires. `ingress` is forwarded by `soil` unconditionally; `tcp_ingress` is
 not: a slot is forwarded only when a service claims it with an `edge` destination (ADR-0031).
@@ -2477,13 +2477,18 @@ module is the failure this verb exists to prevent. In order, under the `modules`
 5. Re-render the edge's routes and the dashboard from the remaining services (§6.9).
 6. Remove the group the module owns **only** if no remaining service is in it, and report the
   group removal on stdout. A group in use is a `warning:` line and exit `0`, not a failure.
-7. **`[[switches]]` is reference-counted by module name, and that is why `installed_by` exists.**
-  Two modules switch the same program on — `gate-traefik` and `auth-authelia` both switch on `roots` — so
-  removing `gate-traefik` must not switch `roots` off out from under `auth-authelia`. The rule: after step 6, for
-  each program this module switched on, remove it only if **no other enabled module's
-  `[[switches]]` names it**, and report what stayed with a `warning:` naming the module that
-  still wants it. Without the count the two cases are indistinguishable, and switching `roots`
-  off would silently stop the edge's route renderer for a service that still needs it.
+7. **`[[switches]]` is declarative metadata, and its only run-time effect is a warning.** It records the
+  shared programs a module relies on; it switches nothing on and nothing off. The eight programs
+  ship with guarden and are always available, because they are shared rather than owned by a
+  module: `roots` renders routes for ordinary project services as well as for modules, and
+  `weedr` invokes it directly, so there is no per-module on/off state to change. The count is by
+  module name because two modules may rely on the same program — `gate-traefik` and
+  `auth-authelia` both rely on `roots` — and removing one must not suggest the other's program
+  went away. After step 6, for each program this module declared, if **another enabled module's
+  `[[switches]]` names it**, report that with a `warning:` naming each module that still relies on
+  it, and otherwise say nothing. There is no removal branch: nothing is removed and no program is
+  ever switched off. `installed_by` remains the record of which module created a service, read by
+  step 1.
 
 A module that declares no services still converges the ingress and the route set, so removing
 it is never a no-op.
@@ -3951,9 +3956,11 @@ are rendered from the host rather than asked for and are in the set whatever any
 the same rule line produce **one** rule in `50-services.conf`, carrying the names of both, because
 the render is a pure function of a set (§7.6) and a set has no duplicates. The two grants are
 independent: `weedr firewall close` on one service leaves the rule while the other service still
-asks for it, and the rule disappears when the last one closes. That is the same reference count
-`[[switches]]` gets by module name (§6.2), and it is why `weedr firewall list` reports a rule
-once with every service behind it rather than once per service.
+asks for it, and the rule disappears when the last one closes. The count is by name, the same
+shape as `[[switches]]`'s by module name (§6.2) — but a firewall grant is an installed rule and
+its count decides whether the rule is removed, while a switch is metadata and its count decides
+only whether a warning is printed. It is why `weedr firewall list` reports a rule once with every
+service behind it rather than once per service.
 
 **`weedr firewall list` is the inventory, and it answers two questions at once.**
 

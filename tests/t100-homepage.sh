@@ -109,8 +109,8 @@ assert_json enabled '[]'
 # the kernel forwarding a public port at it.
 assert_file_lacks /usr/lib/guarden/modules/homepage/module.toml "ingress"
 assert_file_lacks /usr/lib/guarden/modules/homepage/module.toml "api ="
-# ... and it names the renderer it switches on, which is `twig` and not `roots`:
-# a module switches a program on, and the dashboard's renderer is its own.
+# ... and it names the renderer it relies on, which is `twig` and not `roots`:
+# a module declares the shared program it relies on, and the dashboard's renderer is its own.
 assert_file_has /usr/lib/guarden/modules/homepage/module.toml 'program = "twig"'
 
 # `soil install` ran above and is not run again: this is the claim that a
@@ -209,7 +209,7 @@ assert_file_lacks "$nat" "REDIRECT"
 #
 # `roots sync` is a precondition here, not the subject: it is the verb that turns
 # the installed slices into the edge's file-provider entries, and nothing else
-# writes that directory. This module switches on `twig`, which writes the
+# writes that directory. This module relies on `twig`, which writes the
 # dashboard cards — both run, and only one of them produces this file.
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0

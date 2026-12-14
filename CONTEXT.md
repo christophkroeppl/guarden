@@ -340,7 +340,7 @@ _Avoid_: pin registry, retention, backup
 
 ## Module
 
-A named bundle of shipped services and the shared programs they switch on, listed in
+A named bundle of shipped services and the shared programs they rely on, listed in
 `/etc/guarden/guarden.toml` and installed with `weedr module add`. `gate-traefik` (the edge) and
 `homepage` are on by default; `auth-authelia` ships but is off by default. Modules never write each
 other's files — they communicate through documented root-owned files.

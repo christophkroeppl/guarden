@@ -12,7 +12,7 @@ requires = []
 service = "authelia-production"
 
 [[switches]]
-# `roots` is the program this module switches on, and it is the existing one:
+# `roots` is the program this module relies on, and it is the existing one:
 # a route declaring `auth: true` is rendered by the program that already renders
 # routes. There is no second renderer and no per-module code path — the whole
 # connection between this module and the middleware is the one root-owned
