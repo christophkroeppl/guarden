@@ -14,7 +14,7 @@ renders on the `cloudflared` entrypoint alone; `[basicauth] required` is the
 operator's per-service
 opt-out from the default basic-auth middleware; and `[ownership]
 volumes` names the host uid that owns a volume's tree ON THE HOST;
-and `[tcp] routes` claims an edge TCP slot for one TCP route.
+`[tcp] routes` claims an edge TCP slot for one TCP route.
 There is deliberately no `[expose] edge` because
 "not through the tunnel" is what the track's `expose` already says.
 
