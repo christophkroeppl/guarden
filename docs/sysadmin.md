@@ -1628,7 +1628,7 @@ cleaner only when its cleanup tag is `number`. It is idempotent, it adds before 
 its own state is unreadable it stops rather than clearing marks it cannot justify — a missing
 registry directory means every existing mark stays.
 
-Four units keep this moving, and a runbook should use these names: `guarden-pins.path` watches
+Five units keep this moving, and a runbook should use these names: `guarden-pins.path` watches
 the pin store and the registry and runs `weedr pin sync`; `guarden-pin-sync.timer` runs the same
 reconciler hourly at `:45` as the safety net; and `guarden-snapshot.timer` at 03:15 daily starts
 `guarden-snapshot.service`, which runs `weedr service snapshot --all` and then `weedr pin sync`. Snapper's own cleanup is
