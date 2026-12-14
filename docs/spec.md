@@ -2478,8 +2478,8 @@ module is the failure this verb exists to prevent. In order, under the `modules`
 6. Remove the group the module owns **only** if no remaining service is in it, and report the
   group removal on stdout. A group in use is a `warning:` line and exit `0`, not a failure.
 7. **`[[switches]]` is declarative metadata, and its only run-time effect is a warning.** It records the
-  shared programs a module relies on; it switches nothing on and nothing off. The eight programs
-  ship with guarden and are always available, because they are shared rather than owned by a
+  shared programs a module relies on; it switches nothing on and nothing off. The programs a
+  module may name ship with guarden and are always available, because they are shared rather than owned by a
   module: `roots` renders routes for ordinary project services as well as for modules, and
   `weedr` invokes it directly, so there is no per-module on/off state to change. The count is by
   module name because two modules may rely on the same program — `gate-traefik` and
