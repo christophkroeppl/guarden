@@ -66,8 +66,9 @@ is the informative half and the clause is what makes it actionable; there is one
 the line and both `--check` and `--apply` go through it, so the two modes cannot differ.
 
 `--json` is available on exactly these verbs, and on no other: `weedr service list`, `weedr
-service status`, `weedr secret list`, `weedr secret materialise`, `weedr port list`, `weedr tcp list`, `weedr firewall list`, `weedr module
-list`, `weedr project list`, `weedr project keys`, `weedr share list`, `weedr basicauth list`, `stakes list`, `stakes query`, `furrow queue
+service status`, `weedr secret list`, `weedr port list`, `weedr tcp list`, `weedr firewall
+list`, `weedr module list`, `weedr project list`, `weedr project keys`, `weedr share list`,
+`weedr expose list`, `weedr basicauth list`, `stakes list`, `stakes query`, `furrow queue
 list`, `furrow status`. `--json` on a write verb, and `--json` on a verb not in this list, is
 exit `2`; `weedr service status` parses the flag but is not implemented and exits `1` (§6.2).
 
@@ -79,7 +80,6 @@ change to this table and not a compatible addition.
 |---|---|
 || `weedr service list` | `services` — one object per service, each with `name`, `workload`, `project`, `environment`, `uid`, `source`, `deployed_sha`, `publication`, `edges`, `ports`, `volumes`, `instances`, `gate`, `warnings`, `route_hosts`, `route_destinations`. The nested objects are specified too, because a top-level name whose contents are open is not a field set: `publication` is `{ container, port }` pairs plus `api`; `edges` is `{ service, port, as, auth, publications }` per declared edge; `ports` is `{ requested, granted, pending }`; `volumes` is `{ name, kind, config, snapshots: { total, marked, oldest, newest, limits }, removed }` per declared volume; `instances` is `{ ref, created, seed }` per instance; `gate` is the `[gate]` table verbatim — `{ state, reason?, checked? }` — or `null` when the gate has never been evaluated, and `null` is **not** the same as `state: "ready"`. This is the field the runbook's "blocked, never started, crashed" triage reads, so it is in the table rather than folded into a status string. And `warnings` is a list of one-line strings, **including the two host invariants and the two host-lock state reports**, because those are what §6.2 says this verb reports ||
 || `weedr secret list` | `secrets` — one object per key, each with `name`, `set` (bool), `source` (`planted` \\| `generated`), `example` (bool). **Never a value** ||
-|| `weedr secret materialise` | `materialised` — one object per key, each with `name`, `service`, `blob`, `status` ||
 | `weedr port list` | `services` — one object per service, each with `name`, `requested`, `granted`, `pending` |
 | `weedr tcp list` | `claims` — one object per claim with `service`, `label`, `entrypoint`, `port`, `destination`; `free` — the unclaimed slot entrypoints |
 | `weedr firewall list` | `rules` — one object per **rule text after deduplication**, each with `rule`, `chain`, `file`, `granted` (bool), `requested_by` (a list of `{ service, name }`). One object per rule rather than one per service is the whole shape: deduplication is a property of the set (§7.7), and a per-service list would report the same line twice and imply two rules |
@@ -87,6 +87,7 @@ change to this table and not a compatible addition.
 | `weedr project list` | `projects` — one object per project, each with `name`, `repository`, `environments` |
 | `weedr project keys` | `project`, `keys` — one object per key with `type`, `fingerprint`, `added` |
 | `weedr share list` | `issuances` — one object per issuance with `id`, `service`, `ref` (null on a slot track), `hosts`, `email`, `state` (`live` \| `expired` \| `revoked`), `issued`, `deadline`, `revoked` (null unless revoked). The deadlines are **absolute**, and a state is derived from them and the clock rather than stored |
+| `weedr expose list` | `services` — one object per service, each with `service`, `exposure`, `destination`, `tunnel_only`, `tunnel_only_ineffective`. `exposure` is the recorded value or `default`, `destination` is what it resolves to, `tunnel_only` is the granted tunnel-only route labels, and `tunnel_only_ineffective` is the subset that has a recorded route whose destination is not `tunnel`, so the setting changes nothing there |
 | `weedr basicauth list` | `services` — one object per service, each with `service`, `middleware` (`on` \| `off`), `minted` (bool — whether the login was ever minted) and `opt_out` (bool — whether the operator's setting turned the middleware off). The two are separate facts and the table says so: a service that was never minted one has no middleware and no opt-out, and a service whose middleware is off by the operator's setting still holds its login |
 | `stakes list` | `pins` — one object per pin with `id`, `service`, `volume`, `number`, `note`, `marked` |
 | `stakes query` | one object: `id`, `service`, `volume`, `number`, `note`, `marked` — **and nothing snapper holds.** See below |

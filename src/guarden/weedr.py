@@ -514,7 +514,6 @@ def build_parser() -> argparse.ArgumentParser:
         verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
     ssh_authorize.add_argument("--key", metavar="KEY", help="an ed25519 public key")
     ssh_revoke.add_argument("--key", metavar="KEY", help="an ed25519 public key")
-    cli.add_json(ssh_list)
 
     cli.add_json(top["module"]["verbs"]["list"])
     for verb in ("add", "remove"):
@@ -2675,9 +2674,6 @@ def _ssh_revoke(args) -> int:
 
 def _ssh_list(args) -> int:
     rows = ssh.list_entries(name=getattr(args, "name", None), scope=getattr(args, "scope", None))
-    if getattr(args, "json", False):
-        sys.stdout.write(json.dumps({"ssh": rows}) + "\n")
-        return 0
     for row in rows:
         keys = row.get("authorized_keys", [])
         sys.stdout.write(

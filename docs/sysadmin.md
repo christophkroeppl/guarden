@@ -1000,9 +1000,8 @@ Queue state lives in `/var/lib/guarden/queue`, on disk. The locks that protect i
 `/run/guarden/locks`, which is the right split: a request that was acknowledged must not be
 lost because the box rebooted, and a lock that outlives a reboot would only be a stale lock.
 
-Every read verb takes `--json`: `weedr service list`, `weedr port list`, `weedr tcp list`,
-`weedr firewall list`, `weedr module list`, `weedr project list`, `stakes list`, `stakes query`,
-`furrow queue list` and `furrow status`. When you are writing a check, use the JSON.
+`--json` is available on the read verbs spec 1.2 lists, and 1.2 gives each verb's field set.
+When you are writing a check, use the JSON.
 
 ---
 
