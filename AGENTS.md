@@ -323,12 +323,12 @@ the spec. The short version:
   with no per-item error handling, so the first candidate it cannot delete aborts that
   configuration's entire cleanup for that run, and the configuration stops auto-pruning while that
   snapshot is a candidate. Recorded, opt-in, reversible with `chattr -i`.
-- **No boot waves and no fixed delay, and the ordering lives in the system manager.** A unit in
-  one service's user manager cannot require a unit in another's, so a consumer's container units
-  carry only an `After=guarden-order.target` drop-in and the real edges live in a root-owned
-  `<name>.target` per service, with `loom` emitting the edges and the mutator installing them.
-  The edges are `Wants=`, not `Requires=`: a down provider must not stop its consumers (spec
-  §6.10).
+- **No boot waves and no fixed delay.** A unit in one service's user manager cannot require a
+  unit in another's: the two are different dependency graphs and systemd does not cross them,
+  and a system target cannot stand in for the provider's containers because it activates
+  whether or not they run. So guarden installs no start-order target and no order drop-in: a
+  manifest's `needs:` entry is connectivity and credentials, not a start dependency, and a
+  consumer whose provider is down starts anyway, fails its first dial and retries (spec §6.10).
 - Modules are configuration, not plugins. They never write each other's files. `weedr module add
   gate` creates the `edge` group and adds the edge's user to it; `soil install` creates the
   `guarden` group and no other, and never an `edge`. The `guarden` group is load-bearing rather
@@ -475,7 +475,7 @@ Rules that hold for every test:
 - **`loom` drives the pinned `podlet` for Compose translation, and treats its output as untrusted
   input.** podlet owns the fields guarden has no opinion about; `loom` overwrites or removes every
   field it does — the refusal list, the whole `PublishPort` set, `Network=pasta:`, `AddHost=`, the
-  credential requests, the `Volume=` lines, the start-order edges. Running a converter is not
+  credential requests, the `Volume=` lines. Running a converter is not
   trusting its output. It runs unprivileged, which is what satisfies the rule that
   who runs the converter, not about whether the renderer writes it itself.
 - **The programs are Python console scripts, with no shell entry point.** Each is

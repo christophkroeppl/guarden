@@ -112,39 +112,6 @@ assert_file_exists "$slot_quadlet"
 assert_quadlet_mode "$slot_quadlet"
 assert_quadlet_owner "$slot_quadlet"
 
-# --- the drop-in directory ---------------------------------------------------
-# `<unit>.container.d` is a directory nothing else made: the render's plan
-# names the file inside it and the mutator's `conf.write_file` created the
-# parent. It is inside the service's own quadlet directory, so it is inside
-# the service's home, and it is the service's own — the same rule the
-# instance's quadlet directory is under, for the same reason (spec 2.1: the
-# whole tree is `0700` to the service user).
-dropin="$instance_quadlet/web.container.d"
-assert_file_exists "$dropin"
-assert_mode "$dropin" 700
-dropin_owner=$(stat -c %u:%g "$dropin")
-[ "$dropin_owner" = "$uid:$gid" ] \
-    || _fail "$dropin is owned by uid:gid $dropin_owner, not the service's own $uid:$gid"
-
-# --- the MIRROR's drop-in directory -----------------------------------------
-# An instance's units are declared in the instance's own quadlet directory AND
-# given an entry in the SERVICE's own, named `<unit>-<escaped-ref>` — because
-# podman's generator searches the home's quadlet directory and the uid-scoped
-# system paths and nothing below them, so a declaration only in the instance's
-# directory is one systemd never makes.
-#
-# **This one is asserted directly, and not by the sweep below.** The sweep
-# asks whether anything under the home is root-owned, and a mirror drop-in
-# that was `0755` and owned by the SERVICE would pass it — it is not
-# root-owned, it is just wide. The mode is what the tree's rule is about, so
-# it is asked of this directory by name.
-mirror_dropin="$slot_quadlet/web-$escaped.container.d"
-assert_file_exists "$mirror_dropin"
-assert_mode "$mirror_dropin" 700
-mirror_owner=$(stat -c %u:%g "$mirror_dropin")
-[ "$mirror_owner" = "$uid:$gid" ] \
-    || _fail "$mirror_dropin is owned by uid:gid $mirror_owner, not the service's own $uid:$gid"
-
 # --- nothing root-owned lives inside the service's home ----------------------
 # The general claim the two directories above are instances of, asked of the
 # whole tree. Podman's own store and snapper's subtree are excluded: the first
@@ -248,10 +215,3 @@ assert_exit 0
 # the second install is the same answer the first one gave.
 assert_quadlet_mode "$instance_quadlet"
 assert_quadlet_owner "$instance_quadlet"
-
-# And the drop-in directory the installer owns is still the service's, on the
-# second install as on the first.
-assert_mode "$dropin" 700
-dropin_owner=$(stat -c %u:%g "$dropin")
-[ "$dropin_owner" = "$uid:$gid" ] \
-    || _fail "$dropin is owned by uid:gid $dropin_owner, not the service's own $uid:$gid"

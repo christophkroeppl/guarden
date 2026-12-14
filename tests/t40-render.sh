@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# What a render actually produces (ticket 40, spec 6.3, 3.1, 6.10, 7.1, 7.3).
+# What a render actually produces (ticket 40, spec 6.3, 3.1, 7.1, 7.3).
 #
 # The render is a pure function of the manifest, the registry, the overrides and
 # the configuration: the same four produce the same bytes on every run. These are
@@ -259,13 +259,11 @@ assert_file_has "$out/units/web.container" "GUARDEN_TEMPLATES marker"
 unset GUARDEN_TEMPLATES
 
 # `loom` writes only into --out and the shared slices the mutator installs for
-# `roots` and `twig`: the whole set is under those three directories and the
+# `roots` and `twig`: the whole set is under those directories and the
 # whole set is listed.
 assert_stdout_has "units/web.container"
 assert_stdout_has "units/app.pod"
-assert_stdout_has "units/web.container.d/10-guarden-order.conf"
 assert_stdout_has "units/guarden.env"
-assert_stdout_has "system/guarden-order.target"
 assert_stdout_has "shared/routes.toml"
 assert_stdout_has "shared/schema.toml"
 assert_file_missing "$GUARDEN_PREFIX/var/lib/guarden/shared/app-production"

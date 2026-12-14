@@ -6,8 +6,8 @@
 # host's cloudflared ingress, at the route hostname it publishes. The name is a
 # fact about the other machine and nothing here can derive it, so the entry
 # states it (`hostname:`) and `via: tunnel` says how to dial it: port 443, no
-# `AddHost=` entry, no publication, no ordering edge, and a credential request
-# named by the entry's `auth:`.
+# `AddHost=` entry, no publication, and a credential request named by the
+# entry's `auth:`.
 #
 # `T1` — the same-host pasta edge — is asserted here too, byte for byte: the
 # render of a manifest without `via:` has to be exactly what it was before the
@@ -69,12 +69,10 @@ assert_file_has "$render/units/web.container" "guarden.env"
 # guarden names the key and never writes a value.
 assert_file_has "$render/units/web.container" "Secret=API_SECRET,type=mount"
 
-# Nothing local is written for the edge: no name map entry, no ordering edge, no
+# Nothing local is written for the edge: no name map entry, no
 # publication. A name that reached `AddHost=` would resolve to this host's own
 # loopback alias and dial a service that is not here.
 assert_file_lacks "$render/units/myapp.pod" "AddHost="
-assert_file_exists "$render/system/guarden-order.target"
-assert_file_lacks "$render/system/guarden-order.target" "orders"
 assert_file_lacks "$render/units/web.container" "PublishPort="
 
 # --- T1: a `needs:` entry without `via:` is untouched ------------------------
@@ -103,7 +101,6 @@ seed "$GUARDEN_FIXTURES/expected" "DB_HOST=postgres-staging" "DB_PORT=20007"
 run diff -u "$GUARDEN_FIXTURES/expected" "$GUARDEN_FIXTURES/rows"
 assert_exit 0
 assert_file_has "$render/units/myapp.pod" "AddHost=postgres-staging:10.0.2.2"
-assert_file_has "$render/system/guarden-order.target" "Wants=postgres-staging.target"
 
 # --- the manifest's own vocabulary ------------------------------------------
 #

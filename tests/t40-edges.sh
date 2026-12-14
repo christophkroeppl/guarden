@@ -63,15 +63,6 @@ if grep -qw postgres-staging /etc/hosts 2>/dev/null; then
     _fail "postgres-staging appears in /etc/hosts"
 fi
 
-# The start order is in the system manager, because a unit in one service's user
-# manager cannot require a unit in another's. `loom` emits the edges and the
-# mutator installs the file.
-assert_file_has "$render/system/guarden-order.target" "Wants=postgres-staging.target"
-assert_file_has "$render/system/guarden-order.target" "After=postgres-staging.target"
-assert_file_has "$render/units/web.container.d/10-guarden-order.conf" \
-    "Wants=guarden-order.target"
-assert_file_lacks "$render/system/guarden-order.target" "Requires="
-
 # A self-edge has no consumer and is nearly always a copy-paste.
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "needs:" "  - service: myapp-staging" "    as: db" \
@@ -231,7 +222,6 @@ run loom render "$project" --service myapp-staging --out "$render"
 assert_exit 0
 assert_file_has "$render/units/guarden.env" "DB_HOST=postgres-staging"
 assert_file_has "$render/units/myapp.pod" "AddHost=postgres-staging:10.0.2.2"
-assert_file_has "$render/system/guarden-order.target" "Wants=postgres-staging.target"
 
 # The pin is written, and the **same manifest** renders the pinned provider on
 # the next render. No re-ingest and no re-deploy: a pin that needed one would
@@ -242,7 +232,6 @@ run loom render "$project" --service myapp-staging --out "$render"
 assert_exit 0
 assert_file_has "$render/units/guarden.env" "DB_HOST=postgres-pinned"
 assert_file_has "$render/units/myapp.pod" "AddHost=postgres-pinned:10.0.2.2"
-assert_file_has "$render/system/guarden-order.target" "Wants=postgres-pinned.target"
 assert_file_lacks "$render/units/guarden.env" "DB_HOST=postgres-staging"
 
 # The pin is keyed by the LOGICAL name the manifest writes, so a manifest that
@@ -263,7 +252,6 @@ seed "$GUARDEN_PREFIX/etc/guarden/overrides.toml" \
 run loom render "$project" --service myapp-logical --out "$render"
 assert_exit 0
 assert_file_has "$render/units/guarden.env" "DB_HOST=postgres-pinned"
-assert_file_has "$render/system/guarden-order.target" "Wants=postgres-pinned.target"
 
 # A pin for a logical name no manifest declares changes nothing, and the pin is
 # per host rather than per track: the production consumer reads the same file.

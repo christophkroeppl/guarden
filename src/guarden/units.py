@@ -2,9 +2,8 @@
 
 `loom` renders and `weedr` installs (spec 5.3 step 11). The renderer is
 unprivileged and writes only into `/var/lib/guarden/render/<service>/`; this
-copies the result into the service's own quadlet directory, installs the
-root-owned `<name>.target` into the system path podman's generator reads, and
-installs the shared slice `roots` and `twig` read.
+copies the result into the service's own quadlet directory and installs the
+shared slice `roots` and `twig` read.
 
 The renderer runs as `guarden` and never as root, including over a module's own
 shipped source: this is about who runs the code that reads configuration,
@@ -30,6 +29,8 @@ SHARED_FILE_MODE = 0o640
 SYSTEM_UNIT_MODE = 0o640
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
+LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
+LEGACY_ORDER_TARGET = "guarden-order.target"
 
 
 def render_dir(service: str, escaped_ref: str | None = None) -> Path:
@@ -208,12 +209,13 @@ def own_directory(path: Path, owner: tuple[int, int], home: Path) -> None:
     **Only a directory this call creates is touched.** The quadlet directory
     itself is made by `_make_tree` — `0700` to the service user, like the rest
     of the tree — and re-moding it here would be a second statement of that
-    mode, and one that disagrees with the walk that owns it. What is created
-    here is the **drop-in directory** (`<unit>.container.d`), which nothing
-    else makes.
+    mode, and one that disagrees with the walk that owns it. What may be
+    created here is a **missing parent directory a rendered file needs**;
+    the call is also what refuses a parent reached through a link that
+    resolves outside the home.
 
-    The mode is `0700`, the tree's own mode: the drop-in directory holds one
-    file the service owns, inside a directory only the service can enter.
+    The mode is `0700`, the tree's own mode, for a directory inside a
+    directory only the service can enter.
 
     **Every directory this call creates is owned, and not only the leaf.** The
     leaf's own parent may be missing too — `home/.config/containers` is
@@ -358,8 +360,38 @@ def repair_unit_dirs(
     return changed
 
 
+def drop_legacy_order(service: str, refs: list[str]) -> list[Path]:
+    """The start-order mechanism's leftovers, removed where a reconcile finds them.
+
+    They are inert guarden-owned files naming units nothing installs any
+    more, and leaving them would keep claiming a dependency that never
+    resolved. A link the service planted is not followed out of its home.
+    The now-empty drop-in directories are left in place for
+    `repair_unit_dirs` to own.
+    """
+    home = paths.service_home(service)
+    roots = [unit_dir(service)]
+    roots += [unit_dir(service, ref) for ref in refs]
+    removed: list[Path] = []
+    for root in roots:
+        if not root.is_dir() or not _inside(root, home):
+            continue
+        for directory in sorted(root.glob("*.container.d")):
+            if directory.is_symlink() or not _inside(directory, home):
+                continue
+            path = directory / LEGACY_ORDER_DROPIN
+            if path.is_file():
+                path.unlink(missing_ok=True)
+                removed.append(path)
+    target = paths.PREFIX / "etc" / "systemd" / "system" / LEGACY_ORDER_TARGET
+    if target.is_symlink() or target.exists():
+        target.unlink(missing_ok=True)
+        removed.append(target)
+    return removed
+
+
 def install(source: Path, service: str, escaped_ref: str | None = None) -> list[str]:
-    """Render, then copy into place: units, the order target, the shared slice."""
+    """Render, then copy into place: units and the shared slice."""
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
@@ -385,11 +417,7 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
             written.append(str(mirror))
 
     written += _config_files(out, service, owner)
-
-    for path in sorted(_files(out / "system")):
-        target = paths.PREFIX / "etc" / "systemd" / "system" / path.name
-        conf.write_file(target, path.read_text(encoding="utf-8"), SYSTEM_UNIT_MODE)
-        written.append(str(target))
+    drop_legacy_order(service, sorted(record.instances))
 
     _install_admin_dropins(out, service, escaped_ref, written)
 

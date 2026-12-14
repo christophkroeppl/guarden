@@ -282,10 +282,6 @@ assert_file_lacks "$render/units/web.container" "$db_value"
 assert_file_lacks "$render/units/web.container" "$vault_own"
 assert_file_lacks "$render/units/web.container" "LoadCredentialEncrypted="
 assert_file_missing "$GUARDEN_PREFIX/etc/guarden/hosts"
-# A down provider must not stop its consumers: the edges are `Wants=`, never
-# `Requires=` (spec 6.10).
-assert_file_has "$render/system/guarden-order.target" "Wants=pgprov-staging.target"
-assert_file_lacks "$render/system/guarden-order.target" "Requires="
 
 # An edge on a port the provider names no container for. There is no bind, so there
 # is no publication to dial, and the render — which runs in the same ingest — refuses
@@ -483,7 +479,6 @@ run loom render "$needful_home" --service needful-staging --out "$needful_render
 assert_exit 0
 assert_file_has "$needful_render/units/guarden.env" "DB_HOST=postgres-staging"
 assert_file_has "$needful_render/units/needful.pod" "AddHost=postgres-staging:10.0.2.2"
-assert_file_has "$needful_render/system/guarden-order.target" "Wants=postgres-staging.target"
 
 # The same logical name in production resolves to the concrete production name.
 run weedr service ingest postgres-production --from poke postgres@9f2c1ab
@@ -497,7 +492,6 @@ run loom render "$prod_home" --service needful-production --out "$prod_render"
 assert_exit 0
 assert_file_has "$prod_render/units/guarden.env" "DB_HOST=postgres-production"
 assert_file_has "$prod_render/units/needful.pod" "AddHost=postgres-production:10.0.2.2"
-assert_file_has "$prod_render/system/guarden-order.target" "Wants=postgres-production.target"
 
 # An unmapped name passes through unchanged — a manifest naming a full
 # service name directly keeps working. The key is that full name exactly as

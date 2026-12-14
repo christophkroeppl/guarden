@@ -174,9 +174,9 @@ to it.
   `90-admin.conf` beside it is never written and never deleted by
   guarden**. The directory is searched AFTER the home's own directory,
   so a drop-in survives a regeneration of the unit (§6.3).
-  <unit>.container.d/  the container's own drop-in directory, which
-  guarden creates for its start-order drop-in and never writes a pin
-  into: a container in a pod cannot carry a `UserNS=` of its own.
+  <unit>.container.d/  the container's own drop-in directory, where the
+  admin's own file lives; guarden writes no pin into it: a container in a
+  pod cannot carry a `UserNS=` of its own.
 /etc/ssh/authorized_keys.d/hose  the poke keys, one forced command per project
 /etc/systemd/system/  soil's units and the units of the unprivileged programs
 /usr/lib/systemd/user/  not used; it is not uid-scoped and is not a search path
@@ -253,8 +253,8 @@ wrote it, and adding the copy would give the admin's own configuration two ways 
 unit — the thing the one-writer-per-file model exists to prevent.
 
 **An instance's units are installed in two places.** The declaration itself lives in the
-instance's own quadlet directory (§5.2), and one entry named `<unit>-<escaped-ref>` — plus
-its drop-in directory — is written into the **service's own** quadlet directory, because
+instance's own quadlet directory (§5.2), and one entry named `<unit>-<escaped-ref>` is written
+into the **service's own** quadlet directory, because
 podman's generator searches `$XDG_CONFIG_HOME/containers/systemd` and the uid-scoped system
 paths and nothing below them (podman-systemd.unit(5)): a declaration only in the instance's
 directory is a declaration systemd never makes, and `systemctl start` answers "Unit not
@@ -559,7 +559,7 @@ postgres = "postgres-staging"
 postgres = "postgres-production"
 ```
 
-Each `[providers.<track>]` table maps a logical provider name to the concrete service that serves it in that track. `Config.resolve_provider(track, logical)` returns the concrete name, or `logical` unchanged when there is no mapping — so a manifest that names a full service name (`postgres-production`) keeps working, and a host with no `[providers]` table behaves exactly as before. The resolution runs in the mutator and the renderer, at every point a `needs:` entry becomes a provider lookup, an edge key, a hostname or a `Wants=` edge; both sides resolve from the same table, so the key the mutator writes is the key the renderer reads.
+Each `[providers.<track>]` table maps a logical provider name to the concrete service that serves it in that track. `Config.resolve_provider(track, logical)` returns the concrete name, or `logical` unchanged when there is no mapping — so a manifest that names a full service name (`postgres-production`) keeps working, and a host with no `[providers]` table behaves exactly as before. The resolution runs in the mutator and the renderer, at every point a `needs:` entry becomes a provider lookup, an edge key or a hostname; both sides resolve from the same table, so the key the mutator writes is the key the renderer reads.
 
 **The two sides of a row are not held to the same rule.** The **concrete** name becomes a Linux user name, so it is a service name in full: the pattern, the 31-character limit and no `..`. The **logical** name is the manifest's own token and a lookup key that becomes nothing, so it is held to the pattern alone — the same rule the manifest's `needs:` entry is held to, and a forty-character logical name is legal in a manifest. A key that is not a name at all can never match a `needs:` entry, and a concrete name that is not one resolves to a service that does not exist — so the consumer is refused before anything is created, with a name no provider can be connected to, and the operator is hunting a line the diagnostic never describes. A name that breaks either rule is **exit `2`**, the same code the track table's own `kind`/`cap`/`fork_from` mistakes carry, and a value of the wrong type is exit `1`.
 
@@ -1539,8 +1539,7 @@ post-processes its output, and owns every field the design has an opinion about:
 - **`loom` owns, on the output**: the refusal list (§6.3), the whole `PublishPort` set, the
   `Network=pasta:` line from `[network] pasta_options`, `AddHost=` per edge, the credential
   requests, the `Volume=` lines — podlet's `<name>.volume` suffix stripped, and each declared
-  volume rewritten to the path the mutator made (§6.3) — the `After=guarden-order.target`
-  drop-in, and the `<name>.target` start-order edges. **Every one of those overwrites or
+  volume rewritten to the path the mutator made (§6.3). **Every one of those overwrites or
   removes something podlet emitted**, which is why running podlet is not the same as trusting
   it: it is a translator for the fields guarden has no opinion about, and not a security
   boundary for the fields it does.
@@ -3312,23 +3311,20 @@ themselves.
 
 ### 6.10 Start order
 
-A service's start order is expressed in the **system** manager, not in the user managers, and the
-mechanism is one target per service. A unit in one service's user manager cannot require a unit
-in another's — the two are different dependency graphs and systemd does not cross them — so a
-consumer's container units carry only an `After=guarden-order.target` drop-in, and the real edges
-live in a root-owned `<name>.target` per service:
+There is no start-order mechanism between services, and guarden installs none. A unit in one
+service's user manager cannot require a unit in another's: the two are different dependency
+graphs and systemd does not cross them. A target in the system manager does not stand in for
+the provider's containers either, because it activates whether or not they run, so an order
+target would sequence nothing.
 
-- **`guarden-order.target`**, `Wants=` every enabled service's target, installed in the root path.
-- **`<name>.target`**, `Wants=` and `After=` the targets of the services the manifest declared
-  under `needs:`. `loom` emits the edges; the mutator installs the file and converges
-  `/etc/systemd/system/<name>.target.wants/`.
-- The service's quadlet drop-in gains `After=guarden-order.target`, which is the only way a
-  user-manager unit can depend on something in the system manager.
+What a manifest declares under `needs:` is connectivity and credentials — a host entry, a
+publication, a credential request — and not a start dependency. The consumer starts anyway: its
+first dial fails and it retries, and a hard requirement would let one dead database take down
+everything that declares it. **No boot wave and no fixed delay**: services start independently,
+and `needs:` confers no ordering on any of them. The deploy order in §6.6 is the binding decision.
 
-The edges are `Wants=`, not `Requires=`. A provider that is down does not prevent its consumers
-from starting; the consumer's first dial fails and it retries. A hard requirement would let one
-dead database take down everything that declares it. **No boot wave and no fixed delay**: a service with no edges starts in parallel with everything else, and the graph is a dependency
-graph, not a sequence. The deploy order in §6.6 is the binding decision.
+An upgraded host may still carry the old order target and the drop-in that named it. They are
+inert, and the next reconcile of a service retires them.
 
 ---
 
@@ -3499,8 +3495,8 @@ on two ports. An `app:` entry is on this host, so it carries no `via:` and no `h
 **A `needs:` entry may name a service on another host, and then the name is that host's.** With
 `via: tunnel` the consumer dials the producer's **route hostname** through the cloudflared
 ingress the producing host runs, on `443`: `<AS>_HOST` is the hostname the manifest stated,
-`<AS>_PORT` is `443`, and there is no `AddHost=` entry, no publication, no accept in §7.6 and no
-ordering edge, because none of those exist on this host. The peer's name is the one value here
+`<AS>_PORT` is `443`, and there is no `AddHost=` entry, no publication and no accept in §7.6,
+because none of those exist on this host. The peer's name is the one value here
 that guarden cannot derive — it is a fact about the other machine — so the manifest states it and
 the mutator records it; a name the producing host does not publish is a name nothing answers.
 The consumer resolves it as any client resolves a public name, through pasta's DNS forward

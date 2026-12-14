@@ -180,10 +180,8 @@ assert_file_has "$unit" "--entrypoints.websecure.http3"
 assert_file_has "$unit" "--entrypoints.traefik.address=:8080"
 assert_file_has "$unit" "--api.insecure=true"
 
-# The shared slice `roots` reads is installed, and the order target is in the
-# system path podman's generator looks in.
+# The shared slice `roots` reads is installed.
 assert_file_exists /var/lib/guarden/shared/traefik-production/routes.toml
-assert_file_exists /etc/systemd/system/guarden-order.target
 
 # `20-ingress-nat.conf`: three rules, one per forwarded port, each a DNAT onto
 # the publication of the entrypoint that answers it. `443/udp` shares the TLS

@@ -13,19 +13,21 @@ something rather than mean "it wrote half of it".
 and the order is the argument: the opinionated pass runs *after* the source is
 read and *before* anything is emitted, so a converter that passes a field through
 and a repository that writes one by hand are treated identically. The owned fields
-are the refusal list, the whole `PublishPort` set, `Network=pasta:`, `AddHost=`,
-the credential requests and the start-order edges. What is
-left — image, command, entrypoint, environment, user, working directory, labels —
-belongs to the repository, and podlet owns the translation of those.
+are the refusal list, the whole `PublishPort` set, `Network=pasta:`, `AddHost=`
+and the credential requests. What is left — image, command, entrypoint,
+environment, user, working directory, labels — belongs to the repository, and
+podlet owns the translation of those.
 
-The plan has three directories rather than one flat pile, and each names who
+The plan has four directories rather than one flat pile, and each names who
 installs it:
 
     <out>/units/     the quadlet files the mutator copies into the service's home
-    <out>/system/    root-owned files, spec 6.10's `<name>.target`
+    <out>/config/    files the mutator writes into the service home at their
+                     own paths
     <out>/shared/    the slices `roots` and `twig` read (spec 2)
+    <out>/admin/     guarden's own drop-in, in podman's uid-scoped search path
 
-**A fourth directory, `admin/`, holds the one file the mutator writes in
+**`admin/` holds the one file the mutator writes in
 podman's uid-scoped search path**: the keep-id pin's
 `50-guarden-keepid.conf`. It is not in the service's home — nothing
 root-owned lives there — and the mutator installs it into
@@ -75,8 +77,6 @@ from guarden.unitsource import Unit
 
 QUADLET_DIR = Path(".guarden") / "quadlet"
 ENV_FILE = "guarden.env"
-ORDER_DROPIN = "10-guarden-order.conf"
-ORDER_TARGET = "guarden-order.target"
 DROPDIN_SECTION = "Service"
 
 OWNED_KEYS = (
@@ -1375,11 +1375,6 @@ def build(
                 tunnelled=tunnelled,
             ),
         )
-        plan.add(
-            f"units/{container}.container.d/{ORDER_DROPIN}",
-            render_template("quadlet-order-dropin.j2", service=context.service if context else ""),
-        )
-
     plan.add(
         f"units/{pod}.pod",
         _pod_unit(source, context, pod, podman_name, ports, hosts, pod_dropin, domain),
@@ -1401,7 +1396,6 @@ def build(
                 document, edge_ports, context.service, sibling_ports, tunnelled
             ),
         )
-    plan.add(f"system/{ORDER_TARGET}", _order_target(document, context))
     plan.add("shared/routes.toml", _routes(document, context, ports))
     plan.add("shared/schema.toml", _schema_slice(schema, context))
     plan.add("shared/widgets.toml", _widget_slice(document, source, context))
@@ -2004,29 +1998,6 @@ def _render_config_file(
             f"the config file {entry.source!r} declared by the manifest {document.source} "
             f"did not render: {errors.oneline(str(exc))}"
         ) from exc
-
-
-def _order_target(document: manifest_mod.Manifest, context: Context | None) -> str:
-    """`<name>.target`: the real edges, in the *system* manager (spec 6.10).
-
-    A unit in one service's user manager cannot require a unit in another's — two
-    different dependency graphs — so the edges live here and the mutator installs
-    the file. The edges are `Wants=`, not `Requires=`: a provider that is down
-    does not stop its consumers, the consumer's first dial fails and it retries.
-    """
-    providers: list[str] = []
-    if context is not None:
-        for edge in document.needs:
-            if edge.tunnelled:
-                continue
-            concrete = context.provider(edge)
-            if concrete not in providers:
-                providers.append(concrete)
-    return render_template(
-        "guarden-order.target.j2",
-        service=context.service if context else "",
-        providers=sorted(providers),
-    )
 
 
 def _routes(

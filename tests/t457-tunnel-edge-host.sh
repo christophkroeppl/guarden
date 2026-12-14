@@ -169,11 +169,8 @@ assert_file_has "$unit_dir/web.container" "guarden.env"
 # The credential is a REQUEST; the value is the operator's, because a vendor's
 # Access token is minted by the vendor.
 assert_file_has "$unit_dir/web.container" "Secret=API_SECRET,type=mount"
-# Nothing resolves a public name through this host's alias, and there is no
-# local unit for the edge to start.
+# Nothing resolves a public name through this host's alias.
 assert_file_lacks "$unit_dir/tunneled.pod" "AddHost="
-assert_file_exists /etc/systemd/system/guarden-order.target
-assert_file_lacks /etc/systemd/system/guarden-order.target "orders"
 
 # --- 4. the credential is a request, and guarden plants nothing --------------
 #

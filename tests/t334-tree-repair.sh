@@ -46,6 +46,8 @@ home=/var/lib/guarden/services/routed-preview/home
 instance_home="$home/$escaped"
 instance_quadlet="$instance_home/.config/containers/systemd"
 slot_quadlet="$home/.config/containers/systemd"
+legacy_dropin="$instance_quadlet/web.container.d"
+mirror_legacy_dropin="$slot_quadlet/web-$escaped.container.d"
 
 run weedr service ingest routed-preview/feature/x --from poke routed@9f2c1ab
 assert_exit 0
@@ -55,7 +57,21 @@ group=$(id -gn routed-preview)
 
 # The shape an older guarden left behind: root-owned, with the mutator's
 # umask. The pre-fix mutator created the whole chain that way — the quadlet
-# directory itself and the levels above it — and the drop-in directory with it.
+# directory itself and the levels above it — and the drop-in directory
+# under it. That directory is the older guarden's leftover from the
+# start-order mechanism: it held the order drop-in, and the global order
+# target it named is installed nowhere any more. The same file in the
+# mirror drop-in directory in the service's own quadlet directory (the
+# instance's entry is named `web-$escaped` there) is the same leftover.
+# The converged create below repairs the directory and retires all of
+# the files in the same reconcile, leaving the directories in place.
+mkdir -p "$legacy_dropin"
+seed "$legacy_dropin/10-guarden-order.conf" "[Unit]" "Wants=guarden-order.target"
+mkdir -p "$mirror_legacy_dropin"
+seed "$mirror_legacy_dropin/10-guarden-order.conf" "[Unit]" \
+    "Wants=guarden-order.target"
+seed /etc/systemd/system/guarden-order.target "[Unit]" "Wants=postgres-staging.target"
+
 break_it() {
     chmod 0755 "$1"
     chown 0:0 "$1"
@@ -67,7 +83,7 @@ break_it "$instance_home/.config/containers"
 break_it "$slot_quadlet"
 break_it "$home/.config"
 break_it "$home/.config/containers"
-break_it "$instance_quadlet/web.container.d"
+break_it "$legacy_dropin"
 
 # The SAME source again. The deploy is converged, so the create returns before
 # anything walks the tree — and that is the case this ticket is about.
@@ -76,7 +92,9 @@ assert_exit 0
 assert_stdout_has "converged"
 
 # **The tree is the service's own again, and the tree's mode.** Every level of
-# the chain, because the older mutator created every level of it.
+# the chain, and the older guarden's leftover drop-in directory under the
+# instance's quadlet directory, because the older mutator created every
+# level of it.
 #
 # **This is the MEASUREMENT, and it comes first.** The mode and the owner are
 # what the defect is — a directory the older installer made wrong — so the
@@ -87,11 +105,17 @@ assert_stdout_has "converged"
 # wrong thing.
 for path in "$instance_quadlet" "$instance_home/.config" \
     "$instance_home/.config/containers" "$slot_quadlet" \
-    "$home/.config" "$home/.config/containers" \
-    "$instance_quadlet/web.container.d"; do
+    "$home/.config" "$home/.config/containers" "$legacy_dropin"; do
     assert_mode "$path" 700
     assert_owner "$path" "routed-preview:$group"
 done
+
+# **And the legacy start-order files are retired by the same reconcile.**
+# The directory they lived in is repaired above and stays; the files naming
+# an order target nothing installs are gone.
+assert_file_missing "$legacy_dropin/10-guarden-order.conf"
+assert_file_missing "$mirror_legacy_dropin/10-guarden-order.conf"
+assert_file_missing /etc/systemd/system/guarden-order.target
 
 # **And the repair SAYS what it repaired.** A correction an operator cannot
 # see is a correction an operator cannot consent to, and this is the line
@@ -103,6 +127,32 @@ assert_stdout_has "$instance_quadlet"
 # re-rendered the units on every converge would not be a converge.
 assert_file_exists "$instance_quadlet/web.container"
 assert_file_has "$instance_quadlet/web.container" "Image=docker.io/library/nginx:1.27"
+
+# --- and the install funnel retires them too ----------------------------------
+# A changed source is not converged, so the create takes the install
+# branch — the path the converged repair above never runs. Retirement
+# has to happen there as well, or a service that is only ever redeployed
+# keeps its leftovers.
+mkdir -p "$GUARDEN_PREFIX/var/lib/guarden/staging/routed/second"
+cp -r "$GUARDEN_ROOT/fixtures/projects/routed/." \
+    "$GUARDEN_PREFIX/var/lib/guarden/staging/routed/second/"
+# A different unit source, so the source hash differs and the ingest is
+# not converged, as in t333.
+seed "$GUARDEN_PREFIX/var/lib/guarden/staging/routed/second/.guarden/quadlet/web.container" \
+    "[Unit]" "Description=the routed container, second revision" \
+    "" "[Container]" "Image=docker.io/library/nginx:1.27"
+seed "$legacy_dropin/10-guarden-order.conf" "[Unit]" "Wants=guarden-order.target"
+seed /etc/systemd/system/guarden-order.target "[Unit]" "Wants=postgres-staging.target"
+run weedr service ingest routed-preview/feature/x --from poke routed@second
+assert_exit 0
+assert_file_missing "$legacy_dropin/10-guarden-order.conf"
+assert_file_missing /etc/systemd/system/guarden-order.target
+
+# The original source goes back on, so the block below measures the
+# converged create it claims to measure: the deployed hash is the
+# original source's again.
+run weedr service ingest routed-preview/feature/x --from poke routed@9f2c1ab
+assert_exit 0
 
 # --- and the repair stays inside the service's own home ----------------------
 # The instance's directory name is a REGISTRY KEY, and a registry is a

@@ -1056,8 +1056,9 @@ def _repair(record, resolved) -> list[str]:
 
     **What is repaired is the UNIT DIRECTORIES: the service's own and every
     instance's.** Those are the directories the INSTALLER made — the quadlet
-    directory, the levels above it, and the drop-in directory under it — and it
-    made them by `conf.write_file`'s `mkdir(parents=True)`, so they carry the
+    directory, the levels above it, and the drop-in directory an older guarden
+    made under it — and it made them by `conf.write_file`'s
+    `mkdir(parents=True)`, so they carry the
     mutator's umask and root's ownership. A host that ran an older guarden
     carries them that way, and nothing else repairs them: `_make_tree`'s walk
     owns the rest of the tree, and it runs on a create that is not converged.
@@ -1087,7 +1088,10 @@ def _repair(record, resolved) -> list[str]:
     """
     owner = units.owner_of(record)
     repaired = units.repair_unit_dirs(record.service, owner, sorted(record.instances))
-    return [f"repaired {path} to the service's own" for path in repaired]
+    removed = units.drop_legacy_order(record.service, sorted(record.instances))
+    lines = [f"repaired {path} to the service's own" for path in repaired]
+    lines += [f"removed {path}" for path in removed]
+    return lines
 
 
 def _check_config_sources(directory: Path, manifest: manifest_mod.Manifest) -> None:
@@ -2541,6 +2545,9 @@ def _remove_service(resolved, record, now: str) -> list[str]:
 
     users.destroy(resolved.name, record.uid)
     _drop_admin_units(record.uid, printed)
+    printed += [
+        f"removed {path}" for path in units.drop_legacy_order(resolved.name, [])
+    ]
     _drop(paths.service_tree(resolved.name))
     _drop(paths.ETC_SERVICES / resolved.name)
     _drop(paths.SHARED / resolved.name)
