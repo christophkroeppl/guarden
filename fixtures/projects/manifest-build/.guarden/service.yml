@@ -5,3 +5,7 @@ build:
     image: localhost/manifest-build-web:latest
     context: .
     dockerfile: recipes/web/Containerfile
+  - container: api
+    image: localhost/manifest-build-api:latest
+    context: .
+    dockerfile: recipes/broken/Containerfile
