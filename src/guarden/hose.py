@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shlex
 import shutil
 import stat
 import sys
@@ -533,6 +534,26 @@ def _group_id(name: str) -> int | None:
     return None
 
 
+def _client_words(rest: list[str], original: str) -> list[str]:
+    """The client's own command, when the forced command carried no verb.
+
+    sshd sets `SSH_ORIGINAL_COMMAND` for a forced command and never appends it
+    to argv. Reading it here keeps the leading `--project` check authoritative:
+    the client's words are appended after it, so a second `--project` is a
+    count of two and is refused. A forced command that already names a verb is
+    left alone.
+    """
+    if rest or not original.strip():
+        return rest
+    try:
+        return shlex.split(original)
+    except ValueError as exc:
+        raise errors.GuardenError(
+            f"the client command {original!r} does not parse: {exc}",
+            errors.REJECTED_INPUT,
+        ) from None
+
+
 def main(argv: list[str] | None = None) -> int:
     words = list(sys.argv[1:] if argv is None else argv)
     if words[:1] in (["--help"], ["-h"], ["help"]):
@@ -540,6 +561,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     try:
         project_name, rest = _project_from(words)
+        rest = _client_words(rest, os.environ.get("SSH_ORIGINAL_COMMAND", ""))
     except errors.GuardenError as exc:
         sys.stderr.write(exc.report("hose") + "\n")
         return exc.code
