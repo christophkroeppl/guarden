@@ -754,28 +754,9 @@ is a file nothing reads — that path is not created by any program and is not a
 ### what an override can grant
 
 `/etc/guarden/services/<name>/overrides.toml` is the whole of what an admin can decide, it is
-`0640 root:guarden`, and it is created on first grant. A repository can widen none of it.
-
-```toml
-[ports]
-open = ["8080/tcp"]              # public ports granted to this service
-
-[tcp]
-routes = { socks = "tcp0" }      # TCP route label -> edge TCP slot (ADR-0031)
-
-[firewall]
-allow = ["wireguard-peer"]       # requested firewall rules granted to this service, by name
-
-[retention]
-keep_last = 7                    # the daily bucket's maximum; overrides the track's default
-free_limit = 0.08                # overrides the track's default
-
-[groups]
-add = ["video", "render"]        # supplementary groups for the service user
-
-[mounts]
-allow = ["/dev/dri"]             # host paths this service's units may bind-mount
-```
+`0640 root:guarden`, and it is created on first grant. A repository can widen none of it. Its
+closed table set, with an example of every table, is spec §3.3; what follows explains the tables
+an operator most often has to reason about.
 
 `[groups] add` is how a hardware-transcoding service reaches `/dev/dri`: the group is added to
 the service user and the renderer learns nothing about video. `[mounts] allow` is the only way a
@@ -881,7 +862,7 @@ The rest of the host, and where to look when a path is not what you expected:
 |---|---|
 | `/usr/lib/guarden/` | guarden's own files, root-owned, never written by a deploy |
 | `/etc/guarden/guarden.toml` | the environment, network, ingress and module tables. Three writing verbs, all under the `modules` lock and all through the spec §3.5 protocol: `soil install` writes the derived `ingress.alias` (from the pinned `-g`), seeds `[modules] enabled` from cloud-init, and writes `host.admin_user`; `weedr module add` appends to `[modules] enabled`; `weedr module remove` takes an entry back out. Three share `[modules] enabled`, so a write re-reads the file under the lock rather than trusting what it saw before it |
-| `/etc/guarden/services/<name>/overrides.toml` | admin grants: ports, firewall rules, retention, groups, mounts |
+| `/etc/guarden/services/<name>/overrides.toml` | admin grants; the closed table set is spec §3.3 |
 | `/etc/guarden/firewall/00-ssh.conf` | SSH accept: root:root 0600, seed-once, its own `guarden-ssh` chain, first rule in INPUT after conntrack and lo — written by `soil firewall` |
 | `/etc/guarden/firewall/10-framework.conf` | ferm skeleton, the interface's `route_localnet` — written by `soil firewall`. No grant reaches this file |
 | `/etc/guarden/firewall/20-ingress-nat.conf` | the edge's three forwarding rules, from the enabled modules' declared ingress — written by `soil firewall`. Each is a `PREROUTING` DNAT and nothing else |

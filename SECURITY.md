@@ -337,8 +337,9 @@ root's loopback policy** — which is why it is short and enumerated rather than
 
 **There is no `[loopback] allow` table.** A table whose whole content is a destination would be a
 second way to grant one beside the publication set, and two ways to grant a thing are two ways
-for it to be wrong. `overrides.toml` is `[ports]`, `[firewall]`, `[retention]`, `[groups]`,
-`[mounts]`, `[expose]`, `[basicauth]` and `[ownership]`, and the `[firewall]` one is different in
+for it to be wrong. `overrides.toml` is the admin's grant surface and its closed table set is
+spec §3.3: several of those tables widen what a service can reach or hand a host uid ownership of
+a volume tree, and the `[firewall]` one is different in
 kind: it holds the **names** of rules a
 manifest asked for, not destinations (§2.5). The stub resolver's accept is different in kind
 again: it is **one** destination guarden derives from the host rather than a key an operator

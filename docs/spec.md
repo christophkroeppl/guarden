@@ -143,7 +143,7 @@ to it.
   written by no program afterwards. See §3.1.
   projects.toml  project -> repository, ref -> allowed environments
   projects.d/<project>.toml  a per-project copy, which wins over the file above
-  services/<name>/overrides.toml  admin grants: ports, firewall rules, retention, groups, mounts
+  services/<name>/overrides.toml  admin grants; the closed table set is §3.3
   edge/auth-provider  the auth-authelia module's marker, read by roots
   firewall/00-ssh.conf  SSH accept: root:root 0600, seed-once, its own chain,
   first rule in INPUT after conntrack and lo. Written by soil.
@@ -4416,9 +4416,8 @@ Exactly one rule, applied in this order, and nothing else overrides anything:
 1. The manifest declares what a service is made of: its containers, its volumes, its edges, the
   public ports it *asks* for, the firewall rules it *asks* for, its routes, its widgets, the
   shape of its secrets.
-2. `overrides.toml`, root-owned, grants public ports, installs requested firewall rules, sets
-  retention, adds supplementary groups, lists the host paths its units may mount, and holds
-  the operator's per-service opt-out from the default basic-auth middleware.
+2. `overrides.toml`, root-owned, is the admin's grant surface: it grants, widens or sets what
+  the closed table set in §3.3 names, and nothing outside that set is overridable.
 3. `guarden.toml`, root-owned, decides the environment set and the host's policy: route host
   prefixes, the credential gate, resource weights, retention defaults, ingress, the module
   set, the admin user.

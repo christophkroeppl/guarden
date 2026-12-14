@@ -171,13 +171,12 @@ the spec. The short version:
   volumes' as much as the host's — and rewrites nothing else in them.
 - Resource **weights** are a default baked into generated units from the root-owned environment
   table. Caps are the operator's, in a root-owned drop-in. Neither comes from a manifest.
-- `overrides.toml`, root-owned, is the whole of the admin's grant surface: `[ports] open`,
-  `[firewall] allow` — the names of requested firewall rules the admin agreed to install, never
-  rule text — `[retention] keep_last` and `free_limit`, `[groups] add` — supplementary groups
-  for the service user, which is how a hardware-transcoding service reaches `/dev/dri` — and
-  `[mounts] allow`, the only host paths outside the service's own volumes and `/etc/guarden` its
-  units may bind-mount. The renderer refuses every other one, and an entry there is a grant in
-  the same sense a port is.
+- `overrides.toml`, root-owned, is the whole of the admin's grant surface, and spec §3.3 is its
+  closed table set. `[firewall] allow` holds the names of requested firewall rules the admin
+  agreed to install, never rule text, and `[mounts] allow` is the only way a host path outside
+  the service's own volumes and `/etc/guarden` becomes bind-mountable. The renderer refuses
+  every table outside the set, and an entry there is a grant in the same sense a port is.
+  `[groups] add` is how a hardware-transcoding service reaches `/dev/dri`.
 - `loom` refuses `PodmanArgs=`, `--privileged`, `cap_add`, `cap_drop`, `devices`,
   `network_mode: host`, `pid: host`, `userns_mode`, `Userns=`, `UserNS=`,
   `network_mode: container:`, and any host-path
