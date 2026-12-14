@@ -8,11 +8,13 @@ ingress:
   - hostname: "{{ route.hostname }}"
     service: "{{ route.service }}"
 {% endfor %}
-# Preview instances: published at preview.<tunnel_domain>/<ref>
-# The ref is taken raw and escaped internally so it cannot collide.
+# Preview instances: one row per preview route host, dialling the edge.
+# The ref is the path boundary in Traefik's own rule, not here.
 {% for preview in previews %}
   - hostname: "{{ preview.hostname }}"
     service: "{{ preview.service }}"
+{% if preview.path is defined %}
     path: "{{ preview.path }}"
+{% endif %}
 {% endfor %}
   - service: http_status:404

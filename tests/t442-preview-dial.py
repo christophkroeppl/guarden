@@ -75,7 +75,7 @@ def main() -> int:
             continue
         rule = str(router.get("rule", ""))
         for ref, publication in ((ref_a, pub_a), (ref_b, pub_b)):
-            if f"PathPrefix(`/{ref}`)" in rule:
+            if f"Path(`/{ref}`)" in rule and f"PathPrefix(`/{ref}/`)" in rule:
                 by_path[ref] = str(name)
                 # The router's own `service:` must name a service that exists.
                 named = router.get("service")

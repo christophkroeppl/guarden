@@ -12,7 +12,7 @@
 #
 #   the edge dials  <service>:<instance publication>   (the instance's OWN port)
 #   the firewall    grants the edge's uid on that port
-#   the route       is `Host(...) && PathPrefix(/<ref>)` on the service's host
+#   the route       is `Host(...) && (Path(/<ref>) || PathPrefix(/<ref>/))` on the service's host
 #   the middleware  is the service's basic-auth policy, carried to the edge
 #
 # Break any link and this suite goes red, which is the point: the other suites
@@ -163,8 +163,10 @@ assert_file_exists "$edge_file"
 # target. The rule is the instance's path on the service's own host (spec 9:
 # "Route hosts for an instance are a path prefix on one host"), and the target
 # is the INSTANCE's own publication — the port the edge will dial.
-assert_file_has "$edge_file" "PathPrefix(\`/alpha\`)"
-assert_file_has "$edge_file" "PathPrefix(\`/beta\`)"
+assert_file_has "$edge_file" "Path(\`/alpha\`)"
+assert_file_has "$edge_file" "PathPrefix(\`/alpha/\`)"
+assert_file_has "$edge_file" "Path(\`/beta\`)"
+assert_file_has "$edge_file" "PathPrefix(\`/beta/\`)"
 assert_file_has "$edge_file" "http://routed-preview:$pub_a"
 assert_file_has "$edge_file" "http://routed-preview:$pub_b"
 
@@ -397,8 +399,10 @@ done
 run curl -s "http://127.0.0.1:$api_publication/api/http/routers"
 assert_exit 0
 assert_stdout_has "routed-preview-web-"
-assert_stdout_has "PathPrefix(\`/alpha\`)"
-assert_stdout_has "PathPrefix(\`/beta\`)"
+assert_stdout_has "Path(\`/alpha\`)"
+assert_stdout_has "PathPrefix(\`/alpha/\`)"
+assert_stdout_has "Path(\`/beta\`)"
+assert_stdout_has "PathPrefix(\`/beta/\`)"
 assert_stdout_has "Host(\`preview.web\`)"
 
 # --- the edge DIALS each instance, and the instance answers -----------------

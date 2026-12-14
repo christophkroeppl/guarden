@@ -159,9 +159,9 @@ assert_exit 0
 tunnel=$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml
 assert_file_exists "$tunnel"
 assert_file_has "$tunnel" "ingress:"
-# One path rule per preview, and the ticket's hole is measured in them.
-[ "$(grep -c 'path:' "$tunnel")" = 3 ] \
-    || _fail "expected one ingress path per preview, found $(grep -c 'path:' "$tunnel")"
+# The tunnel carries hosts, not paths: the ref boundary is Traefik's rule.
+[ "$(grep -c 'path:' "$tunnel")" = 0 ] \
+    || _fail "the tunnel still carries path rules; the boundary belongs to Traefik"
 
 # The assertions live in the .py beside this file: the path is a regex, and
 # whether one preview captures another's traffic is asked with the engine the
@@ -171,7 +171,9 @@ assert_file_has "$tunnel" "ingress:"
 edge_registry=$GUARDEN_PREFIX/var/lib/guarden/registry/traefik-production.toml
 tunnel_pub=$(sed -n 's/^cloudflared = \([0-9]*\)$/\1/p' "$edge_registry")
 [ -n "$tunnel_pub" ] || _fail "the edge holds no cloudflared publication"
-run python3 "$GUARDEN_ROOT/tests/t360-ingress-path.py" "$tunnel" "$tunnel_pub"
+edge_file=$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-preview.yml
+assert_file_exists "$edge_file"
+run python3 "$GUARDEN_ROOT/tests/t360-ingress-path.py" "$tunnel" "$edge_file" "$tunnel_pub"
 assert_exit 0
 assert_stdout_empty
 assert_stderr_empty

@@ -95,7 +95,6 @@ class RenderServiceTest(unittest.TestCase):
                 ["websecure"],
                 provider=None,
                 tunnel_entrypoints=list(tunnel_entrypoints),
-                preview_host="preview.example",
                 tunnel_only=tunnel_only,
             )
 
@@ -113,11 +112,13 @@ class RenderServiceTest(unittest.TestCase):
         self.assertNotIn("websecure", body)
         self.assertIn("cloudflared", body)
 
-    def test_a_tunnel_only_route_also_restricts_its_preview_router(self) -> None:
+    def test_an_instance_route_renders_one_router_and_stays_tunnel_only(self) -> None:
         body = self.render(
             [_route("api", ["tunnel"], ref="abc123")], tunnel_only={"api"}
         )
-        self.assertIn("-preview entrypoints: cloudflared", body)
+        self.assertIn("router: app-api-", body)
+        self.assertIn("entrypoints: cloudflared", body)
+        self.assertNotIn("-preview", body)
         self.assertNotIn("websecure", body)
 
     def test_a_tunnel_only_route_stays_off_websecure_without_cloudflared(self) -> None:

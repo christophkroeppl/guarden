@@ -283,14 +283,14 @@ def _rule(route: dict) -> str:
     no character a matcher reads as a metacharacter — but the path is quoted
     anyway, so a future ref that does cannot silently become a wildcard.
 
-    The same shape the tunnel renders for a preview (`roots._ingress_path`),
-    so the two postures agree on what a preview's URL is.
+    The boundary is explicit: `Path(/<ref>)` or `PathPrefix(/<ref>/)`, so
+    `/feat/xyz` is not captured by a preview whose ref is `feat/x`.
     """
     host = route.get("host", "")
     ref = route.get("ref", "")
     if not ref:
         return f"Host(`{host}`)"
-    return f"Host(`{host}`) && PathPrefix(`/{ref}`)"
+    return f"Host(`{host}`) && (Path(`/{ref}`) || PathPrefix(`/{ref}/`))"
 
 
 def _route_destinations(route: dict) -> list[str]:
@@ -420,7 +420,6 @@ def _tunnel_only_labels(
 def render_service(service: str, routes: list[dict], entrypoints: list[str],
                    provider: str | None, basicauthed: bool = False,
                    tunnel_entrypoints: list[str] | None = None,
-                   preview_host: str | None = None,
                    tunnel_only: set[str] | None = None,
                    tcp_slots: dict[str, str] | None = None) -> str:
     """One service's routes, as the file provider reads them.
@@ -511,25 +510,6 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                 "basicauth": basic_auth,
                 "tls": True,
             })
-        if is_tunnel and preview_host and route.get("ref"):
-            ref = route.get("ref", "")
-            rule = (
-                f"Host(`{preview_host}`) && PathPrefix(`/{ref}`)"
-                if ref else f"Host(`{preview_host}`)"
-            )
-            preview_key = f"{_router(service, route)}-preview"
-            seen_routers.add(preview_key)
-            rows.append({
-                "router": preview_key,
-                "rule": rule,
-                "entrypoints": (
-                    ["cloudflared"] if tunnel_only_here else list(tunnel_entrypoints)
-                ),
-                "target": f"http://{route.get('target', '')}",
-                "middleware": False,
-                "basicauth": False,
-                "tls": False,
-            })
     if not rows and not tcp_rows:
         return ""
     has_basicauth = bool(basicauthed) and any(
@@ -559,41 +539,6 @@ def write(service: str, body: str) -> None:
     if not body:
         return
     conf.write_file(paths.EDGE_DYNAMIC / file_name(service), body, 0o640)
-
-
-def _quote_ref(escaped_ref: str) -> str:
-    r"""`escaped_ref` as a regex fragment: its `\xNN` byte escapes kept, the
-    rest quoted.
-
-    cloudflared's `ingress.path` is a regex, and `systemd_escape` already
-    leaves a ref in a form the engine reads byte for byte: a byte outside the
-    safe set is `\xNN`, a hex escape matching that raw byte of the request
-    path, while what it passes through raw is the safe set — and `.` among
-    those is a metacharacter. So the `\xNN` runs stay as they are and
-    everything else goes through `re.escape`.
-    """
-    parts = re.split(r"(\\x[0-9a-fA-F]{2})", escaped_ref)
-    return "".join(
-        part if index % 2 else re.escape(part) for index, part in enumerate(parts)
-    )
-
-
-def _ingress_path(ref: str) -> str:
-    r"""A preview ref as cloudflared's `ingress.path`: quoted, anchored, and
-    written to survive the template's double-quoted YAML scalar.
-
-    `^/<quoted>(/|$)` because ingress matching is first-match-wins and the
-    `http_status:404` catch-all is last: an unanchored `/abc` answers `/abcd`
-    and a raw `.` answers every request on the preview hostname, so whichever
-    preview renders first wins every contested path.
-
-    The backslashes are doubled because `path:` is written between double
-    quotes, where `\xNN` is itself an escape — undoubled it decodes in transit
-    and hands the regex a bare `-` instead of `systemd_escape`'s output,
-    undoing the escaping the ref's validation depends on.
-    """
-    pattern = f"^/{_quote_ref(names.systemd_escape(ref))}(/|$)"
-    return pattern.replace("\\", "\\\\")
 
 
 def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
@@ -643,19 +588,22 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
         })
 
     previews = []
-    if config.tunnel_domain:
+    seen_preview_hosts: set[str] = set()
+    if config.tunnel_domain and traefik_target:
         for _service_name, entries in slices().items():
             for route in _recorded(_service_name, entries):
-                if "tunnel" in _route_destinations(route) and route.get("ref") \
-                        and route.get("protocol") != "tcp":
-                    # This is a tunnel route for a preview instance
-                    if not traefik_target:
-                        continue
-                    previews.append({
-                        "hostname": f"preview.{config.tunnel_domain}",
-                        "service": f"http://{traefik_target}",
-                        "path": _ingress_path(route["ref"]),
-                    })
+                if "tunnel" not in _route_destinations(route) or not route.get("ref"):
+                    continue
+                if route.get("protocol") == "tcp":
+                    continue
+                hostname = str(route.get("host", ""))
+                if not hostname or hostname in seen_preview_hosts:
+                    continue
+                seen_preview_hosts.add(hostname)
+                previews.append({
+                    "hostname": hostname,
+                    "service": f"http://{traefik_target}",
+                })
 
     if dashboard_host and dashboard_target:
         rows.append({
@@ -891,8 +839,6 @@ def sync() -> int:
         (service, render_service(service, entries, edge_entrypoints, provider,
                                  policies.get(service, False),
                                  tunnel_entrypoints=tunnel_entrypoints,
-                                 preview_host=(f"preview.{config.tunnel_domain}"
-                                               if config.tunnel_domain else None),
                                  tunnel_only=tunnel_only.get(service),
                                  tcp_slots=tcp_claims.get(service, {})))
         for service, entries in routes.items()
