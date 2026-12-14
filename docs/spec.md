@@ -154,9 +154,13 @@ to it.
   and by nothing else -- a module change converges it by
   calling `soil firewall --apply`, not by writing it
   firewall/30-admin.conf  admin/module drop-in (optional). Written by soil.
-  firewall/50-services.conf  the whole uid-matched filter set, any service's own
-  forwarding rules, and any service's own granted firewall
-  rules (§7.7). Written by the mutator.
+  firewall/50-services.conf  the nat DNAT for every granted port, the INPUT
+  accepts, the guarden-svc chain with one jump per service, the
+  resolver and root accepts, any service's own granted firewall
+  rules, and the default deny (§7.6, §7.7). Written by the mutator.
+  firewall/services/<name>.conf  one service's own guarden-svc-<name>
+  chain: its per-(publication, uid) accepts (§7.6). Written by
+  the mutator.
   creds/<name>/<KEY>.cred  systemd-credential blobs, mode 0600
   allow-gated-drop  present only if a poke may drop a service in a
   gated track
@@ -297,6 +301,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/etc/guarden/` | `0751` | `root:guarden` | `soil install`. **Stated in code, not inherited from the write protocol's `mkdir`** — that is `0777 & ~umask`, so an umask of `027` would silently produce the `0750` that locks `hose` and the service users out of the tree, the same defect `/var/lib/guarden` had |
 | `/etc/guarden/services/`, `/etc/guarden/projects.d/` | `0755` | `root:root` | `soil install`. A service user reads its own configuration through the first and `hose` globs the second, and both are in neither group; a listing here is names, not secrets |
 | `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code. The firewall's seed states it too, softly, because its phase runs before the `guarden` group exists; the edge's writer because the write protocol's `mkdir` is umask-dependent — the install rows converge the owner afterwards |
+| `/etc/guarden/firewall/services/` | `0750` | `root:guarden` | `soil install`, stated in code. The mutator's first render creates it, and because that `mkdir` carries the mutator's umask the install row converges the mode and owner afterwards |
 | `/etc/guarden/**` (files) | `0640` | `root:guarden` | the write protocol |
 | `/etc/guarden/projects.toml`, the files under `/etc/guarden/projects.d/`, `/etc/guarden/allow-gated-drop` | `0444` | `root:root` | |
 | `/etc/guarden/creds/` | `0700` | `root` | |
@@ -1009,7 +1014,7 @@ The lock names, and the composite operation each one covers:
 | `registry` | a read of the registries, the change, and the write — for one service |
 | `projects` | a project's allowlist edit. **Not** the dispatch decision: `projects.toml` is root-owned `0444` and only root writes it, so a reader of it has nothing to serialise — `hose` takes this lock never, and §3.5's rule that a reader takes no lock is what makes that true rather than accidental |
 | `overrides` | a read of every service's overrides, the change, and the write |
-| `firewall` | **the whole render, the diff, and the install of `50-services.conf`** — without it two concurrent grants each render and the stale one installs last, silently dropping the other's rule |
+| `firewall` | **the whole render, the diff, and the install of `50-services.conf` and every `services/<name>.conf`** — without it two concurrent grants each render and the stale one installs last, silently dropping the other's rule |
 | `snapshots` | the mark reconciler **and** the cleanup unit (§8.5) |
 | `swap-fstab` | the swapfile's fstab entry: read, replace or append, write (§8.7) |
 | `queue` | enqueue, dequeue, and the state of an in-flight request |
@@ -2107,8 +2112,9 @@ still converge and the run still exits `1`.
   rule after conntrack and lo — writes `10-framework.conf`, writes `30-admin.conf` (optional),
   and writes `20-ingress-nat.conf` from the enabled modules' declared ingress. It owns the
   framework, the SSH accept, the admin drop-in and the edge's forwarding; the mutator owns
-  `50-services.conf`, any service's own forwarding and any service's own granted firewall rules
-  (§7.7). The files are disjoint and each is written by exactly one program.
+  `50-services.conf` and the per-service `services/<name>.conf` files: any service's own
+  forwarding, the per-service accepts and any service's own granted firewall rules (§7.6, §7.7).
+  The files are disjoint and each is written by exactly one program.
 
   **`soil firewall --apply` refuses (exit 1, installs nothing) unless all of:** `00-ssh.conf` exists,
   is 0600 root:root, its accept is the first rule in `guarden-ssh`, and the INPUT jump to
@@ -2356,7 +2362,7 @@ refuses anything else with exit `2` naming the request it would have to be — a
 open a port the repository never asked for, because a grant with no manifest request has no
 container to translate to (§4) and rendering it would be inventing a destination. It creates
 the service's `overrides.toml` if absent, adds the public port,
-renders `50-services.conf` whole, prints the diff against what is installed, and installs it —
+renders the firewall set whole, prints the diff against what is installed, and installs it —
 all under the `firewall` lock. A public port another service already forwards is refused with
 exit `1` and the holder named.
 
@@ -2369,7 +2375,7 @@ direction of travel as every other grant in the system: the manifest asks, the a
 and neither can do the other's job.
 
 `weedr firewall open` is the same shape of act for the same reason, and §7.7 is its contract: it
-installs a rule the manifest asked for by name, renders `50-services.conf` whole, prints the
+installs a rule the manifest asked for by name, renders the firewall set whole, prints the
 diff and installs, all under the `firewall` lock, and refuses with exit `2` anything the
 manifest did not ask for. Two services asking for one rule is not a conflict — deduplication is
 a property of the set (§7.7) — so there is no holder to name and no exit `1` case here. What
@@ -2699,8 +2705,8 @@ left alone, by the same rule the service's removal follows.
 **A `firewall:` entry is validated here and installed nowhere.** The renderer checks the closed
 shape of §4 and refuses the same malformed input it refuses everywhere else, and it writes the
 entry into the registry as a *request* for the mutator to read — it renders no firewall rule,
-because a renderer that emitted rules would be a second writer on `50-services.conf` with no
-`firewall` lock, which is the precise failure §3.5's lock exists to prevent.
+because a renderer that emitted rules would be a second writer on the mutator's firewall files
+with no `firewall` lock, which is the precise failure §3.5's lock exists to prevent.
 
 **These refusals are guardrails against accidents, not a security boundary.** A unit source is
 arbitrary configuration and a text check cannot be a boundary. The isolation boundary is the
@@ -3689,19 +3695,37 @@ with the accept rules above it. Order is the whole of it: accepts first, then on
 
 ```
 filter OUTPUT
-  -A guarden-svc -d 127.0.0.1 --dport <pub> -m owner --uid-owner <allowed-uid> -j ACCEPT
-  ... one per (publication, allowed uid) ...
+  -A OUTPUT -j guarden-svc
+
+filter guarden-svc                                   # 50-services.conf
+  ... bind policing: a squatter's reply on a publication is logged and dropped ...
+  -A guarden-svc -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  -A guarden-svc -d 127.0.0.1 -p tcp -m owner --uid-owner 0 -j ACCEPT
   -A guarden-svc -d 127.0.0.53 -p udp --dport 53 -m owner --uid-owner <service-uid> -j ACCEPT
   -A guarden-svc -d 127.0.0.53 -p tcp --dport 53 -m owner --uid-owner <service-uid> -j ACCEPT
-  ... one per service uid, plus root's pair ...
+  ... one pair per service uid, plus root's pair ...
   -A guarden-svc -d 127.0.0.53 -p udp --dport 53 -m owner --uid-owner 0 -j ACCEPT
   -A guarden-svc -d 127.0.0.53 -p tcp --dport 53 -m owner --uid-owner 0 -j ACCEPT
   ... root's pair, for the host's own name lookups ...
   -A guarden-svc -s 127.0.0.53 -p udp --sport 53 -j ACCEPT
   -A guarden-svc -s 127.0.0.53 -p tcp --sport 53 -j ACCEPT
   ... the reply to those queries, source-address matched with NO owner match ...
-  -A guarden-svc -d 127.0.0.0/8 -j DROP
+  -A guarden-svc -j guarden-svc-<name>                # one per registered service
+  ... tunnel accepts, then granted firewall rules ...
+  -A guarden-svc -d 127.0.0.0/8 -j DROP               # always the last rule
+
+filter guarden-svc-<name>                            # services/<name>.conf
+  -A guarden-svc-<name> -d 127.0.0.1 -p tcp --dport <pub> -m owner --uid-owner <allowed-uid> -j ACCEPT
+  ... one per (publication, allowed uid) ...
 ```
+
+**The per-service chain is where the accepts live, and the deny is not in it.** `guarden-svc`
+enters every service's chain with a jump above the single `DROP`; a jump that matches nothing
+returns to the next rule, and an `ACCEPT` in the sub-chain ends the traversal as an accept. So
+every accept is evaluated before the deny by the shape of the graph rather than by the renderer
+keeping a line-ordering convention. The chain is `guarden-svc-<name>` unless that would exceed
+iptables' 28-character chain-name limit, in which case it is a stable `gsvc-<sha256 prefix>`
+alias, so render and reload agree on the name.
 
 **A TCP slot adds accepts and no new chain.** For a `tunnel` TCP claim the cloudflared uid is accepted on the *edge's* slot publication (so it reaches Traefik) and the edge uid is accepted on the service publication (so Traefik reaches the container); the tunnel uid gets no direct accept on the service publication, unlike an HTTP tunnel route, because that would bypass Traefik. For an `edge` TCP claim the public DNAT and INPUT accept are the grant's, and the edge uid's accept on the service publication is the same one every edge route gets.
 
@@ -3783,14 +3807,14 @@ nothing else. Only the resolver holds that address and port, a loopback source i
 forgeable from a service uid, and neither accept names a uid, a port range, or a destination
 beyond the resolver's own — the same closed shape the uid-matched accepts have.
 
-**A creation reaches this render whenever the host holds a set at all.** The set is one
-file, so a service that brings only its uid still has to be in it before anything of it
-starts: `weedr service create` renders when `50-services.conf` exists even if the firewall
-unit is not installed, because other verbs (`weedr port open`, a granted rule) write that
-file unconditionally and the `soil firewall --apply` which first installs the unit loads
-whatever the file holds — a uid absent from it would meet the deny from the moment it does.
-While the host holds neither the file nor the unit there is no set to be missing from, and
-the first render reads the whole registry anyway.
+**A creation reaches this render whenever the host holds a set at all.** The set is
+`50-services.conf` plus the per-service files under `services/`, so a service that brings only
+its uid still has to be in it before anything of it starts: `weedr service create` renders when
+`50-services.conf` exists even if the firewall unit is not installed, because other verbs
+(`weedr port open`, a granted rule) write that file unconditionally and the `soil firewall
+--apply` which first installs the unit loads whatever the set holds — a uid absent from it
+would meet the deny from the moment it does. While the host holds neither the file nor the
+unit there is no set to be missing from, and the first render reads the whole registry anyway.
 
 **This is what the deny must not be confused with.** The drop is on `-d 127.0.0.0/8`, and
 it does not touch outbound traffic: a package update, a git fetch and a call to the outside
@@ -3900,7 +3924,7 @@ remove a rule guarden rendered, reorder one, or take the policy of a chain away 
 allow = ["wireguard-peer"]  # requested rule names the admin has agreed to install
 ```
 
-and renders `50-services.conf` whole, prints the diff, and installs it, all under the `firewall`
+and renders the firewall set whole, prints the diff, and installs it, all under the `firewall`
 lock, exactly as `weedr port open` does. `weedr firewall close <name> <rule-name>` removes it and
 re-renders the same way. A rule no manifest requested **may not be granted at all** — exit `2`
 naming the `firewall:` entry it would have to be — because the manifest asks and the admin

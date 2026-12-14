@@ -532,18 +532,6 @@ def _service_accept_map(
     return result
 
 
-def _accept_lines_from_map(
-    accept_map: dict[str, dict[int, dict[int, str]]],
-) -> list[str]:
-    """Re-create the flat accept lines from the structured map.
-
-    Used only to keep the main ``50-services.conf`` free of per-(publication,
-    uid) accepts after the refactor; the per-service files render through
-    :func:`_service_file_lines` instead.
-    """
-    return []
-
-
 def service_chain_name(name: str) -> str:
     """The per-service chain name used in ferm and iptables.
 
@@ -870,15 +858,19 @@ def _cloudflare_ranges() -> list[str]:
 
 
 def installed() -> str:
-    """Read all root-owned .conf files in the firewall directory, in lexical order.
-
-    Only root-owned files are loaded; non-root files are skipped with a warning.
+    """Read the root-owned .conf files in the firewall directory and in its
+    services/ subdirectory, in lexical order over full paths. Non-root-owned
+    files are skipped with a warning.
     """
     firewall_dir = paths.FIREWALL
     if not firewall_dir.is_dir():
         return ""
     out = []
-    for conf_file in sorted(firewall_dir.glob("*.conf")):
+    files = sorted([
+        *firewall_dir.glob("*.conf"),
+        *SERVICES_DIR.glob("*.conf"),
+    ], key=str)
+    for conf_file in files:
         try:
             stat = conf_file.stat()
             if stat.st_uid != 0:

@@ -9,16 +9,19 @@ ConditionPathExists=/etc/guarden/firewall/10-framework.conf
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-# All root-owned .conf files in /etc/guarden/firewall/ are loaded in lexical
-# order, so 00-ssh.conf is first by construction. The files are
+# All root-owned .conf files under /etc/guarden/firewall/ are loaded in
+# lexical order, so 00-ssh.conf is first by construction. The files are
 # 00-ssh.conf (root, seed-once, the SSH accept), 10-framework.conf (soil),
-# 20-ingress-nat.conf (soil), 30-admin.conf (admin/module drop-in) and
-# 50-services.conf (the mutator).
+# 20-ingress-nat.conf (soil), 30-admin.conf (admin/module drop-in),
+# 50-services.conf (the mutator) and services/*.conf (the mutator, one per
+# service). The loader's find is recursive, so both 50-services.conf and
+# services/*.conf are loaded in lexical order over full paths.
 #
 # Non-root-owned files are skipped, matching the Python validator in
 # firewall.py:installed() -- a service user must not be able to add a rule by
-# writing a .conf file into a root-owned directory. The directory is 0755 root
-# so only root can create a file here, but the check is defence in depth: the
+# writing a .conf file into a root-owned directory. /etc/guarden/firewall/
+# is 0750 root:guarden and services/ under it is 0750 root:guarden, so only
+# root can create a file here, but the check is defence in depth: the
 # validator and the shell that feeds ferm must agree, or a file the validator
 # warned about still reaches the firewall.
 ExecStart=/bin/sh -c 'find /etc/guarden/firewall/ -name "*.conf" -user 0 | sort | xargs cat 2>/dev/null > /etc/guarden/firewall/.combined.conf; exec /usr/sbin/ferm /etc/guarden/firewall/.combined.conf'

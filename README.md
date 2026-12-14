@@ -158,7 +158,7 @@ nothing) unless all of these hold.
 
 ```sh
 ferm --version                # the firewall engine on this host
-ls /etc/guarden/firewall/     # what guarden intends: 00-ssh.conf, 10-framework.conf, 20-ingress-nat.conf, 30-admin.conf, 50-services.conf
+ls /etc/guarden/firewall/     # what guarden intends: 00-ssh.conf, 10-framework.conf, 20-ingress-nat.conf, 30-admin.conf, 50-services.conf, services/
 iptables-save                 # what the host is actually running
 ```
 
@@ -292,9 +292,10 @@ nat PREROUTING rules that forward `80/tcp` to the edge's redirect publication an
 different protocol and a different rule. `443/udp` is HTTP/3, served by the edge from the same TLS
 entrypoint; it is additive, and a browser or a network that cannot use it loses nothing.
 `soil sysctl` holds `net.ipv4.ip_unprivileged_port_start` at `1024`, so nothing unprivileged on
-the host can bind below 1024 — the edge is not an exception, it is a service like the others. The mutator owns a
-separate file, `50-services.conf`, for the uid-matched filter set and any service's own granted
-forwarding; `soil` owns the other two, and neither file is written by both.
+the host can bind below 1024 — the edge is not an exception, it is a service like the others.
+The mutator owns `50-services.conf` and the per-service chains under `services/` for the
+uid-matched filter set and any service's own granted forwarding; `soil` owns the other two, and
+neither program writes the other's files.
 
 The edge's names also resolve on the box. `weedr` keeps one fenced block in `/etc/hosts`
 (`# BEGIN guarden cloudflared` … `# END guarden cloudflared`): one `10.0.2.2 <name>` line for

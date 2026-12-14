@@ -281,10 +281,14 @@ The firewall file layout is now:
 10-framework.conf   soil's skeleton
 20-ingress-nat.conf soil's PREROUTING DNAT per forwarded port
 30-admin.conf       admin/module drop-in (new, optional)
-50-services.conf    the mutator's uid-matched set (renamed from 30-services.conf)
+50-services.conf    the mutator's set: DNAT, INPUT accepts, guarden-svc jumps,
+                    resolver/root accepts, granted rules, the default deny
+services/<name>.conf  one service's guarden-svc-<name> chain: its
+                    per-(publication, uid) accepts
 ```
 
-Every root-owned `.conf` is loaded in lexical order. Non-root files are skipped with a warning.
+Every root-owned `.conf` under `/etc/guarden/firewall/` and its `services/` subdirectory is
+loaded in lexical order. Non-root files are skipped with a warning.
 `0640` is the default mode for config files under `/etc/guarden`; `00-ssh.conf` stays `0600`.
 
 ### compressed swap, if you asked for it
@@ -882,7 +886,8 @@ The rest of the host, and where to look when a path is not what you expected:
 | `/etc/guarden/firewall/10-framework.conf` | ferm skeleton, the interface's `route_localnet` — written by `soil firewall`. No grant reaches this file |
 | `/etc/guarden/firewall/20-ingress-nat.conf` | the edge's three forwarding rules, from the enabled modules' declared ingress — written by `soil firewall`. Each is a `PREROUTING` DNAT and nothing else |
 | `/etc/guarden/firewall/30-admin.conf` | admin/module drop-in (optional) — written by `soil firewall` |
-| `/etc/guarden/firewall/50-services.conf` | the whole uid-matched filter set, any service's own forwarding and any service's own granted firewall rules, same shape — written by the mutator, under the `firewall` lock |
+| `/etc/guarden/firewall/50-services.conf` | the nat DNAT for every granted port, the INPUT accepts, the `guarden-svc` chain and its per-service jumps, the resolver/root accepts, any service's own granted firewall rules, and the default deny — written by the mutator, under the `firewall` lock |
+| `/etc/guarden/firewall/services/<name>.conf` | one service's own `guarden-svc-<name>` chain: its per-(publication, uid) accepts — written by the mutator, under the `firewall` lock |
 | `/etc/guarden/creds/<name>/<KEY>.cred` | one systemd-credential blob per key, `0600 root` |
 | `/etc/apt/apt.conf.d/80guarden-snapper` | the `DPkg::Pre-Invoke` hook that snapshots `root` before every package transaction |
 | `/etc/snapper/configs/<service>-<vol>` | written by soil and converged to the fixed value set |
@@ -1045,16 +1050,18 @@ out of order. If a port is open and should not be, find the grant:
 grep -A3 '\[ports\]' /etc/guarden/services/*/overrides.toml
 ```
 
-To see what guarden *intends*, read the three files the two programs write:
+To see what guarden *intends*, read the files the two programs write:
 
 ```sh
 cat /etc/guarden/firewall/50-services.conf
+cat /etc/guarden/firewall/services/*.conf
 ```
 
 `soil firewall` writes `10-framework.conf` and `20-ingress-nat.conf`; the mutator writes
-`50-services.conf` and nothing else. The two are disjoint and each has exactly one writer, so a
-rule that appears in both is a defect. `50-services.conf` is the only file a firewall grant can
-reach: `10-framework.conf` is the policy baseline and no grant touches it.
+`50-services.conf` and `services/<name>.conf`. The two programs' files are disjoint and each
+has exactly one writer, so a rule that appears in both is a defect. `50-services.conf` is the
+only file a granted firewall rule can reach: `10-framework.conf` is the policy baseline and no
+grant touches it.
 
 To see what the host is *actually running*, read the ruleset. These are ferm files, and ferm
 compiles them to iptables, so the live rules are directly visible — an earlier version of this
@@ -1150,7 +1157,7 @@ for.
 **Two host invariants guarden depends on and cannot enforce are detected, not merely refused.**
 `soil sysctl --check` and `weedr service list` both report:
 
-- IPv6 has been re-enabled. Every rule in `50-services.conf` is IPv4.
+- IPv6 has been re-enabled. Every rule in the mutator's firewall files is IPv4.
 - `net.ipv4.ip_unprivileged_port_start` is not `1024`. `soil sysctl` **sets** it and owns the
   key, so this is drift against a value guarden converges rather than against a convention
   somebody has to honour. If it has been lowered — and a base image that ships `0` is the

@@ -132,11 +132,11 @@ the spec. The short version:
   `net.ipv4.conf.<ingress-if>.route_localnet=1` on the ingress interface and nowhere else.
   `soil firewall`   writes `10-framework.conf` and `20-ingress-nat.conf` — the edge's three
   forwarding rules, from the enabled modules' declared ingress — and the mutator writes
-  `50-services.conf`: the whole uid-matched filter set, any service's own granted forwarding and
-  any service's own granted firewall rules.
-  The two files are disjoint and each has exactly one writer. `443/udp` is a different protocol
-  from `443/tcp`, so the edge's ingress is three rules, not two. No unprivileged process binds
-  anything below 1024 and no program gains a capability. `REDIRECT` does not work here: it
+  `50-services.conf` and `services/<name>.conf`: the per-service uid-matched filter set, any
+  service's own granted forwarding and any service's own granted firewall rules.
+  The two programs' files are disjoint and each has exactly one writer. `443/udp` is a
+  different protocol from `443/tcp`, so the edge's ingress is three rules, not two. No
+  unprivileged process binds anything below 1024 and no program gains a capability. `REDIRECT` does not work here: it
   rewrites the destination to the incoming interface's own address, and the edge listens only on
   loopback. **ferm is the only firewall. ufw is not installed.** guarden runs **ferm** and nothing
   else. `ufw` is **uninstalled** by installation and is **not** in any package list, on any family,
