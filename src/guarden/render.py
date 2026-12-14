@@ -1156,7 +1156,7 @@ def check_ingress(document: manifest_mod.Manifest, context: Context) -> str:
         raise errors.GuardenError(
             f"{context.config.path}: ingress.alias is empty and {context.service} renders host "
             f"entries, so every rendered AddHost= would resolve to nothing; `soil install` "
-            f"derives the alias from the pinned -g and writes it there ",
+            f"derives the alias from the pinned -g and writes it there.",
             errors.HOST_NOT_AS_ASSUMED,
         )
     return context.config.alias

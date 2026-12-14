@@ -404,13 +404,15 @@ than where the renderer reads, and nothing would look at it. The file name is th
 and the user manager is per service uid, so two services created from one template do not
 share a unit.
 
-**Two templates ship.** `soil install` copies `src/guarden/templates/` to
-`/usr/lib/guarden/templates/`, and that tree carries a `services/` subdirectory with `postgres`
-and `vaultwarden` in it, so a host that has just been installed already holds a set:
+**The template set ships with guarden.** `soil install` copies
+`src/guarden/templates/` to `/usr/lib/guarden/templates/`, and that tree carries a `services/`
+subdirectory with one directory per shipped template, so a host that has just been installed
+already holds a set:
 
 ```
 $ ls /usr/lib/guarden/templates/services/
-postgres  vaultwarden
+bitcoin-knots  dbx  filestash  hermes  jellyfin  oxicloud
+pgbouncer      postgres  rustfs  umami  vaultwarden
 ```
 
 **The set is empty only on a host whose templates were taken away**, and then `create` is

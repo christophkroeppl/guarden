@@ -1271,7 +1271,8 @@ Validation rules:
 - `config_files` is a list of entries, each a mapping with the closed key set `source` and
   `target` and nothing else. `source` is a path inside the repository: not absolute, and with no
   empty, `.` or `..` component. `target` is an absolute path inside the container matching
-  `^/[^/]+(/[^/]+)*$`. Two entries may not name the same `target`, because the rendered file
+  `^/[^/]+(/[^/]+)*$` with no empty, `.` or `..` component. Two entries may not name the same
+  `target`, because the rendered file
   would be written twice. The check is on the manifest's own shape; whether `source` exists in
   the tree is the renderer's question (§6.3).
 - **A manifest that provides the `db` kind must declare a volume.** It is refused, exit `2`,
@@ -1500,7 +1501,9 @@ post-processes its output, and owns every field the design has an opinion about:
 
 So `loom` invoking `podlet` does not weaken the rule that the mutator never runs a program over repository input — the mutator runs no program at all over repository input, and podlet runs as the unprivileged renderer, which is exactly where that rule puts the conversion.
 
-The secret schema is a **varlock schema**, `.guarden/.env.schema`, and there is no
+The secret schema is a **varlock schema**, `.guarden/.env.schema`, named by the manifest's
+`schema:` as a path inside the app directory: not absolute, and with no empty, `.` or `..`
+component. There is no
 `.env.example` — the schema is the single source of truth and the two are never kept in step
 because there is only one. guarden does **not** run varlock, does not depend on it, and is not
 installed by `soil`; the annotations are read as text, which is why the four below are the only
@@ -3386,9 +3389,9 @@ edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 ```
 
 One sorted line per name. The names are the cloudflared `host` values in
-`/var/lib/guarden/shared/*/routes.toml` plus the `.guarden` hosts named by the edge's dynamic
-files (`traefik.guarden`, the dashboard, among them), because cloudflared and other consumers
-resolve through the system resolver and cannot use `AddHost=`. Three limits are
+`/var/lib/guarden/shared/*/routes.toml` plus any `.guarden` host the edge's dynamic files name,
+because cloudflared and other consumers resolve through the system resolver and cannot use
+`AddHost=`. Three limits are
 part of the mechanism:
 
 - The block is **fenced and managed**: everything outside the fence is the operator's and is

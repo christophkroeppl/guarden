@@ -494,7 +494,7 @@ class DispatchTest(unittest.TestCase):
     the questions were asked — the creator makes the directory itself — so
     keying the dispatch on it would skip the questions entirely and read an
     empty tree. That was a real defect: the suite caught it in the VM, where
-    the creator refused with "the tree carries no.guarden/service.yml" after
+    the creator refused with "the tree carries no .guarden/service.yml" after
     the questions had been skipped.
     """
 

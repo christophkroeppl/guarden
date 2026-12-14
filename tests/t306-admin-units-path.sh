@@ -13,7 +13,7 @@
 # was false, because `render._dropins` reads the admin path and merges what
 # it finds into the rendered unit.
 #
-# The decision  is the second option: **the admin path is the
+# The decision is the second option: **the admin path is the
 # injection point, and there is no staging copy of it anywhere.** The
 # alternative — implementing the `units.d` → admin-path copy — was refused
 # because it would give the admin's own configuration TWO ways to reach a
