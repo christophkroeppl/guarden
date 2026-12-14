@@ -165,8 +165,13 @@ assert_file_has "$tunnel" "ingress:"
 
 # The assertions live in the .py beside this file: the path is a regex, and
 # whether one preview captures another's traffic is asked with the engine the
-# pattern is written for, against the file re-read as YAML.
-run python3 "$GUARDEN_ROOT/tests/t360-ingress-path.py" "$tunnel"
+# pattern is written for, against the file re-read as YAML. The edge's
+# cloudflared publication is passed so the test can assert that every preview
+# row targets Traefik, never an instance publication.
+edge_registry=$GUARDEN_PREFIX/var/lib/guarden/registry/traefik-production.toml
+tunnel_pub=$(sed -n 's/^cloudflared = \([0-9]*\)$/\1/p' "$edge_registry")
+[ -n "$tunnel_pub" ] || _fail "the edge holds no cloudflared publication"
+run python3 "$GUARDEN_ROOT/tests/t360-ingress-path.py" "$tunnel" "$tunnel_pub"
 assert_exit 0
 assert_stdout_empty
 assert_stderr_empty

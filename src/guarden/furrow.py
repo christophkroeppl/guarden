@@ -386,6 +386,17 @@ def _wants_build(source: Path) -> bool:
     carrying a `build:` key and a quadlet unit carrying any `Build*` key in
     `[Container]` are the two spellings.
     """
+    guarden_dir = source / manifest_mod.MANIFEST_REL.parent
+    candidates = sorted(guarden_dir.glob("service*.yml")) + sorted(
+        guarden_dir.glob("*.service.yml")
+    )
+    for path in candidates:
+        try:
+            declared = manifest_mod.read(path)
+        except errors.GuardenError:
+            continue
+        if declared.build:
+            return True
     compose_file = source / compose.COMPOSE_REL
     if compose_file.is_file():
         document = compose.document(compose_file)
@@ -578,9 +589,62 @@ def _ingest_argv(entry: dict) -> tuple[str, ...]:
 def _preview_drop(args) -> int:
     """`furrow preview drop <name> <ref>`, by the one verb a removal has."""
     target = f"{args.name}/{args.ref}"
-    _weedr("remove", target, f"dropping the preview instance {target}")
+    resolved = names.resolve(
+        target, list(config_mod.load().tracks), allow_default=False
+    )
+    with conf.lock(_deploy_lock(resolved)):
+        _weedr("remove", target, f"dropping the preview instance {target}")
+        _sync_roots()
     sys.stdout.write(f"dropped the instance {args.ref} of {args.name}\n")
     return 0
+
+
+def _images_missing(resolved: names.Resolved, app: str) -> bool:
+    """Whether a declared build image is absent from the service's store.
+
+    A previously failed build has already copied the tree and recorded its
+    source hash, so a same-sha retry converges and would skip the build while
+    the units start an image that was never produced. The store is the fact,
+    not the hash.
+    """
+    home = paths.service_home(resolved.name)
+    base = home.joinpath(*app.split("/")) if app else home
+    from guarden import service as service_mod
+
+    path = service_mod._manifest_in(base, resolved.track.name)
+    if not path.is_file():
+        return False
+    try:
+        document = manifest_mod.read(path)
+    except errors.GuardenError:
+        return False
+    for entry in document.build:
+        result = tool.call(
+            tool.runuser_as(resolved.name, "podman", "image", "exists", entry.image),
+            cwd="/tmp",
+        )
+        if not result.ok:
+            return True
+    return False
+
+
+def _sync_roots() -> None:
+    """`roots sync` as the same guarden user, after a unit change.
+
+    The edge watches its dynamic directory, so this is what makes a new or
+    removed router visible without an edge restart. The tunnel's ingress file
+    is also written here but cloudflared reads it only at start; a changed
+    hostname still needs the pod restarted, and that is an operator step.
+    """
+    roots = paths.BIN / "roots"
+    if not roots.is_file():
+        return
+    result = tool.call([str(roots), "sync"], cwd="/tmp")
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        sys.stderr.write(
+            errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
+        )
 
 
 def _render(entry: dict, resolved: names.Resolved, app: str) -> Path:
@@ -777,6 +841,8 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     converged create repairs the tree, and the start is idempotent.
     """
     existing = registry.load(resolved.name)
+    record = registry.load(resolved.name)
+    app = record.app if record is not None else ""
     missing = existing is None or (
         resolved.escaped_ref is not None and resolved.escaped_ref not in existing.instances
     )
@@ -788,9 +854,9 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
         unchanged = False
     else:
         unchanged = not _would_change(entry, target)
+        if unchanged and entry.get("build") and _images_missing(resolved, app):
+            unchanged = False
 
-    record = registry.load(resolved.name)
-    app = record.app if record is not None else ""
     label = apps.label(target, app)
     _step("ensure", f"{label}: " + (
         "weedr service ingest --from poke" if missing else "the registry already has an entry"
@@ -803,7 +869,12 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
 
         if entry.get("build"):
             _step("build", f"{label}: weedr service build")
-            _weedr("build", resolved.name, f"the build of {resolved.name} failed")
+            _weedr(
+                "build",
+                target,
+                f"the build of {resolved.name} failed",
+                *_ingest_argv(entry),
+            )
         else:
             _step("build", f"{label}: no build instruction, so no build call")
 
@@ -828,6 +899,7 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
 
     _step("start", f"{label}: weedr service start")
     _weedr("start", target, f"{target} did not start")
+    _sync_roots()
     entry["outcome"] = 0
     entry["error"] = None
     sys.stdout.write(

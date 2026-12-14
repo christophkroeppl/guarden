@@ -1,0 +1,6 @@
+[Unit]
+Description=manifest build web
+
+[Container]
+Image=localhost/manifest-build-web:latest
+Exec=sleep infinity

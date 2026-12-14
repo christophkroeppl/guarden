@@ -840,6 +840,7 @@ def check_containers(document: manifest_mod.Manifest, source: Source) -> None:
     for block, entries in (
         ("routes", [(route.container, "routes") for route in document.routes]),
         ("ports", [(entry.container, "ports") for entry in document.ports]),
+        ("build", [(entry.container, "build") for entry in document.build]),
         ("siblings", [(entry.container, "siblings") for entry in document.siblings]),
         ("widgets", [(widget.container, "widgets") for widget in document.widgets]),
     ):
@@ -850,6 +851,15 @@ def check_containers(document: manifest_mod.Manifest, source: Source) -> None:
                     f"{container!r}, and the unit source {source.origin} defines "
                     f"{', '.join(defined)}"
                 )
+    for entry in document.build:
+        unit = source.units.get(entry.container)
+        declared = unit.one("Container", "Image") if unit is not None else None
+        if declared and declared.strip() != entry.image:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: the build entry for {entry.container!r} "
+                f"tags {entry.image!r}, and its unit declares Image={declared.strip()!r}; "
+                f"the two halves of one image must agree"
+            )
     _check_siblings(document, source)
 
 
@@ -2167,7 +2177,20 @@ def _image_warnings(source: Source, context: Context | None) -> list[str]:
 
 
 
-def load_manifest(directory: Path) -> manifest_mod.Manifest:
+def load_manifest(directory: Path, environment: str | None = None) -> manifest_mod.Manifest:
+    """The repository's manifest, preferring the track's own file.
+
+    `service.<environment>.yml` (or `<environment>.service.yml`) is the same
+    per-track selection the mutator makes, and the render has to make it too:
+    a preview's unit source is `service.preview.yml`, and rendering the base
+    file would allocate one host set and render another.
+    """
+    guarden = directory / manifest_mod.MANIFEST_REL.parent
+    if environment:
+        for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
+            path = guarden / candidate
+            if path.is_file():
+                return manifest_mod.accept(path)
     path = directory / manifest_mod.MANIFEST_REL
     if not path.is_file():
         raise errors.GuardenError(

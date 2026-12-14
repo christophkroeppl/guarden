@@ -1,0 +1,7 @@
+project: manifest-build
+units: .guarden/quadlet/
+build:
+  - container: web
+    image: localhost/manifest-build-web:latest
+    context: .
+    dockerfile: recipes/web/Containerfile

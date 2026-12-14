@@ -37,8 +37,8 @@ def matches(rule: dict, request: str) -> bool:
 
 
 def main() -> int:
-    if len(sys.argv) != 2:
-        sys.stderr.write("usage: t360-ingress-path.py TUNNEL-CONFIG\n")
+    if len(sys.argv) != 3:
+        sys.stderr.write("usage: t360-ingress-path.py TUNNEL-CONFIG EDGE-PUBLICATION\n")
         return 2
     with open(sys.argv[1], encoding="utf-8") as handle:
         document = yaml.safe_load(handle)
@@ -47,20 +47,29 @@ def main() -> int:
         return 1
 
     previews = [rule for rule in document["ingress"] if isinstance(rule, dict) and "path" in rule]
-    by_target = {str(rule.get("service")): rule for rule in previews}
     check(
         len(previews) == 3,
         "the three preview routes should each render exactly one ingress path, "
         f"got {[rule.get('path') for rule in previews]}",
     )
+    edge_target = f"http://10.0.2.2:{sys.argv[2]}"
+    for rule in previews:
+        check(
+            str(rule.get("service")) == edge_target,
+            f"a preview row targets {rule.get('service')!r}, and preview traffic must go "
+            f"through Traefik at {edge_target!r}, never an instance publication",
+        )
 
-    def preview(publication: int) -> dict | None:
-        return by_target.get(f"http://routed-preview:{publication}")
+    def pick(own: str, other: str) -> dict | None:
+        candidates = [
+            rule for rule in previews if matches(rule, own) and not matches(rule, other)
+        ]
+        return candidates[0] if len(candidates) == 1 else None
 
     # The ticket's headline: a preview whose ref is `.` must not match a
     # request for another preview's ref. First-match-wins makes an unanchored
     # `/."` the rule that answers every contested path on the hostname.
-    dot = preview(32001)
+    dot = pick("/.", "/abc")
     check(dot is not None, "the preview with ref '.' rendered no ingress rule")
     if dot is not None:
         check(
@@ -84,7 +93,7 @@ def main() -> int:
         )
 
     # Anchoring: `/abc` is the preview's own path, `/abcd` is another ref's.
-    abc = preview(32002)
+    abc = pick("/abc", "/abcd")
     check(abc is not None, "the preview with ref 'abc' rendered no ingress rule")
     if abc is not None:
         check(
@@ -108,7 +117,7 @@ def main() -> int:
     # double-quoted YAML scalar `\x2d` decodes to `-` in transit, undoing the
     # escaping, and the engine must still match the raw request `/feature-x`
     # (a hex escape does that; a decoded `-` only appears to).
-    fx = preview(32003)
+    fx = pick("/feature-x", "/feature-xother")
     check(fx is not None, "the preview with ref 'feature-x' rendered no ingress rule")
     if fx is not None:
         check(

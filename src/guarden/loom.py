@@ -78,9 +78,9 @@ def _lines(plan: render_mod.Plan) -> str:
 def do_render(args: argparse.Namespace) -> int:
     source = Path(args.source_dir)
     out = Path(args.out)
-    document = render_mod.load_manifest(source)
-    unit_source = render_mod.resolve_unit_source(source, document)
     context = render_mod.resolve_context(args.service, args.instance)
+    document = render_mod.load_manifest(source, context.track.name)
+    unit_source = render_mod.resolve_unit_source(source, document)
     plan = render_mod.build(source, document, unit_source, context)
     render_mod.write(plan, out)
     _report(plan)

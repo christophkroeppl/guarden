@@ -1,0 +1,2 @@
+FROM scratch
+RUN this root recipe must not be used

@@ -649,9 +649,11 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
                 if "tunnel" in _route_destinations(route) and route.get("ref") \
                         and route.get("protocol") != "tcp":
                     # This is a tunnel route for a preview instance
+                    if not traefik_target:
+                        continue
                     previews.append({
                         "hostname": f"preview.{config.tunnel_domain}",
-                        "service": f"http://{route.get('target', '')}",
+                        "service": f"http://{traefik_target}",
                         "path": _ingress_path(route["ref"]),
                     })
 

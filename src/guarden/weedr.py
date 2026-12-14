@@ -359,6 +359,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     build = top["service"]["verbs"]["build"]
     cli.add_name(build, "the service whose own tree the build runs on")
+    build.add_argument(
+        "--from",
+        dest="from_",
+        nargs=2,
+        metavar=("KIND", "SOURCE"),
+        help="build a confined staged tree instead of the home: poke <project>@<sha>",
+    )
 
     commit = top["service"]["verbs"]["commit"]
     cli.add_name(commit, "the service whose deployed sha is recorded")
@@ -1397,20 +1404,23 @@ def _stop(args) -> int:
 
 
 def _build(args) -> int:
-    """`podman build` as the service user, from the service's own tree.
+    """`podman build` as the service user, from a confined source tree.
 
-    The image is tagged with the reference the unit source declares for each
-    container (spec 6.6 step 2). The build context is the service's home, which
-    holds the staged source tree — the unit source, the compose file, the
-    Containerfile and the application's own files. A `COPY` resolves against
-    the context directory, so a Containerfile that says
-    `COPY Cargo.toml Cargo.lock ./` needs those files IN the home: the home
-    holds the whole staged tree, and the tree's own ignore file decides what
-    the build does not see (spec 6.6) — with guarden's own exclusion written
-    into that file below, because the repository's may be absent.
-    `runuser -u <service>` runs podman with the service's uid and subuid range,
-    so the container can map root. A failure exits `1` and names the verb; a
-    success prints the image reference(s) built.
+    The image references and recipes are the manifest's `build:` entries: a
+    container, its `image:`, the Containerfile and context inside the service's
+    tree, and the build args (the market among them). The tree is the service's
+    home by default, or -- for a deploy -- the poke tree named by
+    `--from poke <project>@<sha>`, which is confined to `paths.STAGING` and to
+    the service's own project. `furrow` passes it because it builds BEFORE it
+    installs the new tree into the home; building the home would build the
+    previous deploy.
+
+    The build runs on a copy of the tree under the service's home, never on the
+    staged tree itself: guarden writes its ignore exclusion into the context,
+    and the staged tree belongs to `hose`. Every image is built to a
+    `:candidate` tag first and the declared references are retagged only after
+    every build succeeded, so a failure on the third image leaves all `:latest`
+    tags and running containers as they were.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1428,37 +1438,90 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    app_dir = paths.app_home(resolved.name, record.app)
-    manifest = manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
-    source = render.resolve_unit_source(app_dir, manifest)
-
-    built: list[str] = []
-    if manifest.grouping == manifest_mod.GROUPING_ONE_SERVICE and not source.containers():
-        shipped = apps.discover(home)
-        for app in shipped:
-            app_dir = home / app.root.relative_to(home) if app.root != home else home
-            app_manifest = manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
-            app_source = render.resolve_unit_source(app_dir, app_manifest)
-            for container in app_source.containers():
-                built.extend(_build_container(home, app_dir, resolved.name, container))
-        if not built:
+    tree = home
+    from_arg = getattr(args, "from_", None)
+    if from_arg:
+        kind, source = from_arg
+        if kind != "poke":
             raise errors.GuardenError(
-                f"{resolved.name} has no unit source with a build instruction, "
-                "so there is nothing to build",
+                f"build --from takes `poke`, not {kind!r}; a build has one confined source",
+                errors.REJECTED_INPUT,
+            )
+        project, separator, sha = source.partition("@")
+        if not separator or not sha:
+            raise errors.GuardenError(
+                f"build --from poke needs <project>@<sha>, not {source!r}",
+                errors.REJECTED_INPUT,
+            )
+        if project != record.project:
+            raise errors.GuardenError(
+                f"{resolved.name} belongs to project {record.project!r}, and the staged "
+                f"tree names {project!r}",
+                errors.REJECTED_INPUT,
+            )
+        root = paths.STAGING.resolve()
+        candidate = paths.STAGING / project / sha
+        try:
+            tree = candidate.resolve(strict=True)
+        except FileNotFoundError:
+            raise errors.GuardenError(
+                f"the staged tree {candidate} does not exist",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        if root not in tree.parents or tree.parent != (paths.STAGING / project).resolve():
+            raise errors.GuardenError(
+                f"the staged tree {tree} is not one project's own staging directory under "
+                f"{root}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        _invalidate_owner(resolved.name, built)
-        for ref in built:
-            sys.stdout.write(f"{ref}\n")
-        return 0
 
-    for container in source.containers():
-        built.extend(_build_container(home, app_dir, resolved.name, container))
+    from guarden import service as _service_mod
+
+    base = tree.joinpath(*record.app.split("/")) if record.app else tree
+    manifest_path = _service_mod._manifest_in(base, record.environment)
+    manifest = manifest_mod.read(manifest_path)
+    source = render.resolve_unit_source(base, manifest)
+    render.check_containers(manifest, source)
+
+    if manifest.build:
+        built = _build_declared(base, home, resolved.name, manifest.build)
+    elif from_arg:
+        root_recipe = base / "Containerfile"
+        if not root_recipe.is_file():
+            raise errors.GuardenError(
+                "the staged tree declares no build: entries and no Containerfile, so there "
+                "is nothing to build from it",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        entries = [
+            manifest_mod.Build(
+                container=container,
+                dockerfile="Containerfile",
+                context=".",
+                image=images_mod.declared_or_built(base, resolved.name, container),
+            )
+            for container in source.containers()
+        ]
+        built = _build_declared(base, home, resolved.name, entries)
+    else:
+        built = []
+        app_dir = paths.app_home(resolved.name, record.app)
+        if manifest.grouping == manifest_mod.GROUPING_ONE_SERVICE and not source.containers():
+            shipped = apps.discover(home)
+            for app in shipped:
+                app_dir = home / app.root.relative_to(home) if app.root != home else home
+                app_manifest = manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
+                app_source = render.resolve_unit_source(app_dir, app_manifest)
+                for container in app_source.containers():
+                    built.extend(_build_container(home, app_dir, resolved.name, container))
+        else:
+            for container in source.containers():
+                built.extend(_build_container(home, app_dir, resolved.name, container))
 
     if not built:
         raise errors.GuardenError(
-            f"{resolved.name} has no unit source with a build instruction, "
-            "so there is nothing to build",
+            f"{resolved.name} has no unit source with a build instruction, so there is "
+            f"nothing to build",
             errors.HOST_NOT_AS_ASSUMED,
         )
 
@@ -1467,6 +1530,129 @@ def _build(args) -> int:
     for ref in built:
         sys.stdout.write(f"{ref}\n")
     return 0
+
+
+def _candidate(reference: str) -> str:
+    base, separator, tag = reference.rpartition(":")
+    suffix = f"candidate-{os.getpid()}"
+    if not separator or "/" in tag:
+        return f"{reference}:{suffix}"
+    return f"{base}:{suffix}"
+
+
+def _image_id(service: str, reference: str, home: Path) -> str:
+    """The image ID a reference holds now, or "" when nothing holds it."""
+    result = tool.call(
+        tool.runuser_as(
+            service, "podman", "image", "inspect", "--format", "{{.ID}}", reference
+        ),
+        cwd=home,
+    )
+    return result.stdout.strip() if result.ok else ""
+
+
+def _build_declared(
+    tree: Path, home: Path, service: str, entries: list[manifest_mod.Build]
+) -> list[str]:
+    """Build each manifest `build:` entry from a scratch copy of the tree."""
+    from guarden import service as _service_mod
+
+    scratch = home / f".build-context-{os.getpid()}"
+    if scratch.exists():
+        shutil.rmtree(scratch)
+    def ignore(directory: str, names: list[str]) -> set[str]:
+        if Path(directory) != tree:
+            return set()
+        return {name for name in names if name in (".build-context", ".local", ".config")}
+
+    shutil.copytree(tree, scratch, symlinks=True, ignore=ignore)
+    confined = scratch.resolve()
+    try:
+        account = pwd.getpwnam(service)
+        for root, directories, files in os.walk(scratch):
+            os.chown(root, account.pw_uid, account.pw_gid, follow_symlinks=False)
+            for name in directories + files:
+                item = Path(root) / name
+                if item.is_symlink():
+                    try:
+                        target = item.resolve()
+                    except (OSError, RuntimeError):
+                        raise errors.GuardenError(
+                            f"build {service}: the link {item} cannot be resolved",
+                            errors.HOST_NOT_AS_ASSUMED,
+                        ) from None
+                    if target != confined and confined not in target.parents:
+                        raise errors.GuardenError(
+                            f"build {service}: the link {item} points outside the build context",
+                            errors.HOST_NOT_AS_ASSUMED,
+                        )
+                os.chown(
+                    item,
+                    account.pw_uid,
+                    account.pw_gid,
+                    follow_symlinks=False,
+                )
+    except BaseException:
+        shutil.rmtree(scratch, ignore_errors=True)
+        raise
+    built: list[tuple[str, str]] = []
+    try:
+        for entry in entries:
+            context = (scratch / entry.context).resolve()
+            root = scratch.resolve()
+            if context != root and root not in context.parents:
+                raise errors.GuardenError(
+                    f"build {service}: the context {entry.context!r} escapes the tree",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            dockerfile = (context / entry.dockerfile).resolve()
+            if context not in dockerfile.parents or not dockerfile.is_file():
+                raise errors.GuardenError(
+                    f"build {service}: {entry.dockerfile!r} is not a file inside "
+                    f"{entry.context!r}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            _service_mod.write_build_exclusions(context, (0, 0))
+            candidate = _candidate(entry.image)
+            argv = ["build", "--tag", candidate, "-f", str(dockerfile)]
+            for key, value in sorted(entry.args.items()):
+                argv += ["--build-arg", f"{key}={value}"]
+            argv.append(".")
+            result = tool.call(tool.runuser_as(service, "podman", *argv), cwd=context)
+            if not result.ok:
+                detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+                raise errors.GuardenError(
+                    f"build {service}: podman build exited {result.returncode}: {detail}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            built.append((entry.image, candidate))
+        previous = {image: _image_id(service, image, home) for image, _ in built}
+        retagged: list[str] = []
+        try:
+            for image, candidate in built:
+                result = tool.call(
+                    tool.runuser_as(service, "podman", "tag", candidate, image), cwd=home
+                )
+                if not result.ok:
+                    detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+                    raise errors.GuardenError(
+                        f"build {service}: podman tag exited {result.returncode}: {detail}",
+                        errors.HOST_NOT_AS_ASSUMED,
+                    )
+                retagged.append(image)
+        except errors.GuardenError:
+            for image in retagged:
+                before = previous.get(image)
+                if before:
+                    tool.call(
+                        tool.runuser_as(service, "podman", "tag", before, image), cwd=home
+                    )
+                else:
+                    tool.call(tool.runuser_as(service, "podman", "rmi", image), cwd=home)
+            raise
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return [image for image, _ in built]
 
 
 def _build_container(home: Path, app_dir: Path, service: str, container: str) -> list[str]:

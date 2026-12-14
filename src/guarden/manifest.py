@@ -46,6 +46,7 @@ TOP_LEVEL_KEYS = {
     "provides",
     "ports",
     "routes",
+    "build",
     "siblings",
     "widgets",
     "firewall",
@@ -61,6 +62,7 @@ BLOCK_KEYS = {
     "needs": {"service", "app", "as", "port", "auth", "databases", "via", "hostname"},
     "ports": {"container", "port"},
     "routes": {"container", "port", "host", "auth", "protocol"},
+    "build": {"container", "dockerfile", "context", "image", "args"},
     "siblings": {"container", "port"},
     "widgets": {"container", "file"},
     "firewall": {"name", "chain", "rule"},
@@ -123,6 +125,7 @@ VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+LOCAL_IMAGE_RE = re.compile(r"^localhost/[a-z0-9][a-z0-9._-]*:[^/@\s]+$")
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
@@ -196,6 +199,23 @@ class Publication:
 
     container: str
     port: int
+
+
+@dataclass(frozen=True)
+class Build:
+    """One `build:` entry: a container's image, and where its recipe lives.
+
+    `context` and `dockerfile` are relative to the service's tree; the build
+    resolves them inside it and refuses an escape. `args` are the Containerfile's
+    build arguments -- the market among them -- because a value baked at build
+    time cannot be changed by the container environment.
+    """
+
+    container: str
+    dockerfile: str
+    context: str
+    image: str
+    args: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -393,6 +413,7 @@ class Manifest:
     needs: list[Edge] = field(default_factory=list)
     ports: list[Publication] = field(default_factory=list)
     routes: list[Route] = field(default_factory=list)
+    build: list[Build] = field(default_factory=list)
     siblings: list[Sibling] = field(default_factory=list)
     widgets: list[Widget] = field(default_factory=list)
     ssh: list[SshExposure] = field(default_factory=list)
@@ -510,6 +531,7 @@ def read(path: Path) -> Manifest:
         needs=_needs(document.get("needs", []), path),
         ports=_publications(document.get("ports", []), path),
         routes=_routes(document.get("routes", []), path),
+        build=_builds(document.get("build", []), path),
         siblings=_siblings(document.get("siblings", []), path),
         widgets=_widgets(document.get("widgets", []), path),
         ssh=_ssh(document.get("ssh", []), path),
@@ -1068,6 +1090,83 @@ def _publications(value: Any, path: Path) -> list[Publication]:
     return out
 
 
+def _builds(value: Any, path: Path) -> list[Build]:
+    """`build:` entries: a container, its image, and the recipe inside the tree.
+
+    Both paths are relative and confined here, at the manifest boundary: the
+    build runs as the service user with the tree as its context, so an absolute
+    path or a `..` component would be a repository naming something outside it.
+    """
+    out: list[Build] = []
+    seen: set[str] = set()
+    seen_images: set[str] = set()
+    for entry in _entries(value, "build", path):
+        container = entry.get("container")
+        if not isinstance(container, str) or not container.strip():
+            raise errors.GuardenError(
+                f"the manifest {path}: a build entry names {container!r} as its container"
+            )
+        if container in seen:
+            raise errors.GuardenError(
+                f"the manifest {path}: the container {container!r} has two build entries, "
+                f"and one container has one image"
+            )
+        seen.add(container)
+        dockerfile = entry.get("dockerfile", "Containerfile")
+        context = entry.get("context", ".")
+        image = entry.get("image")
+        for key, value in (("dockerfile", dockerfile), ("context", context)):
+            relative = PurePosixPath(value) if isinstance(value, str) else None
+            if (
+                relative is None
+                or not str(relative)
+                or relative.is_absolute()
+                or ".." in relative.parts
+            ):
+                raise errors.GuardenError(
+                    f"the manifest {path}: the build entry for {container!r} has `{key}: "
+                    f"{value!r}`, and it is a relative path inside the service's tree"
+                )
+        if not isinstance(image, str) or not image.strip():
+            raise errors.GuardenError(
+                f"the manifest {path}: the build entry for {container!r} has no image reference"
+            )
+        if image.strip() in seen_images:
+            raise errors.GuardenError(
+                f"the manifest {path}: the image {image.strip()!r} is declared by two build "
+                f"entries, and a candidate tag would collide"
+            )
+        seen_images.add(image.strip())
+        if not LOCAL_IMAGE_RE.match(image.strip()):
+            raise errors.GuardenError(
+                f"the manifest {path}: the build image {image.strip()!r} is not a local "
+                f"tagged reference (localhost/<name>:<tag>); a digest or a registry reference "
+                f"is a pull, not a build"
+            )
+        args = entry.get("args", {})
+        if not isinstance(args, dict) or not all(
+            isinstance(key, str)
+            and key
+            and "=" not in key
+            and isinstance(value, str)
+            for key, value in args.items()
+        ):
+            raise errors.GuardenError(
+                f"the manifest {path}: the build args for {container!r} are not a mapping of "
+                f"non-empty names to strings"
+            )
+        out.append(
+            Build(
+                container=container,
+                dockerfile=dockerfile,
+                context=context,
+                image=image.strip(),
+                args=dict(args),
+            )
+        )
+    return out
+
+
 def _routes(value: Any, path: Path) -> list[Route]:
     out: list[Route] = []
     for entry in _entries(value, "routes", path):
@@ -1463,6 +1562,16 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
             schema_path = doc.schema
     routes = [entry for doc in documents for entry in doc.routes]
     _check_route_set(routes, root / MANIFEST_REL)
+    builds = [entry for doc in documents for entry in doc.build]
+    containers = [entry.container for entry in builds]
+    images = [entry.image for entry in builds]
+    for values, what in ((containers, "container"), (images, "image")):
+        repeated = sorted({value for value in values if values.count(value) > 1})
+        if repeated:
+            raise errors.GuardenError(
+                f"the combined manifest {root / MANIFEST_REL} declares the build {what} "
+                f"{repeated[0]!r} twice"
+            )
     return Manifest(
         source=root / MANIFEST_REL,
         project=first.project,
@@ -1475,6 +1584,7 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
         needs=[edge for doc in documents for edge in doc.needs],
         ports=[entry for doc in documents for entry in doc.ports],
         routes=[entry for doc in documents for entry in doc.routes],
+        build=[entry for doc in documents for entry in doc.build],
         siblings=[entry for doc in documents for entry in doc.siblings],
         widgets=[entry for doc in documents for entry in doc.widgets],
         ssh=[entry for doc in documents for entry in doc.ssh],
@@ -1517,6 +1627,17 @@ def _dump(document: Manifest) -> str:
     if document.ports:
         out["ports"] = [
             {"container": entry.container, "port": entry.port} for entry in document.ports
+        ]
+    if document.build:
+        out["build"] = [
+            {
+                "container": entry.container,
+                "dockerfile": entry.dockerfile,
+                "context": entry.context,
+                "image": entry.image,
+                **({"args": dict(entry.args)} if entry.args else {}),
+            }
+            for entry in document.build
         ]
     if document.routes:
         out["routes"] = [
