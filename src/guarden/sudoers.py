@@ -87,6 +87,7 @@ GUARDEN_MAY = frozenset(
         "weedr service build",
         "weedr secret list",
         "weedr port list",
+        "weedr tcp list",
         "weedr firewall list",
         "weedr firewall show",
         "weedr firewall sync",

@@ -24,7 +24,7 @@ from typing import Any
 from guarden import conf, edgeconf, errors, names, paths
 
 TOP_LEVEL_KEYS = {"name", "requires", "services", "switches"}
-SERVICE_KEYS = {"service", "ingress", "api", "tunnel_entrypoint"}
+SERVICE_KEYS = {"service", "ingress", "tcp_ingress", "api", "tunnel_entrypoint"}
 SWITCH_KEYS = {"program"}
 PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes")
 
@@ -39,6 +39,7 @@ class Service:
     ingress: tuple[str, ...]
     api: bool
     tunnel_entrypoint: str = ""
+    tcp_ingress: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -73,9 +74,34 @@ class Module:
             if name == service
         ]
 
+    def tcp_forwards(self) -> list[tuple[str, str, int, str]]:
+        """One `(service, entrypoint, port, protocol)` per declared TCP ingress.
+
+        TCP ingress is the edge's slot pool: a service claims one slot in its
+        root-owned overrides, and the slot is what Traefik listens on. The
+        protocol is always `tcp`; `check_entrypoints` refuses anything else.
+        """
+        out: list[tuple[str, str, int, str]] = []
+        for entry in self.services:
+            for value in entry.tcp_ingress:
+                endpoint, _, number = value.partition(":")
+                port, _, protocol = number.partition("/")
+                out.append((entry.name, endpoint.strip(), int(port), protocol))
+        return out
+
+    def tcp_ingress_for(self, service: str) -> list[tuple[str, int, str]]:
+        return [
+            (endpoint, port, protocol)
+            for name, endpoint, port, protocol in self.tcp_forwards()
+            if name == service
+        ]
+
     def edge(self) -> Service | None:
-        """The service this module declares ingress for, if it declares any."""
-        return next((entry for entry in self.services if entry.ingress), None)
+        """The service this module declares an edge for, if it declares one."""
+        return next(
+            (entry for entry in self.services if entry.ingress or entry.tcp_ingress),
+            None,
+        )
 
 
 def directory(name: str) -> Path:
@@ -184,6 +210,7 @@ def read(name: str) -> Module:
                 tunnel_entrypoint=_str(
                     row, "tunnel_entrypoint", f"{where} the service {service}", ""
                 ),
+                tcp_ingress=tuple(_ingress(row, service, where, key="tcp_ingress")),
             )
         )
     seen = [entry.name for entry in services]
@@ -192,6 +219,7 @@ def read(name: str) -> Module:
             f"{where}: the service {sorted({n for n in seen if seen.count(n) > 1})[0]!r} is "
             f"declared twice; a module installs a service once"
         )
+    _check_tcp_ingress(services, where)
     programs = _switches(document, where)
     return Module(
         name=name,
@@ -221,16 +249,16 @@ def _switches(document: dict, where: Any) -> tuple[str, ...]:
     return tuple(dict.fromkeys(programs))
 
 
-def _ingress(row: dict, service: str, where: Any) -> list[str]:
+def _ingress(row: dict, service: str, where: Any, key: str = "ingress") -> list[str]:
     """`<entrypoint>:<port>/<proto>` per forwarded port, every part checked."""
     out: list[str] = []
-    for value in _string_list(row, "ingress", f"{where} the service {service}"):
+    for value in _string_list(row, key, f"{where} the service {service}"):
         endpoint, separator, number = value.partition(":")
         endpoint = endpoint.strip()
         port, slash, protocol = number.partition("/")
         if not separator or not endpoint or not slash:
             raise errors.GuardenError(
-                f"{where}: the ingress entry {value!r} of {service} is not "
+                f"{where}: the {key} entry {value!r} of {service} is not "
                 f"`<entrypoint>:<port>/<proto>`; the entrypoint is one the shipped unit source "
                 f"defines, the port is the one it listens on, and the protocol is the one the "
                 f"nat rule carries"
@@ -257,6 +285,56 @@ def _ingress(row: dict, service: str, where: Any) -> list[str]:
     return out
 
 
+def _check_tcp_ingress(services: list[Service], where: Any) -> None:
+    """TCP slots are tcp, unique by name and port, and disjoint from `ingress`.
+
+    A slot and an ingress entry sharing a port would be two DNAT rules for one
+    public port, and two slots sharing an entrypoint name would be two
+    entrypoints the unit source declares once. Both are refused at read time,
+    not only when `weedr module add` happens to validate the edge.
+    """
+    carriers = [entry.name for entry in services if entry.tcp_ingress]
+    if len(carriers) > 1:
+        raise errors.GuardenError(
+            f"{where}: {carriers[0]!r} and {carriers[1]!r} both declare tcp_ingress, and the "
+            f"edge is one service with one slot pool"
+        )
+    for entry in services:
+        if entry.tcp_ingress and not entry.ingress:
+            raise errors.GuardenError(
+                f"{where}: the service {entry.name} declares tcp_ingress and no ingress, and "
+                f"the TCP slot pool belongs to the edge, which declares ingress"
+            )
+    for entry in services:
+        plain = {value.partition(":")[0]: value.partition(":")[2] for value in entry.ingress}
+        plain_ports = {value.partition(":")[2] for value in entry.ingress}
+        seen_names: set[str] = set()
+        seen_ports: set[str] = set()
+        for value in entry.tcp_ingress:
+            endpoint, _, number = value.partition(":")
+            if number.partition("/")[2] != "tcp":
+                raise errors.GuardenError(
+                    f"{where}: the service {entry.name} declares the TCP ingress {value!r}, "
+                    f"and a TCP slot carries tcp only"
+                )
+            if endpoint in plain or number in plain_ports:
+                raise errors.GuardenError(
+                    f"{where}: the service {entry.name} declares {value!r} in tcp_ingress "
+                    f"and the same entrypoint or port in ingress, and one entrypoint is one job"
+                )
+            if endpoint in seen_names:
+                raise errors.GuardenError(
+                    f"{where}: the service {entry.name} declares the TCP entrypoint "
+                    f"{endpoint!r} twice"
+                )
+            if number in seen_ports:
+                raise errors.GuardenError(
+                    f"{where}: the service {entry.name} declares the TCP port {number!r} twice"
+                )
+            seen_names.add(endpoint)
+            seen_ports.add(number)
+
+
 def check_entrypoints(module: Module, service: str, found: dict[str, edgeconf.Entrypoint]) -> None:
     """Every ingress `service` declares is an entrypoint its own source has.
 
@@ -281,6 +359,32 @@ def check_entrypoints(module: Module, service: str, found: dict[str, edgeconf.En
                 f"the module {module.name!r} forwards {port}/{protocol} to the entrypoint "
                 f"{endpoint!r}, and that entrypoint binds :{entry.port}"
             )
+    plain = {endpoint for name, endpoint, _, _ in module.forwards() if name == service}
+    for declared, endpoint, port, protocol in module.tcp_forwards():
+        if declared != service:
+            continue
+        if protocol != "tcp":
+            raise errors.GuardenError(
+                f"the module {module.name!r} declares the TCP ingress entry {endpoint}:"
+                f"{port}/{protocol} for {service}, and a TCP slot carries tcp only"
+            )
+        if endpoint in plain:
+            raise errors.GuardenError(
+                f"the module {module.name!r} declares the entrypoint {endpoint!r} in both "
+                f"ingress and tcp_ingress for {service}, and one entrypoint is one job"
+            )
+        entry = found.get(endpoint)
+        if entry is None:
+            raise errors.GuardenError(
+                f"the module {module.name!r} declares the TCP ingress entrypoint {endpoint!r} "
+                f"for {service}, and its shipped unit source declares "
+                f"{', '.join(found) or 'no entrypoint'}"
+            )
+        if entry.port != port:
+            raise errors.GuardenError(
+                f"the module {module.name!r} forwards TCP {port}/{protocol} to the entrypoint "
+                f"{endpoint!r}, and that entrypoint binds :{entry.port}"
+            )
     declared = module.service(service)
     if declared is not None and declared.api and edgeconf.api_port(found, service) is None:
         raise errors.GuardenError(
@@ -297,6 +401,58 @@ def listing(config) -> dict[str, list[str]]:
         "enabled": [name for name in config.modules],
         "available": shipped,
     }
+
+
+@dataclass(frozen=True)
+class TcpSlot:
+    """One entrypoint in an edge module's TCP slot pool."""
+
+    module: str
+    service: str
+    entrypoint: str
+    port: int
+
+
+def tcp_slots(config) -> list[TcpSlot]:
+    """Every enabled module's TCP slots, in declaration order.
+
+    The slot is the unit of per-service TCP ingress: plain TCP has no SNI, so
+    one Traefik entrypoint carries one upstream. A service claims one in its
+    root-owned overrides, and the claim is persisted there rather than derived
+    twice by the two programs that read it (roots and the firewall).
+    """
+    out: list[TcpSlot] = []
+    seen: dict[str, int] = {}
+    plain_names: set[str] = set()
+    plain_ports: set[int] = set()
+    for name in config.modules:
+        try:
+            module = read(name)
+        except errors.GuardenError:
+            continue
+        for entry in module.services:
+            for endpoint, port, _protocol in module.ingress_for(entry.name):
+                plain_names.add(endpoint)
+                plain_ports.add(port)
+            for endpoint, port, _protocol in module.tcp_ingress_for(entry.name):
+                if endpoint in seen:
+                    raise errors.GuardenError(
+                        f"the enabled modules declare the TCP slot {endpoint!r} twice, and "
+                        f"one slot is one entrypoint"
+                    )
+                if port in seen.values():
+                    raise errors.GuardenError(
+                        f"the enabled modules declare two TCP slots on port {port}, and one "
+                        f"public port is one DNAT"
+                    )
+                if endpoint in plain_names or port in plain_ports:
+                    raise errors.GuardenError(
+                        f"the enabled modules declare {endpoint}:{port} as both ingress and "
+                        f"TCP ingress, and one entrypoint is one job"
+                    )
+                seen[endpoint] = port
+                out.append(TcpSlot(module=name, service=entry.name, entrypoint=endpoint, port=port))
+    return out
 
 
 AUTH_MODULE = "auth-authelia"

@@ -1,0 +1,18 @@
+# Two TCP routes on two containers plus one ordinary port request. A container
+# has one publication and one route port, so the routes are on separate
+# containers; the port request is what the direct-grant refusal is tested
+# against.
+project: tcp-routed
+units: .guarden/quadlet/
+ports:
+  - container: proxy
+    port: 8080
+routes:
+  - container: proxy
+    port: 80
+    host: socks
+    protocol: tcp
+  - container: admin
+    port: 80
+    host: admin
+    protocol: tcp

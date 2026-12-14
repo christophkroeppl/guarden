@@ -756,6 +756,9 @@ is a file nothing reads — that path is not created by any program and is not a
 [ports]
 open = ["8080/tcp"]              # public ports granted to this service
 
+[tcp]
+routes = { socks = "tcp0" }      # TCP route label -> edge TCP slot (ADR-0031)
+
 [firewall]
 allow = ["wireguard-peer"]       # requested firewall rules granted to this service, by name
 
@@ -997,7 +1000,7 @@ Queue state lives in `/var/lib/guarden/queue`, on disk. The locks that protect i
 `/run/guarden/locks`, which is the right split: a request that was acknowledged must not be
 lost because the box rebooted, and a lock that outlives a reboot would only be a stale lock.
 
-Every read verb takes `--json`: `weedr service list`, `weedr port list`,
+Every read verb takes `--json`: `weedr service list`, `weedr port list`, `weedr tcp list`,
 `weedr firewall list`, `weedr module list`, `weedr project list`, `stakes list`, `stakes query`,
 `furrow queue list` and `furrow status`. When you are writing a check, use the JSON.
 
@@ -1024,6 +1027,10 @@ nothing) unless all of: the file exists, is 0600 root:root, its accept is first 
 weedr port list
 weedr port open <name> 8080/tcp
 weedr port close <name> 8080/tcp
+
+weedr tcp list                       # claimed slots and the free ones
+weedr tcp open <name> <label> tcp0    # carry one protocol: tcp route on an edge slot
+weedr tcp close <name> <label>
 
 weedr firewall list                                  # every rule, installed or pending, and who asked
 weedr firewall open <name> <rule-name>               # install one a manifest asked for

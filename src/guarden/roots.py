@@ -23,7 +23,18 @@ import argparse
 import re
 import sys
 
-from guarden import basicauth, cli, conf, edgeconf, errors, names, paths, registry, render
+from guarden import (
+    basicauth,
+    cli,
+    conf,
+    edgeconf,
+    errors,
+    names,
+    paths,
+    registry,
+    render,
+    tcpslots,
+)
 from guarden import config as config_mod
 from guarden import modules as modules_mod
 from guarden import overrides as overrides_mod
@@ -31,6 +42,7 @@ from guarden import overrides as overrides_mod
 GROUPS = (("sync", "render every service's routes into the edge's directory", None),)
 
 TEMPLATE = "edge-routes.yml.j2"
+TCP_TEMPLATE = "edge-tcp-routes.yml.j2"
 EXTENSION = ".yml"
 BASICAUTH_SUFFIX = "-basicauth"
 FORWARD_AUTH = f"_{edgeconf.MIDDLEWARE}{EXTENSION}"
@@ -409,7 +421,8 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                    provider: str | None, basicauthed: bool = False,
                    tunnel_entrypoints: list[str] | None = None,
                    preview_host: str | None = None,
-                   tunnel_only: set[str] | None = None) -> str:
+                   tunnel_only: set[str] | None = None,
+                   tcp_slots: dict[str, str] | None = None) -> str:
     """One service's routes, as the file provider reads them.
 
     A route carries the forward-auth middleware only when it asked for it,
@@ -426,7 +439,10 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
     so there is no key that removes it (spec 4's closed key sets, spec 10).
     """
     tunnel_entrypoints = tunnel_entrypoints or []
+    tcp_slots = tcp_slots or {}
+    slot_names = set(tcp_slots.values())
     rows = []
+    tcp_rows = []
     seen_routers: set[str] = set()
     for route in routes:
         dests = _route_destinations(route)
@@ -435,6 +451,24 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         if not (is_edge or is_tunnel):
             continue
         label = route.get("label", route.get("host", ""))
+        if route.get("protocol") == "tcp":
+            slot = tcp_slots.get(label)
+            target = route.get("target", "")
+            if slot and not route.get("ref") and target:
+                tcp_rows.append({
+                    "router": f"{_router(service, route)}-tcp",
+                    "entrypoint": slot,
+                    "target": target,
+                })
+            elif slot and not target:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{service}: the TCP route {label!r} has no target publication, so "
+                        f"no router is rendered"
+                    )
+                    + "\n"
+                )
+            continue
         tunnel_only_here = bool(
             tunnel_only and label in tunnel_only and is_tunnel and not is_edge
         )
@@ -448,6 +482,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             )
         else:
             row_entrypoints = list(entrypoints)
+        row_entrypoints = [name for name in row_entrypoints if name not in slot_names]
         base_router = _router(service, route)
         router_key = base_router
         if router_key in seen_routers:
@@ -495,18 +530,29 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                 "basicauth": False,
                 "tls": False,
             })
-    if not rows:
+    if not rows and not tcp_rows:
         return ""
     has_basicauth = bool(basicauthed) and any(
         row.get("basicauth") for row in rows
     )
-    return render.render_template(
-        TEMPLATE,
-        service=service,
-        rows=rows,
-        basicauth_name=f"{service}{BASICAUTH_SUFFIX}",
-        users_file=basicauth.users_file(service) if has_basicauth else "",
+    # One file, one definition: a service with no policy renders byte for byte
+    # what it rendered before, and the file provider merges this directory, so
+    # the definition exists only in the files that use it.
+    http_body = (
+        render.render_template(
+            TEMPLATE,
+            service=service,
+            rows=rows,
+            basicauth_name=f"{service}{BASICAUTH_SUFFIX}",
+            users_file=basicauth.users_file(service) if has_basicauth else "",
+        )
+        if rows
+        else ""
     )
+    tcp_body = (
+        render.render_template(TCP_TEMPLATE, tcp_rows=tcp_rows) if tcp_rows else ""
+    )
+    return http_body + tcp_body
 
 
 def write(service: str, body: str) -> None:
@@ -553,7 +599,8 @@ def _ingress_path(ref: str) -> str:
 def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
                   dashboard_host: str | None = None,
                   dashboard_target: str | None = None,
-                  tunnel_id: str | None = None) -> str:
+                  tunnel_id: str | None = None,
+                  tcp_publications: dict[str, int] | None = None) -> str:
     """The host's tunnel ingress, as `cloudflared` reads it.
 
     Only routes whose destination is `tunnel` are rendered. The catch-all is
@@ -571,24 +618,37 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
     if not config.tunnel_domain:
         return ""
     target_for = traefik_target if traefik_target else None
-    rows = [
-        {
+    publications = tcp_publications or {}
+    rows = []
+    for route in routes:
+        if "tunnel" not in _route_destinations(route) or route.get("ref"):
+            continue
+        if route.get("protocol") == "tcp":
+            entrypoint = route.get("tcp_entrypoint", "")
+            publication = publications.get(entrypoint)
+            if not entrypoint or publication is None:
+                continue
+            rows.append({
+                "hostname": route.get("host", ""),
+                "service": f"tcp://{config.alias}:{publication}",
+            })
+            continue
+        rows.append({
             "hostname": route.get("host", ""),
             "service": (
                 f"http://{target_for}"
                 if target_for
                 else f"http://{route.get('target', '')}"
             ),
-        }
-        for route in routes
-        if "tunnel" in _route_destinations(route) and not route.get("ref")
-    ]
+        })
 
     previews = []
     if config.tunnel_domain:
         for _service_name, entries in slices().items():
             for route in _recorded(_service_name, entries):
-                if "tunnel" in _route_destinations(route) and route.get("ref"):
+                if "tunnel" in _route_destinations(route) and route.get("ref") \
+                        and route.get("protocol") != "tcp":
+                    # This is a tunnel route for a preview instance
                     previews.append({
                         "hostname": f"preview.{config.tunnel_domain}",
                         "service": f"http://{route.get('target', '')}",
@@ -643,7 +703,7 @@ def render_hosts(routes: list[dict], config) -> str:
     for route in routes:
         if "tunnel" not in _route_destinations(route):
             continue
-        if route.get("ref"):
+        if route.get("ref") or route.get("protocol") == "tcp":
             continue
         hostname = route.get("host", "")
         if isinstance(hostname, str) and hostname and hostname not in seen:
@@ -728,7 +788,7 @@ def _warnings(routes: dict[str, list[dict]], provider: str | None) -> list[str]:
     out: list[str] = []
     for service, entries in routes.items():
         for route in entries:
-            if not route.get("auth"):
+            if not route.get("auth") or route.get("protocol") == "tcp":
                 continue
             out.append(
                 errors.warn(
@@ -791,16 +851,35 @@ def sync() -> int:
             f"the enabled modules are: {', '.join(config.modules) or 'none'}",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    # Split serving entrypoints: the tunnel (cloudflared) entrypoint is for
+    # tunnel (.guarden) routes only; the rest serve edge (public) routes.
+    tcp_slots = {slot.entrypoint: slot for slot in modules_mod.tcp_slots(config)}
     tunnel_ep = "cloudflared"
     tunnel_entrypoints = [tunnel_ep] if tunnel_ep in entrypoints else []
     if "websecure" in entrypoints and "websecure" not in tunnel_entrypoints:
         tunnel_entrypoints = ["websecure"] + tunnel_entrypoints
-    edge_entrypoints = [e for e in entrypoints if e != tunnel_ep and e != "web"]
+    edge_entrypoints = [
+        e for e in entrypoints if e != tunnel_ep and e != "web" and e not in tcp_slots
+    ]
     if not edge_entrypoints:
-        edge_entrypoints = list(entrypoints)
+        edge_entrypoints = [e for e in entrypoints if e not in tcp_slots]
     provider = provider_for(config)
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
+    tcp_claims: dict[str, dict[str, str]] = {}
+    for claim in tcpslots.claims(config):
+        tcp_claims.setdefault(claim.service, {})[claim.label] = claim.entrypoint
+    for service, entries in routes.items():
+        for route in entries:
+            if route.get("protocol") == "tcp":
+                route["tcp_entrypoint"] = tcp_claims.get(service, {}).get(
+                    route.get("label", ""), ""
+                )
+    slot_publications: dict[str, int] = {}
+    for entrypoint, slot in tcp_slots.items():
+        record = registry.load(slot.service)
+        if record is not None and entrypoint in record.publication:
+            slot_publications[entrypoint] = record.publication[entrypoint]
     tunnel_only = {
         service: _tunnel_only_labels(service, entries, tunnel_entrypoints)
         for service, entries in routes.items()
@@ -812,7 +891,8 @@ def sync() -> int:
                                  tunnel_entrypoints=tunnel_entrypoints,
                                  preview_host=(f"preview.{config.tunnel_domain}"
                                                if config.tunnel_domain else None),
-                                 tunnel_only=tunnel_only.get(service)))
+                                 tunnel_only=tunnel_only.get(service),
+                                 tcp_slots=tcp_claims.get(service, {})))
         for service, entries in routes.items()
     ]
     auth_body = forward_auth(provider) if provider else None
@@ -846,6 +926,7 @@ def sync() -> int:
         dashboard_host=dashboard_host,
         dashboard_target=dashboard_target,
         tunnel_id=config.tunnel_id,
+        tcp_publications=slot_publications,
     )
 
     hosts_body = render_hosts(
@@ -908,7 +989,10 @@ def _entrypoints(config) -> list[str]:
         if entry is None:
             continue
         found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
-        serving = edgeconf.routing_entrypoints(found)
+        tcp_slots = {slot.entrypoint for slot in modules_mod.tcp_slots(config)}
+        serving = [
+            name for name in edgeconf.routing_entrypoints(found) if name not in tcp_slots
+        ]
         if not serving:
             raise errors.GuardenError(
                 f"the edge {entry.name} declares no entrypoint that serves, so every route "

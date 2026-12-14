@@ -41,6 +41,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -1223,6 +1224,29 @@ def ingress_ports(service: str) -> list[str]:
                 continue
             suffix = "/udp" if protocol == "udp" else ""
             out.append(f"{LOOPBACK}:{publication}:{port}{suffix}")
+        for endpoint, _port, _protocol in modules_mod.read(module).tcp_ingress_for(service):
+            publication = record.publication.get(endpoint)
+            if publication is None:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{service}: the TCP slot {endpoint!r} has no allocated publication, "
+                        f"so nothing binds it; re-add the edge module"
+                    )
+                    + "\n"
+                )
+                continue
+            found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
+            declared = found.get(endpoint)
+            if declared is None or not declared.port:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{service}: the TCP slot {endpoint!r} is not declared by the shipped "
+                        f"unit source, so nothing binds it"
+                    )
+                    + "\n"
+                )
+                continue
+            out.append(f"{LOOPBACK}:{publication}:{declared.port}")
         if entry.api:
             publication = record.publication.get(publications_mod.API)
             port = edgeconf.api_port(
@@ -2030,6 +2054,7 @@ def _routes(
             "target": f"{context.service}:{ports[route.container][0]}" if context and
             route.container in ports else "",
             "destination": dests.get(route.host, exposure.EDGE),
+            "protocol": route.protocol,
             "ref": context.instance_ref() if context else "",
         }
         for route in document.routes

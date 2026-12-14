@@ -13,7 +13,7 @@
 . "$(dirname "$0")/lib.sh"
 
 assert_verbs soil packages storage sysctl firewall install units list
-assert_verbs weedr service secret port pin module project firewall share expose basicauth clone ssh
+assert_verbs weedr service secret port tcp pin module project firewall share expose basicauth clone ssh
 assert_verbs loom render check
 assert_verbs roots sync
 assert_verbs twig sync
@@ -24,6 +24,7 @@ assert_verbs stakes pin unpin list query
 assert_subcommands weedr service add build commit create fork gate immutable ingest list mutable purge remove reprobe restart rollback snapshot start status stop
 assert_subcommands weedr secret set list materialise
 assert_subcommands weedr port list open close
+assert_subcommands weedr tcp list open close
 assert_subcommands weedr pin sync
 assert_subcommands weedr clone snapshot dump transform load remove
 assert_subcommands weedr share issue revoke list reconcile

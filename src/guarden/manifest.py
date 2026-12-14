@@ -60,7 +60,7 @@ TOP_LEVEL_KEYS = {
 BLOCK_KEYS = {
     "needs": {"service", "app", "as", "port", "auth", "databases", "via", "hostname"},
     "ports": {"container", "port"},
-    "routes": {"container", "port", "host", "auth"},
+    "routes": {"container", "port", "host", "auth", "protocol"},
     "siblings": {"container", "port"},
     "widgets": {"container", "file"},
     "firewall": {"name", "chain", "rule"},
@@ -126,6 +126,7 @@ HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
+ROUTE_PROTOCOLS = ("http", "tcp")
 PORT_MIN = 1
 PORT_MAX = 65535
 
@@ -199,12 +200,20 @@ class Publication:
 
 @dataclass(frozen=True)
 class Route:
-    """One `routes:` entry: a container of this service the edge dials."""
+    """One `routes:` entry: a container of this service the edge dials.
+
+    `protocol` is `http` (the default, and the only one the HTTP edge speaks)
+    or `tcp`: an opaque TCP route carried on one of the edge's TCP slots. A
+    TCP route cannot carry `auth` -- Traefik's TCP routers have no
+    forward-auth or basic-auth middleware -- and the manifest refuses it
+    rather than dropping it.
+    """
 
     container: str
     port: int
     host: str
     auth: bool
+    protocol: str = "http"
 
 
 @dataclass(frozen=True)
@@ -1082,9 +1091,65 @@ def _routes(value: Any, path: Path) -> list[Route]:
                 port=_port(entry.get("port"), f"the routes entry for {container!r}", path),
                 host=host,
                 auth=bool(entry.get("auth", False)),
+                protocol=_route_protocol(entry, container, path),
             )
         )
+    _check_route_set(out, path)
     return out
+
+
+def _check_route_set(routes: list[Route], path: Path) -> None:
+    """Hosts are unique and no container mixes HTTP and TCP.
+
+    Run from the manifest reader and again from `combine`, because a
+    one-service deploy concatenates several apps' routes and each app's file
+    can be valid on its own while the merged set is not.
+    """
+    tcp_hosts = [route.host for route in routes if route.protocol == "tcp"]
+    duplicated = sorted({host for host in tcp_hosts if tcp_hosts.count(host) > 1})
+    if duplicated:
+        raise errors.GuardenError(
+            f"the manifest {path}: the TCP route label {duplicated[0]!r} is declared twice, "
+            f"and the label is the route's identity"
+        )
+    protocols: dict[str, set[str]] = {}
+    ports: dict[str, set[int]] = {}
+    for route in routes:
+        protocols.setdefault(route.container, set()).add(route.protocol)
+        ports.setdefault(route.container, set()).add(route.port)
+    mixed = sorted(container for container, kinds in protocols.items() if len(kinds) > 1)
+    if mixed:
+        raise errors.GuardenError(
+            f"the manifest {path}: the container {mixed[0]!r} carries both an HTTP and a TCP "
+            f"route, and the edge's accept set cannot tell the two apart by container"
+        )
+    several = sorted(container for container, numbers in ports.items() if len(numbers) > 1)
+    if several:
+        raise errors.GuardenError(
+            f"the manifest {path}: the container {several[0]!r} carries routes to "
+            f"{', '.join(str(n) for n in sorted(ports[several[0]]))}, and a container has one "
+            f"publication: one route port per container"
+        )
+
+
+def _route_protocol(entry: dict, container: str, path: Path) -> str:
+    """`protocol:` on a route: `http` when absent, `tcp` when the edge is a
+    byte pipe. `tcp` with `auth: true` is refused: a TCP router has no
+    middleware, so accepting the key would render an unprotected route that
+    looked protected."""
+    value = entry.get("protocol", "http")
+    if not isinstance(value, str) or value not in ROUTE_PROTOCOLS:
+        raise errors.GuardenError(
+            f"the manifest {path}: the routes entry for {container!r} has `protocol: "
+            f"{value!r}`, and the protocols are {', '.join(ROUTE_PROTOCOLS)}"
+        )
+    if value == "tcp" and entry.get("auth"):
+        raise errors.GuardenError(
+            f"the manifest {path}: the TCP route for {container!r} asks for `auth: true`, "
+            f"and a Traefik TCP router carries no auth middleware -- the container must "
+            f"authenticate, or the route is an open relay"
+        )
+    return value
 
 
 def _siblings(value: Any, path: Path) -> list[Sibling]:
@@ -1396,6 +1461,8 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
     for doc in documents:
         if doc.schema:
             schema_path = doc.schema
+    routes = [entry for doc in documents for entry in doc.routes]
+    _check_route_set(routes, root / MANIFEST_REL)
     return Manifest(
         source=root / MANIFEST_REL,
         project=first.project,
@@ -1458,6 +1525,7 @@ def _dump(document: Manifest) -> str:
                 "port": entry.port,
                 "host": entry.host,
                 "auth": entry.auth,
+                **({"protocol": entry.protocol} if entry.protocol != "http" else {}),
             }
             for entry in document.routes
         ]

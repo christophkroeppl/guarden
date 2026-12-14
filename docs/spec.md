@@ -66,7 +66,7 @@ is the informative half and the clause is what makes it actionable; there is one
 the line and both `--check` and `--apply` go through it, so the two modes cannot differ.
 
 `--json` is available on exactly these verbs, and on no other: `weedr service list`, `weedr
-secret list`, `weedr secret materialise`, `weedr port list`, `weedr firewall list`, `weedr module
+service status`, `weedr secret list`, `weedr secret materialise`, `weedr port list`, `weedr tcp list`, `weedr firewall list`, `weedr module
 list`, `weedr project list`, `weedr project keys`, `weedr share list`, `weedr basicauth list`, `stakes list`, `stakes query`, `furrow queue
 list`, `furrow status`. `--json` on a write verb, and `--json` on a verb not in this list, is
 exit `2`; `weedr service status` parses the flag but is not implemented and exits `1` (§6.2).
@@ -81,6 +81,7 @@ change to this table and not a compatible addition.
 || `weedr secret list` | `secrets` — one object per key, each with `name`, `set` (bool), `source` (`planted` \\| `generated`), `example` (bool). **Never a value** ||
 || `weedr secret materialise` | `materialised` — one object per key, each with `name`, `service`, `blob`, `status` ||
 | `weedr port list` | `services` — one object per service, each with `name`, `requested`, `granted`, `pending` |
+| `weedr tcp list` | `claims` — one object per claim with `service`, `label`, `entrypoint`, `port`, `destination`; `free` — the unclaimed slot entrypoints |
 | `weedr firewall list` | `rules` — one object per **rule text after deduplication**, each with `rule`, `chain`, `file`, `granted` (bool), `requested_by` (a list of `{ service, name }`). One object per rule rather than one per service is the whole shape: deduplication is a property of the set (§7.7), and a per-service list would report the same line twice and imply two rules |
 | `weedr module list` | `enabled`, `available` — each a list of module names |
 | `weedr project list` | `projects` — one object per project, each with `name`, `repository`, `environments` |
@@ -424,12 +425,13 @@ dashboard = "off"  # "off": no dashboard route. "tunnel": the dashboard is serve
   # `traefik.<tunnel_domain>`. That hostname is not public DNS, but
   # nothing on the host verifies its own authentication: enable it only
   # when an Access policy or an equivalent barrier covers the name.
-origin_allowlist = "off"  # "cloudflare": external traffic that dialled 443 is
-  # accepted only from the prefixes in /etc/guarden/cloudflare-ips.conf,
-  # refreshed weekly by guarden-cloudflare-ips.timer. Port 80 stays open
-  # for ACME HTTP-01. A missing or empty ranges file is exit 1, not an
-  # empty allowlist: `weedr firewall sync` refuses rather than locking the
-  # tunnel out of its own origin
+origin_allowlist = "off"  # "cloudflare": external traffic that dialled 443 or a
+  # public TCP slot port is accepted only from the prefixes in
+  # /etc/guarden/cloudflare-ips.conf, refreshed weekly by
+  # guarden-cloudflare-ips.timer. Port 80 stays open for ACME HTTP-01.
+  # A missing or empty ranges file is exit 1, not an empty allowlist:
+  # `weedr firewall sync` refuses rather than locking the tunnel out of
+  # its own origin
 
 [share]  # the time-bounded grants that reach a tunnel route .
   # Root-owned, and no repository sets any of it.
@@ -721,6 +723,13 @@ volumes = { "scratch" = 999 }  # the host uid that owns a bulk volume's tree
   # A uid `/etc/passwd` does not carry, a
   # name the manifest does not declare, and a `state`
   # volume are each refused
+
+[tcp]
+routes = { "socks" = "tcp0" }  # manifest route label -> edge TCP entrypoint
+  # (ADR-0031). The claim is the slot reservation; the
+  # route's recorded destination decides whether the slot
+  # is publicly forwarded (`edge`) or carried only by
+  # cloudflared (`tunnel`). Written by `weedr tcp open`.
 ```
 
 `[expose] tunnel_only` is the per-service half of "this route is reachable through the tunnel
@@ -729,6 +738,16 @@ and not from the edge". It names a subset of `[expose] tunnel`; a route it names
 route that also has an `edge` destination — that would remove an entrypoint the route needs —
 and it cannot name a label the slice does not carry. Both are warnings rather than refusals: the
 file is root-owned and a stale label must not stop `roots sync` for every other service.
+
+**`[tcp] routes` is the admin's claim of an edge TCP slot for one TCP route** (ADR-0031). The
+key is a manifest route label whose entry is `protocol: tcp`, and the value is an entrypoint the
+enabled edge module declared in `tcp_ingress` (§3.6). One slot carries one upstream, so a slot
+held by any other route is refused, including a second label of the same service. The claim is
+inert when the route is gone, no longer TCP, on a preview instance, or loopback-only. The
+route's recorded destination decides the posture: `edge` renders a public DNAT and accept on the
+slot's port, `tunnel` renders no public translation and an accept for cloudflared to dial the
+slot, and `loopback` is refused by `weedr tcp open`. A TCP route carries no edge login; the
+container's own authentication is the protection.
 
 `keep_last` and `free_limit` override the track's defaults. `groups.add` gives the service
 user supplementary groups, which is how a hardware-transcoding service reaches `/dev/dri`
@@ -1052,6 +1071,7 @@ requires = []  # modules that must be installed first
 [[services]]
 service = "traefik-production"  # created by weedr service add, from the shipped manifest
 ingress = [ "80/tcp", "443/tcp", "443/udp" ]  # forwarded by soil firewall, not by a grant
+tcp_ingress = [ "tcp0:1080/tcp" ]  # a TCP slot pool: allocated and bound, forwarded only by a claim
 api = true  # the service publishes an API/dashboard, restricted to admin_user
 
 [[switches]]
@@ -1059,9 +1079,14 @@ program = "roots"  # the shared programs this module switches on
 ```
 
 A module declares the services it installs, the shared programs it switches on, the ingress it
-declares for forwarding, whether the service has an API, and the modules it requires. It never
-declares a path, a mode, or a program that does not exist. A module contributes no code: the
-programs are shared and ship with guarden.
+declares for forwarding, the TCP slot pool its routes may claim, whether the service has an API,
+and the modules it requires. `ingress` is forwarded by `soil` unconditionally; `tcp_ingress` is
+not: a slot is forwarded only when a service claims it with an `edge` destination (ADR-0031).
+Each slot is still allocated a loopback publication and bound on the edge pod, like
+`tunnel_entrypoint`. A `tcp_ingress` entry is `tcp` only, may not share an entrypoint name or a
+port with `ingress`, and is validated against the shipped unit source when the module is added.
+It never declares a path, a mode, or a program that does not exist. A module contributes no
+code: the programs are shared and ship with guarden.
 
 ---
 
@@ -1165,6 +1190,10 @@ routes:  # published to the edge
   # root-owned host_prefix + this, and the tunnel's zone after it when the
   # route's destination is `tunnel` — `host.domain` is in no name
   auth: true
+  - container: socks  # a TCP route: Traefik carries it on a claimed slot
+    port: 1080
+    host: "socks"
+    protocol: tcp  # http (default) | tcp; tcp refuses auth: true (ADR-0031)
 
 siblings:  # a container of THIS service another container may dial (§7.3)
   - container: api  # a container in THIS service
@@ -1205,6 +1234,17 @@ the **container's** port and is required: guarden allocates the loopback publica
 Traefik dials, and the manifest never names it. `port:` under `siblings:` is the **container's**
 port too, and it is required for the same reason (§7.3): it is what guarden translates into the
 publication the sibling is dialled on, and the manifest never names that either.
+
+`protocol:` on a `routes:` entry is `http` (absent is `http`) or `tcp`. A TCP route is carried
+by Traefik as opaque bytes on one edge TCP slot the admin claims in the service's root-owned
+`[tcp] routes` (§3.3, ADR-0031); it is never dialled directly. `auth: true` is refused on a TCP
+route, because Traefik's TCP routers have no forward-auth or basic-auth middleware and dropping
+the request silently would render an unprotected route that looked protected. The route's
+destination still decides whether the slot is public (`edge`), carried by cloudflared
+(`tunnel`), or unexposed (`loopback`). One container carries either HTTP or TCP routes, never both,
+and one route port: a container has one publication, so two routes naming two ports of it would
+both be forwarded to the first one. The edge's accept set is keyed by container, and the two
+protocols need different accepts.
 
 **A `needs:` entry names its provider with exactly one of `service:` or `app:`, and the two are
 not the same question.** `service:` is a name the **host** resolves per track through
@@ -1787,7 +1827,8 @@ In order:
   `state` entry a snapper configuration named `<service>-<volume>` with soil's canonical value
   set (§8.1). A `bulk` volume gets a subvolume and no configuration.
 6. An allocated publication for every container named in a `routes:` entry, a `ports:` entry or a
-  `needs:` entry, and for the edge's API when the module declares one (§7.4). A `ports:` entry is
+  `needs:` entry, for every edge entrypoint declared in `ingress` or `tcp_ingress`, and for the
+  edge's API when the module declares one (§7.4). A `ports:` entry is
   here because a grant is a translation to a publication: without this a peer-to-peer service
   with no route and no dependency would be grantable in the manifest and unrenderable in the
   firewall.
@@ -2129,6 +2170,10 @@ weedr secret list <name> [--json]
 weedr port list [--json]
 weedr port open <name> <public-port>  # must match a ports: entry in the manifest
 weedr port close <name> <public-port>
+
+weedr tcp list [--json]
+weedr tcp open <name> <label> <entrypoint>  # claim an edge TCP slot for a protocol: tcp route
+weedr tcp close <name> <label>
 
 weedr firewall list [--json]  # every rule, installed or pending, and which services
   # asked for it; deduplicated, so a rule two services
@@ -2701,6 +2746,14 @@ from it: one authority, read by both, and no window in which the two disagree. A
 record does not name keeps the slice's answer — a service created before the field existed has
 no entry, and its slice is the only answer there is.
 
+**A `protocol: tcp` row is rendered in a `tcp:` section, never in `http:`.** Its entrypoint is
+the slot claimed in the service's root-owned `[tcp] routes` (§3.3, ADR-0031), its rule is
+`HostSNI(`*`)` (plain TCP has no SNI), and its service target is `<service>:<publication>`. It
+carries no middleware and no basic-auth, whatever the service's mint says: Traefik's TCP routers
+have no HTTP middleware. TCP slot entrypoints are excluded from the HTTP serving entrypoints, so
+no HTTP router is ever attached to a SOCKS port. A claim with no matching TCP row is inert. A
+slot claimed twice is refused before any file is written.
+
 **The basic-auth middleware is attached here, from two facts that are asked separately.** The
 slice's `basicauth` flag is the **mint** (§3.4) and never changes; whether the login is attached
 is the operator's setting in the service's root-owned `overrides.toml`, read on every sync. So `weedr basicauth off` takes effect at the next `roots sync`
@@ -2997,11 +3050,12 @@ caller is `guarden`:
 ```
 weedr service create     weedr secret list        weedr firewall list
 weedr service ingest     weedr port list          weedr firewall show
-weedr service remove     weedr service list       weedr firewall sync
-weedr service gate       weedr service status     weedr module list
-weedr service start      weedr service commit
-weedr service stop       weedr service build
-weedr service restart    weedr service snapshot
+weedr service remove     weedr tcp list           weedr firewall sync
+weedr service gate       weedr service list       weedr module list
+weedr service start      weedr service status
+weedr service stop       weedr service commit
+weedr service restart    weedr service build
+                         weedr service snapshot
 ```
 
 `weedr service status` is in this list and in the parser, but it has no handler yet: it prints
@@ -3513,8 +3567,8 @@ about the repository it was argued against.
 
 A **publication** is a loopback port allocated from `ingress.publication_range`. Publications
 are the only ports anything in guarden binds. One is created for every container named in a
-`routes:`, `ports:`, `siblings:` or `needs:` entry, and for the edge's API when its module
-declares one. A
+`routes:`, `ports:`, `siblings:` or `needs:` entry, for every entrypoint a module declares in
+`ingress` or `tcp_ingress`, and for the edge's API when its module declares one. A
 `ports:` entry is included because a grant is a translation to a publication: without it a
 peer-to-peer service that exposes a public port and declares no route and no dependency would
 have a requestable port and no destination to translate to.
@@ -3547,6 +3601,15 @@ nat PREROUTING  -i <ingress-if> -p tcp --dport 80  -j DNAT --to-destination 127.
 nat PREROUTING  -i <ingress-if> -p tcp --dport 443 -j DNAT --to-destination 127.0.0.1:<pub>
 nat PREROUTING  -i <ingress-if> -p udp --dport 443 -j DNAT --to-destination 127.0.0.1:<pub>
 ```
+
+**A TCP slot is a grant of a different target, not a second forwarding model.** The public
+port is the slot entrypoint's port and the DNAT target is the edge's publication for that slot,
+never the service's. The edge's Traefik TCP router then dials the service publication, so the
+path is client -> Traefik -> container (ADR-0031). A slot claimed by a `tunnel` route gets no
+public DNAT and no INPUT accept; cloudflared dials the slot on loopback and the edge dials the
+service. A direct `[ports] open` grant on a TCP route's container is refused by the granting
+verb and dropped with a warning by the renderer, because the publication is per container and
+any port of it would bypass Traefik.
 
 **There is no `POSTROUTING` masquerade, and adding one does nothing.** After the `PREROUTING`
 translation the packet's destination is a local address, so it is delivered to `INPUT` and never
@@ -3629,6 +3692,9 @@ filter OUTPUT
   -A guarden-svc -s 127.0.0.53 -p tcp --sport 53 -j ACCEPT
   ... the reply to those queries, source-address matched with NO owner match ...
   -A guarden-svc -d 127.0.0.0/8 -j DROP
+```
+
+**A TCP slot adds accepts and no new chain.** For a `tunnel` TCP claim the cloudflared uid is accepted on the *edge's* slot publication (so it reaches Traefik) and the edge uid is accepted on the service publication (so Traefik reaches the container); the tunnel uid gets no direct accept on the service publication, unlike an HTTP tunnel route, because that would bypass Traefik. For an `edge` TCP claim the public DNAT and INPUT accept are the grant's, and the edge uid's accept on the service publication is the same one every edge route gets.
 
 **There is no interface match, and `-o lo` was removed from this example as
 redundant rather than as a decision.** The kernel routes the whole of
@@ -3645,7 +3711,6 @@ matched nothing and, under a default `ACCEPT` policy, reached every publication 
 default deny that enumerates who it applies to is not a default deny. The accepts carry the owner
 match because they are the only place a uid is named; the deny carries none because it is the
 rule that needs no exceptions.
-```
 
 The accept set is the same one each publication already had, unchanged: the edge's uid for every
 route publication, a consumer's uid for each edge it declared, `host.admin_user` for the edge's

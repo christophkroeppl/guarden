@@ -48,6 +48,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from guarden import conf, durations, errors, paths, registry, users
+from guarden import manifest as manifest_mod
 
 LIVE = "live"
 EXPIRED = "expired"
@@ -230,6 +231,23 @@ def route_hosts(record) -> list[str]:
     return [record.route_hosts[label] for label, _ in destinations(record)]
 
 
+def _tcp_labels(record) -> set[str] | None:
+    """Route labels whose protocol is TCP, from the service's manifest.
+
+    A share is an HTTP Access policy; a TCP tunnel route is reached with
+    `cloudflared access tcp` and its Access application is outside guarden, so
+    it is never part of an issuance.
+    """
+    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
+    if not path.is_file():
+        return None
+    try:
+        document = manifest_mod.read(path)
+    except errors.GuardenError:
+        return None
+    return {route.host for route in document.routes if route.protocol == "tcp"}
+
+
 def issue(service_argument: str, email: str, until: str, config, now: int) -> Issuance:
     """Record one issuance, or refuse it at the seam before anything is written.
 
@@ -264,6 +282,23 @@ def issue(service_argument: str, email: str, until: str, config, now: int) -> Is
             f"there is nothing for the tunnel to carry",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    tcp_labels = _tcp_labels(record)
+    if tcp_labels is None:
+        raise errors.GuardenError(
+            f"{resolved.name}'s manifest cannot be read, so whether a route is TCP is "
+            f"unknown and no share is issued",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    http_declared = [(label, destination) for label, destination in declared
+                     if label not in tcp_labels]
+    if tcp_labels and not http_declared:
+        raise errors.GuardenError(
+            f"{resolved.name} declares only TCP routes, and a share is an HTTP Access "
+            f"policy; a TCP route is reached with `cloudflared access tcp` and its Access "
+            f"application is configured outside guarden",
+            errors.REJECTED_INPUT,
+        )
+    declared = http_declared
     for label, destination in declared:
         if destination != TUNNEL:
             raise errors.GuardenError(

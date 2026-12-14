@@ -28,6 +28,7 @@ from guarden import (
     publications,
     registry,
     rules,
+    tcpslots,
     tool,
     users,
 )
@@ -140,18 +141,127 @@ def holder(number: int, protocol: str, excluding: str) -> str | None:
     return None
 
 
+def is_tcp_container(record, container: str) -> bool:
+    """Whether `container` carries a TCP route.
+
+    The publication is per container, not per port, so a grant on any requested
+    port of that container would DNAT to the same publication and bypass
+    Traefik. This is the check the port number alone cannot make.
+    """
+    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
+    if not path.is_file():
+        return False
+    try:
+        document = manifest_mod.read(path)
+    except errors.GuardenError:
+        return False
+    return any(
+        route.protocol == "tcp" and route.container == container
+        for route in document.routes
+    )
+
+
 def collect() -> list[Grant]:
     found: list[Grant] = []
+    slot_ports: set[tuple[int, str]] | None = None
+    slot_ports_unreadable = False
     for name in registry.names():
         try:
             record = registry.load(name)
             if record is None:
                 continue
-            for entry in overrides_mod.load(name).open:
-                number, _, protocol = entry.partition("/")
-                found.append(resolve(record, int(number), protocol or "tcp"))
+            granted = overrides_mod.load(name).open
         except errors.GuardenError:
             continue
+        for entry in granted:
+            number, _, protocol = entry.partition("/")
+            try:
+                grant = resolve(record, int(number), protocol or "tcp")
+            except (errors.GuardenError, ValueError):
+                # One service's unresolvable grant must not block every other
+                # service's accept rule from being rendered. Skip it -- the
+                # operator will see the missing DNAT rule at start time via
+                # ensure_firewall_convergence.
+                continue
+            if slot_ports is None and not slot_ports_unreadable:
+                try:
+                    slot_ports = {(slot.port, "tcp") for slot in tcpslots.slots()}
+                except errors.GuardenError:
+                    slot_ports = set()
+                    slot_ports_unreadable = True
+                    sys.stderr.write(
+                        errors.warn(
+                            "the edge's TCP slot pool could not be read, so no TCP grant is "
+                            "translated this render"
+                        )
+                        + "\n"
+                    )
+            if slot_ports_unreadable and grant.protocol == "tcp":
+                continue
+            if (grant.port, grant.protocol) in slot_ports:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{record.service}: the public grant {entry} uses a port the edge's "
+                        f"TCP slot pool owns, and a direct DNAT would bypass Traefik; close "
+                        f"it with `weedr port close {record.service} {entry}`"
+                    )
+                    + "\n"
+                )
+                continue
+            if grant.protocol == "tcp" and is_tcp_container(
+                record, requested_container(record, grant.port)
+            ):
+                sys.stderr.write(
+                    errors.warn(
+                        f"{record.service}: the public grant {entry} names a TCP route's "
+                        f"container port, and a direct DNAT would bypass Traefik; close it "
+                        f"with `weedr port close {record.service} {entry}` and use "
+                        f"`weedr tcp open`"
+                    )
+                    + "\n"
+                )
+                continue
+            found.append(grant)
+    # A TCP slot is a different grant shape: the public port is the edge
+    # entrypoint's port and the DNAT target is the edge's loopback publication,
+    # never the service's. Only an `edge` destination is publicly translated;
+    # a tunnel claim is carried by cloudflared and gets no DNAT and no INPUT
+    # accept. The claim table is the one record, so a duplicate slot is refused
+    # here rather than silently rendered twice.
+    try:
+        tcp_claims = tcpslots.claims()
+    except errors.GuardenError as failure:
+        sys.stderr.write(
+            errors.warn(f"TCP slot claims were not rendered: {failure.message}") + "\n"
+        )
+        tcp_claims = []
+    for claim in tcp_claims:
+        if claim.destination != "edge":
+            continue
+        try:
+            publication = tcpslots.edge_publication(claim)
+        except errors.GuardenError as failure:
+            sys.stderr.write(
+                errors.warn(f"{claim.service} {claim.label}: {failure.message}") + "\n"
+            )
+            continue
+        if any(g.port == claim.port and g.protocol == "tcp" for g in found):
+            sys.stderr.write(
+                errors.warn(
+                    f"{claim.service}: the TCP slot {claim.entrypoint} uses {claim.port}/tcp, "
+                    f"which a direct grant already holds; the slot is not translated"
+                )
+                + "\n"
+            )
+            continue
+        found.append(
+            Grant(
+                service=claim.edge_service,
+                port=claim.port,
+                protocol="tcp",
+                publication=publication,
+            )
+        )
     return sorted(found, key=lambda grant: (grant.port, grant.protocol, grant.service))
 
 
@@ -230,6 +340,13 @@ def route_publications(record, destination: str | None = None) -> set[str]:
     except errors.GuardenError:
         return set()
     routes = manifest.routes
+    try:
+        claimed = set(overrides_mod.load(record.service).tcp_routes)
+    except errors.GuardenError:
+        claimed = set()
+    routes = [
+        route for route in routes if route.protocol != "tcp" or route.host in claimed
+    ]
     if destination is not None:
         routes = [
             route
@@ -287,11 +404,34 @@ def tunnel_publications(record) -> set[str]:
         manifest = manifest_mod.read(path)
     except errors.GuardenError:
         return set()
+    try:
+        claimed = set(overrides_mod.load(record.service).tcp_routes)
+    except errors.GuardenError:
+        claimed = set()
     return {
         route.container
         for route in manifest.routes
         if record.route_destinations.get(route.host) == "tunnel"
+        and (route.protocol != "tcp" or route.host in claimed)
     }
+
+
+def tcp_route_containers(record) -> set[str]:
+    """Containers behind this service's TCP routes, from its manifest.
+
+    Read here for the same reason `route_publications` reads it: the firewall
+    converges whether or not a slice was rendered, and a TCP route's tunnel
+    accept is different from an HTTP route's -- cloudflared must reach Traefik,
+    never the container.
+    """
+    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
+    if not path.is_file():
+        return set()
+    try:
+        document = manifest_mod.read(path)
+    except errors.GuardenError:
+        return set()
+    return {route.container for route in document.routes if route.protocol == "tcp"}
 
 
 def _service_accept_map(
@@ -328,6 +468,7 @@ def _service_accept_map(
         claimants = consumers.get(record.service, {})
         edge_names = routed.get(record.service, set())
         tunnel_names = tunnelled.get(record.service, set())
+        tcp_names = tcp_route_containers(record)
 
         def _add(port: int, uid: int, reason: str, allowed=allowed) -> None:
             allowed.setdefault(port, {})[uid] = reason
@@ -346,11 +487,11 @@ def _service_accept_map(
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
                         _add(port, e_uid, f"edge:{e_name}")
-                if name in tunnel_names:
+                if name in tunnel_names and name not in tcp_names:
                     for t_uid in sorted(tunnel):
                         t_name = uid_to_name.get(t_uid, str(t_uid))
                         _add(port, t_uid, f"tunnel:{t_name}")
-                if name in tunnel_names and name not in edge_names:
+                if name in tunnel_names and (name not in edge_names or name in tcp_names):
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
                         _add(port, e_uid, f"cloudflared:{e_name}")
@@ -371,7 +512,7 @@ def _service_accept_map(
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
                         _add(port, e_uid, f"edge:{e_name}")
-                if name in tunnel_names:
+                if name in tunnel_names and name not in tcp_names:
                     for t_uid in sorted(tunnel):
                         t_name = uid_to_name.get(t_uid, str(t_uid))
                         _add(port, t_uid, f"tunnel:{t_name}")
@@ -491,19 +632,29 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
     allowlist = getattr(getattr(config, "edge", None), "origin_allowlist", "off")
     if allowlist == "cloudflare":
         ranges = _cloudflare_ranges()
+        try:
+            slot_ports = {
+                claim.port for claim in tcpslots.claims() if claim.destination == "edge"
+            }
+        except errors.GuardenError:
+            slot_ports = set()
+        policed_tcp = [443, *sorted(slot_ports - {443})]
         lines += [
-            "# The origin allowlist: external traffic that dialled 443 is accepted only",
-            "# from Cloudflare. The test is the ORIGINAL destination port, because",
-            "# 20-ingress-nat.conf has already rewritten the packet to the publication.",
+            "# The origin allowlist: external traffic that dialled 443 or a public",
+            "# TCP slot is accepted only from Cloudflare. The test is the ORIGINAL",
+            "# destination port, because 20-ingress-nat.conf has already rewritten",
+            "# the packet to the publication.",
             "table filter",
             "chain guarden-edge-in {",
         ]
         for cidr in ranges:
-            lines.append(
-                f"    proto tcp mod conntrack ctorigdstport 443 saddr {cidr} jump ACCEPT;"
-            )
+            for port in policed_tcp:
+                lines.append(
+                    f"    proto tcp mod conntrack ctorigdstport {port} saddr {cidr} jump ACCEPT;"
+                )
+        for port in policed_tcp:
+            lines.append(f"    proto tcp mod conntrack ctorigdstport {port} jump DROP;")
         lines += [
-            "    proto tcp mod conntrack ctorigdstport 443 jump DROP;",
             "}",
             "",
         ]
@@ -539,7 +690,10 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         lines += [
             "    # Before the publication accepts: otherwise the generic edge accept",
             "    # matches an external packet from any source and the check is a no-op.",
-            "    proto tcp mod conntrack ctorigdstport 443 jump guarden-edge-in;",
+            *(
+                f"    proto tcp mod conntrack ctorigdstport {port} jump guarden-edge-in;"
+                for port in policed_tcp
+            ),
             "    proto udp mod conntrack ctorigdstport 443 jump DROP;",
             "",
         ]
@@ -582,6 +736,7 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
             f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport 443 jump ACCEPT;"
             for uid in sorted(tunnel_uids())
         ),
+        *tunnel_slot_accept_lines(),
         *granted_rule_lines(),
         f"    daddr {LOOPBACK_NETWORK} jump DROP;",
         "}",
@@ -629,6 +784,41 @@ def bind_policing_lines() -> list[str]:
                 f"daddr {LOOPBACK_NETWORK} DROP;"
             )
     return out
+
+def tunnel_slot_accept_lines() -> list[str]:
+    """OUTPUT accepts for the edge TCP slots a tunnel TCP route dials.
+
+    Cloudflared reaches the edge's slot publication, never the container's. The
+    line is keyed on a claimed slot, so an unclaimed or edge-only slot gets
+    nothing from this function.
+    """
+    out: list[str] = []
+    seen: set[tuple[int, int]] = set()
+    tunnel = sorted(tunnel_uids())
+    try:
+        tcp_claims = tcpslots.claims()
+    except errors.GuardenError as failure:
+        sys.stderr.write(
+            errors.warn(f"TCP slot claims were not rendered: {failure.message}") + "\n"
+        )
+        return out
+    for claim in tcp_claims:
+        if claim.destination != "tunnel":
+            continue
+        try:
+            publication = tcpslots.edge_publication(claim)
+        except errors.GuardenError:
+            continue
+        for uid in tunnel:
+            if (uid, publication) in seen:
+                continue
+            seen.add((uid, publication))
+            out.append(
+                f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp "
+                f"dport {publication} jump ACCEPT;"
+            )
+    return out
+
 
 def granted_rule_lines() -> list[str]:
     """One ferm line per GRANTED requested rule, deduplicated by content.

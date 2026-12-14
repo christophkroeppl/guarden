@@ -35,6 +35,9 @@ container = "{{ route.container }}"
 port = {{ route.port }}
 publication = {{ route.publication }}
 destination = "{{ route.destination }}"
+{% if route.protocol|default("http") == "tcp" %}
+protocol = "tcp"
+{% endif %}
 {% if route.ref %}
 ref = "{{ route.ref }}"
 {% endif %}
@@ -49,6 +52,9 @@ container = "{{ route.container }}"
 port = {{ route.port }}
 publication = {{ route.publication }}
 destination = "{{ route.destination }}"
+{% if route.protocol|default("http") == "tcp" %}
+protocol = "tcp"
+{% endif %}
 {% if route.ref %}
 ref = "{{ route.ref }}"
 {% endif %}
@@ -56,6 +62,9 @@ ref = "{{ route.ref }}"
 {% else %}
 [[loopback]]
 destination = "{{ route.destination }}"
+{% if route.protocol|default("http") == "tcp" %}
+protocol = "tcp"
+{% endif %}
 
 {% endif %}
 {% endfor %}

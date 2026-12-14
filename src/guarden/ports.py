@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sys
 
-from guarden import conf, errors, firewall, names, registry
+from guarden import conf, errors, firewall, names, registry, tcpslots
 from guarden import overrides as overrides_mod
 
 
@@ -36,7 +36,21 @@ def _requested(record, number: int) -> None:
 def open_port(service: str, argument: str) -> int:
     number, protocol = firewall.parse_selector(argument)
     record = _record(service)
+    slot_ports = {slot.port for slot in tcpslots.slots()}
+    if number in slot_ports:
+        raise errors.GuardenError(
+            f"{number}/{protocol} is an edge TCP slot port, and a slot is claimed with "
+            f"`weedr tcp open <service> <label> <entrypoint>`, not granted directly",
+            errors.REJECTED_INPUT,
+        )
     _requested(record, number)
+    container = firewall.requested_container(record, number)
+    if protocol == "tcp" and firewall.is_tcp_container(record, container):
+        raise errors.GuardenError(
+            f"{service} carries the container {container!r} as a TCP route, and a direct "
+            f"grant would bypass Traefik; use `weedr tcp open {service} <label> <entrypoint>`",
+            errors.REJECTED_INPUT,
+        )
     grant = firewall.resolve(record, number, protocol)
     entry = grant.selector
 

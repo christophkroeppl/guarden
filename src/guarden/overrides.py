@@ -1,7 +1,7 @@
 """`/etc/guarden/services/<name>/overrides.toml`: the admin's grant surface, and
 the whole of it (spec 3.3).
 
-Eight tables and nothing else. `[ports] open` is a public port the admin granted;
+Nine tables and nothing else. `[ports] open` is a public port the admin granted;
 `[retention] keep_last` and `[retention] free_limit` override the track's
 defaults; `[groups] add` gives the service user supplementary groups, which is
 how a hardware-transcoding service reaches `/dev/dri` without the renderer
@@ -26,7 +26,7 @@ renders exactly what it rendered before the table existed.
 
 **Nothing else is overridable.** Routes, edges, state volumes, the unit source
 and the credential schema are the repository's, and this file does not touch
-them — so a key here that is not one of the eight tables is refused by name
+them — so a key here that is not one of the nine tables is refused by name
 rather than ignored, because a silently ignored grant is a grant an operator
 believes is in effect.
 
@@ -52,6 +52,7 @@ own verb.
 from __future__ import annotations
 
 import os
+import re
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,6 +69,7 @@ KEYS = {
     "expose",
     "basicauth",
     "ownership",
+    "tcp",
 }
 PORT_KEYS = {"open"}
 RETENTION_KEYS = {"keep_last", "free_limit", "weekly", "monthly", "quarterly"}
@@ -77,10 +79,12 @@ FIREWALL_KEYS = {"allow"}
 EXPOSE_KEYS = {"tunnel", "tunnel_only"}
 BASICAUTH_KEYS = {"required"}
 OWNERSHIP_KEYS = {"volumes"}
+TCP_KEYS = {"routes"}
 
 WEEKLY = 4
 MONTHLY = 6
 QUARTERLY = 2
+TCP_ENTRYPOINT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 
 
 @dataclass
@@ -98,6 +102,7 @@ class Overrides:
     expose_tunnel_only: list[str] = field(default_factory=list)
     basicauth_required: bool | None = None
     volume_owners: dict[str, int] = field(default_factory=dict)
+    tcp_routes: dict[str, str] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
         document: dict[str, Any] = {}
@@ -134,6 +139,10 @@ class Overrides:
         if self.volume_owners:
             document["ownership"] = {
                 "volumes": {name: self.volume_owners[name] for name in sorted(self.volume_owners)}
+            }
+        if self.tcp_routes:
+            document["tcp"] = {
+                "routes": {label: self.tcp_routes[label] for label in sorted(self.tcp_routes)}
             }
         return document
 
@@ -229,6 +238,26 @@ def _volume_owners(table: dict, where: str) -> dict[str, int]:
     return owners
 
 
+def _tcp_routes(value: Any, where: str) -> dict[str, str]:
+    """`[tcp] routes`: a route label to the edge TCP entrypoint that carries it."""
+    if not isinstance(value, dict):
+        raise errors.GuardenError(f"{where}: routes is not a table", errors.HOST_NOT_AS_ASSUMED)
+    out: dict[str, str] = {}
+    for label, entrypoint in value.items():
+        if not isinstance(label, str) or not manifest.HOST_RE.match(label):
+            raise errors.GuardenError(
+                f"{where}: {label!r} is not a route label", errors.HOST_NOT_AS_ASSUMED
+            )
+        if not isinstance(entrypoint, str) or not TCP_ENTRYPOINT_RE.match(entrypoint):
+            raise errors.GuardenError(
+                f"{where}: routes[{label!r}] is {entrypoint!r}, and a TCP slot is an "
+                f"entrypoint name",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        out[label] = entrypoint
+    return out
+
+
 def load(service: str) -> Overrides:
     """An absent file is an empty grant surface: nothing has been granted yet."""
     where = paths.overrides(service)
@@ -263,6 +292,7 @@ def load(service: str) -> Overrides:
         ("expose", EXPOSE_KEYS),
         ("basicauth", BASICAUTH_KEYS),
         ("ownership", OWNERSHIP_KEYS),
+        ("tcp", TCP_KEYS),
     ):
         section = document.get(table, {})
         if not isinstance(section, dict):
@@ -298,6 +328,9 @@ def load(service: str) -> Overrides:
         ),
         volume_owners=_volume_owners(
             document.get("ownership", {}), f"{where} [ownership]"
+        ),
+        tcp_routes=_tcp_routes(
+            document.get("tcp", {}).get("routes", {}), f"{where} [tcp]"
         ),
     )
 

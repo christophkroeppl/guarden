@@ -15,6 +15,13 @@ service = "traefik-production"
 # ports the entrypoints listen on: a publication forwards to a loopback port a
 # container is already bound to.
 ingress = [ "web:80/tcp", "websecure:443/tcp", "websecure:443/udp" ]
+# The TCP slot pool: the entrypoints a service's SOCKS5 (or any other opaque
+# TCP) route is carried on. They are NOT in `ingress` -- nothing forwards a slot
+# until a service claims it -- but each is allocated a loopback publication and
+# bound on the edge pod like the tunnel entrypoint. One slot carries one
+# upstream (plain TCP has no SNI to route on), so the pool is the number of
+# simultaneous TCP routes the edge can serve.
+tcp_ingress = [ "tcp0:1080/tcp", "tcp1:1081/tcp", "tcp2:1082/tcp", "tcp3:1083/tcp" ]
 # The API is a control surface, not ingress: it gets a loopback publication and
 # an accept set restricted to `host.admin_user`, and it is never forwarded.
 api = true

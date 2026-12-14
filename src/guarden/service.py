@@ -387,6 +387,13 @@ def create(
     converged = existing is not None and _converged(
         existing, resolved, manifest, project, source_hash, hosts, app
     )
+    # A module's source is guarden's own and unhashed, so a module that grew an
+    # entrypoint would otherwise answer `converged` and never allocate it. The
+    # publication set is what the module declares: a name the record lacks is a
+    # slot the edge would listen on and bind nothing.
+    if converged and existing is not None and source.kind == "module":
+        if set(_wanted(manifest, source)) - set(existing.publication):
+            converged = False
     if check:
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
@@ -762,6 +769,9 @@ def _wanted(manifest: manifest_mod.Manifest, source: Source) -> list[str]:
         entry = module.service(str(source.service))
         if entry is not None:
             for endpoint, _, _ in module.ingress_for(entry.name):
+                if endpoint not in out:
+                    out.append(endpoint)
+            for endpoint, _, _ in module.tcp_ingress_for(entry.name):
                 if endpoint not in out:
                     out.append(endpoint)
             if entry.api and publications.API not in out:

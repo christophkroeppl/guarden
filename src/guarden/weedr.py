@@ -50,6 +50,7 @@ from guarden import (
     snapshotid,
     ssh,
     sudoers,
+    tcproute,
     tool,
     units,
     users,
@@ -131,6 +132,12 @@ PORT = (
     ("close", "revoke a granted public port"),
 )
 
+TCP = (
+    ("list", "every service's TCP slot claims and the free slots"),
+    ("open", "claim an edge TCP slot for one TCP route"),
+    ("close", "release a TCP route's slot"),
+)
+
 FIREWALL = (
     ("list", "every requested rule, deduplicated by content, with its services"),
     ("open", "install a requested rule the manifest asked for"),
@@ -176,6 +183,7 @@ GROUPS = (
     ("service", "identities, volumes, units, snapshots, forks and rollbacks", SERVICE),
     ("secret", "the values a service's containers are given", SECRET),
     ("port", "the public ports an admin has granted", PORT),
+    ("tcp", "the edge TCP slots a service's TCP routes are carried on", TCP),
     ("pin", "the privileged bridge into snapper", PIN),
     ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
     ("share", "the time-bounded grants that reach a tunnel route", SHARE),
@@ -193,7 +201,8 @@ EPILOG = """\
 weedr project rm. Nothing else in guarden has one, and nothing else will.
 
 Not on the guarden sudoers rule, and not reachable from a deploy:
-`weedr port open`, `weedr port close`, `weedr firewall open`,
+`weedr port open`, `weedr port close`, `weedr tcp open`, `weedr tcp close`,
+`weedr firewall open`,
 `weedr firewall close`, `weedr service purge`,
 `weedr service rollback`, `weedr service add`,
 `weedr module add`, `weedr expose set`, `weedr expose unset`,
@@ -375,6 +384,16 @@ def build_parser() -> argparse.ArgumentParser:
         verb_parser.add_argument("name", metavar="NAME", help="the service")
         verb_parser.add_argument("public_port", metavar="PUBLIC_PORT", help="the public port")
 
+    cli.add_json(top["tcp"]["verbs"]["list"])
+    tcp_open = top["tcp"]["verbs"]["open"]
+    tcp_open.add_argument("name", metavar="NAME", help="the service")
+    tcp_open.add_argument("label", metavar="LABEL", help="the TCP route's host label")
+    tcp_open.add_argument("entrypoint", metavar="ENTRYPOINT", help="the edge TCP slot, e.g. tcp0")
+    tcp_close = top["tcp"]["verbs"]["close"]
+    tcp_close.add_argument("name", metavar="NAME", help="the service")
+    tcp_close.add_argument("label", metavar="LABEL", help="the TCP route's host label")
+
+    # --- the snapshot-clone chain (ticket 327, ADR-0025) --------------------
     clone_snapshot = top["clone"]["verbs"]["snapshot"]
     clone_snapshot.add_argument(
         "id", metavar="SNAPSHOT", help="<service>:<volume>@<number>, the clone's source"
@@ -1615,6 +1634,39 @@ def _port_list(args) -> int:
     return ports.list_ports(args.json)
 
 
+def _tcp_open(args) -> int:
+    previous = overrides.load(args.name).tcp_routes.get(args.label)
+    rc = tcproute.open_route(args.name, args.label, args.entrypoint)
+    if rc != 0:
+        return rc
+    if not _sync_routes():
+        tcproute.restore_route(args.name, args.label, previous)
+        firewall.print_diff(firewall.install(config_mod.load()))
+        sys.stderr.write(
+            errors.warn(
+                f"roots sync failed, so the TCP claim for {args.name} {args.label} was "
+                f"rolled back rather than leaving a public DNAT with no matching router"
+            )
+            + "\n"
+        )
+        return 1
+    firewall.print_diff(firewall.install(config_mod.load()))
+    return 0
+
+
+def _tcp_close(args) -> int:
+    rc = tcproute.close_route(args.name, args.label)
+    if rc == 0:
+        firewall.print_diff(firewall.install(config_mod.load()))
+        if not _sync_routes():
+            return 1
+    return rc
+
+
+def _tcp_list(args) -> int:
+    return tcproute.list_routes(args.json)
+
+
 def _snapshot(args) -> int:
     now = _now()
     if args.all and args.name:
@@ -1880,7 +1932,10 @@ def _install_module(module: modules.Module, config) -> int:
     found: dict[str, dict] = {}
     for entry in module.services:
         source = modules.source_of(module.name, entry.name)
-        if entry.ingress:
+        # Only the service that declares ingress has traefik entrypoints to check:
+        # a module that ships a service which is not the edge must not have to
+        # declare one for `module add` to succeed.
+        if entry.ingress or entry.tcp_ingress:
             found[entry.name] = edgeconf.of_source(source, entry.name)
             modules.check_entrypoints(module, entry.name, found[entry.name])
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
@@ -2132,7 +2187,7 @@ def _sync_hosts() -> None:
     hosts_path.write_text(text, encoding="utf-8")
 
 
-def _sync_routes() -> None:
+def _sync_routes() -> bool:
     """`roots sync`, as `guarden`: a route change the edge reads without a restart."""
     result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "roots"), "sync"),
                        cwd="/tmp")
@@ -2141,7 +2196,9 @@ def _sync_routes() -> None:
         sys.stderr.write(
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
         )
+        return False
     _sync_hosts()
+    return True
 
 
 def _sync_dashboard() -> None:
@@ -2375,6 +2432,8 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
     firewall.print_diff(firewall.install(config))
     firewall.load_set()
+    if granted.tcp_routes:
+        _sync_routes()
 
 
 def _expose_set(args) -> int:
@@ -2691,6 +2750,9 @@ HANDLERS = {
     "weedr port list": _port_list,
     "weedr port open": _port_open,
     "weedr port close": _port_close,
+    "weedr tcp list": _tcp_list,
+    "weedr tcp open": _tcp_open,
+    "weedr tcp close": _tcp_close,
     "weedr module list": _module_list,
     "weedr module add": _module_add,
     "weedr module remove": _module_remove,

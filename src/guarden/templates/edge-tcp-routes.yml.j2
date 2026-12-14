@@ -1,0 +1,32 @@
+{#
+  One service's TCP routes, as traefik's file provider reads them.
+
+  Plain TCP has no SNI, so a TCP router is a catch-all on one entrypoint: the
+  entrypoint is the slot the service claimed in its root-owned overrides, and
+  one slot carries one upstream. The target is `<service>:<publication>` for
+  the same reason the HTTP file uses it -- the edge resolves the service name
+  through its AddHost entry, never a loopback address, which is the host's and
+  not the container's.
+
+  TCP rows carry no middleware: Traefik's TCP routers have no forward-auth and
+  no basic-auth, so a TCP route is protected by whatever the container itself
+  does (SOCKS authentication) and by the slot's destination, not by the edge's
+  HTTP login.
+#}
+# Written by roots. Do not edit: the next sync overwrites this file.
+tcp:
+  routers:
+{% for row in tcp_rows %}
+    {{ row.router }}:
+      rule: "HostSNI(`*`)"
+      entryPoints:
+        - {{ row.entrypoint }}
+      service: {{ row.router }}
+{% endfor %}
+  services:
+{% for row in tcp_rows %}
+    {{ row.router }}:
+      loadBalancer:
+        servers:
+          - address: "{{ row.target }}"
+{% endfor %}
