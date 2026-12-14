@@ -594,10 +594,10 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
     interface = config.interface or hosttool.default_route_device()
     lines = [
         "# Written by weedr, and by nothing else. soil firewall owns",
-        "# 10-framework.conf and 20-ingress-nat.conf; those three files are disjoint",
-        "# and each has exactly one writer. The directory holds two more —",
-        "# 00-ssh.conf, seed-once, and 30-admin.conf, admin-edited — neither of",
-        "# which weedr writes (8c78126).",
+        "# 10-framework.conf and 20-ingress-nat.conf; those files are disjoint",
+        "# from this one and from services/*.conf, and each has exactly one",
+        "# writer. The directory holds two more that weedr does not write",
+        "# (8c78126) — 00-ssh.conf, seed-once, and 30-admin.conf, admin-edited.",
         "#",
         "# A granted port is a PREROUTING DNAT onto the service's own loopback",
         "# publication. No POSTROUTING masquerade is written here: the destination",
@@ -942,25 +942,31 @@ def install(config) -> str:
             conf.write_file(SERVICES_CONF, main_body, SERVICES_MODE, owner=owner())
 
         service_changed = False
+        service_diffs: list[str] = []
         for name, body in service_bodies.items():
             path = SERVICES_DIR / f"{name}.conf"
             before = _read_file(path)
             if body != before:
                 conf.write_file(path, body, SERVICE_MODE, owner=owner())
                 service_changed = True
+                service_diffs.append(_diff(before, body, path))
 
         if main_changed or service_changed:
             load_set()
 
-        diff = "".join(
-            difflib.unified_diff(
-                before_main.splitlines(keepends=True),
-                main_body.splitlines(keepends=True),
-                fromfile=f"{SERVICES_CONF} (installed)",
-                tofile=f"{SERVICES_CONF} (rendered)",
-            )
-        )
+        diff = "".join([_diff(before_main, main_body, SERVICES_CONF), *service_diffs])
     return diff
+
+
+def _diff(before: str, after: str, path) -> str:
+    return "".join(
+        difflib.unified_diff(
+            before.splitlines(keepends=True),
+            after.splitlines(keepends=True),
+            fromfile=f"{path} (installed)",
+            tofile=f"{path} (rendered)",
+        )
+    )
 
 
 def sync() -> str:
@@ -968,7 +974,7 @@ def sync() -> str:
 
     Re-renders ``50-services.conf`` and ``services/*.conf`` from the registry
     and the overrides, writing them only when they changed, and returns the
-    unified diff of the main file.  A host whose on-disk rules have drifted
+    unified diff of every file it changed.  A host whose on-disk rules have drifted
     from the registry can be brought back into agreement without re-running
     each granting operation; allocation is untouched.
     """
