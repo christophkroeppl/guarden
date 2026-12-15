@@ -395,12 +395,11 @@ another deploy.
 There is no secrets service and no encrypted blob in a repository.
 
 - **Production:** you type the value once with `weedr secret set`. It is encrypted on the box with
-  `systemd-creds --with-key=host`, against a host key at `/var/lib/systemd/credential.secret`, or
-  with `--with-key=tpm2` to bind the key to the machine's TPM. The key is chosen once; `auto` is
-  not used, because its meaning varies with the hardware and a box that finds a TPM2 key would
-  silently encrypt with a different key than the one described here. Decryption happens once,
-  root-side, in a credential materialiser unit, and the result is materialised into the service's
-  own podman secret store — from where it reaches the container under that name, as a file by
+  `systemd-creds --with-key=host`, against the host key at `/var/lib/systemd/credential.secret`,
+  which is the one mode. `auto` is not used, because its meaning varies with the hardware and a
+  box that finds a TPM2 key would silently encrypt with a different key than the one described
+  here. Decryption happens once, root-side, in a credential materialiser unit, and the result is
+  materialised into the service's own podman secret store — from where it reaches the container under that name, as a file by
   default at `/run/secrets/<KEY>`. The generated unit carries no `LoadCredentialEncrypted=` and
   cannot: it runs in the service user's user manager, which cannot read a `0600 root` system host
   key and has no business holding it. It names the secret and podman resolves it.

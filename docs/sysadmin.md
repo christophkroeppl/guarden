@@ -873,7 +873,7 @@ The rest of the host, and where to look when a path is not what you expected:
 | `/etc/apt/apt.conf.d/80guarden-snapper` | the `DPkg::Pre-Invoke` hook that snapshots `root` before every package transaction |
 | `/etc/snapper/configs/<service>-<vol>` | written by soil and converged to the fixed value set |
 | `/var/lib/guarden/soil/` | the btrfs convert state and the reboot marker |
-| `/var/lib/systemd/credential.secret` | the encryption key, when the host is set up with `systemd-creds --with-key=host`. Absent on a `--with-key=tpm2` host, where the key is sealed to the TPM |
+| `/var/lib/systemd/credential.secret` | the encryption key: `weedr secret set` encrypts with `systemd-creds --with-key=host` |
 | `/etc/ssh/authorized_keys.d/hose` | the poke keys, one forced command per project |
 | `guarden-firewall.service` | the unit `soil firewall` installs to load the set |
 | `/etc/containers/systemd/users/<uid>/` | where admin units and drop-ins go, and the only place — there is no staging copy of them |
@@ -1442,9 +1442,8 @@ decides, not the repository.
 ### if the encryption key is lost
 
 **The key is stated once and nowhere else may imply otherwise.** `weedr secret set` encrypts with
-either `systemd-creds --with-key=host`, against a host key at
-`/var/lib/systemd/credential.secret`, or `systemd-creds --with-key=tpm2`, binding it to the
-machine's TPM. There is one key, and it is whichever of those the host was set up with.
+`systemd-creds --with-key=host`, against the host key at
+`/var/lib/systemd/credential.secret`. That is the one mode, and there is one key.
 
 **`auto` is not used**, deliberately. Its meaning varies with the hardware: it prefers a TPM2 key
 when it finds one. A host set up with `--with-key=auto` on a box that happened to have a TPM
@@ -1464,17 +1463,11 @@ untouched; the materialiser will run again on the next `weedr secret set` and th
 is the same single point as losing the values themselves, which is the deal for one operator and
 one box.
 
-The two key choices differ in what losing the box costs, and the difference is the whole trade:
-
-| key | where it lives | losing the VPS | losing the box itself |
-|---|---|---|---|
-| `--with-key=host` | `/var/lib/systemd/credential.secret`, single, no second copy anywhere | every credential is unreadable | same, if the disk came with it |
-| `--with-key=tpm2` | sealed to the machine's TPM, never in a file | every credential is unreadable | unreadable, and the key did not leave the hardware |
-
-Binding to the TPM strengthens the at-rest claim against a stolen disk or a provider volume
-snapshot, and it costs the operator a recovery path on a machine failure. Re-encrypting an
-existing blob is a `systemd-creds` operation on the `.cred` file; re-planting with
-`weedr secret set` is simpler and is what the rest of this section describes.
+The key is a single file at `/var/lib/systemd/credential.secret`, with no second copy anywhere.
+Losing the VPS or the box itself therefore leaves every credential unreadable, and the operator
+re-plants them from their own copy. Re-encrypting an existing blob is a `systemd-creds` operation
+on the `.cred` file; re-planting with `weedr secret set` is simpler and is what the rest of this
+section describes.
 
 A service in a gated track that is missing a required key will not start. The message names it:
 

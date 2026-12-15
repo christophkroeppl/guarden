@@ -108,11 +108,10 @@ Two honest limits:
 ### 2.3 Credentials: protected from everyone else, available to their own service
 
 The mechanism is a `systemd-creds` blob: encrypted with `systemd-creds --with-key=host` against
-a host key at `/var/lib/systemd/credential.secret`, or with `--with-key=tpm2` to bind the key to
-the machine's TPM. The key is chosen once and stated once. The `auto` setting is not used,
-precisely because its meaning varies with the hardware: it prefers a TPM2 key when it finds one,
-so a box with a TPM would silently encrypt with a different key than every document here
-describes. The blob lives at `/etc/guarden/creds/<name>/<KEY>.cred` mode `0600` and is
+the host key at `/var/lib/systemd/credential.secret`, which is the one mode. The `auto` setting is
+not used, precisely because its meaning varies with the hardware: it prefers a TPM2 key when it
+finds one, so a box with a TPM would silently encrypt with a different key than every document
+here describes. The blob lives at `/etc/guarden/creds/<name>/<KEY>.cred` mode `0600` and is
 materialised into the owning service's per-user podman secret store.
 
 Decryption happens once, root-side, in the credential materialiser — a path unit on
@@ -132,9 +131,8 @@ What that buys, precisely:
 
 - **Not in any file.** No value is written anywhere readable, and none is in a snapshot, because a
   service's home is not snapshotted.
-- **Not in a backup of `/etc`.** A `tar` of `/etc` yields an encrypted blob and nothing else.
-  Binding the credential key to the host's TPM rather than a host key file strengthens this
-  further, and trades the operator's recovery path for hardware binding.
+- **Not in a backup of `/etc`.** A `tar` of `/etc` yields an encrypted blob and nothing else;
+  the host key is under `/var/lib/systemd`, not there.
 - **In a backup of `/var/lib`, and this is a deliberate limitation rather than an oversight.**
   The encrypted blob is not the only copy: the credential materialiser writes the value into the
   owning service's per-user podman secret store, and podman keeps secrets in the clear —
@@ -158,10 +156,10 @@ What it does **not** buy, and the document set says so wherever it matters:
   this document will not pretend otherwise. It is a claim about theft and casual filesystem
   access, not about an attacker who has already won.
 - **Not protection from losing the encryption key.** There is one key and no second copy of it on
-  the box, and no mechanism for one. Lose `/var/lib/systemd/credential.secret` — or the machine
-  that held the TPM-sealed key — and every credential on the host is unrecoverable, and each has
-  to be re-planted with `weedr secret set` from the operator's own offline copy. That is the same
-  single-point property as losing the values, and it is why the operator keeps them.
+  the box, and no mechanism for one. Lose `/var/lib/systemd/credential.secret` and every
+  credential on the host is unrecoverable, and each has to be re-planted with `weedr secret set`
+  from the operator's own offline copy. That is the same single-point property as losing the
+  values, and it is why the operator keeps them.
 
 **The real control is scoping, not secrecy.** One credential and one least-privilege role per
 declared edge, so a compromised service gains only what its own role can do. Rotation is

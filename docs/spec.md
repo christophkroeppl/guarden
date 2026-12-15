@@ -2337,12 +2337,11 @@ design, and both are checked by `soil sysctl --check` and reported here:
 `weedr secret set` writes nothing readable: it prompts with the terminal echo off and encrypts
 into `/etc/guarden/creds/<name>/<KEY>.cred` mode `0600`, then asks the credential materialiser
 to run. Which key that encryption uses is stated once, here, and nowhere else may imply
-otherwise: `systemd-creds --with-key=host` for a host key at
-`/var/lib/systemd/credential.secret`, or `--with-key=tpm2` to bind it to the machine's TPM. The
-`auto` setting is **not** used precisely because its meaning varies with the hardware — it
-prefers a TPM2 key when it finds one, so a box with a TPM would silently encrypt with a
-different key than the runbook describes. `weedr secret list` prints key names and whether each
-is set, never a value.
+otherwise: `systemd-creds --with-key=host` against the host key at
+`/var/lib/systemd/credential.secret`, which is the one mode. The `auto` setting is **not** used
+precisely because its meaning varies with the hardware — it prefers a TPM2 key when it finds
+one, so a box with a TPM would silently encrypt with a different key than the runbook describes.
+`weedr secret list` prints key names and whether each is set, never a value.
 
 **A credential may have an output besides its blob, and the verb writes every half of it.**
 The basic-auth login is the one that exists today: the edge's `basicAuth` middleware reads the

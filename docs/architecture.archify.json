@@ -419,7 +419,7 @@
       "items": [
         "a gated track will not start on a key that is missing, empty, EXAMPLE- or changeme",
         "the deploy still exits 0: the service is installed and waiting, and weedr service start re-checks",
-        "systemd-creds encrypts the typed value with the host key or TPM2; a root materialiser writes the service's podman secret store",
+        "systemd-creds encrypts the typed value with the host key; a root materialiser writes the service's podman secret store",
         "the container reads /run/secrets/<KEY> by default; a snapshot never carries credentials"
       ]
     },

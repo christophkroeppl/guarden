@@ -8,15 +8,14 @@ store, which is inside the service's `0700` home. There is no plaintext file,
 because a written-out one would be created under root's umask inside a directory
 the service user owns, and its mode would be a decision nobody remembers.
 
-**The key is stated once, here, and `auto` is not one of the choices.** Either
-`--with-key=host`, against a host key at `/var/lib/systemd/credential.secret`, or
-`--with-key=tpm2`, binding it to the machine's TPM. `auto` is refused because its
-meaning varies with the hardware: it prefers a TPM2 key when it finds one, so a
-box that happened to have a TPM would silently encrypt with a different key from
-the one every document describes, and nothing at the time would say so. Which of
-the two this host uses is a property of the box, and there is no configuration key
-for it here because none of the documents names one — `ENCRYPT_WITH` is the one
-place the answer is written.
+**The key is stated once, here, and it is the host key.** `--with-key=host`
+encrypts against the host key at `/var/lib/systemd/credential.secret`, and that
+is the one mode. `auto` is refused because its meaning varies with the hardware:
+it prefers a TPM2 key when it finds one, so a box that happened to have a TPM
+would silently encrypt with a different key from the one every document
+describes, and nothing at the time would say so. There is no configuration key
+for the mode here because none of the documents names one — `ENCRYPT_WITH` is
+the one place the answer is written.
 
 **Reading a value back is what the gate needs and podman cannot do it.** `podman
 secret ls` answers with names and no verb answers with a value, so a gate that
@@ -45,7 +44,6 @@ from secrets import token_urlsafe
 from guarden import conf, errors, paths, secretschema, tool
 
 ENCRYPT_WITH = "host"
-TPM2 = "tpm2"
 AUTO_REFUSED = "auto"
 
 CREDS_MODE = 0o700
@@ -141,7 +139,7 @@ def plant(service: str, key: str, stored: str) -> Path:
     `Too few arguments.` and exits 1, and every ingest of a service with a
     credential key died there. An empty password is the whole of what guarden
     means by "no passphrase": the key is the one stated once (spec 5.5,
-    `--with-key=host` or `--with-key=tpm2`) and a second secret nobody holds would
+    `--with-key=host`) and a second secret nobody holds would
     make the blob undecryptable rather than protected. The credential itself is
     the trailing `-`, read from the pipe.
 

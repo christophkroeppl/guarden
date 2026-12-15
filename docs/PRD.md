@@ -224,8 +224,8 @@ phrase usually attached to it, that is the phrase's fault.
   `weedr secret set` plus a restart. On a gated track the gate refuses a start with a missing,
   empty or example value, and it is checked before the old container stops; on a track with
   `gated = false` the same condition is one `warning:` line and the start proceeds. The key is
-  chosen once — a host key or the machine's TPM — and `auto` is avoided precisely because its
-  meaning varies with the hardware. Decryption happens once, root-side; a service's unit names
+  the host key at `/var/lib/systemd/credential.secret`, and `auto` is avoided precisely because
+  its meaning varies with the hardware. Decryption happens once, root-side; a service's unit names
   the secret and podman resolves it, because the unit runs in a user manager that cannot read a
   `0600 root` host key.
 - No guarden program runs a daemon as root, and the mutator never runs a converter, or any other

@@ -213,11 +213,11 @@ the spec. The short version:
   program, over repository input.
 - Every edge states its `auth`: `database`, `secret` or `none`. There is no default.
 - Credentials are systemd-encrypted blobs, materialised into per-user podman secrets. The
-  encryption key is stated once: `systemd-creds --with-key=host` for a host key at
-  `/var/lib/systemd/credential.secret`, or `--with-key=tpm2` to bind it to the machine's TPM.
-  `auto` is not used, because its meaning varies with the hardware — it prefers a TPM2 key when
-  it finds one, so a box with a TPM would silently encrypt with a different key than the
-  documents describe. Decryption happens once, root-side, in the credential materialiser unit.
+  encryption key is stated once: `systemd-creds --with-key=host`, against the host key at
+  `/var/lib/systemd/credential.secret`, which is the one mode. `auto` is not used, because its
+  meaning varies with the hardware — it prefers a TPM2 key when it finds one, so a box with a TPM
+  would silently encrypt with a different key than the documents describe. Decryption happens
+  once, root-side, in the credential materialiser unit.
   A key the manifest's schema marks `@required` or `@sensitive` gets a **credential request** from
   the renderer — `Secret=<KEY>,type=mount` in the `[Container]` table and nothing else — and podman
   resolves it from that service's own secret store and presents it at `/run/secrets/<KEY>`;
