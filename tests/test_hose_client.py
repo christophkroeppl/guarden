@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from guarden import errors, hose
 
@@ -32,6 +36,21 @@ class ClientWordsTest(unittest.TestCase):
     def test_unbalanced_quotes_are_a_refusal(self) -> None:
         with self.assertRaises(errors.GuardenError):
             hose._client_words([], "poke 'unterminated")
+
+
+class SudoRunAsTest(unittest.TestCase):
+    def test_the_deploy_hop_names_the_guarden_user(self) -> None:
+        result = SimpleNamespace(ok=True, returncode=0, stdout="", stderr="")
+        with tempfile.TemporaryDirectory() as directory:
+            furrow = Path(directory) / "furrow"
+            furrow.touch()
+            with mock.patch.object(hose.os, "geteuid", return_value=1000):
+                with mock.patch.object(hose, "FURROW", furrow):
+                    with mock.patch.object(hose.tool, "call", return_value=result) as call:
+                        hose._sudo(["status"])
+            call.assert_called_once_with(
+                ["sudo", "-n", "-u", "guarden", str(furrow), "status"]
+            )
 
 
 if __name__ == "__main__":

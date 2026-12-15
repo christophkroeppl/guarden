@@ -298,7 +298,11 @@ def _sudo(argv: list[str]) -> tool.Result:
             f"names it",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    command = [str(FURROW), *argv] if os.geteuid() == 0 else ["sudo", "-n", str(FURROW), *argv]
+    command = (
+        [str(FURROW), *argv]
+        if os.geteuid() == 0
+        else ["sudo", "-n", "-u", GUARDEN, str(FURROW), *argv]
+    )
     return tool.call(command)
 
 
