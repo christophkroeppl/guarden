@@ -1139,11 +1139,13 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
         ]
     for directory in directories:
         directory.mkdir(parents=True, exist_ok=True)
-    for path in [tree, *sorted(tree.rglob("*"))]:
-        if paths.SNAPSHOTS in path.parts:
-            continue
-        if _in_podman_store(path, paths.service_home(name)):
-            continue
+    home = paths.service_home(name)
+
+    def excluded(relative: Path) -> bool:
+        absolute = tree / relative
+        return paths.SNAPSHOTS in absolute.parts or _in_podman_store(absolute, home)
+
+    for path in _tree_paths(tree, excluded):
         if path.is_symlink():
             conf.set_owner(path, owner, follow=False)
             continue
@@ -1301,20 +1303,25 @@ _PODMAN_STORE_PARTS = paths.PODMAN_STORE.parts
 _PODMAN_CONFIG_PARTS = paths.QUADLET.parts[:2]
 
 
-def _tree_paths(directory: Path):
+def _tree_paths(directory: Path, excluded=None):
     """Every path under `directory` that is the source's, pruning the rest.
 
     The podman store and the snapper subtree are pruned at the directory
     before they are walked: a home can hold millions of overlay entries, and
     materialising them just to skip each one is how an ingest ran out of
     memory.
+
+    `excluded` maps a path RELATIVE to `directory` to whether it is the host's;
+    the default is `_excluded_from_source`, which is right when `directory` is
+    a service home. A caller walking a tree ABOVE the home passes its own.
     """
+    check = excluded or _excluded_from_source
     for root, directories, files in os.walk(directory):
         relative = Path(root).relative_to(directory)
         directories[:] = [
             name
             for name in directories
-            if not _excluded_from_source(relative / name if relative.parts else Path(name))
+            if not check(relative / name if relative.parts else Path(name))
         ]
         yield Path(root)
         for name in files:
@@ -1358,10 +1365,8 @@ def _copy_tree(directory: Path, home: Path) -> None:
     walk skips it: snapper's subvolumes are read-only, and a build context
     that carried one is a context `podman build` cannot copy.
     """
-    for path in sorted(directory.rglob("*")):
+    for path in sorted(_tree_paths(directory)):
         relative = path.relative_to(directory)
-        if _excluded_from_source(relative):
-            continue
         target = home / relative
         if path.is_symlink():
             target.parent.mkdir(parents=True, exist_ok=True)
