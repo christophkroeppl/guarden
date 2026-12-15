@@ -358,6 +358,29 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
     return out
 
 
+def _preview_host(host: str, config) -> str:
+    """The host a tunneled instance is published at: the shared preview host.
+
+    spec 9: an instance's route host is a path prefix on `preview.<tunnel_domain>`,
+    and its own recorded name (`preview.web`) is not that host. A host already
+    inside the tunnel's zone is left alone: it is publishable as written.
+    """
+    if not config.tunnel_domain:
+        return host
+    if host == config.tunnel_domain or host.endswith(f".{config.tunnel_domain}"):
+        return host
+    return f"preview.{config.tunnel_domain}"
+
+
+def _publish_previews(routes: dict[str, list[dict]], config) -> None:
+    """Put every tunneled instance on the tunnel's one shared preview host."""
+    for entries in routes.values():
+        for route in entries:
+            if not route.get("ref") or "tunnel" not in _route_destinations(route):
+                continue
+            route["host"] = _preview_host(str(route.get("host", "")), config)
+
+
 def _tunnel_only_labels(
     service: str, routes: list[dict], tunnel_entrypoints: list[str]
 ) -> set[str]:
@@ -605,7 +628,7 @@ def render_tunnel(routes: list[dict], config, traefik_target: str | None = None,
                     continue
                 if route.get("protocol") == "tcp":
                     continue
-                hostname = str(route.get("host", ""))
+                hostname = _preview_host(str(route.get("host", "")), config)
                 if not hostname or hostname in seen_preview_hosts:
                     continue
                 seen_preview_hosts.add(hostname)
@@ -825,6 +848,7 @@ def sync() -> int:
     provider = provider_for(config)
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
+    _publish_previews(routes, config)
     tcp_claims: dict[str, dict[str, str]] = {}
     for claim in tcpslots.claims(config):
         tcp_claims.setdefault(claim.service, {})[claim.label] = claim.entrypoint

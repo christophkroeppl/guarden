@@ -130,9 +130,12 @@ run roots sync
 assert_not_rejected
 assert_file_exists "$edge_file"
 echo "MEASURE: the edge router file: $edge_file"
-# Both instances' rules are present, each with its own ref.
-assert_file_has "$edge_file" 'PathPrefix(`/feature/x`)'
-assert_file_has "$edge_file" 'PathPrefix(`/plain`)'
+# Both instances' rules are present, each with its own ref, as the exact path
+# and the prefix that stops `/feature/xyz` matching `/feature/x`.
+assert_file_has "$edge_file" 'Path(`/feature/x`)'
+assert_file_has "$edge_file" 'PathPrefix(`/feature/x/`)'
+assert_file_has "$edge_file" 'Path(`/plain`)'
+assert_file_has "$edge_file" 'PathPrefix(`/plain/`)'
 # And the HOST rule is there for each: the rule is the conjunction.
 assert_file_has "$edge_file" 'Host('
 echo "MEASURE: the instance routers: $(grep -c 'PathPrefix' "$edge_file")"

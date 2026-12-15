@@ -841,8 +841,6 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     converged create repairs the tree, and the start is idempotent.
     """
     existing = registry.load(resolved.name)
-    record = registry.load(resolved.name)
-    app = record.app if record is not None else ""
     missing = existing is None or (
         resolved.escaped_ref is not None and resolved.escaped_ref not in existing.instances
     )
@@ -854,8 +852,11 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
         unchanged = False
     else:
         unchanged = not _would_change(entry, target)
-        if unchanged and entry.get("build") and _images_missing(resolved, app):
+        if unchanged and entry.get("build") and _images_missing(resolved, existing.app):
             unchanged = False
+
+    record = registry.load(resolved.name)
+    app = record.app if record is not None else ""
 
     label = apps.label(target, app)
     _step("ensure", f"{label}: " + (
