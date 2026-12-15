@@ -2020,8 +2020,14 @@ still converge and the run still exits `1`.
   btrfs-progs, snapper,
   ferm, fail2ban, podman, `dracut` (the conversion machinery's initramfs hook runs under it —
   `dracut-core` on Debian — and a host without it refuses the conversion explicitly), and
-  `python3-yaml` and `python3-jinja2`. `ufw` is **uninstalled** by
-  installation and is **not** in any package list, on any family, for any reason. The host firewall
+  `python3-yaml` and `python3-jinja2`. It also removes the packages the family's
+  `absent` row names, one item each: the item holds when the family's own `query` argv says the
+  package is not installed, and it converges by running the family's own `remove` argv only when
+  the query says it is. The removal argv removes **only the named package** -- no family uses a
+  form that also takes dependencies nothing else needs, because that would let a forbidden
+  package's removal take a tool the host requires. `--check` reports the item and changes
+  nothing; a converged host pays nothing on a second `--apply`. `ufw` is **uninstalled** by
+  installation and is **not** in any install list, on any family, for any reason. The host firewall
   is `ferm` and nothing else. It also fetches **pinned artefacts**
   from outside a distribution repository, and each one is an exception to "distribution packages
   only" that is deliberate: a **url** and **two SHA256s** — the artefact's, verified before

@@ -116,7 +116,10 @@ assert_file_lacks "$GUARDEN_FIXTURES/user-data.yaml" "index-url"
 # list by intent, so including it would fail the comparison in whichever
 # direction it was left. Dropping the whole block keeps the comparison between
 # the two halves that ARE supposed to be one.
-grep -vE '^(family|install|query) ' "$GUARDEN_FIXTURES/list-stdout" \
+#
+# The removal row and the packages it keeps off are excluded for the same
+# reason: they are not installed, so the document never renders them.
+grep -vE '^(family|install|remove|query|absent) ' "$GUARDEN_FIXTURES/list-stdout" \
     | sed '/^conditional /,/^[^ ]/d' | sort >"$GUARDEN_FIXTURES/list-packages"
 sed -n '/^  # harness:/,$d; s/^  - //p' "$GUARDEN_FIXTURES/user-data.yaml" |
     sort >"$GUARDEN_FIXTURES/rendered-packages"

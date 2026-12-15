@@ -210,18 +210,24 @@ def _package_list(family: str | None) -> int:
     with the substrate. They are installed only when the operator's
     configuration asks for what they provide, so a list that showed them as
     "what this host needs" would be reporting a package the host quite properly
-    does not have.
+    does not have. The removal row is printed beside the install one, and the
+    packages it keeps off follow the substrate, so the list is the whole of what
+    the family declares rather than the install half.
     """
     try:
         name, row = packagelist.resolve(family)
         packages = packagelist.package_names(name)
+        absent = packagelist.absent_names(name)
     except packagelist.UnknownFamily as exc:
         return _reject(str(exc))
     sys.stdout.write(f"family   {name}\n")
     sys.stdout.write(f"install  {' '.join(str(part) for part in row.get('install', []))}\n")
+    sys.stdout.write(f"remove   {' '.join(str(part) for part in row.get('remove', []))}\n")
     sys.stdout.write(f"query    {' '.join(str(part) for part in row.get('query', []))}\n")
     for package in packages:
         sys.stdout.write(f"{package}\n")
+    for package in absent:
+        sys.stdout.write(f"absent   {package}\n")
     for role in sorted(packagelist.conditional_table().get(name, {})):
         sys.stdout.write(f"conditional {role}: installed only when the configuration asks\n")
         for package in packagelist.conditional_names(role, name):

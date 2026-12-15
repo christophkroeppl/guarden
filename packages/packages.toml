@@ -1,5 +1,6 @@
 [families.debian]
 install = ["apt-get", "install", "-y"]
+remove = ["apt-get", "purge", "-y"]
 query = ["dpkg-query", "-W", "-f=${db:Status-Status}"]
 installed = "installed"
 update = ["apt-get", "update"]
@@ -15,6 +16,7 @@ packages = [
     "git",
     "dracut-core",
 ]
+absent = ["ufw"]
 
 [families.debian.variant]
 name = "legacy"
@@ -23,6 +25,7 @@ report = ["iptables", "--version"]
 
 [families.fedora]
 install = ["dnf", "install", "-y"]
+remove = ["dnf", "remove", "-y", "--setopt=clean_requirements_on_remove=False"]
 query = ["rpm", "-q"]
 installed = ""
 update = ["dnf", "check-update"]
@@ -36,9 +39,11 @@ packages = [
     "python3-jinja2",
     "dracut",
 ]
+absent = ["ufw"]
 
 [families.arch]
 install = ["pacman", "-S", "--needed", "--noconfirm"]
+remove = ["pacman", "-R", "--noconfirm"]
 query = ["pacman", "-Q"]
 installed = ""
 update = ["pacman", "-Sy"]
@@ -52,6 +57,7 @@ packages = [
     "python-jinja2",
     "dracut",
 ]
+absent = ["ufw"]
 
 [conditional.debian]
 zram = ["systemd-zram-generator"]

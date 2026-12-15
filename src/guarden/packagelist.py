@@ -8,10 +8,12 @@ document a throwaway machine boots. They cannot drift because there is one file.
 Per-family entries are the point rather than decoration. The layout and the six
 phases name no distribution; the *package names* do, and they differ
 (`python3-yaml` on Debian, `python3-pyyaml` on Fedora, `python-yaml` on Arch). So
-each family carries its own install argv, its own update argv, its own query argv,
-and its own answer for "is it installed" -- a separate key because that is where
-the families differ most sharply, and a probe that asks the wrong question reports
-a package that is absent as present.
+each family carries its own install argv, its own remove argv, its own update
+argv, its own query argv, and its own answer for "is it installed" -- a separate
+key because that is where the families differ most sharply, and a probe that asks
+the wrong question reports a package that is absent as present. The packages a
+host must not have are named in the same row as the ones it must, so a removal is
+never a family name guessed in code.
 
 **Every distribution-specific command here is behind a capability probe with a
 documented fallback**, which is what makes the layout portable even though the
@@ -199,6 +201,22 @@ def package_names(name: str | None = None) -> tuple[str, ...]:
     return tuple(resolve(name)[1].get("packages", []))
 
 
+def absent_names(name: str | None = None) -> tuple[str, ...]:
+    """The packages a guarden host on this family must not have, in file order.
+
+    The `absent` row, beside the `packages` one and read the same way. A family
+    that carries no such row is a diagnostic rather than an empty answer: silence
+    would leave a package the design forbids on the host and report nothing.
+    """
+    family_name, row = resolve(name)
+    if "absent" not in row:
+        raise UnknownFamily(
+            f"the package list at {list_path()} states no absent row for {family_name}, "
+            f"and a host cannot report a package it was never told to keep off"
+        )
+    return tuple(str(package) for package in row["absent"])
+
+
 def harness_names(name: str | None = None) -> tuple[str, ...]:
     """What a throwaway machine needs on top of the substrate, or nothing.
 
@@ -235,6 +253,25 @@ def install_argv(packages: list[str], row: dict | None = None) -> list[str]:
     """The argv that installs these packages on this family, and nothing else."""
     family_row = family() if row is None else row
     return [str(part) for part in family_row.get("install", [])] + list(packages)
+
+
+def remove_argv(packages: list[str], row: dict | None = None) -> list[str]:
+    """The argv that removes these packages on this family, and nothing else.
+
+    The mirror of `install_argv`, read from the same row: a removal written in
+    code would be a second place the families differ. An empty argv is a row
+    nobody filled in, and it is refused here rather than run as a command named
+    after the package.
+    """
+    family_row = family() if row is None else row
+    argv = [str(part) for part in family_row.get("remove", [])]
+    if not argv:
+        raise UnknownFamily(
+            f"the package list at {list_path()} carries no remove argv for this family, "
+            f"and removing {', '.join(packages)} with another family's tool is not a "
+            f"degraded removal, it is a different one"
+        )
+    return [*argv, *packages]
 
 
 def update_argv(row: dict | None = None) -> list[str]:

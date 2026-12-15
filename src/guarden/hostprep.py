@@ -489,6 +489,15 @@ def packages_items(family: str | None = None) -> list[Item]:
         for package in distribution_packages(family)
     ]
 
+    for package in packagelist.absent_names(family):
+        items.append(
+            Item(
+                f"the {package} package is not installed",
+                lambda package=package: not _installed(package, row),
+                lambda package=package: _remove_packages([package], row),
+            )
+        )
+
     if zram.knob(h.read_config(h.config_path())) is not None:
         for package in packagelist.conditional_names(zram.PACKAGE_ROLE, family):
             items.append(
@@ -588,6 +597,18 @@ def _install_packages(packages: Iterable[str], row: dict | None = None) -> None:
     _ensure_index(row)
     for package in packages:
         h.run_or_die(*packagelist.install_argv([package], row))
+
+
+def _remove_packages(packages: Iterable[str], row: dict) -> None:
+    """Remove with the family's tool, named in the list and nowhere else.
+
+    One package at a time for the reason `_install_packages` gives, and only one
+    the family's own query says is installed: the item holds when the package is
+    absent, so converging an absent one would be a command run to change nothing.
+    """
+    for package in packages:
+        if _installed(package, row):
+            h.run_or_die(*packagelist.remove_argv([package], row))
 
 
 def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | None:
@@ -2667,7 +2688,7 @@ def items_for(
 def what_for(phase: str) -> str:
     return {
         "packages": "the distribution's apt timers, the package index, the distribution "
-                    "packages, and the pinned releases",
+                    "packages, the packages the host must not carry, and the pinned releases",
         "storage": "btrfs layout, the snapper value set, the root configuration, the cleanup timer",
         "sysctl": "route_localnet on the ingress interface, IPv6 off, the port threshold, "
                   "and vm.swappiness when this host asked for a zram device",

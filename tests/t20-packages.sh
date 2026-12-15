@@ -145,6 +145,28 @@ assert_dpkg ferm
 assert_dpkg fail2ban
 assert_dpkg podman
 
+# **`ufw` is named by the list to be absent, and the phase is what removes it.**
+# The package is installed here first so the absence at the end is this run's
+# doing rather than the image's: a host that never had it would make the item
+# hold for a reason that has nothing to do with the converge. `--check` reports
+# it and changes nothing; `--apply` removes it and a second check is green.
+apt_waits install -y ufw
+assert_dpkg ufw
+run soil packages --check
+assert_exit 1
+assert_stderr_has "drift: the ufw package is not installed"
+assert_dpkg ufw
+run soil packages --apply
+assert_exit 0
+assert_stderr_empty
+assert_no_dpkg ufw
+# The removal takes the named package and nothing else: iptables is what
+# `soil firewall` reports the variant with, and it is not ufw's to take.
+assert_dpkg iptables
+run soil packages --check
+assert_exit 0
+assert_stderr_empty
+
 # **The distribution's own apt timers are off, and the same rule `soil storage`
 # applies to `snapper-cleanup.timer`.** A packaging timer running on its own
 # schedule is the same overlap as any other writer of the index, and `apt-get`

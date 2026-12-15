@@ -139,7 +139,7 @@ the spec. The short version:
   unprivileged process binds anything below 1024 and no program gains a capability. `REDIRECT` does not work here: it
   rewrites the destination to the incoming interface's own address, and the edge listens only on
   loopback. **ferm is the only firewall. ufw is not installed.** guarden runs **ferm** and nothing
-  else. `ufw` is **uninstalled** by installation and is **not** in any package list, on any family,
+  else. `ufw` is **uninstalled** by installation and is **not** in any install list, on any family,
   for any reason. If a change, a suite or a golden image appears to need `ufw` present, the change
   is wrong — fix the change. No `ufw` rule is ever written, read or reconciled on a guarden host,
   and the structural guarantee replaces the dead-man failsafe: SSH access is guaranteed by
@@ -524,7 +524,7 @@ When implementing a ticket:
   anything onto it.** Both belong in the throwaway VM, and both are in "Test seam" above for a
   reason that cost real cleanup time.
 - **Do not add a second firewall manager, do not write a `ufw` rule — or read or reconcile
-  one — anywhere, and do not put `ufw` back in any package list.** The host firewall is `ferm`
+  one — anywhere, and do not put `ufw` back in any install list.** The host firewall is `ferm`
   and `ufw` is **uninstalled**. Do not
   give a service its own firewall tool, and do not put a grant's rule text in a root-owned file
   the repository can influence: `[firewall] allow` holds names, and the rule behind a name lives
