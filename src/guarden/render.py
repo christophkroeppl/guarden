@@ -1573,11 +1573,19 @@ def _pod_unit(
     pod_keys: list[str] = []
     if pod != podman_name:
         pod_keys.append(f"PodName={podman_name}")
+        # The podman name carries the instance ref in hex and can exceed the
+        # kernel's 64-byte hostname limit; the kernel-visible name stays short.
+        pod_keys.append(f"HostName={pod}")
     if context is not None:
         pod_keys.append(f"Network={context.config.network}")
         pod_keys.extend(f"AddHost={name}:{context.config.alias}" for name in hosts)
     pod_keys.extend(
-        _lines(unit, "Pod", domain, drop=("Network", "PublishPort", "UserNS", "Userns"))
+        _lines(
+            unit,
+            "Pod",
+            domain,
+            drop=("Network", "PublishPort", "UserNS", "Userns", "HostName"),
+        )
     )
     published = [
         f"{LOOPBACK}:{publication}:{port}"

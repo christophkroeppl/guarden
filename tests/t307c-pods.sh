@@ -306,6 +306,12 @@ assert_exit 0
 inst_units=/var/lib/guarden/services/instprobe-preview/home/feature\\x2fx/.config/containers/systemd
 assert_file_exists "$inst_units/instprobe.pod"
 assert_file_has "$inst_units/instprobe.pod" "PodName="
+# PodName carries the ref in hex and may exceed the kernel hostname limit;
+# the kernel-visible name is explicit and short.
+assert_file_has "$inst_units/instprobe.pod" "HostName=instprobe"
+inst_hostname=$(sed -n 's/^HostName=//p' "$inst_units/instprobe.pod")
+[ -n "$inst_hostname" ] || _fail "the instance pod has no HostName="
+[ "${#inst_hostname}" -le 64 ] || _fail "the instance HostName is longer than 64 bytes"
 assert_file_has "$inst_units/app.container" "Pod=instprobe-feature\\x2fx.pod"
 run weedr service start instprobe-preview/feature/x
 if [ "$GUARDEN_EXIT" != 0 ]; then
