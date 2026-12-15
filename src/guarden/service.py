@@ -1246,9 +1246,7 @@ def _source_hash(directory: Path, config_files=()) -> str:
     import hashlib
 
     h = hashlib.sha256()
-    for path in sorted(directory.rglob("*")):
-        if _excluded_from_source(path.relative_to(directory)):
-            continue
+    for path in sorted(_tree_paths(directory)):
         if not path.is_file():
             continue
         h.update(path.relative_to(directory).as_posix().encode())
@@ -1292,11 +1290,7 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
     """
     home = paths.service_home(name)
     _copy_tree(directory, home)
-    for path in [home, *sorted(home.rglob("*"))]:
-        if paths.SNAPSHOTS in path.parts:
-            continue
-        if _in_podman_store(path, home):
-            continue
+    for path in _tree_paths(home):
         if path.is_symlink():
             conf.set_owner(path, owner, follow=False)
             continue
@@ -1305,6 +1299,26 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
 
 _PODMAN_STORE_PARTS = paths.PODMAN_STORE.parts
 _PODMAN_CONFIG_PARTS = paths.QUADLET.parts[:2]
+
+
+def _tree_paths(directory: Path):
+    """Every path under `directory` that is the source's, pruning the rest.
+
+    The podman store and the snapper subtree are pruned at the directory
+    before they are walked: a home can hold millions of overlay entries, and
+    materialising them just to skip each one is how an ingest ran out of
+    memory.
+    """
+    for root, directories, files in os.walk(directory):
+        relative = Path(root).relative_to(directory)
+        directories[:] = [
+            name
+            for name in directories
+            if not _excluded_from_source(relative / name if relative.parts else Path(name))
+        ]
+        yield Path(root)
+        for name in files:
+            yield Path(root) / name
 
 
 def _excluded_from_source(relative: Path) -> bool:

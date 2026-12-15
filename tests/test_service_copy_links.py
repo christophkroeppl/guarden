@@ -84,5 +84,36 @@ class CopyDoesNotDereferenceTest(unittest.TestCase):
                 )
 
 
+class TreeWalkPrunesTest(unittest.TestCase):
+    """The walk never descends into the store or the snapper subtree."""
+
+    def test_the_podman_store_and_snapshots_are_not_walked(self) -> None:
+        root = Path(tempfile.mkdtemp())
+        try:
+            (root / "app").mkdir()
+            (root / "app" / "file.txt").write_text("source")
+            store = root / ".local" / "share" / "containers" / "storage" / "overlay" / "l"
+            store.mkdir(parents=True)
+            (store / "layer").write_text("image")
+            snapshots = root / "state" / "data" / ".snapshots" / "1"
+            snapshots.mkdir(parents=True)
+            (snapshots / "snap").write_text("snapshot")
+            found = {path.relative_to(root) for path in service._tree_paths(root)}
+            self.assertIn(Path("app/file.txt"), found)
+            self.assertFalse(
+                any(
+                    path.parts[:3] == (".local", "share", "containers")
+                    for path in found
+                ),
+                "the podman store was walked",
+            )
+            self.assertFalse(
+                any(".snapshots" in path.parts for path in found),
+                "the snapper subtree was walked",
+            )
+        finally:
+            shutil.rmtree(root, ignore_errors=True)
+
+
 if __name__ == "__main__":
     unittest.main()
