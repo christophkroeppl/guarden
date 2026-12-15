@@ -442,6 +442,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
     slot_names = set(tcp_slots.values())
     rows = []
     tcp_rows = []
+    strip_middlewares: dict[str, str] = {}
     seen_routers: set[str] = set()
     for route in routes:
         dests = _route_destinations(route)
@@ -450,6 +451,11 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         if not (is_edge or is_tunnel):
             continue
         label = route.get("label", route.get("host", ""))
+        ref = route.get("ref", "")
+        strip = ""
+        if ref:
+            strip = f"{service}-strip-{names.systemd_escape(ref).encode().hex()}"
+            strip_middlewares[strip] = f"/{ref}"
         if route.get("protocol") == "tcp":
             slot = tcp_slots.get(label)
             target = route.get("target", "")
@@ -496,6 +502,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             "target": f"http://{route.get('target', '')}",
             "middleware": middleware,
             "basicauth": basic_auth,
+            "strip": strip,
             "tls": False,
         })
         if "websecure" in row_entrypoints and is_tunnel:
@@ -508,6 +515,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                 "target": f"http://{route.get('target', '')}",
                 "middleware": middleware,
                 "basicauth": basic_auth,
+                "strip": strip,
                 "tls": True,
             })
     if not rows and not tcp_rows:
@@ -525,6 +533,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             rows=rows,
             basicauth_name=f"{service}{BASICAUTH_SUFFIX}",
             users_file=basicauth.users_file(service) if has_basicauth else "",
+            strip_middlewares=strip_middlewares,
         )
         if rows
         else ""

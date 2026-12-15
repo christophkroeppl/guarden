@@ -31,13 +31,16 @@ http:
 {% if row.tls %}
       tls: {}
 {% endif %}
-{% if row.middleware or row.basicauth %}
+{% if row.middleware or row.basicauth or row.strip %}
       middlewares:
 {% if row.basicauth %}
         - {{ basicauth_name }}
 {% endif %}
 {% if row.middleware %}
         - guarden-forward-auth
+{% endif %}
+{% if row.strip %}
+        - {{ row.strip }}
 {% endif %}
 {% endif %}
 {% endfor %}
@@ -48,9 +51,17 @@ http:
         servers:
           - url: "{{ row.target }}"
 {% endfor %}
-{% if users_file %}
+{% if users_file or strip_middlewares %}
   middlewares:
+{% if users_file %}
     {{ basicauth_name }}:
       basicAuth:
         usersFile: "{{ users_file }}"
+{% endif %}
+{% for name, prefix in strip_middlewares.items() %}
+    {{ name }}:
+      stripPrefix:
+        prefixes:
+          - "{{ prefix }}"
+{% endfor %}
 {% endif %}

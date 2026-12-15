@@ -121,6 +121,24 @@ class RenderServiceTest(unittest.TestCase):
         self.assertNotIn("-preview", body)
         self.assertNotIn("websecure", body)
 
+    def test_an_instance_route_gets_a_strip_prefix_middleware(self) -> None:
+        captured = {}
+
+        def fake_template(name, **kwargs):
+            captured.update(kwargs)
+            return "x"
+
+        with mock.patch.object(roots.render, "render_template", side_effect=fake_template):
+            roots.render_service(
+                "app",
+                [_route("api", ["tunnel"], ref="feat/x")],
+                ["websecure"],
+                provider=None,
+                tunnel_entrypoints=["cloudflared"],
+            )
+        self.assertIn("/feat/x", captured["strip_middlewares"].values())
+        self.assertTrue(captured["rows"][0]["strip"])
+
     def test_a_tunnel_only_route_stays_off_websecure_without_cloudflared(self) -> None:
         body = self.render(
             [_route("api", ["tunnel"])],
