@@ -8,7 +8,8 @@
 # appending a block, and nothing branches on the word.
 
 [host]
-domain = ""
+domain = ""                      # substituted for ${domain} in a manifest route base host
+                                 # before validation and allocation; must be non-empty when used
 interface = ""                   # empty: resolve the ingress interface from the default route
 admin_user = ""                  # empty: the invoking user at install time
 

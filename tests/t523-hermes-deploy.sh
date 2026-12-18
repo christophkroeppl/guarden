@@ -2,7 +2,7 @@
 # Hermes deployment in a throwaway guarden VM.
 #
 # This is the deployment rehearsal for plan v9: cloudflared + gate-traefik +
-# the new hermes module, a private `hermes.guarden` tunnel route, and a
+# the new hermes module, a private `hermes.<domain>` tunnel route, and a
 # container-only SSH key. The browser-real check is done from the host after
 # this suite; here we prove the host state and the HTTP response the browser
 # will receive.
@@ -134,15 +134,19 @@ if [ ! -f "$tunnel" ]; then
              echo '--- roots stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; } 2>&1 )
     _fail "tunnel ingress was not rendered: $diag"
 fi
-if grep -qF 'hermes.guarden' "$tunnel"; then
-    _fail "private hostname hermes.guarden is still an ingress row in $tunnel"
+if grep -qF 'hermes.example.com' "$tunnel"; then
+    _fail "private hostname hermes.example.com is still an ingress row in $tunnel"
 fi
 assert_file_has "$tunnel" '- service: http_status:404'
 assert_file_exists "$hosts_file"
-assert_file_has "$hosts_file" '10.0.2.2 hermes.guarden'
+assert_file_has "$hosts_file" '10.0.2.2 hermes.example.com'
+assert_file_has /var/lib/guarden/registry/hermes-production.toml \
+    '"hermes.example.com" = "hermes.example.com"'
+assert_file_lacks /var/lib/guarden/registry/hermes-production.toml '${domain}'
+assert_file_lacks /var/lib/guarden/services/hermes-production/home/.guarden/service.yml '${domain}'
 edge=/var/lib/guarden/edge/dynamic/hermes-production.yml
 assert_file_exists "$edge"
-assert_file_has "$edge" 'hermes.guarden'
+assert_file_has "$edge" 'hermes.example.com'
 assert_file_has "$edge" '- warpsecure'
 assert_file_lacks "$edge" 'websecure'
 assert_file_lacks "$edge" 'cloudflared'
@@ -153,28 +157,28 @@ target='private-hostname-route'
 # The dashboard answers through the edge with its own auth gate engaged.
 # The gate container's image is not available in the rehearsal host, so prove
 # the dashboard at Hermes' own publication; the route files above already prove
-# that this same service is what hermes.guarden reaches through warpsecure.
+# that this same service is what hermes.example.com reaches through warpsecure.
 port=$(awk '/^\[publication\]/{p=1;next}/^\[/{p=0}p && /^hermes = /{gsub(/[^0-9]/,"");print}' \
        /var/lib/guarden/registry/hermes-production.toml | head -1)
 [ -n "$port" ] || _fail 'no hermes publication in the registry'
 # A freshly started container needs a moment to bind its dashboard port.
 status=""
 for _try in $(seq 1 30); do
-    status=$(curl -s -H 'Host: hermes.guarden' "http://127.0.0.1:$port/api/status" || true)
+    status=$(curl -s -H 'Host: hermes.example.com' "http://127.0.0.1:$port/api/status" || true)
     case "$status" in *'"auth_required"'*) break ;; esac
     sleep 2
 done
 printf '%s\n' "$status" | grep -q '"auth_required": *true' \
     || { hp_uid=$(getent passwd hermes-production | cut -d: -f3 || :); \
          diag=$( { echo "port=$port tunnel_target=$target"; command -v curl || :; \
-                   curl -sS -i --max-time 8 -H 'Host: hermes.guarden' "http://127.0.0.1:$port/api/status" 2>&1 || :; \
+                   curl -sS -i --max-time 8 -H 'Host: hermes.example.com' "http://127.0.0.1:$port/api/status" 2>&1 || :; \
                    echo '--- podman ---'; cd /tmp || :; \
                    runuser -u hermes-production -- env XDG_RUNTIME_DIR="/run/user/$hp_uid" \
                        podman ps -a 2>&1 || :; \
                    runuser -u hermes-production -- env XDG_RUNTIME_DIR="/run/user/$hp_uid" \
                        podman logs --tail 80 hermes-production-hermes 2>&1 || :; \
                    echo '--- edge ---'; cat "$edge"; echo '--- tunnel ---'; cat "$tunnel"; } 2>&1 ); \
-         _fail "dashboard auth gate did not engage through hermes.guarden: $diag"; }
+         _fail "dashboard auth gate did not engage through hermes.example.com: $diag"; }
 
 # The SSH half is confined to the exact container, with no client argv.
 [ -d /var/empty ] || _fail 'locked SSH account home /var/empty is missing'

@@ -19,6 +19,7 @@ import sys
 from pathlib import Path
 
 from guarden import cli, errors, names, registry
+from guarden import config as config_mod
 from guarden import render as render_mod
 
 GROUPS = (
@@ -80,8 +81,9 @@ def do_render(args: argparse.Namespace) -> int:
     out = Path(args.out)
     names.validate(args.service)
     record = registry.load(args.service)
+    domain = config_mod.load().domain
     document = render_mod.load_manifest(
-        source, record.environment if record is not None else None
+        source, record.environment if record is not None else None, domain=domain
     )
     unit_source = render_mod.resolve_unit_source(source, document)
     context = render_mod.resolve_context(args.service, args.instance)
@@ -94,7 +96,8 @@ def do_render(args: argparse.Namespace) -> int:
 
 def do_check(args: argparse.Namespace) -> int:
     source = Path(args.source_dir)
-    document = render_mod.load_manifest(source)
+    domain = config_mod.load().domain
+    document = render_mod.load_manifest(source, domain=domain)
     unit_source = render_mod.resolve_unit_source(source, document)
     plan = render_mod.build(source, document, unit_source, None)
     _report(plan)

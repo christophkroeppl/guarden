@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from guarden import errors, manifest, names, render, service
 
@@ -102,6 +103,96 @@ class TrackPrefixValidationTest(unittest.TestCase):
             ),
             self.config(),
         )
+
+
+class DomainPlaceholderTest(unittest.TestCase):
+    def test_name_domain_is_substituted_before_validation(self) -> None:
+        routes = manifest._routes(
+            [
+                {
+                    "container": "web",
+                    "port": 3000,
+                    "host": "name.${domain}",
+                }
+            ],
+            Path("/tmp/service.yml"),
+            domain="example.com",
+        )
+        self.assertEqual(routes[0].host, "name.example.com")
+
+    def test_empty_domain_is_refused_naming_route_and_key(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            manifest._routes(
+                [{"container": "web", "port": 3000, "host": "name.${domain}"}],
+                Path("/tmp/service.yml"),
+                domain="",
+            )
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        message = str(caught.exception)
+        self.assertIn("web", message)
+        self.assertIn("name.${domain}", message)
+        self.assertIn("[host] domain", message)
+
+    def test_unknown_placeholder_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            manifest._routes(
+                [{"container": "web", "port": 3000, "host": "name.${other}"}],
+                Path("/tmp/service.yml"),
+                domain="example.com",
+            )
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("${other}", str(caught.exception))
+        self.assertIn("${domain}", str(caught.exception))
+
+    def test_substituted_result_is_validated(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            manifest._routes(
+                [{"container": "web", "port": 3000, "host": "name.${domain}"}],
+                Path("/tmp/service.yml"),
+                domain="Example.COM",
+            )
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("base host", str(caught.exception))
+
+    def test_placeholder_never_reaches_registry_or_render(self) -> None:
+        routes = manifest._routes(
+            [{"container": "web", "port": 3000, "host": "name.${domain}"}],
+            Path("/tmp/service.yml"),
+            domain="example.com",
+        )
+        record = SimpleNamespace(
+            service="app-production", route_hosts={}, route_destinations={}
+        )
+        with mock.patch.object(service, "_others", return_value=[]):
+            service.claim_route_hosts(
+                record,
+                SimpleNamespace(host_prefix="staging."),
+                {"name.example.com": "tunnel"},
+            )
+        self.assertEqual(record.route_hosts, {"name.example.com": "staging.name.example.com"})
+        document = manifest.Manifest(
+            source=Path("/tmp/service.yml"),
+            project="app",
+            units=None,
+            routes=routes,
+        )
+        context = SimpleNamespace(
+            service="app-production",
+            record=SimpleNamespace(
+                route_hosts=record.route_hosts,
+                route_destinations={"name.example.com": "tunnel"},
+                exposure=None,
+                project="app",
+                basicauth=False,
+            ),
+            track=SimpleNamespace(name="production", expose=""),
+            config=SimpleNamespace(modules=()),
+            instance_ref=lambda: "",
+        )
+        output = render._routes(document, context, {"web": (20001, 3000)})
+        self.assertIn("name.example.com", output)
+        self.assertIn("staging.name.example.com", output)
+        self.assertNotIn("${domain}", output)
 
 
 class RefMatcherCharacterValidationTest(unittest.TestCase):

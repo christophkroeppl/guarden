@@ -22,7 +22,7 @@ state:
 routes:
   - container: hermes
     port: 9119
-    host: hermes.guarden
+    host: hermes.${domain}
     auth: true
     cloudflare: private
 

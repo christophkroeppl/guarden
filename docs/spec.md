@@ -389,7 +389,7 @@ standard library, so nothing on the host's critical path depends on a parser.
 
 ```toml
 [host]
-domain = "example.com"  # the only substitution available to a manifest
+domain = "example.com"  # the only substitution available to a manifest: a route base host may use ${domain}; must be non-empty when used
 interface = ""  # empty: resolve the ingress interface from the default route
 admin_user = ""  # empty: the invoking user at install time; the uid allowed to
   # reach the edge's API and the only uid with an interactive shell
@@ -1214,8 +1214,9 @@ ports:  # public ports requested from outside the host
 routes:  # published to the edge or carried by the tunnel
   - container: web  # a container in THIS service
   port: 3000  # the container's own port; the loopback publication is guarden's
-  host: "example.com"  # a BASE host, not a label. The allocated final host is
-  # the track's root-owned host_prefix + this: `example.com` on production,
+  host: "example.com"  # a BASE host, not a label; it may write name.${domain}
+  # for [host] domain. The allocated final host is the track's root-owned
+  # host_prefix + the substituted base host: `example.com` on production,
   # `staging.example.com` on staging, `preview.example.com` on preview with
   # the ref as a path segment (§9); no domain or tunnel suffix is added
   auth: true
@@ -1485,10 +1486,14 @@ Validation rules:
   allocate `preview.preview.example.com`; the allocator refuses the base host by name.
 - **The repository states the base host in full, and guarden appends no domain.**
   `host.domain` is only the source of the `${domain}` manifest substitution (the
-  substitution rule below); it is not appended to a route's base host and does not
-  constrain which host a repository states. A repository that wants `app.example.net`
-  writes that as its base host, and the track's root-owned `host_prefix` is the only
-  thing guarden prepends.
+  substitution rule below); a route's base host may write `name.${domain}` for
+  the host's configured domain, substituted before HOST_RE validation and before
+  allocation, and the substituted result is the base host the track's root-owned
+  `host_prefix` is prepended to. `${domain}` is refused when `[host] domain` is
+  empty, and every other placeholder is refused. `host.domain` is not appended to
+  a route's base host and does not constrain which host a repository states. A
+  repository that wants `app.example.net` writes that as its base host, and the
+  track's root-owned `host_prefix` is the only thing guarden prepends.
 - **The earlier revision combined the label and the domain and validated nothing.** It made the
   full name the label inside `host.domain`, and it validated neither the label nor the result — so
   any repository could claim any name in the operator's domain and two services claiming one was
@@ -1561,9 +1566,11 @@ Validation rules:
   produces, and a service needing a hundred ports is a signal that it should be reached over an
   overlay rather than by publishing a hundred.
 
-`${domain}` is the only substitution, from `host.domain`. No host environment variable and no
-service name is substituted, because both would make a rendered unit depend on when it was
-rendered.
+`${domain}` is the only substitution, from `host.domain`. It applies to a manifest route base
+host before validation and allocation and to a rendered unit; a route host using `${domain}` with
+an empty `[host] domain` is refused, and no other placeholder is accepted. No host environment
+variable and no service name is substituted, because both would make a rendered unit depend on
+when it was rendered.
 
 `compose.yaml` must stay valid Compose and is converted by the renderer, never by the mutator.
 A repository that ships quadlet units has them used as they are, after the checks in §6.3.

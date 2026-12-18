@@ -377,7 +377,7 @@ def _poke(values: list[str] | None, sha_argument: str | None, known: bool, name:
     return project, sha
 
 
-def _wants_build(source: Path) -> bool:
+def _wants_build(source: Path, domain: str = "") -> bool:
     """Whether the staged tree asks for an image to be built.
 
     Read from the repository's own declaration rather than from a render,
@@ -392,7 +392,7 @@ def _wants_build(source: Path) -> bool:
     )
     for path in candidates:
         try:
-            declared = manifest_mod.read(path)
+            declared = manifest_mod.read(path, domain=domain)
         except errors.GuardenError:
             continue
         if declared.build:
@@ -445,7 +445,7 @@ def _enqueue(args) -> list[dict]:
     one_service = len(shipped) > 1 and grouping == manifest_mod.GROUPING_ONE_SERVICE
 
     if one_service:
-        build = any(_wants_build(app.root) for app in shipped)
+        build = any(_wants_build(app.root, config.domain) for app in shipped)
         entries = [
             _write_request(
                 resolved, project, sha, 0, build, bool(args.now)
@@ -454,11 +454,16 @@ def _enqueue(args) -> list[dict]:
         return entries
 
     entries: list[dict] = []
-    for position, app in enumerate(_wanted(shipped, resolved, project)):
+    for position, app in enumerate(_wanted(shipped, resolved, project, config.domain)):
         entry_resolved = _resolved_for(resolved, app, shipped, project, list(config.tracks))
         entries.append(
             _write_request(
-                entry_resolved, project, sha, position, _wants_build(app.root), bool(args.now)
+                entry_resolved,
+                project,
+                sha,
+                position,
+                _wants_build(app.root, config.domain),
+                bool(args.now),
             )
         )
     return entries
@@ -489,7 +494,7 @@ def _resolved_for(resolved: names.Resolved, app, shipped: list, project: str, tr
         ) from None
 
 
-def _wanted(shipped: list, resolved: names.Resolved, project: str) -> list:
+def _wanted(shipped: list, resolved: names.Resolved, project: str, domain: str = "") -> list:
     """The apps one request deploys, providers before consumers.
 
     **A repository that ships one app at its root answers that app whatever the
@@ -505,7 +510,7 @@ def _wanted(shipped: list, resolved: names.Resolved, project: str) -> list:
     app = apps.of(resolved.name, project, resolved.track.name)
     if app:
         return [_named(shipped, app, resolved.name)]
-    return apps.order(shipped)
+    return apps.order(shipped, domain=domain)
 
 
 def _named(shipped: list, app: str, service: str):

@@ -40,5 +40,5 @@ state:
 routes:
   - container: jellyfin
     port: 8096
-    host: jellyfin
+    host: jellyfin.${domain}
     auth: true

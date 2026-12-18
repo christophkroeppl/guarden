@@ -31,4 +31,4 @@ ports:
 routes:
   - container: oxicloud
     port: 8086
-    host: oxicloud
+    host: oxicloud.${domain}

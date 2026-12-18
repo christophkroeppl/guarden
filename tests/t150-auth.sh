@@ -308,7 +308,7 @@ assert_file_exists "$own"
 # forward-auth rule, because a sign-in page behind its own redirect is the
 # lockout this claim exists to keep out.
 run python3 -c "import sys,yaml; r=yaml.safe_load(open(sys.argv[1]))['http']['routers']; \
-m=r['authelia-production-authelia'].get('middlewares', []); \
+m=r['authelia-production-authelia.example.com'].get('middlewares', []); \
 assert 'guarden-forward-auth' not in m, r; \
 assert m==['authelia-production-basicauth'], r" "$own"
 assert_exit 0

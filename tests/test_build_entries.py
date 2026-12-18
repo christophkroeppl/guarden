@@ -120,6 +120,27 @@ class ManifestSelectionTest(unittest.TestCase):
             self.assertEqual(render.load_manifest(root, "preview").project, "preview")
             self.assertEqual(render.load_manifest(root, "staging").project, "base")
 
+    def test_load_manifest_substitutes_domain_into_route_host(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".guarden").mkdir()
+            (root / ".guarden" / "service.yml").write_text(
+                "project: base\n"
+                "units: .guarden/quadlet/\n"
+                "routes:\n"
+                "  - container: web\n"
+                "    port: 3000\n"
+                "    host: web.${domain}\n",
+                encoding="utf-8",
+            )
+            document = render.load_manifest(root, domain="example.com")
+            self.assertEqual(document.routes[0].host, "web.example.com")
+            with self.assertRaises(errors.GuardenError) as caught:
+                render.load_manifest(root)
+            self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+            self.assertIn("web", str(caught.exception))
+            self.assertIn("[host] domain", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

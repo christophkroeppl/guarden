@@ -27,4 +27,4 @@ ports:
 routes:
   - container: vaultwarden
     port: 80
-    host: vaultwarden
+    host: vaultwarden.${domain}

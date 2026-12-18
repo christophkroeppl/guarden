@@ -2202,7 +2202,9 @@ def _image_warnings(source: Source, context: Context | None) -> list[str]:
 
 
 
-def load_manifest(directory: Path, environment: str | None = None) -> manifest_mod.Manifest:
+def load_manifest(
+    directory: Path, environment: str | None = None, domain: str = ""
+) -> manifest_mod.Manifest:
     """The repository's manifest, preferring the track's own file.
 
     `service.<environment>.yml` (or `<environment>.service.yml`) is the same
@@ -2215,14 +2217,14 @@ def load_manifest(directory: Path, environment: str | None = None) -> manifest_m
         for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
             path = guarden / candidate
             if path.is_file():
-                return manifest_mod.accept(path)
+                return manifest_mod.accept(path, domain=domain)
     path = directory / manifest_mod.MANIFEST_REL
     if not path.is_file():
         raise errors.GuardenError(
             f"the manifest {path} does not exist; a project's manifest is "
             f"{manifest_mod.MANIFEST_REL} at its root"
         )
-    return manifest_mod.accept(path)
+    return manifest_mod.accept(path, domain=domain)
 
 
 def resolve_context(service: str, instance: str | None) -> Context:

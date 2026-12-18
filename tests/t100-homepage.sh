@@ -157,15 +157,16 @@ assert_exit 1
 assert_file_missing /var/lib/guarden/shared/homepage-production/refused
 
 # The publication is a loopback one from the declared range, allocated because
-# the manifest declares a route, and the edge's route host is the label with the
-# production track's own empty `host_prefix` in front of it.
+# the manifest declares a route, and the edge's route host is the manifest's
+# `${domain}` base host with the production track's empty `host_prefix` in front.
 registry=/var/lib/guarden/registry/homepage-production.toml
 assert_file_has "$registry" "[publication]"
 publication=$(sed -n 's/^homepage = \([0-9]*\)$/\1/p' "$registry")
 [ -n "$publication" ] || _fail "the dashboard declares a route and no publication was allocated"
 [ "$publication" -ge 20000 ] && [ "$publication" -le 32767 ] \
     || _fail "publication $publication is outside ingress.publication_range"
-assert_file_has "$registry" 'homepage = "homepage"'
+assert_file_has "$registry" '"homepage.example.com" = "homepage.example.com"'
+assert_file_lacks "$registry" '${domain}'
 
 # The rendered dashboard unit, and the pod it belongs to: one loopback
 # `PublishPort` in the range on the POD (podman binds a pod's ports on the pod),
@@ -213,7 +214,8 @@ assert_file_lacks "$nat" "REDIRECT"
 # dashboard cards — both run, and only one of them produces this file.
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_has /var/lib/guarden/edge/dynamic/homepage-production.yml 'Host(`homepage`)'
+assert_file_has /var/lib/guarden/edge/dynamic/homepage-production.yml 'Host(`homepage.example.com`)'
+assert_file_lacks /var/lib/guarden/services/homepage-production/home/.guarden/service.yml '${domain}'
 edge_unit=/var/lib/guarden/services/traefik-production/home/.config/containers/systemd/traefik.container
 edge_pod=/var/lib/guarden/services/traefik-production/home/.config/containers/systemd/traefik.pod
 assert_file_has "$edge_pod" "AddHost=homepage-production:"

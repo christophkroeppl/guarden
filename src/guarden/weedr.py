@@ -1022,10 +1022,10 @@ def _create_guided_root(args) -> int:
         _envs = list(tree.rglob(".guarden/service.*.yml")) + list(tree.rglob(".guarden/*.service.yml"))
         if _envs:
             validation_manifest = _envs[0]
-    manifest_mod.read(validation_manifest)
+    config = config_mod.load()
+    manifest_mod.read(validation_manifest, domain=config.domain)
 
     envs = [env.strip() for env in args.environments.split(",") if env.strip()] or ["production"]
-    config = config_mod.load()
     resolved = [
         names.resolve(
             f"{args.name}-{env}" if not args.name.endswith(f"-{env}") else args.name,
@@ -1505,7 +1505,7 @@ def _build(args) -> int:
 
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
     manifest_path = _service_mod._manifest_in(base, record.environment)
-    manifest = manifest_mod.read(manifest_path)
+    manifest = manifest_mod.read(manifest_path, domain=config.domain)
     source = render.resolve_unit_source(base, manifest)
     render.check_containers(manifest, source)
 
@@ -1536,7 +1536,9 @@ def _build(args) -> int:
             shipped = apps.discover(home)
             for app in shipped:
                 app_dir = home / app.root.relative_to(home) if app.root != home else home
-                app_manifest = manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
+                app_manifest = manifest_mod.read(
+                    app_dir / manifest_mod.MANIFEST_REL, domain=config.domain
+                )
                 app_source = render.resolve_unit_source(app_dir, app_manifest)
                 for container in app_source.containers():
                     built.extend(_build_container(home, app_dir, resolved.name, container))

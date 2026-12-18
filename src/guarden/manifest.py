@@ -125,6 +125,7 @@ VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
+DOMAIN_PLACEHOLDER = "${domain}"
 LOCAL_IMAGE_RE = re.compile(r"^localhost/[a-z0-9][a-z0-9._-]*:[^/@\s]+$")
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
@@ -460,7 +461,7 @@ def _yaml():
     return yaml
 
 
-def read(path: Path) -> Manifest:
+def read(path: Path, domain: str = "") -> Manifest:
     """Read one manifest. A repository that ships a broken one is rejected input.
 
     **This reads the DOCUMENT, and it does not judge the DECLARATION.** The
@@ -534,7 +535,7 @@ def read(path: Path) -> Manifest:
         provides=provides,
         needs=_needs(document.get("needs", []), path),
         ports=_publications(document.get("ports", []), path),
-        routes=_routes(document.get("routes", []), path),
+        routes=_routes(document.get("routes", []), path, domain=domain),
         build=_builds(document.get("build", []), path),
         siblings=_siblings(document.get("siblings", []), path),
         widgets=_widgets(document.get("widgets", []), path),
@@ -597,7 +598,7 @@ def _is_declaration(path: Path) -> bool:
     return True
 
 
-def accept(path: Path, held: bool = False) -> Manifest:
+def accept(path: Path, held: bool = False, domain: str = "") -> Manifest:
     """Read a manifest as a repository's DECLARATION, and refuse one that breaks the rule.
 
     **This is the acceptance, and it is the only place the `db`-provider rule
@@ -629,7 +630,7 @@ def accept(path: Path, held: bool = False) -> Manifest:
     copy, and it must keep working — or every re-render of every installed
     service would fail.
     """
-    document = read(path)
+    document = read(path, domain=domain)
     if held or _is_declaration(path):
         _check_provider_volume(document.provides, document.state, document.bulk, path)
     return document
@@ -1171,7 +1172,33 @@ def _builds(value: Any, path: Path) -> list[Build]:
     return out
 
 
-def _routes(value: Any, path: Path) -> list[Route]:
+def _route_host(value: Any, container: str, domain: str, path: Path) -> Any:
+    if not isinstance(value, str):
+        return value
+    unknown = sorted(
+        {
+            token
+            for token in re.findall(r"\$\{[^}]*\}", value)
+            if token != DOMAIN_PLACEHOLDER
+        }
+    )
+    if unknown:
+        raise errors.GuardenError(
+            f"the manifest {path}: route {container!r} host {value!r} uses the placeholder "
+            f"{unknown[0]!r}; {DOMAIN_PLACEHOLDER} is the only placeholder a route host may use"
+        )
+    if DOMAIN_PLACEHOLDER not in value:
+        return value
+    if not domain:
+        raise errors.GuardenError(
+            f"the manifest {path}: route {container!r} host {value!r} uses "
+            f"{DOMAIN_PLACEHOLDER}, and [host] domain in guarden.toml is empty; set "
+            f"[host] domain before deploying this route"
+        )
+    return value.replace(DOMAIN_PLACEHOLDER, domain)
+
+
+def _routes(value: Any, path: Path, domain: str = "") -> list[Route]:
     out: list[Route] = []
     for entry in _entries(value, "routes", path):
         container = entry.get("container")
@@ -1179,7 +1206,7 @@ def _routes(value: Any, path: Path) -> list[Route]:
             raise errors.GuardenError(
                 f"the manifest {path}: a routes entry names {container!r} as its container"
             )
-        host = entry.get("host")
+        host = _route_host(entry.get("host"), container, domain, path)
         if not isinstance(host, str) or not HOST_RE.match(host):
             raise errors.GuardenError(
                 f"the manifest {path}: the routes entry for {container!r} has `host: "

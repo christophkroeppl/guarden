@@ -3,7 +3,7 @@
 # The route is how the dashboard is reached, and it is an ordinary `routes:`
 # entry like any other service's — the kernel still holds 80 and 443 and still
 # forwards them to the edge, and the edge dials this service's loopback
-# publication on the label `homepage` with the production track's own
+# publication on the route label with the production track's own
 # `host_prefix` (empty) in front of it.
 #
 # No volumes and no `state:`. `twig` writes merged widget output into
@@ -17,4 +17,4 @@ units: .guarden/quadlet/
 routes:
   - container: homepage
     port: 3000
-    host: homepage
+    host: homepage.${domain}

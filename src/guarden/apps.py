@@ -315,7 +315,7 @@ def check(document: manifest_mod.Manifest, apps: list[App], path: Path) -> None:
             )
 
 
-def order(apps: list[App]) -> list[App]:
+def order(apps: list[App], domain: str = "") -> list[App]:
     """Every app, providers before consumers.
 
     A poke creates services in dependency order (spec 4) and `edges.check`
@@ -359,7 +359,7 @@ def order(apps: list[App]) -> list[App]:
     dependencies: dict[str, set[str]] = {app.name: set() for app in apps}
     pods: dict[str, str] = {}
     for app in apps:
-        document = manifest_mod.read(_manifest(app.root))
+        document = manifest_mod.read(_manifest(app.root), domain=domain)
         check(document, apps, _manifest(app.root))
         if document.pod_name:
             if one_service:
