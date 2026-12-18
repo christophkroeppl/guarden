@@ -453,11 +453,11 @@ token_name = "share"  # the API token's name, read from /etc/guarden/share.api-t
 scopes = [ "Access: Apps and Policies Write" ]  # what that token needs, recorded so an operator
   # can audit what a leaked one would reach
 
-# Root-owned Cloudflare reconciliation posture for approved private hostnames
-# and published applications. A manifest may request a class; the root-owned
-# grant in the service registry and this table decide whether it takes effect.
-# The token is read from /etc/guarden/cloudflare.api-token, 0600 root, never
-# from argv.
+# Root-owned Cloudflare reconciliation posture for deployed private hostname
+# routes and published applications. A deployed record's manifest class drives
+# desired state; the service registry carries only the root-owned access-free
+# published-public exception. The token is read from
+# /etc/guarden/cloudflare.api-token, 0600 root, never from argv.
 [cloudflare]
 account = ""
 zone = ""  # authoritative Cloudflare zone id for published DNS
@@ -3723,23 +3723,27 @@ to the forwarded `web`/`websecure` entrypoints. Rendering it requires the Cloudf
 record an Access application for that host, or the root-owned
 `[cloudflare] dashboard_gateway_policy = true` attestation. The default is `off`.)
 
-**Cloudflare routes are requests granted by the operator, not repository grants.**
+**Cloudflare routes are manifest-driven by deployed service records.**
 A manifest route may write `cloudflare: private | published` and optional `access: true`;
 `access: false` is refused, and `cloudflare` is refused on `protocol: tcp` or any destination
 other than exactly `tunnel` (UDP/non-HTTP private hostnames are out of scope: only TCP 443 and
-TCP 80 are translated to `warpsecure`/`web`). Root approval is recorded in the service registry
-with `weedr cloudflare grant <service> <label> <private|published|published-public>` (and
-`revoke`), including a pending grant before a new service exists; `weedr` ingest, `roots sync`,
-and `weedr cloudflare apply/check` all enforce the request/approval/destination invariant.
-`weedr cloudflare plan|apply|check|destroy` reconciles only state-owned Cloudflare resources
-with ownership markers, initializes a dedicated `0600 root` token at
+TCP 80 are translated to `warpsecure`/`web`). The class on each deployed record drives desired
+state, including instance-track preview records: a `private` route creates one Cloudflare One
+hostname route (`hostname -> tunnel_id`) per final deployed host with no zone, DNS, Access,
+gateway or `gateway_passthrough` prerequisite; a `published` route creates the proxied DNS CNAME
+and the self-hosted Access application (with origin Access JWT validation) for its final hosts;
+a route with `cloudflare: none` creates no resource. Preview refs on one service share its final
+host and one resource set, with no per-ref Cloudflare resources.
+`weedr cloudflare grant/revoke` retains only the root-owned access-free `published-public`
+exception for a published route; `private` and normal `published` routes need no per-route grant.
+`weedr cloudflare plan|apply|check|destroy` reconciles only deployed records and state-owned
+resources with ownership markers keyed by final host and kind, prunes resources when a deployed
+record, route or class is removed, initializes a dedicated `0600 root` token at
 `/etc/guarden/cloudflare.api-token`, verifies the active zone from API metadata, and requires
-`zone_name` to match published host suffixes. `published-public` is the only access-free
-published grant; otherwise published and private routes get a self-hosted Access application
-(and published ingress rows carry origin Access JWT validation). Private hostname routes use the
-account default virtual network; a non-default `virtual_network` is reported by `plan`/`check`
-and refused by `apply`. The old `weedr`-managed `/etc/hosts` block is retired only by the
-explicit root verb `weedr hosts retire`, which keeps a backup.
+`zone_name` to match published host suffixes. Private hostname routes use the account default
+virtual network; a non-default `virtual_network` is reported by `plan`/`check` and refused by
+`apply`. The old `weedr`-managed `/etc/hosts` block is retired only by the explicit root verb
+`weedr hosts retire`, which keeps a backup.
 
 ### 7.6 Isolation between services
 

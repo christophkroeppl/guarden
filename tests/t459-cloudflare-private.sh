@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# t459-cloudflare-private.sh — root-approved private hostname routes.
+# t459-cloudflare-private.sh — manifest-driven private hostname routes.
 #
 # machine: fresh
 
@@ -35,10 +35,6 @@ lanes = 1
 
 [cloudflare]
 account = "account-id"
-zone = "zone-id"
-team_name = "team-name"
-gateway_passthrough = true
-gateway_policy = true
 
 [edge]
 dashboard = "off"
@@ -96,18 +92,17 @@ manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
 sed -i '/    host: web/a\    cloudflare: private' "$manifest"
 
 run weedr service ingest routed-staging --from poke routed@9f2c1ab
-assert_exit 2
-assert_stderr_has "root-owned approval"
-assert_file_missing /var/lib/guarden/registry/routed-staging.toml
+assert_exit 0
+assert_file_has /var/lib/guarden/registry/routed-staging.toml 'web = "staging.web"'
+assert_file_missing /etc/guarden/cloudflare-grants.toml
 
+# Private is manifest-driven: the root grant verb only retains the access-free
+# published-public exception and refuses the old private/published classes.
 run weedr cloudflare grant routed-staging web private
-assert_exit 0
-assert_stdout_has "routed-staging web cloudflare private"
-assert_file_exists /etc/guarden/cloudflare-grants.toml
+assert_exit 2
+assert_stderr_has "published-public"
+assert_file_missing /etc/guarden/cloudflare-grants.toml
 
-run weedr service ingest routed-staging --from poke routed@9f2c1ab
-assert_exit 0
-assert_file_has /var/lib/guarden/registry/routed-staging.toml 'web = "private"' 
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
@@ -126,20 +121,10 @@ assert_file_lacks "$edge" "websecure"
 
 run weedr expose set routed-staging loopback
 assert_exit 2
-assert_stderr_has "Cloudflare approval"
-
-run weedr cloudflare revoke routed-staging web
-assert_exit 0
-assert_stdout_has "cloudflare approval removed"
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
-assert_exit 2
-assert_stderr_has "root-owned approval"
-assert_file_has /var/lib/guarden/tunnel/config.yml "- service: http_status:404"
-
-run weedr cloudflare grant routed-staging web private
-assert_exit 0
+assert_stderr_has "Cloudflare route"
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
+assert_file_has "$tunnel" "- service: http_status:404"
 
 run weedr cloudflare plan
 assert_exit 1

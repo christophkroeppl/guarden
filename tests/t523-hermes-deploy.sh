@@ -58,8 +58,6 @@ run weedr module add cloudflared
 assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
-run weedr cloudflare grant hermes-production hermes.guarden private
-assert_exit 0
 run weedr module add hermes
 assert_exit 0
 
@@ -114,8 +112,8 @@ assert_exit 0
 run weedr service list
 assert_stdout_has 'hermes-production'
 
-# The production track resolves to the tunnel in this rehearsal, so the
-# approved private hostname route has destination tunnel from creation.
+# The production track resolves to the tunnel in this rehearsal, so the private
+# hostname route has destination tunnel from creation.
 run weedr expose set hermes-production tunnel
 assert_exit 0
 

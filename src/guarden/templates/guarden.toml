@@ -57,10 +57,10 @@ app = ""
 token_name = "share"
 scopes = [ "Access: Apps and Policies Write" ]
 
-# The root-owned Cloudflare reconciler for approved private hostname routes and
-# published applications. Nothing here is settable from a repository manifest:
-# a manifest's `cloudflare` field is a request, and a route needs both the
-# request and a root grant in its registry record (`weedr cloudflare grant`).
+# The root-owned Cloudflare reconciler for deployed private hostname routes and
+# published applications. A deployed record's manifest `cloudflare` class drives
+# desired state; the registry carries only the root-owned access-free
+# published-public exception (`weedr cloudflare grant ... published-public`).
 #
 #   account         the Cloudflare account id; when [share] account is also set
 #                   they must agree, because this table is the reconciler's
@@ -77,11 +77,10 @@ scopes = [ "Access: Apps and Policies Write" ]
 #   token_name      the name of the API token, read from
 #                   /etc/guarden/cloudflare.api-token (0600 root). The *value*
 #                   is never in this file.
-#   gateway_passthrough      root attestation that the Gateway HTTP Allow
-#                            pass-through policy for the default Traefik
-#                            certificate exists
-#   gateway_policy           root attestation that a private route whose barrier
-#                            is a Gateway policy is covered (no Access app)
+#   gateway_passthrough      retained compatibility key; private routes do not
+#                            require or consult it
+#   gateway_policy           retained compatibility key; private routes do not
+#                            create an Access application or consult it
 #   dashboard_gateway_policy root attestation that traefik.<tunnel_domain> is
 #                            covered by a Gateway policy (no Access app)
 #

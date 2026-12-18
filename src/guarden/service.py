@@ -378,10 +378,9 @@ def create(
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
     cloudflare_approvals = _cloudflare_approvals(resolved.name, existing)
-    if not resolved.escaped_ref:
-        _check_cloudflare_requests(
-            resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
-        )
+    _check_cloudflare_requests(
+        resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
+    )
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
         if source.kind in ("poke", "service", "tree")
@@ -909,46 +908,35 @@ def _check_cloudflare_requests(
     for route in manifest.routes:
         request = getattr(route, "cloudflare", "none")
         approved = approvals.get(route.host)
-        if request != "none":
-            cloudflare_mod.validate_request(
-                service_name,
-                route.host,
-                request,
-                approved,
-                destinations.get(route.host),
-                route.protocol,
+        if request == "none":
+            continue
+        klass = cloudflare_mod.validate_request(
+            service_name,
+            route.host,
+            request,
+            approved,
+            destinations.get(route.host),
+            route.protocol,
+        )
+        if getattr(route, "access", None) is True and klass == "published-public":
+            raise errors.GuardenError(
+                f"{service_name}: route {route.host!r} requests Access but has the root-owned "
+                f"published-public exception"
             )
-            if getattr(route, "access", None) is True and approved == "published-public":
+        if request == "published":
+            cf = getattr(config, "cloudflare", None)
+            zone_name = (getattr(cf, "zone_name", "") or "").lower()
+            if not getattr(cf, "zone", "") or not zone_name:
                 raise errors.GuardenError(
-                    f"{service_name}: route {route.host!r} requests Access but its root-owned "
-                    f"approval is published-public"
+                    f"{service_name}: route {route.host!r} is published and needs "
+                    f"[cloudflare] zone and zone_name"
                 )
-            if request == "published":
-                cf = getattr(config, "cloudflare", None)
-                zone_name = (getattr(cf, "zone_name", "") or "").lower()
-                if not getattr(cf, "zone", "") or not zone_name:
-                    raise errors.GuardenError(
-                        f"{service_name}: route {route.host!r} is published and needs "
-                        f"[cloudflare] zone and zone_name"
-                    )
-                host = (hosts.get(route.host) or route.host).lower()
-                if host != zone_name and not host.endswith("." + zone_name):
-                    raise errors.GuardenError(
-                        f"{service_name}: route {route.host!r} host {host!r} is outside the "
-                        f"configured Cloudflare zone {zone_name!r}"
-                    )
-        elif approved:
-            raise errors.GuardenError(
-                f"{service_name}: route {route.host!r} has root-owned Cloudflare approval "
-                f"{approved!r} but the manifest does not request a Cloudflare route"
-            )
-    requested = {route.host for route in manifest.routes}
-    for label, approved in approvals.items():
-        if label not in requested:
-            raise errors.GuardenError(
-                f"{service_name}: route {label!r} has root-owned Cloudflare approval "
-                f"{approved!r} but no route with that label exists in the manifest"
-            )
+            host = (hosts.get(route.host) or route.host).lower()
+            if host != zone_name and not host.endswith("." + zone_name):
+                raise errors.GuardenError(
+                    f"{service_name}: route {route.host!r} host {host!r} is outside the "
+                    f"configured Cloudflare zone {zone_name!r}"
+                )
 
 def _check_base_host_prefixes(
     name: str, manifest: manifest_mod.Manifest, config

@@ -93,7 +93,7 @@ def _record(
     label: str = "web",
     host: str = "staging.dailydose",
     destination: str = "tunnel",
-    approval: str | None = "private",
+    approval: str | None = None,
     app: str = "",
     environment: str = "production",
 ) -> SimpleNamespace:
@@ -477,63 +477,68 @@ class GrantRevokeTest(unittest.TestCase):
         )
         registry.save(record, (0, 0))
 
-    def test_grant_persists_approval_under_registry_lock(self) -> None:
-        cloudflare.grant("app-staging", "web", "private")
+    def test_grant_persists_published_public_exception_under_registry_lock(self) -> None:
+        cloudflare.grant("app-staging", "web", "published-public")
         loaded = registry.load("app-staging")
-        self.assertEqual(loaded.cloudflare_routes, {"web": "private"})
+        self.assertEqual(loaded.cloudflare_routes, {"web": "published-public"})
         self.assertTrue(cloudflare.revoke("app-staging", "web"))
         loaded = registry.load("app-staging")
         self.assertEqual(loaded.cloudflare_routes, {})
         self.assertFalse(cloudflare.revoke("app-staging", "web"))
 
     def test_grant_before_service_exists_is_pending_until_ingest(self) -> None:
-        cloudflare.grant("absent-staging", "web", "private")
-        self.assertEqual(cloudflare.pending_approvals("absent-staging"), {"web": "private"})
+        cloudflare.grant("absent-staging", "web", "published-public")
+        self.assertEqual(
+            cloudflare.pending_approvals("absent-staging"), {"web": "published-public"}
+        )
         self.assertTrue(cloudflare.revoke("absent-staging", "web"))
         self.assertEqual(cloudflare.pending_approvals("absent-staging"), {})
 
     def test_grant_refuses_unknown_label_class_and_bad_service_name(self) -> None:
         with self.assertRaises(errors.GuardenError):
-            cloudflare.grant("app-staging", "absent", "private")
+            cloudflare.grant("app-staging", "absent", "published-public")
         with self.assertRaises(errors.GuardenError):
             cloudflare.grant("app-staging", "web", "public")
+        for klass in ("private", "published"):
+            with self.subTest(klass=klass):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    cloudflare.grant("app-staging", "web", klass)
+                self.assertIn("published-public", str(caught.exception))
         with self.assertRaises(errors.GuardenError):
-            cloudflare.grant("Bad Name", "web", "private")
+            cloudflare.grant("Bad Name", "web", "published-public")
         with self.assertRaises(errors.GuardenError):
             cloudflare.revoke("app-staging", "absent")
 
 
 class ApprovalTest(unittest.TestCase):
-    def test_private_requires_private_approval(self) -> None:
-        self.assertEqual(
-            cloudflare.validate_request("app", "web", "private", "private", "tunnel"),
-            "private",
-        )
-        with self.assertRaises(errors.GuardenError):
-            cloudflare.validate_request("app", "web", "private", "published", "tunnel")
-        with self.assertRaises(errors.GuardenError):
-            cloudflare.validate_request("app", "web", "private", None, "tunnel")
+    def test_private_needs_no_approval(self) -> None:
+        for approved in (None, "private", "published", "published-public"):
+            with self.subTest(approved=approved):
+                self.assertEqual(
+                    cloudflare.validate_request("app", "web", "private", approved, "tunnel"),
+                    "private",
+                )
 
-    def test_published_accepts_published_and_published_public(self) -> None:
-        self.assertEqual(
-            cloudflare.validate_request("app", "web", "published", "published", "tunnel"),
-            "published",
-        )
+    def test_published_is_manifest_driven_except_published_public_exception(self) -> None:
+        for approved in (None, "private", "published"):
+            with self.subTest(approved=approved):
+                self.assertEqual(
+                    cloudflare.validate_request("app", "web", "published", approved, "tunnel"),
+                    "published",
+                )
         self.assertEqual(
             cloudflare.validate_request(
                 "app", "web", "published", "published-public", "tunnel"
             ),
             "published-public",
         )
-        with self.assertRaises(errors.GuardenError):
-            cloudflare.validate_request("app", "web", "published", "private", "tunnel")
 
     def test_destination_and_protocol_are_refused(self) -> None:
         with self.assertRaises(errors.GuardenError):
-            cloudflare.validate_request("app", "web", "private", "private", "edge")
+            cloudflare.validate_request("app", "web", "private", None, "edge")
         with self.assertRaises(errors.GuardenError):
             cloudflare.validate_request(
-                "app", "web", "private", "private", "tunnel", protocol="tcp"
+                "app", "web", "private", None, "tunnel", protocol="tcp"
             )
 
     def test_resolve_class_returns_none_for_an_unannotated_route(self) -> None:
@@ -541,8 +546,14 @@ class ApprovalTest(unittest.TestCase):
             cloudflare.resolve_class("app", "web", "none", None, "edge", "http"), "none"
         )
         self.assertEqual(
-            cloudflare.resolve_class("app", "web", "private", "private", "tunnel"),
+            cloudflare.resolve_class("app", "web", "private", None, "tunnel"),
             "private",
+        )
+        self.assertEqual(
+            cloudflare.resolve_class(
+                "app", "web", "published", "published-public", "tunnel"
+            ),
+            "published-public",
         )
 
 
@@ -566,18 +577,27 @@ class DesiredTest(unittest.TestCase):
         ):
             return cloudflare.desired(config_value)
 
-    def test_private_route_gets_hostname_route_and_access_app(self) -> None:
-        record = _record(approval="private")
+    def test_private_route_gets_only_hostname_route_without_prerequisites(self) -> None:
+        record = _record()
         resources = self.desired(
-            _cfg(),
-            {"app": (record, {"web": _route("web", cloudflare_value="private")})},
+            _cfg(
+                zone="",
+                zone_name="",
+                access_policy="",
+                team_name="",
+                gateway_passthrough=False,
+                gateway_policy=False,
+            ),
+            {
+                "app": (
+                    record,
+                    {"web": _route("web", cloudflare_value="private", access=True)},
+                )
+            },
         )
         self.assertEqual(
             {(r.kind, r.host) for r in resources},
-            {
-                ("hostname_route", "staging.dailydose"),
-                ("access_app", "staging.dailydose"),
-            },
+            {("hostname_route", "staging.dailydose")},
         )
         for resource in resources:
             self.assertEqual(resource.service, "app")
@@ -586,32 +606,12 @@ class DesiredTest(unittest.TestCase):
             self.assertEqual(resource.route_class, "private")
             self.assertEqual(resource.marker, "guarden cloudflare staging.dailydose")
 
-    def test_private_gateway_policy_skips_access_app(self) -> None:
-        record = _record(approval="private")
-        resources = self.desired(
-            _cfg(gateway_policy=True),
-            {"app": (record, {"web": _route("web", cloudflare_value="private")})},
-        )
-        self.assertEqual([r.kind for r in resources], ["hostname_route"])
-        resources = self.desired(
-            _cfg(gateway_policy=True),
-            {
-                "app": (
-                    _record(approval="private"),
-                    {"web": _route("web", cloudflare_value="private", access=True)},
-                )
-            },
-        )
-        self.assertEqual(
-            {r.kind for r in resources}, {"hostname_route", "access_app"}
-        )
-
     def test_published_gets_dns_and_access_unless_published_public(self) -> None:
         resources = self.desired(
             _cfg(),
             {
                 "app": (
-                    _record(host="app.example.com", approval="published"),
+                    _record(host="app.example.com"),
                     {
                         "web": _route(
                             "web", cloudflare_value="published", access=True
@@ -635,6 +635,39 @@ class DesiredTest(unittest.TestCase):
         )
         self.assertEqual({r.kind for r in resources}, {"dns_record"})
 
+    def test_published_public_access_request_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            self.desired(
+                _cfg(),
+                {
+                    "app": (
+                        _record(host="app.example.com", approval="published-public"),
+                        {
+                            "web": _route(
+                                "web", cloudflare_value="published", access=True
+                            )
+                        },
+                    )
+                },
+            )
+        self.assertIn("published-public", str(caught.exception))
+
+    def test_published_access_false_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError):
+            self.desired(
+                _cfg(),
+                {
+                    "app": (
+                        _record(host="app.example.com"),
+                        {
+                            "web": _route(
+                                "web", cloudflare_value="published", access=False
+                            )
+                        },
+                    )
+                },
+            )
+
     def test_dashboard_tunnel_route_and_gateway_attestation(self) -> None:
         resources = self.desired(_cfg(dashboard="tunnel"), {})
         self.assertEqual(
@@ -652,27 +685,31 @@ class DesiredTest(unittest.TestCase):
     def test_dashboard_off_creates_nothing(self) -> None:
         self.assertEqual(self.desired(_cfg(dashboard="off"), {}), [])
 
-    def test_missing_approval_and_mismatch_raise(self) -> None:
-        with self.assertRaises(errors.GuardenError):
-            self.desired(
-                _cfg(),
-                {
-                    "app": (
-                        _record(approval=None),
-                        {"web": _route("web", cloudflare_value="private")},
-                    )
-                },
-            )
-        with self.assertRaises(errors.GuardenError):
-            self.desired(
-                _cfg(),
-                {
-                    "app": (
-                        _record(approval="published"),
-                        {"web": _route("web", cloudflare_value="private")},
-                    )
-                },
-            )
+    def test_legacy_approval_values_do_not_gate(self) -> None:
+        resources = self.desired(
+            _cfg(),
+            {
+                "app": (
+                    _record(approval="private"),
+                    {"web": _route("web", cloudflare_value="none")},
+                ),
+                "app-two": (
+                    _record(
+                        service="app-two",
+                        host="two.example.com",
+                        approval="published",
+                    ),
+                    {"web": _route("web", cloudflare_value="published")},
+                ),
+            },
+        )
+        self.assertEqual(
+            {(r.kind, r.service, r.host) for r in resources},
+            {
+                ("dns_record", "app-two", "two.example.com"),
+                ("access_app", "app-two", "two.example.com"),
+            },
+        )
 
     def test_non_tunnel_destination_and_tcp_raise(self) -> None:
         with self.assertRaises(errors.GuardenError):
@@ -680,7 +717,7 @@ class DesiredTest(unittest.TestCase):
                 _cfg(),
                 {
                     "app": (
-                        _record(destination="edge", approval="private"),
+                        _record(destination="edge"),
                         {"web": _route("web", cloudflare_value="private")},
                     )
                 },
@@ -690,36 +727,10 @@ class DesiredTest(unittest.TestCase):
                 _cfg(),
                 {
                     "app": (
-                        _record(approval="private"),
+                        _record(),
                         {
                             "web": _route(
                                 "web", cloudflare_value="private", protocol="tcp"
-                            )
-                        },
-                    )
-                },
-            )
-
-    def test_stale_approval_and_published_public_access_request_are_refused(self) -> None:
-        with self.assertRaises(errors.GuardenError):
-            self.desired(
-                _cfg(),
-                {
-                    "app": (
-                        _record(approval="private"),
-                        {"web": _route("web", cloudflare_value="none")},
-                    )
-                },
-            )
-        with self.assertRaises(errors.GuardenError):
-            self.desired(
-                _cfg(),
-                {
-                    "app": (
-                        _record(host="app.example.com", approval="published-public"),
-                        {
-                            "web": _route(
-                                "web", cloudflare_value="published", access=True
                             )
                         },
                     )
@@ -732,25 +743,24 @@ class DesiredTest(unittest.TestCase):
                 _cfg(zone=""),
                 {
                     "app": (
-                        _record(host="app.example.com", approval="published"),
+                        _record(host="app.example.com"),
                         {"web": _route("web", cloudflare_value="published")},
                     )
                 },
             )
 
-    def test_preview_service_on_instance_track_is_ignored(self) -> None:
+    def test_preview_service_on_instance_track_is_reconciled_once_per_host(self) -> None:
         resources = self.desired(
-            _cfg(),
+            _cfg(zone_name="example.com"),
             {
                 "app": (
-                    _record(approval="private"),
+                    _record(),
                     {"web": _route("web", cloudflare_value="private")},
                 ),
                 "app-preview": (
                     _record(
                         service="app-preview",
-                        host="preview.web",
-                        approval=None,
+                        host="preview.example.com",
                         environment="preview",
                     ),
                     {"web": _route("web", cloudflare_value="published")},
@@ -761,8 +771,35 @@ class DesiredTest(unittest.TestCase):
             {(r.kind, r.service, r.host) for r in resources},
             {
                 ("hostname_route", "app", "staging.dailydose"),
-                ("access_app", "app", "staging.dailydose"),
+                ("dns_record", "app-preview", "preview.example.com"),
+                ("access_app", "app-preview", "preview.example.com"),
             },
+        )
+
+    def test_private_preview_record_gets_only_hostname_route(self) -> None:
+        resources = self.desired(
+            _cfg(
+                zone="",
+                zone_name="",
+                access_policy="",
+                team_name="",
+                gateway_passthrough=False,
+                gateway_policy=False,
+            ),
+            {
+                "app-preview": (
+                    _record(
+                        service="app-preview",
+                        host="preview.web",
+                        environment="preview",
+                    ),
+                    {"web": _route("web", cloudflare_value="private")},
+                )
+            },
+        )
+        self.assertEqual(
+            {(r.kind, r.service, r.host) for r in resources},
+            {("hostname_route", "app-preview", "preview.web")},
         )
 
     def test_missing_tunnel_id_is_refused(self) -> None:
@@ -771,7 +808,7 @@ class DesiredTest(unittest.TestCase):
                 _cfg(tunnel_id=""),
                 {
                     "app": (
-                        _record(approval="private"),
+                        _record(),
                         {"web": _route("web", cloudflare_value="private")},
                     )
                 },
@@ -1054,8 +1091,8 @@ class ReconcilerTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
-    def test_apply_creates_access_app_first_and_persists_state(self) -> None:
-        record = _record(approval="private")
+    def test_private_creates_only_hostname_route_and_persists_state(self) -> None:
+        record = _record()
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="private", access=True)},
@@ -1064,39 +1101,27 @@ class ReconcilerTest(unittest.TestCase):
         status, lines = cloudflare.apply(cfg)
         self.assertEqual(status, cloudflare.APPLIED, lines)
         mutations = self.fake.mutations()
-        self.assertEqual(
-            [call[0] for call in mutations], ["POST", "POST"]
-        )
-        self.assertIn("/access/apps", mutations[0][1])
-        self.assertIn("/zerotrust/routes/hostname", mutations[1][1])
-        app_body = mutations[0][2]
-        self.assertEqual(app_body["name"], "guarden cloudflare staging.dailydose")
-        self.assertEqual(app_body["domain"], "staging.dailydose")
-        self.assertEqual(app_body["policies"], [{"id": "policy-1"}])
-        route_body = mutations[1][2]
+        self.assertEqual(len(mutations), 1)
+        self.assertEqual(mutations[0][0], "POST")
+        self.assertIn("/zerotrust/routes/hostname", mutations[0][1])
+        route_body = mutations[0][2]
         self.assertEqual(route_body["hostname"], "staging.dailydose")
         self.assertEqual(route_body["tunnel_id"], "tun-1")
         self.assertEqual(route_body["comment"], "guarden cloudflare staging.dailydose")
-        self.assertEqual(app_body["session_duration"], "24h")
+        self.assertEqual(self.fake.apps, {})
         state = cloudflare.load_state()
-        self.assertEqual(len(state.resources), 2)
-        app_entry = state.resources["access_app:staging.dailydose"]
-        self.assertEqual(app_entry["aud"], f"aud-{app_entry['id']}")
-        self.assertTrue(app_entry["owned"])
-        self.assertEqual(
-            state.resources["hostname_route:staging.dailydose"]["id"],
-            self.fake.routes[
-                state.resources["hostname_route:staging.dailydose"]["id"]
-            ]["id"],
-        )
-        self.assertEqual(cloudflare.access_aud("staging.dailydose"), app_entry["aud"])
-        self.assertEqual(len(self.fake.mutations()), 2)
+        self.assertEqual(set(state.resources), {"hostname_route:staging.dailydose"})
+        entry = state.resources["hostname_route:staging.dailydose"]
+        self.assertTrue(entry["owned"])
+        self.assertEqual(self.fake.routes[entry["id"]]["id"], entry["id"])
+        self.assertIsNone(cloudflare.access_aud("staging.dailydose"))
+        self.assertEqual(len(self.fake.mutations()), 1)
         status, lines = cloudflare.apply(cfg)
         self.assertEqual(status, cloudflare.APPLIED, lines)
-        self.assertEqual(len(self.fake.mutations()), 2)
+        self.assertEqual(len(self.fake.mutations()), 1)
 
-    def test_published_creates_hostname_dns_and_access_in_dependency_order(self) -> None:
-        record = _record(host="app.example.com", approval="published")
+    def test_published_creates_access_and_dns_in_dependency_order(self) -> None:
+        record = _record(host="app.example.com")
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="published", access=True)},
@@ -1114,6 +1139,10 @@ class ReconcilerTest(unittest.TestCase):
         )
         self.assertIn("/access/apps", mutations[0][1])
         self.assertIn("/dns_records", mutations[1][1])
+        app_body = mutations[0][2]
+        self.assertEqual(app_body["name"], "guarden cloudflare app.example.com")
+        self.assertEqual(app_body["domain"], "app.example.com")
+        self.assertEqual(app_body["policies"], [{"id": "policy-1"}])
         dns_body = mutations[1][2]
         self.assertEqual(dns_body["type"], "CNAME")
         self.assertEqual(dns_body["name"], "app.example.com")
@@ -1128,6 +1157,9 @@ class ReconcilerTest(unittest.TestCase):
                 "dns_record:app.example.com",
             },
         )
+        app_entry = state.resources["access_app:app.example.com"]
+        self.assertEqual(app_entry["aud"], f"aud-{app_entry['id']}")
+        self.assertEqual(cloudflare.access_aud("app.example.com"), app_entry["aud"])
         self.assertEqual(state.resources["dns_record:app.example.com"]["zone"], "zone-1")
 
     def test_published_public_skips_access_app(self) -> None:
@@ -1145,17 +1177,8 @@ class ReconcilerTest(unittest.TestCase):
         state = cloudflare.load_state()
         self.assertNotIn("access_app:app.example.com", state.resources)
 
-    def test_private_gateway_policy_creates_only_hostname_route(self) -> None:
-        record = _record(approval="private")
-        self.use_service(record, {"web": _route("web", cloudflare_value="private")})
-        status, lines = cloudflare.apply(_cfg(gateway_policy=True))
-        self.assertEqual(status, cloudflare.APPLIED, lines)
-        mutations = self.fake.mutations()
-        self.assertEqual(len(mutations), 1)
-        self.assertIn("/zerotrust/routes/hostname", mutations[0][1])
-
     def test_plan_and_check_are_read_only(self) -> None:
-        record = _record(approval="private")
+        record = _record()
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="private", access=True)},
@@ -1163,7 +1186,7 @@ class ReconcilerTest(unittest.TestCase):
         cfg = _cfg()
         status, lines = cloudflare.plan(cfg)
         self.assertEqual(status, cloudflare.PLANNED, lines)
-        self.assertTrue(any(line.startswith("create access_app") for line in lines))
+        self.assertFalse(any("access_app" in line for line in lines))
         self.assertTrue(any(line.startswith("create hostname_route") for line in lines))
         self.assertTrue(any(line.startswith("checklist:") for line in lines))
         self.assertEqual(self.fake.mutations(), [])
@@ -1175,20 +1198,17 @@ class ReconcilerTest(unittest.TestCase):
         status, lines = cloudflare.check(cfg)
         self.assertEqual(status, cloudflare.CLEAN, lines)
 
-    def test_preview_service_on_instance_track_is_skipped_by_plan_check_and_apply(
-        self,
-    ) -> None:
-        base = _record(approval="private")
+    def test_preview_service_on_instance_track_is_reconciled(self) -> None:
+        base = _record()
         preview = _record(
             service="app-preview",
-            host="preview.web",
-            approval=None,
+            host="preview.example.com",
             environment="preview",
         )
         records = {"app": base, "app-preview": preview}
         routes = {
             "app": {"web": _route("web", cloudflare_value="private")},
-            "app-preview": {"web": _route("web", cloudflare_value="published")},
+            "app-preview": {"web": _route("web", cloudflare_value="published", access=True)},
         }
         with (
             mock.patch.object(
@@ -1205,13 +1225,13 @@ class ReconcilerTest(unittest.TestCase):
                 side_effect=lambda record: routes[record.service],
             ),
         ):
-            cfg = _cfg()
+            cfg = _cfg(zone_name="example.com")
             status, lines = cloudflare.plan(cfg)
             self.assertEqual(status, cloudflare.PLANNED, lines)
-            self.assertTrue(all("preview" not in line for line in lines), lines)
+            self.assertTrue(any("preview.example.com" in line for line in lines), lines)
             status, lines = cloudflare.check(cfg)
             self.assertEqual(status, cloudflare.DRIFT, lines)
-            self.assertTrue(all("preview" not in line for line in lines), lines)
+            self.assertTrue(any("preview.example.com" in line for line in lines), lines)
             status, lines = cloudflare.apply(cfg)
             self.assertEqual(status, cloudflare.APPLIED, lines)
             state = cloudflare.load_state()
@@ -1219,25 +1239,26 @@ class ReconcilerTest(unittest.TestCase):
                 set(state.resources),
                 {
                     "hostname_route:staging.dailydose",
-                    "access_app:staging.dailydose",
+                    "dns_record:preview.example.com",
+                    "access_app:preview.example.com",
                 },
             )
 
     def test_incremental_state_resumes_after_api_failure(self) -> None:
-        record = _record(approval="private")
+        record = _record(host="app.example.com")
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private", access=True)},
+            {"web": _route("web", cloudflare_value="published", access=True)},
         )
         cfg = _cfg()
-        self.fake.fail_on = ("POST", "/zerotrust/routes/hostname")
+        self.fake.fail_on = ("POST", "/dns_records")
         status, lines = cloudflare.apply(cfg)
         self.assertEqual(status, cloudflare.FAILED)
-        self.assertTrue(any("would not create hostname_route" in line for line in lines))
+        self.assertTrue(any("would not create dns_record" in line for line in lines))
         state = cloudflare.load_state()
-        self.assertEqual(set(state.resources), {"access_app:staging.dailydose"})
+        self.assertEqual(set(state.resources), {"access_app:app.example.com"})
         self.assertEqual(len(self.fake.apps), 1)
-        self.assertEqual(len(self.fake.routes), 0)
+        self.assertEqual(len(self.fake.dns), 0)
         self.fake.fail_on = None
         status, lines = cloudflare.apply(cfg)
         self.assertEqual(status, cloudflare.APPLIED, lines)
@@ -1247,15 +1268,15 @@ class ReconcilerTest(unittest.TestCase):
         ]
         self.assertEqual(len(app_posts), 1)
         self.assertEqual(len(self.fake.apps), 1)
-        self.assertEqual(len(self.fake.routes), 1)
+        self.assertEqual(len(self.fake.dns), 1)
         state = cloudflare.load_state()
         self.assertEqual(
             set(state.resources),
-            {"access_app:staging.dailydose", "hostname_route:staging.dailydose"},
+            {"access_app:app.example.com", "dns_record:app.example.com"},
         )
 
     def test_unowned_conflict_is_refused_and_never_overwritten(self) -> None:
-        record = _record(approval="private")
+        record = _record()
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="private", access=True)},
@@ -1280,7 +1301,7 @@ class ReconcilerTest(unittest.TestCase):
         self.assertTrue(any("conflict:" in line for line in lines))
 
     def test_drift_is_reported_and_repaired(self) -> None:
-        record = _record(host="app.example.com", approval="published")
+        record = _record(host="app.example.com")
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="published", access=True)},
@@ -1448,7 +1469,7 @@ class ReconcilerTest(unittest.TestCase):
         self.assertEqual(len(self.fake.mutations()), 3)
 
     def test_unconfigured_account_token_zone_and_policy_return_warnings(self) -> None:
-        record = _record(host="app.example.com", approval="published")
+        record = _record(host="app.example.com")
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="published", access=True)},
@@ -1482,10 +1503,10 @@ class ReconcilerTest(unittest.TestCase):
         self.assertEqual(self.fake.mutations(), [])
 
     def test_reusable_policy_verification_failure_blocks_apply(self) -> None:
-        record = _record(approval="private")
+        record = _record(host="app.example.com")
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private", access=True)},
+            {"web": _route("web", cloudflare_value="published", access=True)},
         )
         self.fake.policies.clear()
         cfg = _cfg()
@@ -1497,36 +1518,46 @@ class ReconcilerTest(unittest.TestCase):
         self.assertEqual(status, cloudflare.FAILED)
         self.assertEqual(self.fake.mutations(), [])
 
-    def test_gateway_passthrough_false_refuses_private_apply(self) -> None:
-        record = _record(approval="private")
+    def test_private_apply_needs_no_zone_access_team_or_gateway_prereq(self) -> None:
+        record = _record()
         self.use_service(record, {"web": _route("web", cloudflare_value="private")})
-        cfg = _cfg(gateway_passthrough=False, gateway_policy=True)
+        cfg = _cfg(
+            zone="",
+            zone_name="",
+            access_policy="",
+            team_name="",
+            gateway_passthrough=False,
+            gateway_policy=False,
+        )
         status, lines = cloudflare.apply(cfg)
-        self.assertEqual(status, cloudflare.FAILED)
-        self.assertTrue(any("gateway_passthrough" in line for line in lines))
-        self.assertEqual(self.fake.mutations(), [])
+        self.assertEqual(status, cloudflare.APPLIED, lines)
+        self.assertFalse(any("gateway_passthrough" in line for line in lines))
+        mutations = self.fake.mutations()
+        self.assertEqual(len(mutations), 1)
+        self.assertIn("/zerotrust/routes/hostname", mutations[0][1])
         status, lines = cloudflare.plan(cfg)
         self.assertEqual(status, cloudflare.PLANNED, lines)
-        self.assertTrue(any("gateway_passthrough" in line for line in lines))
 
-    def test_approval_mismatch_raises_and_check_reports_drift(self) -> None:
-        record = _record(approval="published")
+    def test_published_public_access_request_raises_and_check_reports_drift(self) -> None:
+        record = _record(host="app.example.com", approval="published-public")
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private")},
+            {"web": _route("web", cloudflare_value="published", access=True)},
         )
         cfg = _cfg()
-        with self.assertRaises(errors.GuardenError):
+        with self.assertRaises(errors.GuardenError) as caught:
             cloudflare.desired(cfg)
-        with self.assertRaises(errors.GuardenError):
+        self.assertIn("published-public", str(caught.exception))
+        with self.assertRaises(errors.GuardenError) as caught:
             cloudflare.apply(cfg)
+        self.assertIn("published-public", str(caught.exception))
         status, lines = cloudflare.check(cfg)
         self.assertEqual(status, cloudflare.DRIFT)
-        self.assertTrue(any("approval" in line for line in lines))
+        self.assertTrue(any("published-public" in line for line in lines))
         self.assertEqual(self.fake.mutations(), [])
 
     def test_apply_refuses_missing_team_name_before_mutations(self) -> None:
-        record = _record(host="app.example.com", approval="published")
+        record = _record(host="app.example.com")
         self.use_service(
             record,
             {"web": _route("web", cloudflare_value="published", access=True)},
@@ -1538,26 +1569,53 @@ class ReconcilerTest(unittest.TestCase):
         self.assertFalse(paths.CLOUDFLARE_STATE.is_file())
 
     def test_apply_refuses_virtual_network_before_mutations(self) -> None:
-        record = _record(approval="private")
+        record = _record()
         self.use_service(record, {"web": _route("web", cloudflare_value="private")})
-        status, lines = cloudflare.apply(_cfg(virtual_network="vnet-2", gateway_policy=True))
+        status, lines = cloudflare.apply(_cfg(virtual_network="vnet-2"))
         self.assertEqual(status, cloudflare.FAILED)
         self.assertTrue(any("virtual_network" in line for line in lines))
         self.assertEqual(self.fake.mutations(), [])
 
-    def test_revoke_then_apply_prunes_owned_resources_and_refuses_request(self) -> None:
-        record = _record(approval="private")
-        self.use_service(record, {"web": _route("web", cloudflare_value="private")})
+    def test_apply_prunes_when_route_class_is_removed(self) -> None:
+        record = _record()
+        routes = {"web": _route("web", cloudflare_value="private")}
+        self.use_service(record, routes)
         cfg = _cfg()
         status, lines = cloudflare.apply(cfg)
         self.assertEqual(status, cloudflare.APPLIED, lines)
         self.assertIn("hostname_route:staging.dailydose", cloudflare.load_state().resources)
-        record.cloudflare_routes = {}
-        with self.assertRaises(errors.GuardenError) as caught:
-            cloudflare.apply(cfg)
-        self.assertIn("deleted stale", str(caught.exception))
+        routes["web"] = _route("web", cloudflare_value="none")
+        status, lines = cloudflare.apply(cfg)
+        self.assertEqual(status, cloudflare.APPLIED, lines)
+        self.assertTrue(any("deleted hostname_route" in line for line in lines))
         self.assertEqual(cloudflare.load_state().resources, {})
         self.assertEqual(self.fake.routes, {})
+
+    def test_apply_prunes_when_deployed_record_is_removed(self) -> None:
+        record = _record()
+        records = {"app": record}
+        routes = {"web": _route("web", cloudflare_value="private")}
+        with (
+            mock.patch.object(
+                cloudflare.registry, "names", side_effect=lambda: list(records)
+            ),
+            mock.patch.object(
+                cloudflare.registry, "load", side_effect=lambda name: records.get(name)
+            ),
+            mock.patch.object(cloudflare, "_record_routes", return_value=routes),
+        ):
+            cfg = _cfg()
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertIn(
+                "hostname_route:staging.dailydose", cloudflare.load_state().resources
+            )
+            records.clear()
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertTrue(any("deleted hostname_route" in line for line in lines))
+            self.assertEqual(cloudflare.load_state().resources, {})
+            self.assertEqual(self.fake.routes, {})
 
     def test_apply_acquires_cloudflare_lock(self) -> None:
         calls = []
@@ -1675,6 +1733,25 @@ class ZoneAndSecurityTest(unittest.TestCase):
             status, line = cloudflare._zone_check(config, [outside])
             self.assertEqual(status, cloudflare.FAILED)
             self.assertIn("outside", line)
+
+    def test_access_destinations_shape_is_matched(self):
+        self.assertEqual(
+            cloudflare._remote_host_entry(
+                {
+                    "destinations": [
+                        {"type": "public", "uri": "app.example.com"}
+                    ]
+                },
+                cloudflare.ACCESS_APP,
+            ),
+            "app.example.com",
+        )
+        self.assertEqual(
+            cloudflare._remote_host_entry(
+                {"domain": "App.Example.COM"}, cloudflare.ACCESS_APP
+            ),
+            "app.example.com",
+        )
 
     def test_team_name_and_virtual_network_preconditions(self):
         published_access = cloudflare.Resource(

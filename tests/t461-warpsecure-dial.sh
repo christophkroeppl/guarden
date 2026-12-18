@@ -84,8 +84,6 @@ stage_poke routed 9f2c1ab
 manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
 sed -i 's/^    host: web$/    host: "test.guarden"/' "$manifest"
 sed -i '/    host: "test.guarden"/a\    cloudflare: private' "$manifest"
-run weedr cloudflare grant routed-production test.guarden private
-assert_exit 0
 run weedr service ingest routed-production --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync

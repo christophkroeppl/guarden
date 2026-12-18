@@ -669,43 +669,27 @@ def _cloudflare_has_access(host: str) -> bool:
 
 
 def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> None:
+    from guarden import cloudflare as cloudflare_mod
+
     for route in routes:
-        if route.get("ref"):
-            continue
         label = route.get("label") or route.get("host", "")
         host = route.get("host", "")
         dests = _route_destinations(route)
         request = route.get("cloudflare", "none") or "none"
         approved = route.get("cloudflare_approved", "") or ""
         if request != "none":
-            if route.get("protocol") == "tcp":
+            klass = cloudflare_mod.validate_request(
+                service,
+                label,
+                request,
+                approved or None,
+                "tunnel" if dests == ["tunnel"] else ",".join(dests),
+                route.get("protocol", "http"),
+            )
+            if route.get("access") is True and klass == "published-public":
                 raise errors.GuardenError(
-                    f"{service}: route {label!r} carries cloudflare = {request!r} on a TCP "
-                    f"route, and the tunnel TLS role is HTTP only"
-                )
-            if dests != ["tunnel"]:
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} carries cloudflare = {request!r} and its "
-                    f"destination is {dests!r}, not exactly ['tunnel']"
-                )
-            if request == "private":
-                allowed = {"private"}
-            elif request == "published":
-                allowed = {"published", "published-public"}
-            else:
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} has unknown cloudflare class {request!r}"
-                )
-            if approved not in allowed:
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} requests cloudflare = {request!r} but its "
-                    f"root-owned approval is {approved or 'missing'!r}; expected one of "
-                    f"{', '.join(sorted(allowed))}"
-                )
-            if route.get("access") is True and approved == "published-public":
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} requests Access but is approved "
-                    f"published-public"
+                    f"{service}: route {label!r} requests Access but has the root-owned "
+                    f"published-public exception"
                 )
             if request == "published":
                 cf = getattr(config, "cloudflare", None)
@@ -727,11 +711,6 @@ def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> Non
                         f"{service}: route {label!r} host {host!r} is outside the active "
                         f"Cloudflare zone {zone_name!r}"
                     )
-        elif approved:
-            raise errors.GuardenError(
-                f"{service}: route {host!r} has root approval {approved!r} but the manifest "
-                f"does not request a Cloudflare route"
-            )
         tunnel_domain = getattr(config, "tunnel_domain", "")
         if "edge" in dests and tunnel_domain and (
             host == tunnel_domain or host.endswith("." + tunnel_domain)
@@ -750,7 +729,7 @@ def _origin_request(host: str, route: dict, config, access_aud: dict[str, str]) 
         "host_header": host,
         "access": None,
     }
-    if request == "published" and approved == "published":
+    if request == "published" and approved != "published-public":
         aud = access_aud.get(host)
         if not aud:
             raise errors.GuardenError(
@@ -795,6 +774,9 @@ def render_tunnel(routes: list[dict], config,
         if route.get("ref"):
             if route.get("protocol") == "tcp":
                 continue
+            request = route.get("cloudflare", "none") or "none"
+            if request == "private":
+                continue
             hostname = str(route.get("host", ""))
             if not hostname or hostname in seen_preview_hosts:
                 continue
@@ -802,11 +784,7 @@ def render_tunnel(routes: list[dict], config,
             previews.append({
                 "hostname": hostname,
                 "service": f"https://{config.alias}:443",
-                "origin_request": {
-                    "no_tls_verify": True,
-                    "host_header": hostname,
-                    "access": None,
-                },
+                "origin_request": _origin_request(hostname, route, config, access_aud),
             })
             continue
         if route.get("protocol") == "tcp":
@@ -820,22 +798,9 @@ def render_tunnel(routes: list[dict], config,
             })
             continue
         request = route.get("cloudflare", "none") or "none"
-        approved = route.get("cloudflare_approved", "") or ""
         host = route.get("host", "")
         if request == "private":
-            if approved != "private":
-                raise errors.GuardenError(
-                    f"the private Cloudflare route {host!r} has no matching root approval"
-                )
             continue
-        if request == "published" and approved not in ("published", "published-public"):
-            raise errors.GuardenError(
-                f"the published Cloudflare route {host!r} has no matching root approval"
-            )
-        if request == "none" and approved:
-            raise errors.GuardenError(
-                f"the route {host!r} has an approval {approved!r} without a manifest request"
-            )
         rows.append({
             "hostname": host,
             "service": f"https://{config.alias}:443",
@@ -880,8 +845,7 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
         if route.get("ref") or route.get("protocol") == "tcp":
             continue
         request = route.get("cloudflare", "none") or "none"
-        approved = route.get("cloudflare_approved", "") or ""
-        if request != "private" or approved != "private":
+        if request != "private":
             continue
         hostname = route.get("host", "")
         if isinstance(hostname, str) and hostname and hostname not in seen:
@@ -891,6 +855,9 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
         if "tunnel" not in _route_destinations(route) or not route.get("ref"):
             continue
         if route.get("protocol") == "tcp":
+            continue
+        request = route.get("cloudflare", "none") or "none"
+        if request != "private":
             continue
         hostname = str(route.get("host", ""))
         if hostname and hostname not in seen:

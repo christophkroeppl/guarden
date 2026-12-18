@@ -98,8 +98,6 @@ assert_exit 0
 
 manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
 sed -i '/    host: web/a\    cloudflare: published\n    access: true' "$manifest"
-run weedr cloudflare grant routed-staging web published
-assert_exit 0
 run weedr service ingest routed-staging --from poke routed@9f2c1ab
 assert_exit 0
 
@@ -124,6 +122,20 @@ route_class = "published"
 app_id = "app-id"
 aud = "aud-123"
 policy_id = "policy-id"
+
+[resources."access_app:preview.web"]
+id = "preview-app-id"
+kind = "access_app"
+host = "preview.web"
+service = "routed-preview"
+label = "web"
+marker = "guarden cloudflare preview.web"
+owned = true
+tunnel_id = "test-tunnel-id"
+route_class = "published"
+app_id = "preview-app-id"
+aud = "aud-preview-123"
+policy_id = "policy-id"
 TOML
 chown root:guarden /var/lib/guarden/cloudflare/state.toml
 chmod 0640 /var/lib/guarden/cloudflare/state.toml
@@ -143,15 +155,16 @@ hosts=/var/lib/guarden/tunnel/hosts
 assert_file_exists "$hosts"
 assert_file_lacks "$hosts" "staging.web"
 
-# A preview instance of a published route ignores the class annotation and uses
-# the shared preview ingress row instead of being refused by zone validation.
+# A preview instance of a published route inherits the published class: it
+# gets a published ingress row with Access and no private hosts-file entry.
 run weedr service ingest routed-preview/alpha --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 assert_file_has "$tunnel" 'hostname: "preview.web"'
 assert_file_has "$tunnel" 'httpHostHeader: "preview.web"'
-assert_file_has "$hosts" "10.0.2.2 preview.web"
+assert_file_has "$tunnel" '- "aud-preview-123"'
+assert_file_lacks "$hosts" "10.0.2.2 preview.web"
 
 sed -i 's/^dashboard = "off"$/dashboard = "tunnel"/' /etc/guarden/guarden.toml
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync

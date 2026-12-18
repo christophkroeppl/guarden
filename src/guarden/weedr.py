@@ -546,7 +546,7 @@ def build_parser() -> argparse.ArgumentParser:
     cf_grant.add_argument("name", metavar="NAME", help="the service with the route")
     cf_grant.add_argument("label", metavar="LABEL", help="the route label")
     cf_grant.add_argument(
-        "klass", metavar="CLASS", help="private, published or published-public"
+        "klass", metavar="CLASS", help="published-public (the access-free exception)"
     )
     cf_revoke = top["cloudflare"]["verbs"]["revoke"]
     cf_revoke.add_argument("name", metavar="NAME", help="the service with the route")
@@ -2599,15 +2599,12 @@ def _exposure_record(config, name: str):
 def _write_exposure(config, record, track, value: str | None) -> None:
     """One record written, and every decision it makes re-resolved with it.
 
-    The destinations are rewritten in the same act as the record so the
-    registry never carries a record and a stale answer beside it; the route
-    hosts are re-allocated in the same act for the same reason — the name is
-    derived from the destination, so a route moving between the tunnel's zone
-    and the bare name has to move its name with it or the grant and the tunnel
-    disagree (ticket 324). The firewall re-renders because the accept set is a
-    consequence of the record, and a consequence that lags is drift the check
-    would then report. The rendered slice is the *next render*'s (ticket 294):
-    this verb changes one record and nothing a repository owns.
+    The destinations and route hosts are re-resolved in the same act so the
+    registry never carries a record and a stale answer beside it. The firewall
+    re-renders because the accept set is a consequence of the record, and a
+    consequence that lags is drift the check would then report. The rendered
+    slice is the *next render*'s (ticket 294): this verb changes one record and
+    nothing a repository owns.
     """
     record.exposure = value
     granted = overrides.load(record.service)
@@ -2618,14 +2615,20 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
-    for label, _klass in (getattr(record, "cloudflare_routes", {}) or {}).items():
+    cloudflare_labels = set(getattr(record, "cloudflare_routes", {}) or {})
+    manifest_path = paths.manifest_in_home(record.service, record.app)
+    if manifest_path.is_file():
+        document = manifest_mod.read(manifest_path)
+        cloudflare_labels.update(
+            route.host for route in document.routes if route.cloudflare != "none"
+        )
+    for label in sorted(cloudflare_labels):
         if record.route_destinations.get(label) != "tunnel":
             raise errors.GuardenError(
-                f"{record.service}: route {label!r} has a root-owned Cloudflare approval and "
-                f"the new exposure would make its destination "
-                f"{record.route_destinations.get(label)!r}, not tunnel; revoke the approval "
-                f"with `weedr cloudflare revoke {record.service} {label}` and prune its "
-                f"resources before moving the route away from the tunnel",
+                f"{record.service}: route {label!r} is a Cloudflare route and the new exposure "
+                f"would make its destination {record.route_destinations.get(label)!r}, not "
+                f"tunnel; remove the route's cloudflare class or prune its resources before "
+                f"moving the route away from the tunnel",
                 errors.REJECTED_INPUT,
             )
     service.claim_route_hosts(record, track, record.route_destinations)

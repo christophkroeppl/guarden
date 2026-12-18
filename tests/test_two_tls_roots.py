@@ -104,10 +104,19 @@ class RenderTunnelTest(unittest.TestCase):
         self.assertNotIn("access:", body)
         self.assertIn("noTLSVerify: true", body)
 
-    def test_private_route_requires_matching_approval(self):
+    def test_private_route_has_no_ingress_row_without_approval(self):
         route = _route("hermes", "hermes.example.net", cloudflare="private")
-        with self.assertRaises(errors.GuardenError):
-            roots.render_tunnel([route], _config(), tunnel_id="tunnel-id")
+        body = roots.render_tunnel([route], _config(), tunnel_id="tunnel-id")
+        self.assertNotIn("hermes.example.net", body)
+        self.assertIn("- service: http_status:404", body)
+
+    def test_private_preview_has_no_ingress_row(self):
+        route = _route(
+            "web", "preview.web", ref="alpha", cloudflare="private"
+        )
+        body = roots.render_tunnel([route], _config(), tunnel_id="tunnel-id")
+        self.assertNotIn("preview.web", body)
+        self.assertIn("- service: http_status:404", body)
 
     def test_tcp_route_remains_plaintext_slot(self):
         route = _route(
@@ -131,7 +140,7 @@ class RenderHostsTest(unittest.TestCase):
         config = _config(edge=SimpleNamespace(dashboard="tunnel", origin_allowlist="off"))
         routes = [
             _route("web", "web.tunnel.example.net", cloudflare="private", cloudflare_approved="private"),
-            _route("preview", "preview.web", ref="ref"),
+            _route("preview", "preview.web", ref="ref", cloudflare="private"),
         ]
         body = roots.render_hosts(
             routes, config, dashboard_host="traefik.tunnel.example.net"
@@ -178,7 +187,8 @@ class RenderHostsTest(unittest.TestCase):
                 tunnel = roots.render_tunnel(routes, config, tunnel_id="tunnel-id")
                 hosts = roots.render_hosts(routes, config)
         self.assertIn('hostname: "preview.web"', tunnel)
-        self.assertIn("10.0.2.2 preview.web", hosts)
+        self.assertIn("10.0.2.2 web.tunnel.example.net", hosts)
+        self.assertNotIn("preview.web", hosts)
 
 
 class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
@@ -222,7 +232,7 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
                 self.assertTrue(roots._cloudflare_has_access("app.example.com"))
 
 
-    def test_preview_route_ignores_cloudflare_class_validation_and_uses_shared_row(self):
+    def test_published_preview_uses_published_class_with_access(self):
         config = _config()
         preview_route = _route(
             "web",
@@ -230,12 +240,18 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
             ref="alpha",
             cloudflare="published",
             access=True,
-            cloudflare_approved="published",
+            cloudflare_approved="",
         )
         roots._validate_cloudflare_routes(config, "app", [preview_route])
-        body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
+        body = roots.render_tunnel(
+            [preview_route],
+            config,
+            tunnel_id="tunnel-id",
+            access_aud={"preview.example.com": "aud-preview"},
+        )
         self.assertIn('hostname: "preview.example.com"', body)
-        self.assertNotIn("access:", body)
+        self.assertIn("access:", body)
+        self.assertIn('- "aud-preview"', body)
         self.assertIn("noTLSVerify: true", body)
 
     def test_hosts_exclude_published_and_default_ingress_hosts(self):
@@ -256,16 +272,13 @@ class CloudflareRouteValidationTest(unittest.TestCase):
         with self.assertRaises(errors.GuardenError):
             roots._validate_cloudflare_routes(_config(), "app", [route])
 
-    def test_cloudflare_private_requires_tunnel_destination_and_approval(self):
-        good = _route("web", "web.example.net", cloudflare="private", cloudflare_approved="private")
+    def test_cloudflare_private_requires_tunnel_destination_without_approval(self):
+        good = _route("web", "web.example.net", cloudflare="private")
         roots._validate_cloudflare_routes(_config(), "app", [good])
 
         wrong_dest = dict(good, destination="edge")
         with self.assertRaises(errors.GuardenError):
             roots._validate_cloudflare_routes(_config(), "app", [wrong_dest])
-        missing = dict(good, cloudflare_approved="")
-        with self.assertRaises(errors.GuardenError):
-            roots._validate_cloudflare_routes(_config(), "app", [missing])
         tcp = dict(good, protocol="tcp")
         with self.assertRaises(errors.GuardenError):
             roots._validate_cloudflare_routes(_config(), "app", [tcp])

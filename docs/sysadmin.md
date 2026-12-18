@@ -1341,10 +1341,38 @@ sudo grep -A4 'traefik-dashboard' /var/lib/guarden/edge/dynamic/traefik-dashboar
 
 The barrier for `tunnel` is **not** something guarden can check. The hostname is not public DNS,
 so only a client with the tunnel's DNS reaches it, but any such client reaches the dashboard
-without a login. Cloudflare Access can only be attached to a hostname in a zone this account
-owns; where `.guarden` is resolved by a private resolver instead, write an Access app against a
-zone-covered name (and point the tunnel at that name) before enabling `tunnel`, or leave it
-`off`. `off` renders no file and no ingress row, and `roots sync` sweeps the old ones.
+without a login. Cloudflare Access is not limited to zone-owned hostnames; private hostname
+routes are reached through Cloudflare One/WARP rather than Access, and enabling the dashboard
+still requires either an Access application recorded in Cloudflare state or the root-owned
+`dashboard_gateway_policy = true` attestation. `off` renders no file and no ingress row, and
+`roots sync` sweeps the old ones.
+
+### private hostname routes and the WARP boundary
+
+A manifest route with `cloudflare: private` is manifest-driven: no per-route root grant is
+needed, and no `[cloudflare] zone`, `zone_name`, `access_policy`, `team_name` or
+`gateway_passthrough` value is a prerequisite for it. `weedr cloudflare plan|apply` reconciles
+one Cloudflare One hostname route (`hostname -> tunnel_id`) per final deployed host, including
+an instance-track preview host shared by its refs; private hostname routes create no DNS CNAME
+and no Access application. The manifest route class on each deployed service record drives the
+desired state, and resources are pruned when that record, route or class is removed.
+`weedr cloudflare grant/revoke` now retains only the root-owned access-free `published-public`
+exception; private and normal published routes need no grant.
+
+**The private baseline is open to every device enrolled in the Cloudflare Zero Trust
+organization.** A WARP client that is enrolled can reach private hostname routes by default;
+Access applications and Gateway policies are optional later security layers, not requirements
+for `cloudflare: private`. Per-ref isolation is not available on one shared preview hostname.
+
+Split-tunnel and Local Domain Fallback behavior is a **manual client-side prerequisite**, and
+Cloudflare's own documentation conflicts on it: the 2026-10-12 page says the default
+initial-resolved ranges are managed automatically, while the 2026-10-20 private-hostname page
+still instructs an explicit include/exclude split tunnel. The conservative operator check,
+also printed by `weedr cloudflare plan` as `checklist:` lines, is that WARP split tunnel
+forwards `172.64.128.0/20` and the IPv6 range and that Local Domain Fallback excludes every
+private hostname TLD; custom ranges remain a manual client setup, and Chrome 142+ Local Network
+Access affects legacy or custom CGNAT ranges. `cloudflared` is pinned at `2026.11.0` in the
+shipped module.
 
 ### after a tunnel route change, restart the tunnel
 
@@ -1355,13 +1383,15 @@ restarts — the old ingress keeps serving, and a new one returns the connector'
 ```sh
 user=$(id -u cloudflared-production)
 sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
-  systemctl --user restart cloudflared-pod.service
+  systemctl --user restart cloudflared-production.service
 sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
-  systemctl --user is-active cloudflared-pod.service
+  systemctl --user is-active cloudflared-production.service
 ```
 
-Restart the **pod** unit, not the container unit. Stopping the container alone takes its pod
-down with it, and a later `start` of the container alone fails with a dependency job error.
+Restart the container's generated service (`cloudflared-production.service`); there is no
+`cloudflared-pod.service` unit. The shipped module is one container,
+`cloudflared-production.container`, generated as `cloudflared-production.service` in that
+service user's manager.
 
 Traefik does watch its own dynamic directory, so a route change that stays on an existing
 entrypoint needs no restart of the edge.

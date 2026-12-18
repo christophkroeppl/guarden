@@ -1,10 +1,14 @@
-"""Root-owned Cloudflare approvals and reconciliation for approved tunnel routes.
+"""Cloudflare reconciliation for deployed tunnel routes.
 
-A manifest's `cloudflare` field is a request. The root-owned approval in the
-service registry decides whether the class takes effect, and the root-owned
-`[cloudflare]` table decides account, zone, Access policy and attestations. The
-reconciler records every resource it creates in state, writes state after every
-mutation, refuses unowned conflicts, and only deletes state-owned ids.
+A manifest's `cloudflare` class drives desired resources: `private` gets one
+Cloudflare One hostname route per final host and no Access application, while
+`published` gets the proxied CNAME and Access application. The derived service
+registry records a root-owned `published-public` exception for the access-free
+published case only; `private` and normal `published` need no per-route grant.
+The root-owned `[cloudflare]` table decides account, zone, Access policy and
+attestations. The reconciler records every resource it creates in state, writes
+state after every mutation, refuses unowned conflicts, and only deletes
+state-owned ids.
 """
 
 from __future__ import annotations
@@ -24,11 +28,19 @@ from guarden import manifest as manifest_mod
 API_BASE = "https://api.cloudflare.com/client/v4"
 
 APPROVED_CLASSES = registry.CLOUDFLARE_CLASSES
+GRANTABLE_CLASSES = ("published-public",)
 CLOUDFLARE_REQUESTS = ("private", "published")
-REQUIRED_APPROVAL = {
-    "private": ("private",),
-    "published": ("published", "published-public"),
-}
+
+
+def effective_class(request: str | None, approved: str | None = None) -> str:
+    """The deployed class a route's manifest request and root exception resolve to."""
+    if request in (None, "", "none"):
+        return "none"
+    if request == "private":
+        return "private"
+    if request == "published":
+        return "published-public" if approved == "published-public" else "published"
+    return str(request)
 
 HOSTNAME_ROUTE = "hostname_route"
 DNS_RECORD = "dns_record"
@@ -214,28 +226,17 @@ def validate_request(
             f"{service}: the route {label!r} requests cloudflare {request!r}, and a request "
             f"is one of {', '.join(CLOUDFLARE_REQUESTS)}"
         )
-    if approved is None:
-        raise errors.GuardenError(
-            f"{service}: the route {label!r} requests cloudflare {request!r} without a "
-            f"root-owned approval; `weedr cloudflare grant {service} {label} {request}` records "
-            f"the operator's grant"
-        )
-    if approved not in APPROVED_CLASSES:
+    if approved is not None and approved not in APPROVED_CLASSES:
         raise errors.GuardenError(
             f"{service}: the route {label!r} has approved class {approved!r}, and an approved "
             f"class is one of {', '.join(APPROVED_CLASSES)}"
-        )
-    if approved not in REQUIRED_APPROVAL[request]:
-        raise errors.GuardenError(
-            f"{service}: the route {label!r} requests cloudflare {request!r}, but the "
-            f"root-owned approval is {approved!r}; the request and approval must match"
         )
     if destination != "tunnel":
         raise errors.GuardenError(
             f"{service}: the route {label!r} requests cloudflare {request!r}, but its "
             f"destination is {destination!r}; a Cloudflare route must have destination tunnel"
         )
-    return approved
+    return effective_class(request, approved)
 
 
 def resolve_class(
@@ -263,7 +264,7 @@ def _pending_document() -> dict[str, dict[str, str]]:
         grants[str(service)] = {
             str(label): str(klass)
             for label, klass in rows.items()
-            if isinstance(label, str) and klass in APPROVED_CLASSES
+            if isinstance(label, str) and klass in GRANTABLE_CLASSES
         }
     return grants
 
@@ -302,10 +303,11 @@ def clear_pending(service: str) -> None:
 
 
 def grant(service: str, label: str, klass: str) -> registry.Registry | None:
-    if not isinstance(klass, str) or klass not in APPROVED_CLASSES:
+    if not isinstance(klass, str) or klass not in GRANTABLE_CLASSES:
         raise errors.GuardenError(
-            f"{klass!r} is not an approved Cloudflare class; the classes are "
-            f"{', '.join(APPROVED_CLASSES)}",
+            f"{klass!r} is not a grantable Cloudflare exception; the only root-owned "
+            f"exception is {', '.join(GRANTABLE_CLASSES)}, because private and normal "
+            f"published routes are manifest-driven",
             errors.REJECTED_INPUT,
         )
     if not isinstance(label, str) or not label:
@@ -568,6 +570,11 @@ def _session_duration(config) -> str:
 
 
 def _access_app_body(config, resource: Resource) -> dict[str, Any]:
+    """Self-hosted published app body using the API reference's required `domain`.
+
+    Private hostname routes do not create Access applications; `_remote_host_entry`
+    still accepts a `destinations` array if the API returns that shape.
+    """
     cf = config.cloudflare
     body: dict[str, Any] = {
         "name": resource.marker,
@@ -645,8 +652,20 @@ def _remote_id(item: dict[str, Any]) -> str:
 
 def _remote_host_entry(item: dict[str, Any], kind: str | None = None) -> str:
     if kind == ACCESS_APP:
-        keys = ("domain",)
-    elif kind == DNS_RECORD:
+        value = item.get("domain")
+        if isinstance(value, str) and value:
+            return value.lower()
+        destinations = item.get("destinations")
+        if isinstance(destinations, list):
+            for destination in destinations:
+                if not isinstance(destination, dict):
+                    continue
+                for key in ("uri", "domain", "hostname"):
+                    uri = destination.get(key)
+                    if isinstance(uri, str) and uri:
+                        return uri.lower()
+        return ""
+    if kind == DNS_RECORD:
         keys = ("name",)
     elif kind == HOSTNAME_ROUTE:
         keys = ("hostname", "host")
@@ -665,24 +684,6 @@ def _record_routes(record) -> dict[str, manifest_mod.Route]:
     return {route.host: route for route in document.routes}
 
 
-def _instance_track_names(config) -> set[str]:
-    return {
-        track.name
-        for track in (getattr(config, "tracks", ()) or ())
-        if getattr(track, "kind", "") == config_mod.INSTANCE
-    }
-
-
-def _access_required(klass: str, requested: Any, gateway_policy: bool) -> bool:
-    if klass == "published":
-        return True
-    if klass == "published-public":
-        return False
-    if klass == "private":
-        return requested is True or not gateway_policy
-    return False
-
-
 def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]]:
     desired: dict[str, Resource] = {}
     issues: list[str] = []
@@ -690,7 +691,6 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
     cf = getattr(config, "cloudflare", None)
     tunnel_id = getattr(config, "tunnel_id", "") or ""
     zone = getattr(cf, "zone", "") or ""
-    gateway_policy = bool(getattr(cf, "gateway_policy", False))
     edge = getattr(config, "edge", None)
     dashboard = getattr(edge, "dashboard", "off") if edge is not None else "off"
     tunnel_domain = getattr(config, "tunnel_domain", "") or ""
@@ -705,12 +705,9 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
         if isinstance(exc, Unconfigured):
             config_issues.append(exc.message)
 
-    instance_tracks = _instance_track_names(config)
     for service in registry.names():
         record = registry.load(service)
         if record is None:
-            continue
-        if getattr(record, "environment", "") in instance_tracks:
             continue
         approvals = dict(getattr(record, "cloudflare_routes", {}) or {})
         try:
@@ -719,24 +716,12 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
             if approvals:
                 fail(exc)
             continue
-        requested = {
-            label
-            for label, route in routes.items()
-            if getattr(route, "cloudflare", "none") != "none"
-        }
-        for label in sorted(set(approvals) | requested):
+        for label, host in sorted((getattr(record, "route_hosts", {}) or {}).items()):
             route = routes.get(label)
-            request = getattr(route, "cloudflare", "none") if route is not None else "none"
+            if route is None:
+                continue
+            request = getattr(route, "cloudflare", "none") or "none"
             if request == "none":
-                if approvals.get(label) is not None:
-                    message = (
-                        f"{service}: route {label!r} has root-owned approval "
-                        f"{approvals.get(label)!r} but the manifest does not request a "
-                        f"Cloudflare route"
-                    )
-                    if strict:
-                        raise errors.GuardenError(message)
-                    issues.append(message)
                 continue
             try:
                 approved = approvals.get(label)
@@ -750,10 +735,9 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                 klass = validate_request(service, label, request, approved, destination, protocol)
                 if getattr(route, "access", None) is True and klass == "published-public":
                     raise errors.GuardenError(
-                        f"{service}: route {label!r} requests Access but is approved "
-                        f"published-public"
+                        f"{service}: route {label!r} requests Access but has the root-owned "
+                        f"published-public exception"
                     )
-                host = (getattr(record, "route_hosts", {}) or {}).get(label, label)
                 if not isinstance(host, str) or not host or not manifest_mod.HOST_RE.match(host):
                     raise errors.GuardenError(
                         f"{service}: the route {label!r} names host {host!r}, which is not a "
@@ -769,14 +753,14 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                     zone_name = (getattr(cf, "zone_name", "") or "").lower()
                     if not zone:
                         raise Unconfigured(
-                            f"{service}: the route {label!r} is approved {klass!r}, and "
+                            f"{service}: the route {label!r} is published ({klass}), and "
                             f"[cloudflare] zone is empty; a published host needs the active "
                             f"zone id",
                             errors.HOST_NOT_AS_ASSUMED,
                         )
                     if not zone_name:
                         raise Unconfigured(
-                            f"{service}: the route {label!r} is approved {klass!r}, and "
+                            f"{service}: the route {label!r} is published ({klass}), and "
                             f"[cloudflare] zone_name is empty; a published host must be "
                             f"matched against the public zone name",
                             errors.HOST_NOT_AS_ASSUMED,
@@ -812,9 +796,7 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                             route_class=klass,
                         )
                     )
-                if _access_required(
-                    klass, getattr(route, "access", None), gateway_policy
-                ):
+                if klass == "published":
                     add(
                         Resource(
                             kind=ACCESS_APP,
@@ -912,7 +894,7 @@ def _policy_precheck(config, desired_resources: list[Resource]) -> tuple[str | N
     policy = getattr(cf, "access_policy", "")
     if not policy:
         return UNCONFIGURED, errors.warn(
-            "[cloudflare] access_policy is empty, and an approved route requires an Access "
+            "[cloudflare] access_policy is empty, and a published route requires an Access "
             "application; nothing was changed"
         )
     try:
@@ -1187,14 +1169,6 @@ def _prereq_lines(config, desired_resources: list[Resource]) -> list[str]:
                     "[cloudflare] team_name is empty, so origin Access JWT validation has no team"
                 )
             )
-    if any(resource.route_class == "private" for resource in desired_resources):
-        if not bool(getattr(cf, "gateway_passthrough", False)):
-            lines.append(
-                errors.warn(
-                    "[cloudflare] gateway_passthrough is false; Gateway HTTPS to the default "
-                    "Traefik certificate returns Error 526 and apply refuses private HTTPS routes"
-                )
-            )
     if getattr(cf, "virtual_network", "") and any(
         resource.kind == HOSTNAME_ROUTE for resource in desired_resources
     ):
@@ -1432,16 +1406,6 @@ def _cloudflare_lock():
     with conf.lock("cloudflare"):
         yield
 
-def _gateway_attestation_refusal(config, desired_resources: list[Resource]) -> str | None:
-    if not any(resource.route_class == "private" for resource in desired_resources):
-        return None
-    if bool(getattr(config.cloudflare, "gateway_passthrough", False)):
-        return None
-    return errors.warn(
-        "[cloudflare] gateway_passthrough is false, so Cloudflare Gateway would return Error 526 "
-        "for private HTTPS against the Traefik default certificate; apply refuses the private route"
-    )
-
 
 def _prune_stale_for_issues(config, desired_resources: list[Resource], state: State) -> list[str]:
     keys = {resource.key for resource in desired_resources}
@@ -1516,9 +1480,6 @@ def apply(config=None) -> tuple[str, list[str]]:
     if team_refusal is not None:
         return FAILED, [team_refusal]
     with _cloudflare_lock():
-        refusal = _gateway_attestation_refusal(config, desired_resources)
-        if refusal is not None:
-            return FAILED, [refusal]
         policy_status, policy_line = _policy_precheck(config, desired_resources)
         if policy_status is not None:
             return policy_status, [policy_line]
