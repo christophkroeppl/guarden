@@ -2628,7 +2628,7 @@ def _write_exposure(config, record, track, value: str | None) -> None:
                 f"resources before moving the route away from the tunnel",
                 errors.REJECTED_INPUT,
             )
-    service.claim_route_hosts(record, track, record.route_destinations, config)
+    service.claim_route_hosts(record, track, record.route_destinations)
     with conf.lock("registry"):
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
     firewall.print_diff(firewall.install(config))

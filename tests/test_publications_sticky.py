@@ -80,5 +80,43 @@ class StickyAllocationTest(unittest.TestCase):
         self.assertIn("warpsecure", str(caught.exception))
 
 
+class HostAllocationTest(unittest.TestCase):
+    def test_track_prefix_is_prepended_once_to_the_base_host(self) -> None:
+        self.assertEqual(
+            publications.claim_host("example.com", "staging.", {}, "app-staging"),
+            "staging.example.com",
+        )
+        self.assertEqual(
+            publications.claim_host("api.klimatit", "preview.", {}, "app-preview"),
+            "preview.api.klimatit",
+        )
+        self.assertEqual(
+            publications.claim_host("supplements", "", {}, "app-production"),
+            "supplements",
+        )
+
+    def test_dotted_base_host_is_still_prefixed(self) -> None:
+        self.assertEqual(
+            publications.claim_host("test.guarden", "preview.", {}, "app-preview"),
+            "preview.test.guarden",
+        )
+
+    def test_two_services_cannot_claim_the_same_final_host(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            publications.claim_host(
+                "web", "staging.", {"staging.web": "other-staging"}, "app-staging"
+            )
+        self.assertIn("other-staging", str(caught.exception))
+        self.assertIn("staging.web", str(caught.exception))
+
+    def test_same_service_reuses_its_final_host(self) -> None:
+        self.assertEqual(
+            publications.claim_host(
+                "web", "preview.", {"preview.web": "app-preview"}, "app-preview"
+            ),
+            "preview.web",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

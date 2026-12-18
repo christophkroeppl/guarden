@@ -111,7 +111,7 @@ assert_file_has /var/lib/guarden/registry/routed-staging.toml 'web = "private"'
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
-host=staging.web.tunnel.example.net
+host=staging.web
 tunnel=/var/lib/guarden/tunnel/config.yml
 hosts=/var/lib/guarden/tunnel/hosts
 edge=/var/lib/guarden/edge/dynamic/routed-staging.yml

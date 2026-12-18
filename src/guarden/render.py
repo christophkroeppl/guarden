@@ -2025,7 +2025,7 @@ def _routes(
 ) -> str:
     """The route slice `roots` reads. The target is `<name>:<publication>` — the
     service's own name, with no suffix and no alias — and the full host is the
-    one the mutator allocated from the manifest's label and the track's prefix."""
+    one the mutator allocated and recorded in `route_hosts`."""
     hosts = [route.host for route in document.routes]
     recorded = context.record.route_destinations if context else {}
     fallback = (
@@ -2033,13 +2033,26 @@ def _routes(
         if context else exposure.LOOPBACK
     )
     dests = {host: recorded.get(host, fallback) for host in hosts}
+    allocated: dict[str, str] = {}
+    for route in document.routes:
+        if context is None:
+            allocated[route.host] = route.host
+            continue
+        host = context.record.route_hosts.get(route.host)
+        if not host:
+            raise errors.GuardenError(
+                f"{context.service} route {route.host!r} has no allocated host in its "
+                f"registry record; redeploy the service so its route host is allocated",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        allocated[route.host] = host
 
     rows = [
         {
             "container": route.container,
             "port": route.port,
             "publication": ports.get(route.container, (0, route.port))[0],
-            "host": (context.record.route_hosts.get(route.host) if context else "") or route.host,
+            "host": allocated[route.host],
             "label": route.host,
             "auth": route.auth,
             "target": f"{context.service}:{ports[route.container][0]}" if context and

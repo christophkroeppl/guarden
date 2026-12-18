@@ -108,12 +108,10 @@ assert_exit 0
 assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-production.yml"
 assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
 # The ingress hostname is asserted as a WHOLE LINE, not as a substring.
-# **A tunnel route's name is in the TUNNEL's zone** (ticket 324):
-# `<host_prefix><label>.<tunnel_domain>`, allocated by the mutator and recorded,
-# because a name derived at render time is a second answer a grant could
-# disagree with. `web` is a substring of `web.tunnel.example.net`, so the whole
-# line is matched and a bare label cannot pass.
-run grep -qxF '  - hostname: "web.tunnel.example.net"' \
+# A route's `host:` is a base host and the final host is the track's
+# `host_prefix` + base host, allocated and recorded by the mutator, with no
+# tunnel zone suffix.
+run grep -qxF '  - hostname: "web"' \
     "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
 assert_exit 0
 assert_file_has "$prod_svc_conf" \

@@ -79,6 +79,11 @@ assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
 
+seed "$GUARDEN_PREFIX/var/lib/guarden/registry/test-tls.toml" \
+    'service = "test-tls"' 'workload = "test-tls"' 'project = "test"' \
+    'environment = "production"' 'uid = 1101' 'created = "2026-12-18T00:00:00Z"' \
+    '[route_hosts]' 'test = "test.guarden"'
+
 seed "$GUARDEN_PREFIX/var/lib/guarden/shared/test-tls/routes.toml" \
     'service = "test-tls"' \
     'project = "test"' \
@@ -93,6 +98,11 @@ seed "$GUARDEN_PREFIX/var/lib/guarden/shared/test-tls/routes.toml" \
     'auth = false' \
     'target = "test-tls:32001"' \
     'destination = "tunnel"'
+
+seed "$GUARDEN_PREFIX/var/lib/guarden/registry/test-edge.toml" \
+    'service = "test-edge"' 'workload = "test-edge"' 'project = "test"' \
+    'environment = "production"' 'uid = 1102' 'created = "2026-12-18T00:00:00Z"' \
+    '[route_hosts]' 'public = "public.example.com"'
 
 seed "$GUARDEN_PREFIX/var/lib/guarden/shared/test-edge/routes.toml" \
     'service = "test-edge"' \

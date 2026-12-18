@@ -801,11 +801,9 @@ def _allocate(resolved, record, manifest, config, source: Source,
 
     spec 7.4 and 4. One publication per container that gets one, allocated
     from `ingress.publication_range` and refused rather than shared, and one
-    full host name per route label with the track's own prefix in front of it —
-    and the tunnel's zone in front of that when the route's destination is the
-    tunnel (ticket 324).
-    An instance's publications are its own, so two previews of one service are
-    both routable at once.
+    full host name per route base host with the track's own prefix in front of
+    it. An instance's publications are its own, so two previews of one service
+    are both routable at once.
 
     `destinations` is what `check_hosts` resolved before identity was touched:
     the same answer, asked once, so the name a route is allocated cannot
@@ -822,7 +820,7 @@ def _allocate(resolved, record, manifest, config, source: Source,
         wanted, record.publication, taken, config.publication_range, record.service,
     )
     claim_route_hosts(
-        record, resolved.track, destinations, config,
+        record, resolved.track, destinations,
         holders=publications.host_holders(records),
     )
     record.route_destinations = dict(destinations)
@@ -875,10 +873,7 @@ def _destinations(
     **The first answer STANDS** (tickets 293/294): a label the record already
     carries keeps the destination it was created under, so installing a module
     or editing a track re-postures services that do not exist yet and never a
-    running fleet. It matters here and not only in the record, because the NAME
-    is derived from the destination: a grandfathered loopback route that now
-    resolves to the tunnel must keep its bare name — qualifying it would put a
-    tunnel-zone name on a route the edge serves.
+    running fleet.
     """
     granted = overrides_mod.load(name)
     resolved = exposure.destinations(
@@ -955,44 +950,26 @@ def _check_cloudflare_requests(
                 f"{approved!r} but no route with that label exists in the manifest"
             )
 
-def _zone(track, destination: str, tunnel_domain: str, service: str, label: str = "") -> str:
-    """The zone a route's allocated name is published in: `""` or `.`+domain.
-
-    **A tunnel route is a name in the TUNNEL's zone, and nothing else puts it
-    there** (ticket 324). `roots` publishes a tunnel route at the name the
-    record holds, and the record held a bare label — `web` — which is a name in
-    no zone at all, so no DNS could answer it, no edge file served it and
-    nothing said so. `[ingress] tunnel_domain` is the zone the tunnel serves,
-    and it was consulted for previews only.
-
-    **A preview instance is the exception, and it is spec 9's.** Every preview
-    of every project shares one host — `preview.<tunnel_domain>` — and the ref
-    is a path on it, so an instance's own name is never zone-qualified: it is
-    `preview.web`, and the tunnel publishes the shared host with the ref's path.
-    Qualifying it would give every preview a hostname of its own and undo the
-    one host the design spends spec 9 on.
-
-    **An empty `tunnel_domain` with a tunnel route is a refusal** rather than a
-    name in no zone: the same defect, arrived at by configuration rather than
-    by the allocator. It is exit `1` — the host is not in the state the request
-    assumed — and it names the key an operator has to set, which is the "or the
-    host says why it cannot" half of ticket 324's acceptance.
-    """
-    if destination != exposure.TUNNEL:
-        return ""
-    if "." in label:
-        return ""
-    if not tunnel_domain:
-        raise errors.GuardenError(
-            f"{service}: the route is published through the tunnel, and [ingress] "
-            f"tunnel_domain is empty in {paths.GUARDEN_TOML}, so the name it would be "
-            f"allocated is in no zone and no DNS could answer it; set tunnel_domain to "
-            f"the zone the tunnel's provider serves",
-            errors.HOST_NOT_AS_ASSUMED,
+def _check_base_host_prefixes(
+    name: str, manifest: manifest_mod.Manifest, config
+) -> None:
+    prefixes = sorted(
+        (
+            track.host_prefix,
+            track.name,
         )
-    if getattr(track, "kind", "") == config_mod.INSTANCE:
-        return ""
-    return f".{tunnel_domain}"
+        for track in (getattr(config, "tracks", ()) or ())
+        if getattr(track, "host_prefix", "")
+    )
+    for route in manifest.routes:
+        for prefix, track_name in prefixes:
+            if route.host.startswith(prefix):
+                raise errors.GuardenError(
+                    f"{name}: route base host {route.host!r} already starts with the "
+                    f"{track_name!r} track's host_prefix {prefix!r}; the final host is "
+                    f"allocated as <host_prefix><base host>, so a base host must not "
+                    f"carry a track prefix"
+                )
 
 
 def check_hosts(
@@ -1002,22 +979,19 @@ def check_hosts(
 
     Same reason `edges.check` runs where it does: a claim refused after the user
     and the tree exist leaves a system account and a home behind on the way out,
-    and the diagnostic the caller gets is the same either way. The empty
-    `tunnel_domain` refusal is here for exactly that reason — a service that
-    cannot be named is not a service to create half of.
+    and the diagnostic the caller gets is the same either way.
 
     The names are RETURNED, not merely tried: `_converged` compares the record
-    against them, so a record whose route host an older guarden allocated
-    without the tunnel's zone is repaired by the next ingest rather than
-    republished bare at every sync.
+    against them, so a record whose route host an older guarden allocated is
+    repaired by the next ingest rather than left stale.
     """
+    _check_base_host_prefixes(name, manifest, config)
     holders = publications.host_holders(_others(name))
     hosts: dict[str, str] = {}
     for route in manifest.routes:
         hosts[route.host] = publications.claim_host(
             route.host,
             track.host_prefix,
-            _zone(track, destinations[route.host], config.tunnel_domain, name, route.host),
             holders,
             name,
         )
@@ -1025,9 +999,9 @@ def check_hosts(
 
 
 def claim_route_hosts(
-    record, track, destinations: dict[str, str], config, holders: dict[str, str] | None = None
+    record, track, destinations: dict[str, str], holders: dict[str, str] | None = None
 ) -> None:
-    """Allocate every route host the record's destinations imply, in place.
+    """Allocate every route host the record's routes imply, in place.
 
     **One writer for the name.** The record is the authority (spec 3.4): it is
     what `roots` renders, what `weedr share issue` grants, what `weedr service
@@ -1036,14 +1010,13 @@ def claim_route_hosts(
     serve.
 
     The table is REPLACED rather than merged, because `destinations` is keyed to
-    the manifest's routes: a label the manifest dropped stops being claimed and
-    stops being carried, so the record, the expose verbs and the drift item
+    the manifest's routes: a base host the manifest dropped stops being claimed
+    and stops being carried, so the record, the expose verbs and the drift item
     compute over one host set rather than an accumulating one (tickets
     293/294).
 
-    `weedr expose set` calls this too: the act moves a route between the
-    tunnel's zone and the bare name, and the name has to move in the same act
-    or the grant and the tunnel disagree until the next render.
+    `weedr expose set` calls this too, so a destination change and any host
+    recalculation stay in one act.
     """
     if holders is None:
         holders = publications.host_holders(_others(record.service))
@@ -1051,11 +1024,10 @@ def claim_route_hosts(
         label: publications.claim_host(
             label,
             track.host_prefix,
-            _zone(track, destination, config.tunnel_domain, record.service, label),
             holders,
             record.service,
         )
-        for label, destination in destinations.items()
+        for label in destinations
     }
 
 

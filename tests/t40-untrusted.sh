@@ -235,6 +235,7 @@ seed /etc/guarden/services/myapp-staging/overrides.toml \
 printf '%s\n' '[ports]' 'requested = [ 8080 ]' 'granted = [ 8080 ]' \
     >>"$registry/myapp-staging.toml"
 printf '%s\n' '[publication]' 'web = 20114' >>"$registry/myapp-staging.toml"
+printf '%s\n' '[route_hosts]' 'web = "staging.web"' >>"$registry/myapp-staging.toml"
 
 render=$GUARDEN_FIXTURES/render
 run loom render "$quadlet" --service myapp-staging --out "$render"

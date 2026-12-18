@@ -124,13 +124,13 @@ assert_file_lacks "$edge_yml" "certResolver"
 assert_file_exists "$tunnel"
 assert_file_has "$tunnel" 'service: "https://10.0.2.2:443"'
 assert_file_has "$tunnel" "noTLSVerify: true"
-assert_file_has "$tunnel" 'httpHostHeader: "web.tunnel.example.net"'
+assert_file_has "$tunnel" 'httpHostHeader: "web"'
 assert_file_has "$tunnel" "- service: http_status:404"
 
 assert_file_exists "$hosts"
 assert_file_has "$hosts" "127.0.0.1 localhost"
 assert_file_has "$hosts" "::1 localhost"
-assert_file_lacks "$hosts" "web.tunnel.example.net"
+assert_file_lacks "$hosts" "10.0.2.2 web"
 
 cloudflared_unit=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container
 assert_file_exists "$cloudflared_unit"

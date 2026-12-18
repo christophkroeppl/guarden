@@ -124,7 +124,7 @@ REFUSED_KEYS = {
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
-HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
+HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
 LOCAL_IMAGE_RE = re.compile(r"^localhost/[a-z0-9][a-z0-9._-]*:[^/@\s]+$")
 CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
@@ -223,11 +223,12 @@ class Build:
 class Route:
     """One `routes:` entry: a container of this service the edge dials.
 
-    `protocol` is `http` (the default, and the only one the HTTP edge speaks)
-    or `tcp`: an opaque TCP route carried on one of the edge's TCP slots. A
-    TCP route cannot carry `auth` -- Traefik's TCP routers have no
-    forward-auth or basic-auth middleware -- and the manifest refuses it
-    rather than dropping it.
+    `host` is the BASE host the route is served on; the track's root-owned
+    `host_prefix` is prepended once to allocate the final host. `protocol` is
+    `http` (the default, and the only one the HTTP edge speaks) or `tcp`: an
+    opaque TCP route carried on one of the edge's TCP slots. A TCP route cannot
+    carry `auth` -- Traefik's TCP routers have no forward-auth or basic-auth
+    middleware -- and the manifest refuses it rather than dropping it.
     """
 
     container: str
@@ -1182,10 +1183,11 @@ def _routes(value: Any, path: Path) -> list[Route]:
         if not isinstance(host, str) or not HOST_RE.match(host):
             raise errors.GuardenError(
                 f"the manifest {path}: the routes entry for {container!r} has `host: "
-                f"{host!r}`, and it must match {HOST_RE.pattern} (a label like `web` "
-                f"or a full hostname like `lol.lol`) — host names are "
-                f"`<host_prefix><label>`, so a wildcard or a domain names nothing "
-                f"the track's prefix can allocate"
+                f"{host!r}`, and a route's host is a base host matching "
+                f"{HOST_RE.pattern} — at least one label, and no wildcard, port, "
+                f"empty label, leading or trailing dot, control character or Traefik "
+                f"matcher character; the track's root-owned host_prefix is prepended "
+                f"to allocate the final host"
             )
         port = _port(entry.get("port"), f"the routes entry for {container!r}", path)
         protocol = _route_protocol(entry, container, path)
@@ -1255,8 +1257,8 @@ def _check_route_set(routes: list[Route], path: Path) -> None:
     duplicated = sorted({host for host in tcp_hosts if tcp_hosts.count(host) > 1})
     if duplicated:
         raise errors.GuardenError(
-            f"the manifest {path}: the TCP route label {duplicated[0]!r} is declared twice, "
-            f"and the label is the route's identity"
+            f"the manifest {path}: the TCP route base host {duplicated[0]!r} is declared twice, "
+            f"and the base host is the route's identity"
         )
     protocols: dict[str, set[str]] = {}
     ports: dict[str, set[int]] = {}

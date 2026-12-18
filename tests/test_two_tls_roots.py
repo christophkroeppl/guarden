@@ -134,14 +134,20 @@ class RenderHostsTest(unittest.TestCase):
             _route("preview", "preview.web", ref="ref"),
         ]
         previews = {"svc": [routes[1]]}
+        record = SimpleNamespace(
+            route_hosts={"preview": "preview.web"},
+            route_destinations={},
+            cloudflare_routes={},
+        )
         with mock.patch.object(roots, "slices", return_value=previews):
-            body = roots.render_hosts(
-                routes, config, dashboard_host="traefik.tunnel.example.net"
-            )
+            with mock.patch.object(roots.registry, "load", return_value=record):
+                body = roots.render_hosts(
+                    routes, config, dashboard_host="traefik.tunnel.example.net"
+                )
         self.assertIn("127.0.0.1 localhost", body)
         self.assertIn("::1 localhost", body)
         self.assertIn("10.0.2.2 web.tunnel.example.net", body)
-        self.assertIn("10.0.2.2 preview.tunnel.example.net", body)
+        self.assertIn("10.0.2.2 preview.web", body)
         self.assertIn("10.0.2.2 traefik.tunnel.example.net", body)
 
     def test_hosts_use_configured_alias_not_literal(self):
@@ -164,23 +170,23 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
     def test_recorded_clears_stale_slice_approval(self):
         record = SimpleNamespace(
             route_destinations={},
-            route_hosts={},
+            route_hosts={"web": "staging.example.com"},
             cloudflare_routes={"web": "private"},
         )
         routes = [{"label": "web", "host": "web.example.com", "destination": "tunnel", "cloudflare": "private", "cloudflare_approved": "published"}]
         with mock.patch.object(roots.registry, "load", return_value=record):
             out = roots._recorded("svc", routes)
+        self.assertEqual(out[0]["host"], "staging.example.com")
         self.assertEqual(out[0]["cloudflare_approved"], "private")
         record.cloudflare_routes = {}
         with mock.patch.object(roots.registry, "load", return_value=record):
             out = roots._recorded("svc", routes)
         self.assertEqual(out[0]["cloudflare_approved"], "")
 
-    def test_recorded_without_record_discards_slice_approval(self):
+    def test_recorded_without_record_renders_nothing(self):
         routes = [{"label": "web", "host": "web.example.com", "destination": "tunnel", "cloudflare": "private", "cloudflare_approved": "private"}]
         with mock.patch.object(roots.registry, "load", return_value=None):
-            out = roots._recorded("svc", routes)
-        self.assertEqual(out[0]["cloudflare_approved"], "")
+            self.assertEqual(roots._recorded("svc", routes), [])
 
     def test_state_access_audience_is_read(self):
         import tempfile
@@ -205,16 +211,22 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
         config = _config()
         preview_route = _route(
             "web",
-            "preview.tunnel.example.net",
+            "preview.example.com",
             ref="alpha",
             cloudflare="published",
             access=True,
             cloudflare_approved="published",
         )
         roots._validate_cloudflare_routes(config, "app", [preview_route])
+        record = SimpleNamespace(
+            route_hosts={"web": "preview.example.com"},
+            route_destinations={},
+            cloudflare_routes={},
+        )
         with mock.patch.object(roots, "slices", return_value={"app": [preview_route]}):
-            body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
-        self.assertIn('hostname: "preview.tunnel.example.net"', body)
+            with mock.patch.object(roots.registry, "load", return_value=record):
+                body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
+        self.assertIn('hostname: "preview.example.com"', body)
         self.assertNotIn("access:", body)
         self.assertIn("noTLSVerify: true", body)
 

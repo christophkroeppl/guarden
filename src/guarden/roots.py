@@ -91,16 +91,14 @@ def slices() -> dict[str, list[dict]]:
     if not paths.SHARED.is_dir():
         return out
     for directory in sorted(path for path in paths.SHARED.iterdir() if path.is_dir()):
+        record = registry.load(directory.name)
+        if record is None:
+            continue
         raw = conf.read_toml(directory / "routes.toml")
         routes = _normalize_routes(raw)
         instances = directory / "instances"
         if instances.is_dir():
-            record = registry.load(directory.name)
-            inst_ref = (
-                {inst.escaped_ref: inst.ref for inst in record.instances.values()}
-                if record is not None
-                else {}
-            )
+            inst_ref = {inst.escaped_ref: inst.ref for inst in record.instances.values()}
             for own in sorted(path for path in instances.iterdir() if path.is_dir()):
                 raw_inst = conf.read_toml(own / "routes.toml")
                 for route in _normalize_routes(raw_inst):
@@ -240,11 +238,11 @@ def _router(service: str, route: dict) -> str:
     """The router's key in the edge's file: unique per route, per service.
 
     **An instance's router is keyed by its ref, and this is what makes two
-    instances of one service both routable.** A preview service's route host is
-    the SERVICE's own (`record.route_hosts` is per service), so every instance
-    of one service produced the same key and the same `Host()` rule — and a
-    YAML map holds one definition per key, so only one instance was served
-    (spec 9, spec 7.4).
+    instances of one service both routable.** An instance-track service's route
+    host is the SERVICE's own (`record.route_hosts` is per service), so every
+    instance of one service produced the same key and the same `Host()` rule —
+    and a YAML map holds one definition per key, so only one instance was
+    served (spec 9, spec 7.4).
 
     The key is `<service>-<label>-<suffix>` for an instance and
     `<service>-<label>` for a slot's own route, and a slot's key is byte for
@@ -269,13 +267,13 @@ def _router(service: str, route: dict) -> str:
 def _rule(route: dict) -> str:
     """The edge's rule for one route: the host, and a path for an instance.
 
-    **An instance is a path prefix on the service's own host, and this is the
-    whole of how two instances of one service are told apart.** A preview
-    service's route host is the SERVICE's own — `record.route_hosts` is per
-    service, and the spec says so: "Route hosts for an instance are a **path
-    prefix** on one host: `preview.<tunnel_domain>/<ref>`" (spec 9). So the rule
-    for an instance is `Host(...) && PathPrefix(...)` and the rule for a slot's
-    own route is `Host(...)`, byte for byte what it was before.
+    **An instance is a path prefix on the service's own allocated host, and
+    this is the whole of how two instances of one service are told apart.** An
+    instance-track service's route host is the SERVICE's own — `record.route_hosts`
+    is per service, and the spec says so: an instance is a path prefix on its
+    service's final host, `<track host_prefix><base host>/<ref>` (spec 9). So
+    the rule for an instance is `Host(...) && (Path(...) || PathPrefix(...))`
+    and the rule for a slot's own route is `Host(...)`.
 
     The path is the RAW ref, quoted, because the rule is a matcher and the ref
     is a path: `feature/x` is two segments and `/feature/x` is the path that
@@ -331,16 +329,12 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
     names a route nothing accepts is wrong whether or not it is caught, and
     "latently wrong" is what the deny makes it, not what makes it right.
 
-    A label the record does not name keeps the slice's answer: a service
-    created before the field existed has no entry, and its slice is the only
-    answer there is (the same grandfathering `render._routes` applies).
+    Only a deployed service has a registry record, and only hosts allocated in
+    that record are rendered.
     """
     record = registry.load(service)
     if record is None:
-        return [
-            {**route, "cloudflare_approved": ""}
-            for route in routes
-        ]
+        return []
     existing: dict[str, set[str]] = {}
     for route in routes:
         label = route.get("label", "")
@@ -348,43 +342,21 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
     out = []
     for route in routes:
         label = route.get("label", "")
+        host = record.route_hosts.get(label)
+        if not host:
+            continue
         destination = record.route_destinations.get(label)
         if destination and len(existing[label]) <= 1:
             if "destinations" in route:
                 route = {**route, "destinations": [destination]}
             else:
                 route = {**route, "destination": destination}
-        host = record.route_hosts.get(route.get("label") or route.get("host", ""))
-        if host:
-            route = {**route, "host": host}
+        route = {**route, "host": host}
         approvals = getattr(record, "cloudflare_routes", None) or {}
         if label:
             route = {**route, "cloudflare_approved": approvals.get(label, "")}
         out.append(route)
     return out
-
-
-def _preview_host(host: str, config) -> str:
-    """The host a tunneled instance is published at: the shared preview host.
-
-    spec 9: an instance's route host is a path prefix on `preview.<tunnel_domain>`,
-    and its own recorded name (`preview.web`) is not that host. A host already
-    inside the tunnel's zone is left alone: it is publishable as written.
-    """
-    if not config.tunnel_domain:
-        return host
-    if host == config.tunnel_domain or host.endswith(f".{config.tunnel_domain}"):
-        return host
-    return f"preview.{config.tunnel_domain}"
-
-
-def _publish_previews(routes: dict[str, list[dict]], config) -> None:
-    """Put every tunneled instance on the tunnel's one shared preview host."""
-    for entries in routes.values():
-        for route in entries:
-            if not route.get("ref") or "tunnel" not in _route_destinations(route):
-                continue
-            route["host"] = _preview_host(str(route.get("host", "")), config)
 
 
 def _tunnel_only_labels(
@@ -807,8 +779,6 @@ def render_tunnel(routes: list[dict], config,
     origin TLS/host settings. Private hostnames have no ingress row; their
     hostname route resolves through the generated hosts file.
     """
-    if not config.tunnel_domain:
-        return ""
     access_aud = access_aud or {}
     publications = tcp_publications or {}
     rows = []
@@ -850,26 +820,25 @@ def render_tunnel(routes: list[dict], config,
 
     previews = []
     seen_preview_hosts: set[str] = set()
-    if config.tunnel_domain:
-        for _service_name, entries in slices().items():
-            for route in _recorded(_service_name, entries):
-                if "tunnel" not in _route_destinations(route) or not route.get("ref"):
-                    continue
-                if route.get("protocol") == "tcp":
-                    continue
-                hostname = _preview_host(str(route.get("host", "")), config)
-                if not hostname or hostname in seen_preview_hosts:
-                    continue
-                seen_preview_hosts.add(hostname)
-                previews.append({
-                    "hostname": hostname,
-                    "service": f"https://{config.alias}:443",
-                    "origin_request": {
-                        "no_tls_verify": True,
-                        "host_header": hostname,
-                        "access": None,
-                    },
-                })
+    for _service_name, entries in slices().items():
+        for route in _recorded(_service_name, entries):
+            if "tunnel" not in _route_destinations(route) or not route.get("ref"):
+                continue
+            if route.get("protocol") == "tcp":
+                continue
+            hostname = str(route.get("host", ""))
+            if not hostname or hostname in seen_preview_hosts:
+                continue
+            seen_preview_hosts.add(hostname)
+            previews.append({
+                "hostname": hostname,
+                "service": f"https://{config.alias}:443",
+                "origin_request": {
+                    "no_tls_verify": True,
+                    "host_header": hostname,
+                    "access": None,
+                },
+            })
 
     modules = getattr(config, "modules", ())
     if not rows and not previews and "cloudflared" not in modules:
@@ -896,8 +865,6 @@ def write_tunnel(body: str) -> None:
 
 def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) -> str:
     """Generated hosts entries for the cloudflared service."""
-    if not config.tunnel_domain:
-        return ""
     modules = getattr(config, "modules", ())
     hostnames: list[str] = []
     seen: set[str] = set()
@@ -920,7 +887,7 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
                 continue
             if route.get("protocol") == "tcp":
                 continue
-            hostname = _preview_host(str(route.get("host", "")), config)
+            hostname = str(route.get("host", ""))
             if hostname and hostname not in seen:
                 seen.add(hostname)
                 hostnames.append(hostname)
@@ -1089,7 +1056,6 @@ def sync() -> int:
     provider = provider_for(config)
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
-    _publish_previews(routes, config)
     for service, entries in routes.items():
         _validate_cloudflare_routes(config, service, entries)
     tcp_claims: dict[str, dict[str, str]] = {}

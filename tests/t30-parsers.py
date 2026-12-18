@@ -145,6 +145,29 @@ def manifests() -> None:
     for key in ("fork_from", "weight", "priority", "lineage", "cap", "keep_last"):
         refuses(f"{key}: whatever\n", 2, key, f"the {key} key")
 
+    # A route's host is a base host: at least one label, and no wildcard, port,
+    # empty label, leading/trailing dot, control character or Traefik matcher
+    # metacharacter.
+    for bad_host in (
+        '"*.example.com"',
+        '"example.com:80"',
+        '"a..b"',
+        '".example.com"',
+        '"example.com."',
+        '"example.com\\n"',
+        '"exa`mple.com"',
+        '"example.com && Host(`x`)"',
+        '"Example.com"',
+    ):
+        refuses(
+            "routes:\n  - container: web\n    port: 3000\n    host: "
+            + bad_host
+            + "\n",
+            2,
+            "base host",
+            f"a route base host of {bad_host}",
+        )
+
     # A project name is a name; a service name's 31-character limit is applied to
     # the service name and not to this (spec 4).
     check(

@@ -106,6 +106,14 @@ assert_exit 0
 # own slice and the third in its instance's own directory — the path an
 # instance's render installs to (spec 2) — so `roots sync` has to walk to it,
 # and the route count below is where a walk that does not read it shows.
+seed "$GUARDEN_PREFIX/var/lib/guarden/registry/routed-preview.toml" \
+    'service = "routed-preview"' 'workload = "routed"' 'project = "routed"' \
+    'environment = "preview"' 'uid = 1101' 'created = "2026-12-18T00:00:00Z"' \
+    '[route_hosts]' \
+    'dot = "dot.tunnel.example.net"' \
+    'abc = "abc.tunnel.example.net"' \
+    'fx = "fx.tunnel.example.net"'
+
 slice=$GUARDEN_PREFIX/var/lib/guarden/shared/routed-preview/routes.toml
 seed "$slice" \
     'service = "routed-preview"' \

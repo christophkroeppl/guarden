@@ -36,7 +36,7 @@ lanes = 1
 [cloudflare]
 account = "account-id"
 zone = "zone-id"
-zone_name = "tunnel.example.net"
+zone_name = "web"
 access_policy = "policy-id"
 team_name = "team-name"
 gateway_passthrough = true
@@ -111,13 +111,13 @@ mkdir -p /var/lib/guarden/cloudflare
 cat >/var/lib/guarden/cloudflare/state.toml <<'TOML'
 version = 1
 
-[resources."access_app:staging.web.tunnel.example.net"]
+[resources."access_app:staging.web"]
 id = "app-id"
 kind = "access_app"
-host = "staging.web.tunnel.example.net"
+host = "staging.web"
 service = "routed-staging"
 label = "web"
-marker = "guarden cloudflare staging.web.tunnel.example.net"
+marker = "guarden cloudflare staging.web"
 owned = true
 tunnel_id = "test-tunnel-id"
 route_class = "published"
@@ -131,17 +131,17 @@ chmod 0640 /var/lib/guarden/cloudflare/state.toml
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 tunnel=/var/lib/guarden/tunnel/config.yml
-assert_file_has "$tunnel" 'hostname: "staging.web.tunnel.example.net"'
+assert_file_has "$tunnel" 'hostname: "staging.web"'
 assert_file_has "$tunnel" 'service: "https://10.0.2.2:443"'
 assert_file_has "$tunnel" "noTLSVerify: true"
-assert_file_has "$tunnel" 'httpHostHeader: "staging.web.tunnel.example.net"'
+assert_file_has "$tunnel" 'httpHostHeader: "staging.web"'
 assert_file_has "$tunnel" "access:"
 assert_file_has "$tunnel" "required: true"
 assert_file_has "$tunnel" 'teamName: "team-name"'
 assert_file_has "$tunnel" '- "aud-123"'
 hosts=/var/lib/guarden/tunnel/hosts
 assert_file_exists "$hosts"
-assert_file_lacks "$hosts" "staging.web.tunnel.example.net"
+assert_file_lacks "$hosts" "staging.web"
 
 # A preview instance of a published route ignores the class annotation and uses
 # the shared preview ingress row instead of being refused by zone validation.
@@ -149,9 +149,9 @@ run weedr service ingest routed-preview/alpha --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_has "$tunnel" 'hostname: "preview.tunnel.example.net"'
-assert_file_has "$tunnel" 'httpHostHeader: "preview.tunnel.example.net"'
-assert_file_has "$hosts" "10.0.2.2 preview.tunnel.example.net"
+assert_file_has "$tunnel" 'hostname: "preview.web"'
+assert_file_has "$tunnel" 'httpHostHeader: "preview.web"'
+assert_file_has "$hosts" "10.0.2.2 preview.web"
 
 sed -i 's/^dashboard = "off"$/dashboard = "tunnel"/' /etc/guarden/guarden.toml
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync

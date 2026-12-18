@@ -161,10 +161,9 @@ assert_file_lacks "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-staging.y
 # which is not a file cloudflared would accept.
 assert_file_has "$tunnel_config" "credentials-file: /run/secrets/TUNNEL_CREDENTIAL"
 assert_file_has "$tunnel_config" "ingress:"
-# **A tunnel route's name is in the TUNNEL's zone** (ticket 324), so the
-# track's prefix and the tunnel's zone are both on it: `staging.web` would be a
-# name in no zone at all.
-assert_file_has "$tunnel_config" 'hostname: "staging.web.tunnel.example.net"'
+# A route's final host is the track's host_prefix plus its base host; no
+# tunnel zone suffix is added.
+assert_file_has "$tunnel_config" 'hostname: "staging.web"'
 
 # The catch-all is `http_status:404` and it is **last**: a hostname in the
 # tunnel's zone that no service claims is a 404 from the tunnel, not a default

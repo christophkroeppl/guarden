@@ -401,13 +401,12 @@ alias = ""  # the address a rootless container can reach the host on. Empty unti
   # start without it. Per §7.1 this is the gateway address pasta maps,
   # and it is a NAME the consumer resolves -- never a firewall
   # destination
-tunnel_domain = ""  # the public zone for tunneled routes. Empty until the operator
-  # sets it, and it is the NAME's zone: a route whose destination is `tunnel`
-  # is allocated `<track host_prefix><label>.<tunnel_domain>` and recorded at
-  # that name (§3.4), a preview's one shared host is `preview.<tunnel_domain>`
-  # (§9), `weedr` refuses to install `cloudflared` without it, and a tunnel
-  # route with no zone to name it in is exit 1 rather than a bare label — a
-  # name in no zone is one no DNS can answer
+tunnel_domain = ""  # the public zone used for the tunnel's compatibility
+  # configuration and the dashboard host `traefik.<tunnel_domain>`. It does not
+  # participate in route or preview host allocation: a route's final host is
+  # always `<track host_prefix><base host>` (§4), recorded in `[route_hosts]`
+  # (§3.4). Empty until the operator sets it, and `weedr` refuses to install
+  # `cloudflared` without it
 publication_range = [20000, 32767]  # loopback ports guarden may allocate
 forwarded = [ "80/tcp", "443/tcp", "443/udp" ]  # what soil forwards to the edge
 
@@ -504,7 +503,7 @@ enabled = ["gate-traefik", "homepage"]
 
 [[environments]]  # a track
 name = "production"
-host_prefix = ""  # the route host is the label alone: `web`
+host_prefix = ""  # prepended to every route's base host: `example.com`
 gated = true  # refuses to start on a missing or placeholder credential
 weight = 1000  # CPUWeight and IOWeight in generated units
 free_limit = 0.10  # snapper FREE_LIMIT: the free-space floor (§8.1), and a TOML
@@ -909,15 +908,14 @@ kinds = [ "db" ]  # what the manifest's provides: listed, and only that. Written
   # whose manifest declares none, which is not the same as empty
 
 [route_hosts]
-web = "web"  # manifest label -> the allocated name: the track's root-owned
-  # host_prefix in front, and the tunnel's zone after it when the route's
-  # destination is `tunnel` (§3.1 `tunnel_domain`): `web` alone is a
-  # name in no zone, which no DNS can answer. This record's route is
-  # `loopback` on the production track, whose prefix is empty, so the
-  # name is the bare label; a route on the staging track is `staging.web`,
-  # and a tunnel route is `web.tunnel.example.net`. A claim, like a
-  # publication: allocated,
-  # refused when taken, released on remove
+web = "web"  # route base host -> final allocated host: the track's root-owned
+  # host_prefix in front of the manifest's base host (§4), with no domain or
+  # tunnel suffix added. This record's route is on the production track, whose
+  # prefix is empty, so a base host `web` allocates the bare `web`; a base host
+  # `example.com` is `example.com` here, `staging.example.com` on staging, and
+  # `preview.example.com` on preview. Every deployed service, including one on
+  # an instance track, carries its final hosts here. A claim, like a
+  # publication: allocated, refused when taken, released on remove
 
 [route_destinations]
 web = "loopback"  # manifest label -> where that route is published: `loopback`, `tunnel`
@@ -1216,16 +1214,17 @@ ports:  # public ports requested from outside the host
 routes:  # published to the edge or carried by the tunnel
   - container: web  # a container in THIS service
   port: 3000  # the container's own port; the loopback publication is guarden's
-  host: "web"  # a LABEL, not a domain. The allocated name is the track's
-  # root-owned host_prefix + this, and the tunnel's zone after it when the
-  # route's destination is `tunnel` — `host.domain` is in no name
+  host: "example.com"  # a BASE host, not a label. The allocated final host is
+  # the track's root-owned host_prefix + this: `example.com` on production,
+  # `staging.example.com` on staging, `preview.example.com` on preview with
+  # the ref as a path segment (§9); no domain or tunnel suffix is added
   auth: true
   cloudflare: private  # none | private | published: a REQUEST, never a grant;
   # root-owned approval plus the root exposure destination must both agree
   access: true  # optional access-barrier request; access: false is refused
   - container: socks  # a TCP route: Traefik carries it on a claimed slot
     port: 1080
-    host: "socks"
+    host: "socks.example.com"
     protocol: tcp  # http (default) | tcp; tcp refuses auth: true (ADR-0031)
     # cloudflare/access are refused on protocol tcp
 
@@ -1467,38 +1466,46 @@ Validation rules:
   therefore not used anywhere in a manifest entry; string form carried the protocol, and
   carrying it in two places is two places for it to be wrong.
 - `routes` must name a container the unit source defines, and carry a container port.
-- **A route's `host:` is a label, not a domain, and the allocated name is
-  `<track host_prefix><host:>`, with `host_prefix` root-owned.** The repository states a label and
-  the host says what the name is: with `host_prefix = "staging."` a manifest writing `web` claims
-  `staging.web`, and with the production track's empty prefix it claims `web`.
-- **A route's destination adds the ZONE, and the zone is the tunnel's, not the host's.** A route
-  whose destination is `tunnel` is allocated `<track host_prefix><host:>.<tunnel_domain>` (§3.1),
-  because that is the name the tunnel's provider answers on and a bare label is a name in no zone
-  that no DNS can answer. A route whose destination is `edge` or `loopback` is allocated the bare
-  `<track host_prefix><host:>`, with **no domain at all**: the edge matches the name it was given,
-  and the operator's DNS and certificates are outside guarden's part of the name.
+- **A route's `host:` is a base host, not a label, and the allocated name is
+  `<track host_prefix><base host>`, with `host_prefix` root-owned.** The repository states
+  the base host — `example.com`, `test.guarden`, `api.klimatit`, `supplements` — and the
+  host says what the final name is: with `host_prefix = "staging."` a manifest writing
+  `example.com` claims `staging.example.com`, and with the production track's empty prefix
+  it claims `example.com`. The destination adds no suffix: a route whose destination is
+  `tunnel` is allocated the same `<track host_prefix><base host>` as one whose destination
+  is `edge` or `loopback`, and `[ingress] tunnel_domain` does not participate in route or
+  preview host allocation.
+- **A base host that already starts with a configured track's non-empty `host_prefix` is
+  refused.** With `preview.` configured, a manifest writing `preview.example.com` would
+  allocate `preview.preview.example.com`; the allocator refuses the base host by name.
 - **So `host.domain` is NOT in a route's name, and it is not a boundary a repository can cross.**
   It is the source of the `${domain}` manifest substitution (the substitution rule below) and
-  nothing else. A repository states a label and the host allocates the name, so there is no
-  domain for a repository to reach outside of: `host.domain` is in no allocated name. **The only
-  way to serve another domain is for the operator to set the track's `host_prefix`, or the
-  tunnel's `tunnel_domain`.**
+  nothing else. A repository states a base host and the host allocates the name, so there is no
+  domain for a repository to reach past: `host.domain` is in no allocated name. **The only
+  way to serve another domain is for the operator to set the track's `host_prefix`.**
 - **The earlier revision combined the label and the domain and validated nothing.** It made the
   full name the label inside `host.domain`, and it validated neither the label nor the result — so
   any repository could claim any name in the operator's domain and two services claiming one was
-  undefined. The name is now the bare form above, and the second claimant is refused.
-- `host:` must match `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$` after
-  prefixing, and must be at least one label. An uppercase character, an underscore, a leading or
-  trailing dot, a wildcard or a port is exit `2` naming the value. A wildcard was the shape that
-  would have been dangerous and the reason the pattern is closed rather than a list of
-  prohibitions.
+  undefined. The name is now the base-host form above, and the second claimant is refused.
+- `host:` must match `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$` and must
+  be at least one label. An uppercase character, an underscore, an empty label, a leading or
+  trailing dot, a wildcard, a port, a control character or a Traefik matcher character such as a
+  backtick is exit `2` naming the value. A wildcard was the shape that would have been dangerous
+  and the reason the pattern is closed rather than a list of prohibitions.
 - **A host is allocated, like a publication, and the allocator refuses the second claimant.** A
-  second `weedr service ingest` whose route host is already taken is exit `1` with the holder
-  named, exactly as for a duplicate port (§1.2). The allocation lives in the host's
-  `[route_hosts]` table, so it survives regeneration and two instances of one preview service
-  cannot collide. Nothing about this is cooperative: a repository cannot take a name that is
-  already serving, and a service that loses its host on removal has it released, so the name
-  becomes available again.
+  second `weedr service ingest` whose final route host is already taken is exit `1` with the
+  holder named, exactly as for a duplicate port (§1.2). The allocation lives in the host's
+  `[route_hosts]` table, holding the final host for every deployed service and every
+  instance-track service, so it survives regeneration. The collision set includes the final
+  hosts of all deployed services, including instance-track preview hosts; two services cannot
+  claim one final host. Multiple refs of one instance-track service share its final host and are
+  separated by `/<ref>` (§9). Nothing about this is cooperative: a repository cannot take a name
+  that is already serving, and a service that loses its host on removal has it released, so the
+  name becomes available again.
+- **Allocation and rendering come strictly from deployed service records.** No route, host or
+  preview host is allocated or rendered for a track with no deployed service record: a
+  preview-only deployment creates and allocates only the preview service's final host, and a
+  production route does not appear until a production service is deployed.
 - **A `zram:` key is refused specifically, in all three vocabularies a repository speaks.** It
   is host configuration, it is in the root-owned `/etc/guarden/guarden.toml` (§3.1), and the
   answer is never in a repository — the same shape and the same reason as `environment:` and
@@ -2779,6 +2786,9 @@ service's own `routes.toml` plus every instance's at `instances/<escaped-ref>/ro
 (§2) — and renders the edge's file-provider configuration into `/var/lib/guarden/edge/dynamic/`, which is
 `guarden:edge 2750`. The edge's user is in `edge` and is not in `guarden`. `roots` **must not**
 write outside that directory.
+
+A service with no registry record is not deployed, so `roots` ignores its shared slice and
+renders no route for it; only hosts allocated in the service's `[route_hosts]` are rendered.
 
 The slice carries the routes; the service's **registry record** (§3.4 `route_destinations`)
 carries each route's destination, and the record wins wherever the two disagree. The slice is
@@ -4440,14 +4450,16 @@ registry entry**, so the count can never be observed mid-flight.
 A manual redeploy does not make an instance newer; the ordering is a property of creation and
 cannot be gamed by redeploying.
 
-Route hosts for an instance are a **path prefix** on one host: `preview.<tunnel_domain>/<ref>`
-(§3.1). All previews of all projects therefore share one host, which means no wildcard
-certificate, no per-ref DNS and no per-ref public port.
+Route hosts for an instance are a **path prefix** on its service's final host:
+`<track host_prefix><base host>/<ref>` (§4). For the preview track's `preview.` prefix and a
+base host `example.com` that is `preview.example.com/<ref>`; a base host `web` is
+`preview.web/<ref>`. All instances of one service share its final host, which means no
+wildcard certificate, no per-ref DNS and no per-ref public port. `tunnel_domain` does not
+participate in preview host allocation.
 
-An instance's OWN recorded name is not that shared host: it is the track's prefix and the
-label alone — `preview.web` — because the tunnel publishes the shared host and the ref is a
-path on it, so qualifying the instance's own name would give every preview a hostname of its
-own and undo the one host this section is about.
+The service's own allocated host is `preview.example.com` (or `preview.web` for base host
+`web`), recorded in `[route_hosts]`, and each instance adds its ref as a path prefix on that
+one host.
 
 ---
 
