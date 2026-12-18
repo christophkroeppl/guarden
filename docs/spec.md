@@ -3729,8 +3729,9 @@ record an Access application for that host, or the root-owned
 `[cloudflare] dashboard_gateway_policy = true` attestation. The default is `off`.)
 
 **Cloudflare routes are manifest-driven by deployed service records.**
-A manifest route may write `cloudflare: private | published` and optional `access: true`;
-`access: false` is refused, and `cloudflare` is refused on `protocol: tcp` or any destination
+A manifest route may write `cloudflare: private | published` and optional `access: true` on a
+published route; `access: true` on `cloudflare: private` is refused, `access: false` is refused,
+and `cloudflare` is refused on `protocol: tcp` or any destination
 other than exactly `tunnel` (UDP/non-HTTP private hostnames are out of scope: only TCP 443 and
 TCP 80 are translated to `warpsecure`/`web`). The class on each deployed record drives desired
 state, including instance-track preview records: a `private` route creates one Cloudflare One

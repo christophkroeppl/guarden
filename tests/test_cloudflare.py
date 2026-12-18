@@ -648,6 +648,7 @@ class ApprovalPruningTest(unittest.TestCase):
             mock.patch.object(weedr.firewall, "install", return_value=""),
             mock.patch.object(weedr.firewall, "print_diff", return_value=None),
             mock.patch.object(weedr.firewall, "load_set", return_value=None),
+            mock.patch.object(weedr.users, "group_id", return_value=999),
         ):
             weedr._write_exposure(config_value, record, track, "loopback")
         self.assertEqual(record.route_destinations, {"web": "loopback"})
