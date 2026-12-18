@@ -277,9 +277,9 @@ def _rule(route: dict) -> str:
 
     The path is the RAW ref, quoted, because the rule is a matcher and the ref
     is a path: `feature/x` is two segments and `/feature/x` is the path that
-    reaches it. A ref is a path of unreserved segments (spec 5.2), so it holds
-    no character a matcher reads as a metacharacter — but the path is quoted
-    anyway, so a future ref that does cannot silently become a wildcard.
+    reaches it. A ref is validated by `names.validate_ref_for_matcher` before
+    it reaches this rule: backticks, backslashes, double quotes and control
+    characters are refused rather than escaped into matcher syntax.
 
     The boundary is explicit: `Path(/<ref>)` or `PathPrefix(/<ref>/)`, so
     `/feat/xyz` is not captured by a preview whose ref is `feat/x`.
@@ -288,6 +288,7 @@ def _rule(route: dict) -> str:
     ref = route.get("ref", "")
     if not ref:
         return f"Host(`{host}`)"
+    names.validate_ref_for_matcher(ref)
     return f"Host(`{host}`) && (Path(`/{ref}`) || PathPrefix(`/{ref}/`))"
 
 
@@ -459,6 +460,8 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             continue
         label = route.get("label", route.get("host", ""))
         ref = route.get("ref", "")
+        if ref:
+            names.validate_ref_for_matcher(ref)
         cloudflare = route.get("cloudflare", "none") or "none"
         if cloudflare != "none":
             if route.get("protocol") == "tcp":
@@ -775,15 +778,36 @@ def render_tunnel(routes: list[dict], config,
                   access_aud: dict[str, str] | None = None) -> str:
     """The host's tunnel ingress, as cloudflared reads it.
 
-    Every HTTPS ingress row dials the ingress alias on 443 and carries the
-    origin TLS/host settings. Private hostnames have no ingress row; their
-    hostname route resolves through the generated hosts file.
+    Consumes the normalized route collection built by `sync()`; it never
+    rescans slices or the registry. Every HTTPS ingress row dials the ingress
+    alias on 443 and carries the origin TLS/host settings. Private hostnames
+    have no ingress row; their hostname route resolves through the generated
+    hosts file.
     """
     access_aud = access_aud or {}
     publications = tcp_publications or {}
     rows = []
+    previews = []
+    seen_preview_hosts: set[str] = set()
     for route in routes:
-        if "tunnel" not in _route_destinations(route) or route.get("ref"):
+        if "tunnel" not in _route_destinations(route):
+            continue
+        if route.get("ref"):
+            if route.get("protocol") == "tcp":
+                continue
+            hostname = str(route.get("host", ""))
+            if not hostname or hostname in seen_preview_hosts:
+                continue
+            seen_preview_hosts.add(hostname)
+            previews.append({
+                "hostname": hostname,
+                "service": f"https://{config.alias}:443",
+                "origin_request": {
+                    "no_tls_verify": True,
+                    "host_header": hostname,
+                    "access": None,
+                },
+            })
             continue
         if route.get("protocol") == "tcp":
             entrypoint = route.get("tcp_entrypoint", "")
@@ -818,28 +842,6 @@ def render_tunnel(routes: list[dict], config,
             "origin_request": _origin_request(host, route, config, access_aud),
         })
 
-    previews = []
-    seen_preview_hosts: set[str] = set()
-    for _service_name, entries in slices().items():
-        for route in _recorded(_service_name, entries):
-            if "tunnel" not in _route_destinations(route) or not route.get("ref"):
-                continue
-            if route.get("protocol") == "tcp":
-                continue
-            hostname = str(route.get("host", ""))
-            if not hostname or hostname in seen_preview_hosts:
-                continue
-            seen_preview_hosts.add(hostname)
-            previews.append({
-                "hostname": hostname,
-                "service": f"https://{config.alias}:443",
-                "origin_request": {
-                    "no_tls_verify": True,
-                    "host_header": hostname,
-                    "access": None,
-                },
-            })
-
     modules = getattr(config, "modules", ())
     if not rows and not previews and "cloudflared" not in modules:
         return ""
@@ -864,7 +866,11 @@ def write_tunnel(body: str) -> None:
 
 
 def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) -> str:
-    """Generated hosts entries for the cloudflared service."""
+    """Generated hosts entries for the cloudflared service.
+
+    Consumes the normalized route collection built by `sync()`; it never
+    rescans slices or the registry.
+    """
     modules = getattr(config, "modules", ())
     hostnames: list[str] = []
     seen: set[str] = set()
@@ -881,16 +887,15 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
         if isinstance(hostname, str) and hostname and hostname not in seen:
             seen.add(hostname)
             hostnames.append(hostname)
-    for _service_name, entries in slices().items():
-        for route in _recorded(_service_name, entries):
-            if "tunnel" not in _route_destinations(route) or not route.get("ref"):
-                continue
-            if route.get("protocol") == "tcp":
-                continue
-            hostname = str(route.get("host", ""))
-            if hostname and hostname not in seen:
-                seen.add(hostname)
-                hostnames.append(hostname)
+    for route in routes:
+        if "tunnel" not in _route_destinations(route) or not route.get("ref"):
+            continue
+        if route.get("protocol") == "tcp":
+            continue
+        hostname = str(route.get("host", ""))
+        if hostname and hostname not in seen:
+            seen.add(hostname)
+            hostnames.append(hostname)
     if dashboard_host and dashboard_host not in seen:
         seen.add(dashboard_host)
         hostnames.append(dashboard_host)

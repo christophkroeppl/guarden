@@ -34,6 +34,35 @@ if TYPE_CHECKING:
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 NAME_LIMIT = 31
 
+_REF_MATCHER_CHARACTERS = {
+    "`": "backtick",
+    "\\": "backslash",
+    '"': "double quote",
+}
+
+
+def validate_ref_for_matcher(ref: str) -> None:
+    """Refuse a ref that cannot be interpolated safely into a Traefik matcher.
+
+    A ref is a branch path rendered into `Path(`/<ref>`)` and `PathPrefix(`/<ref>/`)`;
+    a backtick ends the matcher string, a backslash or double quote can break the
+    YAML scalar around it, and control characters can break both. Refs are branch
+    names, so refusal is the correct policy rather than inventing an escaping form.
+    """
+    for character in ref:
+        if character in _REF_MATCHER_CHARACTERS:
+            kind = _REF_MATCHER_CHARACTERS[character]
+        elif ord(character) < 0x20 or ord(character) == 0x7F:
+            kind = f"control character U+{ord(character):04X}"
+        else:
+            continue
+        raise errors.GuardenError(
+            f"ref {ref!r} contains the {kind} {character!r}, which cannot appear in a "
+            f"Traefik matcher rule; use a ref without backticks, backslashes, double "
+            f"quotes or control characters",
+            errors.REJECTED_INPUT,
+        )
+
 
 @dataclass(frozen=True)
 class Resolved:
@@ -120,6 +149,7 @@ def resolve(name_argument: str, tracks: list[Track], allow_default: bool) -> Res
                     f"empty, `.` or `..`: it becomes a directory name",
                     errors.REJECTED_INPUT,
                 )
+        validate_ref_for_matcher(ref)
 
     segment = environment_segment(service)
     match = next((track for track in tracks if track.name == segment), None)

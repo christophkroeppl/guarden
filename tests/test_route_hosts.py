@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from guarden import errors, manifest, render, service
+from guarden import errors, manifest, names, render, service
 
 
 def _routes(hosts: list[str]):
@@ -102,6 +102,29 @@ class TrackPrefixValidationTest(unittest.TestCase):
             ),
             self.config(),
         )
+
+
+class RefMatcherCharacterValidationTest(unittest.TestCase):
+    def test_matcher_breaking_characters_are_refused_naming_ref_and_character(self) -> None:
+        for ref, character, kind in (
+            ("feature`x", "`", "backtick"),
+            ("feature\\x", "\\", "backslash"),
+            ('feature"x', '"', "double quote"),
+            ("feature\nx", "\n", "control character"),
+            ("feature\tx", "\t", "control character"),
+        ):
+            with self.subTest(ref=ref):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    names.validate_ref_for_matcher(ref)
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+                self.assertIn(repr(ref), str(caught.exception))
+                self.assertIn(repr(character), str(caught.exception))
+                self.assertIn(kind, str(caught.exception))
+
+    def test_ordinary_branch_refs_are_accepted(self) -> None:
+        for ref in ("feature/x", "feature-x", "release/v1.2", "."):
+            with self.subTest(ref=ref):
+                names.validate_ref_for_matcher(ref)
 
 
 class RenderRoutesAllocationTest(unittest.TestCase):

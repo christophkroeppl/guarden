@@ -14,7 +14,7 @@ from contextlib import redirect_stderr
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import firewall, overrides, roots
+from guarden import errors, firewall, names, overrides, roots
 
 
 def _route(label: str, destinations: list[str], **extra) -> dict:
@@ -143,6 +143,34 @@ class RenderServiceTest(unittest.TestCase):
             )
         self.assertIn("/feat/x", captured["strip_middlewares"].values())
         self.assertTrue(captured["rows"][0]["strip"])
+
+    def test_instance_route_attaches_strip_prefix_middleware_in_rendered_file(self) -> None:
+        body = roots.render_service(
+            "app",
+            [_route("api", ["tunnel"], ref="feat/x")],
+            ["websecure"],
+            provider=None,
+            tunnel_entrypoints=["warpsecure"],
+        )
+        strip = f"app-strip-{names.systemd_escape('feat/x').encode().hex()}"
+        self.assertIn(f"        - {strip}", body)
+        self.assertIn(f"    {strip}:", body)
+        self.assertIn("stripPrefix:", body)
+        self.assertIn('- "/feat/x"', body)
+
+    def test_instance_ref_with_matcher_character_is_refused(self) -> None:
+        for ref, kind in (
+            ("feat`x", "backtick"),
+            ("feat\\x", "backslash"),
+            ('feat"x', "double quote"),
+            ("feat\nx", "control character"),
+        ):
+            with self.subTest(ref=ref):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    self.render([_route("api", ["tunnel"], ref=ref)])
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+                self.assertIn(repr(ref), str(caught.exception))
+                self.assertIn(kind, str(caught.exception))
 
     def test_a_tunnel_route_without_a_tunnel_entrypoint_is_refused(self) -> None:
         with self.assertRaises(Exception):

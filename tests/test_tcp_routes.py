@@ -178,10 +178,9 @@ class TcpTunnelRenderTest(unittest.TestCase):
             tunnel_domain="tunnel.example", alias="10.0.2.2", tunnel_id=None
         )
         route = _route("socks", ["tunnel"], tcp_entrypoint="tcp0")
-        with mock.patch.object(roots, "slices", return_value={}):
-            body = roots.render_tunnel(
-                [route], config, tcp_publications={"tcp0": 20010}
-            )
+        body = roots.render_tunnel(
+            [route], config, tcp_publications={"tcp0": 20010}
+        )
         self.assertIn('hostname: "socks"', body)
         self.assertIn('service: "tcp://10.0.2.2:20010"', body)
         self.assertNotIn("http://", body)
@@ -190,10 +189,9 @@ class TcpTunnelRenderTest(unittest.TestCase):
         config = SimpleNamespace(
             tunnel_domain="tunnel.example", alias="10.0.2.2", tunnel_id=None
         )
-        with mock.patch.object(roots, "slices", return_value={}):
-            body = roots.render_tunnel(
-                [_route("socks", ["tunnel"])], config, tcp_publications={}
-            )
+        body = roots.render_tunnel(
+            [_route("socks", ["tunnel"])], config, tcp_publications={}
+        )
         self.assertEqual(body, "")
 
 

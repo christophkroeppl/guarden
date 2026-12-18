@@ -57,12 +57,21 @@ def main() -> int:
 
     with open(sys.argv[2], encoding="utf-8") as handle:
         edge = yaml.safe_load(handle)
-    routers = (edge or {}).get("http", {}).get("routers", {})
+    http = (edge or {}).get("http", {})
+    routers = http.get("routers", {})
+    middlewares = http.get("middlewares", {}) or {}
     rules = [str(router.get("rule", "")) for router in routers.values()]
     for ref in (".", "abc", "feature-x"):
-        matching = [rule for rule in rules if f"Path(`/{ref}`)" in rule]
+        matching_routers = [
+            router
+            for router in routers.values()
+            if isinstance(router, dict)
+            and f"Path(`/{ref}`)" in str(router.get("rule", ""))
+        ]
+        matching = [str(router.get("rule", "")) for router in matching_routers]
         check(len(matching) >= 1, f"no router carries Path(`/{ref}`): {matching}")
-        for rule in matching:
+        for router in matching_routers:
+            rule = str(router.get("rule", ""))
             check(
                 f"PathPrefix(`/{ref}/`)" in rule,
                 f"the rule for {ref!r} has no /-boundary: {rule!r}",
@@ -70,6 +79,18 @@ def main() -> int:
             check(
                 "Host(`" in rule,
                 f"the rule for {ref!r} has no Host matcher: {rule!r}",
+            )
+            attached = router.get("middlewares") or []
+            matching_strip = []
+            for name in attached if isinstance(attached, list) else []:
+                definition = middlewares.get(name) if isinstance(name, str) else None
+                strip = definition.get("stripPrefix") if isinstance(definition, dict) else None
+                if isinstance(strip, dict) and strip.get("prefixes") == [f"/{ref}"]:
+                    matching_strip.append(name)
+            check(
+                bool(matching_strip),
+                f"router for ref {ref!r} does not attach stripPrefix for /{ref}: "
+                f"middlewares={attached!r}",
             )
     hosts_in_rules = set()
     for rule in rules:

@@ -53,6 +53,15 @@ run weedr service ingest myapp-preview/ --from poke myapp@9f2c1ab
 assert_exit 2
 assert_stderr_has "empty ref"
 
+# A ref that can break the Traefik matcher rule is refused before any service
+# or instance is created, naming the ref and the character.
+run weedr service ingest 'myapp-preview/feat`x' --from poke myapp@9f2c1ab
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has 'feat`x'
+assert_stderr_has "backtick"
+assert_file_missing "$GUARDEN_PREFIX/var/lib/guarden/registry/myapp-preview.toml"
+
 # --- a fork source that is not on the box -------------------------------------
 
 # The source is read from the track's `fork_from` field and there is no argument

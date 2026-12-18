@@ -341,10 +341,10 @@ class Context:
         """This render's instance, as the ref the operator typed.
 
         `--instance` carries the **escaped** key (spec 5.2: a verb takes the ref
-        raw and the escaping is internal), and the slice's `ref` is what
-        `roots.render_tunnel` escapes again on the way into cloudflared's
-        `ingress.path` — the escaped key here would be escaped twice and match
-        no request.
+        raw and the escaping is internal), and the slice's `ref` is the raw
+        ref `roots` validates and renders into Traefik's `Path`/`PathPrefix`
+        rules — the escaped key here would be used as the path and match no
+        request.
         """
         if not self.instance:
             return ""

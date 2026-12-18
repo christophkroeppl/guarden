@@ -31,9 +31,10 @@ export GUARDEN_PREFIX=/
 
 ensure_accounts
 
-# The shipped table with the tunnel's one root-owned key set. `tunnel_domain`
-# is in `[ingress]` and no repository can write it, and it is what puts a
-# preview hostname on the tunnel.
+# The shipped table with the tunnel's root-owned ingress keys. `tunnel_domain`
+# is in `[ingress]` and no repository can write it; when the cloudflared module
+# is installed it configures the tunnel, while preview and route hosts come from
+# each manifest's base host plus the track's `host_prefix`.
 cat >"$GUARDEN_PREFIX/etc/guarden/guarden.toml" <<'TOML'
 [host]
 domain = "example.com"
@@ -182,3 +183,30 @@ run python3 "$GUARDEN_ROOT/tests/t360-ingress-path.py" "$tunnel" "$edge_file"
 assert_exit 0
 assert_stdout_empty
 assert_stderr_empty
+
+# A ref carrying a character that can break the Traefik matcher rule is refused
+# by roots sync, naming the ref and the character.
+seed "$GUARDEN_PREFIX/var/lib/guarden/registry/routed-badref.toml" \
+    'service = "routed-badref"' 'workload = "routed"' 'project = "routed"' \
+    'environment = "preview"' 'uid = 1102' 'created = "2026-12-18T00:00:00Z"' \
+    '[route_hosts]' 'bad = "bad.tunnel.example.net"'
+seed "$GUARDEN_PREFIX/var/lib/guarden/shared/routed-badref/routes.toml" \
+    'service = "routed-badref"' \
+    'project = "routed"' \
+    'track = "preview"' \
+    '' \
+    '[[routes]]' \
+    'container = "web"' \
+    'port = 8080' \
+    'publication = 32004' \
+    'host = "bad.tunnel.example.net"' \
+    'label = "bad"' \
+    'auth = false' \
+    'target = "routed-badref:32004"' \
+    'destination = "tunnel"' \
+    'ref = "bad`ref"'
+run roots sync
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has 'bad`ref'
+assert_stderr_has "backtick"

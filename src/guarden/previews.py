@@ -108,8 +108,9 @@ def is_url_safe(ref: str) -> bool:
     traversal rather than a name.
 
     What this does NOT settle is the regex question in ticket 264 -- a path is
-    safe in a URL and still a metacharacter in cloudflared's ingress. That is
-    handled by quoting and anchoring at render time, not here.
+    safe in a URL and still a metacharacter in Traefik's matcher. Refusing the
+    matcher-breaking characters is `names.validate_ref_for_matcher`'s job, at
+    resolve time and again at the roots render boundary.
     """
     if not ref or "%" in ref:
         return False

@@ -133,17 +133,9 @@ class RenderHostsTest(unittest.TestCase):
             _route("web", "web.tunnel.example.net", cloudflare="private", cloudflare_approved="private"),
             _route("preview", "preview.web", ref="ref"),
         ]
-        previews = {"svc": [routes[1]]}
-        record = SimpleNamespace(
-            route_hosts={"preview": "preview.web"},
-            route_destinations={},
-            cloudflare_routes={},
+        body = roots.render_hosts(
+            routes, config, dashboard_host="traefik.tunnel.example.net"
         )
-        with mock.patch.object(roots, "slices", return_value=previews):
-            with mock.patch.object(roots.registry, "load", return_value=record):
-                body = roots.render_hosts(
-                    routes, config, dashboard_host="traefik.tunnel.example.net"
-                )
         self.assertIn("127.0.0.1 localhost", body)
         self.assertIn("::1 localhost", body)
         self.assertIn("10.0.2.2 web.tunnel.example.net", body)
@@ -160,10 +152,33 @@ class RenderHostsTest(unittest.TestCase):
                 cloudflare_approved="private",
             )
         ]
-        with mock.patch.object(roots, "slices", return_value={}):
-            body = roots.render_hosts(routes, config)
+        body = roots.render_hosts(routes, config)
         self.assertIn("192.0.2.10 web.tunnel.example.net", body)
         self.assertNotIn("10.0.2.2", body)
+
+    def test_renderers_do_not_rescan_slices_or_registry(self):
+        config = _config()
+        routes = [
+            _route(
+                "web",
+                "web.tunnel.example.net",
+                cloudflare="private",
+                cloudflare_approved="private",
+            ),
+            _route("preview", "preview.web", ref="ref"),
+        ]
+        with mock.patch.object(
+            roots, "slices", side_effect=AssertionError("renderer rescanned slices")
+        ):
+            with mock.patch.object(
+                roots.registry,
+                "load",
+                side_effect=AssertionError("renderer rescanned registry"),
+            ):
+                tunnel = roots.render_tunnel(routes, config, tunnel_id="tunnel-id")
+                hosts = roots.render_hosts(routes, config)
+        self.assertIn('hostname: "preview.web"', tunnel)
+        self.assertIn("10.0.2.2 preview.web", hosts)
 
 
 class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
@@ -218,14 +233,7 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
             cloudflare_approved="published",
         )
         roots._validate_cloudflare_routes(config, "app", [preview_route])
-        record = SimpleNamespace(
-            route_hosts={"web": "preview.example.com"},
-            route_destinations={},
-            cloudflare_routes={},
-        )
-        with mock.patch.object(roots, "slices", return_value={"app": [preview_route]}):
-            with mock.patch.object(roots.registry, "load", return_value=record):
-                body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
+        body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
         self.assertIn('hostname: "preview.example.com"', body)
         self.assertNotIn("access:", body)
         self.assertIn("noTLSVerify: true", body)
@@ -236,8 +244,7 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
             _route("pub", "app.example.com", cloudflare="published", cloudflare_approved="published-public"),
             _route("plain", "plain.tunnel.example.net"),
         ]
-        with mock.patch.object(roots, "slices", return_value={}):
-            body = roots.render_hosts(routes, config)
+        body = roots.render_hosts(routes, config)
         self.assertNotIn("app.example.com", body)
         self.assertNotIn("plain.tunnel.example.net", body)
         self.assertIn("127.0.0.1 localhost", body)
