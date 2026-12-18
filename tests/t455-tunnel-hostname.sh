@@ -86,6 +86,17 @@ keep_last = 0
 kind = "instance"
 fork_from = "staging"
 cap = 3
+
+[[environments]]
+name = "testing"
+host_prefix = "testing."
+gated = false
+weight = 10
+free_limit = 0.20
+keep_last = 0
+kind = "instance"
+fork_from = "staging"
+cap = 3
 TOML
 
 stage_podlet_release
@@ -140,7 +151,8 @@ assert_file_lacks "$tunnel" 'hostname: "web.tunnel.example.net"'
 # because cloudflared dials Traefik and Traefik routes by Host header. The
 # edge answers this name, but attaches no middleware.
 assert_file_exists /var/lib/guarden/edge/dynamic/routed-production.yml
-run grep -q 'web' /var/lib/guarden/edge/dynamic/routed-production.yml
+run grep -qxF '      rule: "Host(`web`)"' \
+    /var/lib/guarden/edge/dynamic/routed-production.yml
 assert_exit 0
 
 # The name is read back as the YAML cloudflared will parse it, and it is the
@@ -193,6 +205,22 @@ assert_exit 0
 assert_file_has "$tunnel" 'hostname: "preview.web"'
 assert_file_lacks "$tunnel" "preview.tunnel.example.net"
 assert_file_lacks "$tunnel" "preview.web.tunnel.example.net"
+
+# --- a non-preview instance track uses the same generic route model ---------
+run weedr service ingest routed-testing/alpha --from poke routed@9f2c1ab
+assert_exit 0
+run python3 "$GUARDEN_ROOT/tests/registryhost.py" "$registry/routed-testing.toml" web
+assert_exit 0
+testinghost=$(cat "$GUARDEN_STDOUT")
+[ "$testinghost" = "testing.web" ] \
+    || _fail "the testing instance claims the route host ${testinghost:-none}, expected testing.web"
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_file_has "$tunnel" 'hostname: "testing.web"'
+testing_edge=/var/lib/guarden/edge/dynamic/routed-testing.yml
+assert_file_exists "$testing_edge"
+assert_file_has "$testing_edge" 'Host(`testing.web`)'
+assert_file_has "$testing_edge" 'Path(`/alpha`)'
 
 # A prefixed track must keep its derived name across an exposure round trip.
 run weedr expose set routed-staging loopback

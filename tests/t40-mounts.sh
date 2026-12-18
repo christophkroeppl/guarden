@@ -43,6 +43,7 @@ stage_service() {
         "service = \"$1\"" "workload = \"myapp\"" "project = \"myapp\"" \
         "environment = \"staging\"" "uid = 1101" "created = \"2026-09-30T09:00:00Z\"" \
         '[publication]' 'web = 20114' 'node = 20115' \
+        '[route_hosts]' 'web = "staging.web"' \
         '[edges."postgres-staging:5432:db"]' 'port = 5432' 'as = "db"' 'auth = "database"' \
         'publications = [ 20007 ]'
 }
@@ -75,6 +76,7 @@ seed "$registry/myapp-staging.toml" \
     'service = "myapp-staging"' 'workload = "myapp"' 'project = "myapp"' \
     'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"' \
     '[publication]' 'web = 20114' 'node = 20115' \
+    '[route_hosts]' 'web = "staging.web"' \
     '[edges."postgres-staging:5432:db"]' 'port = 5432' 'as = "db"' 'auth = "database"' \
     'publications = [ 20007 ]'
 seed "$GUARDEN_FIXTURES/dri/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/"
@@ -109,11 +111,25 @@ assert_exit 0
 seed "$registry/plain-staging.toml" \
     'service = "plain-staging"' 'workload = "myapp"' 'project = "myapp"' \
     'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"' \
-    '[publication]' 'web = 20114'
+    '[publication]' 'web = 20114' \
+    '[route_hosts]' 'web = "staging.web"'
 run loom render "$GUARDEN_ROOT/fixtures/projects/hostnet" --service plain-staging \
     --out "$GUARDEN_FIXTURES/render-plain"
 assert_exit 0
 assert_file_missing "$overrides/plain-staging/overrides.toml"
+
+# A deployed record with a route but no allocated host is refused rather than
+# rendered at an unallocated base host.
+seed "$registry/nohost-staging.toml" \
+    'service = "nohost-staging"' 'workload = "myapp"' 'project = "myapp"' \
+    'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"' \
+    '[publication]' 'web = 20114'
+run loom render "$GUARDEN_ROOT/fixtures/projects/hostnet" --service nohost-staging \
+    --out "$GUARDEN_FIXTURES/render-nohost"
+assert_exit 1
+assert_one_diagnostic "error:"
+assert_stderr_has "redeploy the service"
+assert_file_missing "$GUARDEN_FIXTURES/render-nohost"
 
 # The renderer writes no firewall rule of its own: a grant is a translation the
 # mutator renders into `50-services.conf`. The render output is under `--out`;

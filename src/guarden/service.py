@@ -954,20 +954,19 @@ def _check_base_host_prefixes(
     name: str, manifest: manifest_mod.Manifest, config
 ) -> None:
     prefixes = sorted(
-        (
-            track.host_prefix,
-            track.name,
-        )
-        for track in (getattr(config, "tracks", ()) or ())
-        if getattr(track, "host_prefix", "")
+        {
+            track.host_prefix
+            for track in (getattr(config, "tracks", ()) or ())
+            if getattr(track, "host_prefix", "")
+        }
     )
     for route in manifest.routes:
-        for prefix, track_name in prefixes:
+        for prefix in prefixes:
             if route.host.startswith(prefix):
                 raise errors.GuardenError(
-                    f"{name}: route base host {route.host!r} already starts with the "
-                    f"{track_name!r} track's host_prefix {prefix!r}; the final host is "
-                    f"allocated as <host_prefix><base host>, so a base host must not "
+                    f"{name}: route base host {route.host!r} already starts with a "
+                    f"configured track's non-empty host_prefix {prefix!r}; the final host "
+                    f"is allocated as <host_prefix><base host>, so a base host must not "
                     f"carry a track prefix"
                 )
 

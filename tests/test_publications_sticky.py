@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from guarden import errors, publications
 
@@ -115,6 +116,27 @@ class HostAllocationTest(unittest.TestCase):
                 "web", "preview.", {"preview.web": "app-preview"}, "app-preview"
             ),
             "preview.web",
+        )
+
+    def test_host_holders_includes_instance_track_records(self) -> None:
+        records = [
+            SimpleNamespace(
+                service="app-production",
+                environment="production",
+                route_hosts={"app": "app.example.com"},
+            ),
+            SimpleNamespace(
+                service="app-preview",
+                environment="preview",
+                route_hosts={"app": "preview.app.example.com"},
+            ),
+        ]
+        self.assertEqual(
+            publications.host_holders(records),
+            {
+                "app.example.com": "app-production",
+                "preview.app.example.com": "app-preview",
+            },
         )
 
 

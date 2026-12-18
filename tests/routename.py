@@ -18,8 +18,8 @@ and compares what the SPEC SAYS to what the allocator RETURNS:
     name, and must not offer the shape the allocator never produced;
   * the spec's own examples must be names the allocator can produce, so each
     is checked by ALLOCATING it rather than by reading it;
-  * `host.domain` must be stated as the `${domain}` substitution and NOT as
-    part of a route's name, because it is in no allocated name;
+  * `host.domain` must be stated as the `${domain}` substitution source only;
+    the repository states the base host in full and guarden appends no domain;
   * `tunnel_domain` must not add a suffix to a route or preview host.
 
 **It runs in a machine and not on the checkout.** It imports guarden's own
@@ -42,7 +42,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from guarden import publications  # noqa: E402
 
-NOT_IN_A_NAME = re.compile(r"\b(?:not\s+in|in\s+no)\b", re.IGNORECASE)
 CONTAINED = re.compile(
     r"\b(?:inside|outside|within|beyond|under)\s+(?:a\s+|the\s+)?`?host\.domain", re.IGNORECASE
 )
@@ -153,11 +152,10 @@ def main(argv: list[str]) -> int:
         any(
             "host.domain" in paragraph
             and "substitution" in paragraph
-            and NOT_IN_A_NAME.search(paragraph)
+            and "${domain}" in paragraph
             for paragraph in paragraphs
         ),
-        "no paragraph in the spec both states `host.domain`'s role (the `${domain}` "
-        "substitution) and says it is not in a name",
+        "no paragraph in the spec states `host.domain` as the `${domain}` substitution source",
     )
     for paragraph in paragraphs:
         match = CONTAINED.search(paragraph)
@@ -166,8 +164,7 @@ def main(argv: list[str]) -> int:
         check(
             host_domain_containment_ok(paragraph),
             "the spec places a name inside or outside `host.domain`: "
-            f"{match.group(0)!r}; `host.domain` is the `${{domain}}` substitution's source "
-            "and is in no allocated name",
+            f"{match.group(0)!r}; `host.domain` is the `${{domain}}` substitution's source",
         )
     for sample, expected in (
         (
@@ -176,7 +173,11 @@ def main(argv: list[str]) -> int:
             False,
         ),
         ("The earlier revision made the full name the label inside `host.domain`.", True),
-        ("`host.domain` is in no allocated name.", True),
+        (
+            "The repository states the base host in full, and `host.domain` is the "
+            "`${domain}` substitution source.",
+            True,
+        ),
     ):
         check(
             host_domain_containment_ok(sample) is expected,
@@ -185,6 +186,20 @@ def main(argv: list[str]) -> int:
         )
 
     flat_four = " ".join(four.split())
+    flat_lower = flat_four.lower()
+    check(
+        "the repository states the base host in full" in flat_lower,
+        "spec §4 does not say the repository states the base host in full",
+    )
+    check(
+        "guarden appends no domain" in flat_lower,
+        "spec §4 does not say guarden appends no domain",
+    )
+    check(
+        "only way to serve another domain" not in flat_lower,
+        "spec §4 still states the stale claim that host_prefix is the only way to "
+        "serve another domain",
+    )
     check("tunnel_domain" in four, "spec §4 does not mention `tunnel_domain`")
     check(
         "does not participate in route or preview host allocation" in flat_four,

@@ -1478,16 +1478,17 @@ Validation rules:
 - **A base host that already starts with a configured track's non-empty `host_prefix` is
   refused.** With `preview.` configured, a manifest writing `preview.example.com` would
   allocate `preview.preview.example.com`; the allocator refuses the base host by name.
-- **So `host.domain` is NOT in a route's name, and it is not a boundary a repository can cross.**
-  It is the source of the `${domain}` manifest substitution (the substitution rule below) and
-  nothing else. A repository states a base host and the host allocates the name, so there is no
-  domain for a repository to reach past: `host.domain` is in no allocated name. **The only
-  way to serve another domain is for the operator to set the track's `host_prefix`.**
+- **The repository states the base host in full, and guarden appends no domain.**
+  `host.domain` is only the source of the `${domain}` manifest substitution (the
+  substitution rule below); it is not appended to a route's base host and does not
+  constrain which host a repository states. A repository that wants `app.example.net`
+  writes that as its base host, and the track's root-owned `host_prefix` is the only
+  thing guarden prepends.
 - **The earlier revision combined the label and the domain and validated nothing.** It made the
   full name the label inside `host.domain`, and it validated neither the label nor the result — so
   any repository could claim any name in the operator's domain and two services claiming one was
   undefined. The name is now the base-host form above, and the second claimant is refused.
-- `host:` must match `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$` and must
+- `host:` must match `^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z` and must
   be at least one label. An uppercase character, an underscore, an empty label, a leading or
   trailing dot, a wildcard, a port, a control character or a Traefik matcher character such as a
   backtick is exit `2` naming the value. A wildcard was the shape that would have been dangerous

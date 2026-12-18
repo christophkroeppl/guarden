@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from guarden import errors, manifest, service
+from guarden import errors, manifest, render, service
 
 
 def _routes(hosts: list[str]):
@@ -60,7 +60,10 @@ class TrackPrefixValidationTest(unittest.TestCase):
         )
 
     def test_base_host_may_not_start_with_a_configured_track_prefix(self) -> None:
-        for host in ("staging.example.com", "preview.example.com"):
+        for host, prefix in (
+            ("staging.example.com", "staging."),
+            ("preview.example.com", "preview."),
+        ):
             with self.subTest(host=host):
                 with self.assertRaises(errors.GuardenError) as caught:
                     service._check_base_host_prefixes(
@@ -74,7 +77,19 @@ class TrackPrefixValidationTest(unittest.TestCase):
                         self.config(),
                     )
                 self.assertIn(host, str(caught.exception))
-                self.assertIn("host_prefix", str(caught.exception))
+                self.assertIn(prefix, str(caught.exception))
+
+    def test_base_host_starting_with_track_name_but_not_prefix_is_accepted(self) -> None:
+        service._check_base_host_prefixes(
+            "app-production",
+            manifest.Manifest(
+                source=Path("/tmp/service.yml"),
+                project="app",
+                units=None,
+                routes=_routes(["staging2.example.com"]),
+            ),
+            self.config(),
+        )
 
     def test_plain_base_host_passes_prefix_validation(self) -> None:
         service._check_base_host_prefixes(
@@ -87,6 +102,33 @@ class TrackPrefixValidationTest(unittest.TestCase):
             ),
             self.config(),
         )
+
+
+class RenderRoutesAllocationTest(unittest.TestCase):
+    def test_route_without_allocated_host_is_refused(self) -> None:
+        document = manifest.Manifest(
+            source=Path("/tmp/service.yml"),
+            project="app",
+            units=None,
+            routes=_routes(["example.com"]),
+        )
+        context = SimpleNamespace(
+            service="app-staging",
+            record=SimpleNamespace(
+                route_hosts={},
+                route_destinations={},
+                exposure=None,
+                project="app",
+                basicauth=False,
+            ),
+            track=SimpleNamespace(name="staging", expose=""),
+            config=SimpleNamespace(modules=()),
+            instance_ref=lambda: "",
+        )
+        with self.assertRaises(errors.GuardenError) as caught:
+            render._routes(document, context, {})
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+        self.assertIn("redeploy the service", str(caught.exception))
 
 
 if __name__ == "__main__":
