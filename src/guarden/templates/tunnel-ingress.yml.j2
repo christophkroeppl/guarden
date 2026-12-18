@@ -31,6 +31,15 @@ ingress:
     originRequest:
       noTLSVerify: {{ "true" if preview.origin_request.no_tls_verify else "false" }}
       httpHostHeader: "{{ preview.origin_request.host_header }}"
+{% if preview.origin_request.get("access") %}
+      access:
+        required: true
+        teamName: "{{ preview.origin_request.access.team_name }}"
+        audTag:
+{% for aud in preview.origin_request.access.aud_tag %}
+          - "{{ aud }}"
+{% endfor %}
+{% endif %}
 {% endif %}
 {% if preview.path is defined %}
     path: "{{ preview.path }}"
