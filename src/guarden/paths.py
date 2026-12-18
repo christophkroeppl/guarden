@@ -61,6 +61,11 @@ SHARE = LIB / "share"
 
 SHARE_TOKEN = ETC_GUARDEN / "share.api-token"
 
+CLOUDFLARE = LIB / "cloudflare"
+CLOUDFLARE_STATE = CLOUDFLARE / "state.toml"
+CLOUDFLARE_TOKEN = ETC_GUARDEN / "cloudflare.api-token"
+CLOUDFLARE_GRANTS = ETC_GUARDEN / "cloudflare-grants.toml"
+
 USR_LIB = PREFIX / "usr" / "lib"
 USR_LIB_GUARDEN = USR_LIB / "guarden"
 BIN = USR_LIB_GUARDEN / "bin"

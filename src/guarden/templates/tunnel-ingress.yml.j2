@@ -7,12 +7,31 @@ ingress:
 {% for route in rows %}
   - hostname: "{{ route.hostname }}"
     service: "{{ route.service }}"
+{% if route.get("origin_request") %}
+    originRequest:
+      noTLSVerify: {{ "true" if route.origin_request.no_tls_verify else "false" }}
+      httpHostHeader: "{{ route.origin_request.host_header }}"
+{% if route.origin_request.get("access") %}
+      access:
+        required: true
+        teamName: "{{ route.origin_request.access.team_name }}"
+        audTag:
+{% for aud in route.origin_request.access.aud_tag %}
+          - "{{ aud }}"
+{% endfor %}
+{% endif %}
+{% endif %}
 {% endfor %}
 # Preview instances: one row per preview route host, dialling the edge.
 # The ref is the path boundary in Traefik's own rule, not here.
 {% for preview in previews %}
   - hostname: "{{ preview.hostname }}"
     service: "{{ preview.service }}"
+{% if preview.get("origin_request") %}
+    originRequest:
+      noTLSVerify: {{ "true" if preview.origin_request.no_tls_verify else "false" }}
+      httpHostHeader: "{{ preview.origin_request.host_header }}"
+{% endif %}
 {% if preview.path is defined %}
     path: "{{ preview.path }}"
 {% endif %}

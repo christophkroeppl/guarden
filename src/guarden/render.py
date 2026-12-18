@@ -1265,10 +1265,12 @@ def ingress_ports(service: str) -> list[str]:
             )
             if publication is not None and port:
                 out.append(f"{LOOPBACK}:{publication}:{port}")
-        if entry.tunnel_entrypoint:
+        for endpoint in (entry.tunnel_entrypoint, entry.tunnel_tls_entrypoint):
+            if not endpoint:
+                continue
             found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
-            publication = record.publication.get(entry.tunnel_entrypoint)
-            ep = found.get(entry.tunnel_entrypoint)
+            publication = record.publication.get(endpoint)
+            ep = found.get(endpoint)
             port = ep.port if ep is not None else 0
             if publication is not None and port:
                 out.append(f"{LOOPBACK}:{publication}:{port}")
@@ -2045,6 +2047,8 @@ def _routes(
             "destination": dests.get(route.host, exposure.EDGE),
             "protocol": route.protocol,
             "ref": context.instance_ref() if context else "",
+            "cloudflare": route.cloudflare,
+            "access": route.access,
         }
         for route in document.routes
     ]

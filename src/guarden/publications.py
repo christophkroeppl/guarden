@@ -42,11 +42,12 @@ def held(records) -> set[int]:
 def allocate(wanted, current: dict[str, int], used: set[int], span, what: str) -> dict[str, int]:
     """One publication per name in `wanted`, none of them held by anybody else.
 
-    `current` is what this service already holds and a name keeps its number
-    while that number is still free: the allocation is persisted, so a second
-    render must not move a port a rendered firewall rule already names. Names
-    are taken in sorted order so the same input allocates the same numbers on
-    every run.
+    `current` is what this service already holds: every existing name's number
+    is reserved for that name first, so a new name that sorts earlier can never
+    take a port an existing service has already rendered into the firewall.
+    Names without a reserved number are then taken in sorted order from the
+    remaining free range, so the same input allocates the same numbers on every
+    run.
     """
     first, last = span
     if not 1 <= first <= last <= 65535:
@@ -55,12 +56,22 @@ def allocate(wanted, current: dict[str, int], used: set[int], span, what: str) -
             errors.HOST_NOT_AS_ASSUMED,
         )
     taken = set(used)
-    out: dict[str, int] = {}
-    for name in sorted(set(wanted)):
+    names = sorted(set(wanted))
+    reserved: dict[str, int] = {}
+    for name in names:
         existing = current.get(name)
-        if isinstance(existing, int) and existing not in taken:
-            out[name] = existing
+        if (
+            isinstance(existing, int)
+            and not isinstance(existing, bool)
+            and first <= existing <= last
+            and existing not in taken
+        ):
+            reserved[name] = existing
             taken.add(existing)
+    out: dict[str, int] = {}
+    for name in names:
+        if name in reserved:
+            out[name] = reserved[name]
             continue
         free = [port for port in range(first, last + 1) if port not in taken]
         if not free:

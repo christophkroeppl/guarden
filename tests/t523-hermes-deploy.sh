@@ -46,6 +46,8 @@ ensure_accounts
 stage_config guarden-measured.toml
 sed -i '/^\[ingress\]$/a tunnel_domain = "guarden"' \
     "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
+sed -i '/^name = "production"$/,/^fork_from/ s/^expose = "edge"$/expose = "tunnel"/' \
+    "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
 stage_podlet_release
 run soil packages --apply
 assert_not_rejected
@@ -55,6 +57,8 @@ assert_not_rejected
 run weedr module add cloudflared
 assert_exit 0
 run weedr module add gate-traefik
+assert_exit 0
+run weedr cloudflare grant hermes-production hermes private
 assert_exit 0
 run weedr module add hermes
 assert_exit 0
@@ -110,48 +114,48 @@ assert_exit 0
 run weedr service list
 assert_stdout_has 'hermes-production'
 
-# The module's default destination in this rehearsal is `edge`; make the
-# private tunnel route an explicit root-owned act before rendering.
+# The production track resolves to the tunnel in this rehearsal, so the
+# approved private hostname route has destination tunnel from creation.
 run weedr expose set hermes-production tunnel
 assert_exit 0
+
+sshd_before=$(sha256sum /etc/ssh/sshd_config | awk '{print $1}')
 
 # The tunnel ingress and the edge's per-service file are rendered by roots,
 # not by starting the workload itself.
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
-# The private hostname is rendered into cloudflared's own ingress file and the
-# edge routes by Host on the cloudflared entrypoint.
+# A private hostname route has no ingress row; cloudflared resolves it through
+# the generated hosts file and reaches Traefik's TLS warpsecure entrypoint.
 tunnel=/var/lib/guarden/tunnel/config.yml
+hosts_file=/var/lib/guarden/tunnel/hosts
 if [ ! -f "$tunnel" ]; then
-    diag=$( { echo '--- config ---'; grep -nE '^\[ingress\]|tunnel_domain' /etc/guarden/guarden.toml || :; \
-             echo '--- registry ---'; cat /var/lib/guarden/registry/hermes-production.toml 2>&1 || :; \
-             echo '--- expose ---'; weedr expose list 2>&1 || :; \
+    diag=$( { echo '--- tunnel dir ---'; ls -la /var/lib/guarden/tunnel 2>&1 || :; \
              echo '--- roots stdout ---'; cat "$GUARDEN_STDOUT" 2>/dev/null || :; \
-             echo '--- roots stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; \
-             echo '--- tunnel dir ---'; ls -la /var/lib/guarden/tunnel 2>&1 || :; } 2>&1 )
+             echo '--- roots stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; } 2>&1 )
     _fail "tunnel ingress was not rendered: $diag"
 fi
-
-if ! grep -qF 'hermes.guarden' "$tunnel"; then
-    diag=$( { echo '--- tunnel ---'; cat "$tunnel" 2>&1 || :; \
-             echo '--- route hosts ---'; grep -A4 '\[route_hosts\]' /var/lib/guarden/registry/hermes-production.toml 2>&1 || :; \
-             echo '--- route destinations ---'; grep -A4 '\[route_destinations\]' /var/lib/guarden/registry/hermes-production.toml 2>&1 || :; \
-             echo '--- edge ---'; cat /var/lib/guarden/edge/dynamic/hermes-production.yml 2>&1 || :; } 2>&1 )
-    _fail "tunnel ingress lacks hermes.guarden: $diag"
+if grep -qF 'hermes.guarden' "$tunnel"; then
+    _fail "private hostname hermes.guarden is still an ingress row in $tunnel"
 fi
+assert_file_has "$tunnel" '- service: http_status:404'
+assert_file_exists "$hosts_file"
+assert_file_has "$hosts_file" '10.0.2.2 hermes.guarden'
 edge=/var/lib/guarden/edge/dynamic/hermes-production.yml
 assert_file_exists "$edge"
 assert_file_has "$edge" 'hermes.guarden'
+assert_file_has "$edge" '- warpsecure'
+assert_file_lacks "$edge" 'websecure'
+assert_file_lacks "$edge" 'cloudflared'
+sshd_after=$(sha256sum /etc/ssh/sshd_config | awk '{print $1}')
+[ "$sshd_before" = "$sshd_after" ] || _fail "sshd_config changed across roots sync"
+target='private-hostname-route'
 
 # The dashboard answers through the edge with its own auth gate engaged.
-# The cloudflared entrypoint's publication is allocated per host, so read the
-# target from the rendered ingress rather than assuming a port number.
-target=$(sed -nE 's/.*service: "http:\/\/([^"]+)".*/\1/p' "$tunnel" | head -1)
-[ -n "$target" ] || _fail 'no cloudflared target in the tunnel ingress'
 # The gate container's image is not available in the rehearsal host, so prove
 # the dashboard at Hermes' own publication; the route files above already prove
-# that this same service is what hermes.guarden reaches through cloudflared.
+# that this same service is what hermes.guarden reaches through warpsecure.
 port=$(awk '/^\[publication\]/{p=1;next}/^\[/{p=0}p && /^hermes = /{gsub(/[^0-9]/,"");print}' \
        /var/lib/guarden/registry/hermes-production.toml | head -1)
 [ -n "$port" ] || _fail 'no hermes publication in the registry'

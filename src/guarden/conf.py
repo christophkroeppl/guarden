@@ -40,6 +40,7 @@ LOCK_ORDER = (
     "preview-cap",
     "queue",
     "firewall",
+    "cloudflare",
     "ssh",
     "snapshots",
     "swap-fstab",

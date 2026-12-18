@@ -427,10 +427,10 @@ lanes = 1  # concurrent builds; 1 is the default and the recommendation
 
 [edge]  # host-level edge posture. Root-owned, and nothing in a manifest reaches it
 dashboard = "off"  # "off": no dashboard route. "tunnel": the dashboard is served
-  # on the plaintext `cloudflared` entrypoint only, through
-  # `traefik.<tunnel_domain>`. That hostname is not public DNS, but
-  # nothing on the host verifies its own authentication: enable it only
-  # when an Access policy or an equivalent barrier covers the name.
+  # on the TLS `warpsecure` tunnel-origin entrypoint only, through
+  # `traefik.<tunnel_domain>`, and requires either the Cloudflare state to
+  # record an Access application for that host or the root-owned
+  # `[cloudflare] dashboard_gateway_policy = true` attestation.
 origin_allowlist = "off"  # "cloudflare": external traffic that dialled 443 or a
   # public TCP slot port is accepted only from the prefixes in
   # /etc/guarden/cloudflare-ips.conf, refreshed weekly by
@@ -453,6 +453,24 @@ token_name = "share"  # the API token's name, read from /etc/guarden/share.api-t
   # 0600 root. The *value* is never in this file
 scopes = [ "Access: Apps and Policies Write" ]  # what that token needs, recorded so an operator
   # can audit what a leaked one would reach
+
+# Root-owned Cloudflare reconciliation posture for approved private hostnames
+# and published applications. A manifest may request a class; the root-owned
+# grant in the service registry and this table decide whether it takes effect.
+# The token is read from /etc/guarden/cloudflare.api-token, 0600 root, never
+# from argv.
+[cloudflare]
+account = ""
+zone = ""  # authoritative Cloudflare zone id for published DNS
+zone_name = ""  # public zone name (domain suffix) matched against published hosts
+virtual_network = ""  # non-empty is out of scope and plan/apply refuse it
+access_policy = ""
+team_name = ""
+session_duration = "24h"
+token_name = "cloudflare"
+gateway_passthrough = false
+gateway_policy = false
+dashboard_gateway_policy = false
 
 # [zram]  # a compressed swap device. ABSENT by default, and
   # its absence is the default rather than a value:
@@ -738,12 +756,12 @@ routes = { "socks" = "tcp0" }  # manifest route label -> edge TCP entrypoint
   # cloudflared (`tunnel`). Written by `weedr tcp open`.
 ```
 
-`[expose] tunnel_only` is the per-service half of "this route is reachable through the tunnel
-and not from the edge". It names a subset of `[expose] tunnel`; a route it names renders with
-`cloudflared` as its only entrypoint, and its preview router does the same. It cannot name a
-route that also has an `edge` destination — that would remove an entrypoint the route needs —
-and it cannot name a label the slice does not carry. Both are warnings rather than refusals: the
-file is root-owned and a stale label must not stop `roots sync` for every other service.
+`[expose] tunnel_only` is the obsolete legacy spelling from before the two TLS roles. Every tunnel
+route already renders on `warpsecure` and never on `websecure`, so the label no longer selects an
+entrypoint. `roots` keeps accepting existing root-owned labels without wedging a host or warning
+when the configured tunnel entrypoint exists; it warns only when no tunnel entrypoint is enabled.
+A label that names no route, a route whose destination includes `edge`, or a non-tunnel route is
+still warned about and ignored, never exit 2.
 
 **`[tcp] routes` is the admin's claim of an edge TCP slot for one TCP route** (ADR-0031). The
 key is a manifest route label whose entry is `protocol: tcp`, and the value is an entrypoint the
@@ -1076,9 +1094,10 @@ requires = []  # modules that must be installed first
 
 [[services]]
 service = "traefik-production"  # created by weedr service add, from the shipped manifest
-ingress = [ "80/tcp", "443/tcp", "443/udp" ]  # forwarded by soil firewall, not by a grant
+ingress = [ "web:80/tcp", "websecure:443/tcp", "websecure:443/udp" ]  # forwarded by soil firewall
 tcp_ingress = [ "tcp0:1080/tcp" ]  # a TCP slot pool: allocated and bound, forwarded only by a claim
 api = true  # the service publishes an API/dashboard, restricted to admin_user
+tunnel_tls_entrypoint = "warpsecure"  # private TLS origin; default certificate, no redirect
 
 [[switches]]
 program = "roots"  # the shared program this module relies on
@@ -1089,8 +1108,13 @@ declares for forwarding, the TCP slot pool its routes may claim, whether the ser
 and the modules it requires. `ingress` is forwarded by `soil` unconditionally; `tcp_ingress` is
 not: a slot is forwarded only when a service claims it with an `edge` destination (ADR-0031).
 Each slot is still allocated a loopback publication and bound on the edge pod, like
-`tunnel_entrypoint`. A `tcp_ingress` entry is `tcp` only, may not share an entrypoint name or a
+`tunnel_tls_entrypoint`. A `tcp_ingress` entry is `tcp` only, may not share an entrypoint name or a
 port with `ingress`, and is validated against the shipped unit source when the module is added.
+`tunnel_tls_entrypoint` names the tunnel-origin TLS entrypoint; it must exist, terminate TLS, not
+be a redirect, API or TCP-slot entrypoint, not be declared in `ingress`/`tcp_ingress` (and not be
+the public `websecure` entrypoint), and bind a distinct container port. The legacy plaintext
+`tunnel_entrypoint` spelling is accepted only as a transitional reservation during a two-phase
+cutover; the renderer never attaches new routers to it.
 It never declares a path, a mode, or a program that does not exist. A module contributes no
 code: the programs are shared and ship with guarden.
 
@@ -1189,17 +1213,21 @@ ports:  # public ports requested from outside the host
   - container: web  # a container in THIS service, exactly as under routes:
   port: 8080  # the container's own port; the loopback publication is guarden's
 
-routes:  # published to the edge
+routes:  # published to the edge or carried by the tunnel
   - container: web  # a container in THIS service
   port: 3000  # the container's own port; the loopback publication is guarden's
   host: "web"  # a LABEL, not a domain. The allocated name is the track's
   # root-owned host_prefix + this, and the tunnel's zone after it when the
   # route's destination is `tunnel` — `host.domain` is in no name
   auth: true
+  cloudflare: private  # none | private | published: a REQUEST, never a grant;
+  # root-owned approval plus the root exposure destination must both agree
+  access: true  # optional access-barrier request; access: false is refused
   - container: socks  # a TCP route: Traefik carries it on a claimed slot
     port: 1080
     host: "socks"
     protocol: tcp  # http (default) | tcp; tcp refuses auth: true (ADR-0031)
+    # cloudflare/access are refused on protocol tcp
 
 siblings:  # a container of THIS service another container may dial (§7.3)
   - container: api  # a container in THIS service
@@ -2786,16 +2814,16 @@ The auth service's own routes never carry the rule. With the module **not** inst
 emits the route without a middleware and writes a single `warning:` line naming the service and
 the route, once, on every sync — so `auth: true` in a manifest is never silently ignored.
 
-**A tunnel route is a different terminator, and it carries no middleware at all.**
-`roots` writes the edge's file-provider configuration only for routes whose destination is
-`edge`; a route whose destination is `tunnel` goes into the tunnel's own ingress file
-(`/var/lib/guarden/tunnel/config.yml`, spec 2), which is cloudflared's configuration and carries
-no traefik vocabulary — no `middlewares:`, no `basicAuth`, no `usersFile`. Cloudflared dials the
-service's publication directly, so the edge is never in that path and neither the edge's
-`basicAuth` middleware nor its forward-auth rule can be in it. (cloudflared now
-dials Traefik's plaintext `cloudflared` entrypoint instead of the service's publication, so the
-edge DOES render a router for the tunnel hostname, but it still attaches no middleware — the
-`auth:` field is ignored for tunnel-only routes, preserving that rule.)
+**A tunnel route is a different terminator, and it carries no edge middleware at all.**
+`roots` renders tunnel HTTP routers on the TLS `warpsecure` entrypoint with the Traefik default
+certificate and no public entrypoint, and writes the tunnel's own ingress
+(`/var/lib/guarden/tunnel/config.yml`, §2) with `originRequest.noTLSVerify` and
+`httpHostHeader` on every HTTPS row; cloudflared dials `https://<ingress.alias>:443`, which the
+kernel `nat OUTPUT` DNAT translates to the registry-derived `warpsecure` publication. A private
+hostname route has no ingress row and resolves through the generated tunnel hosts file. The
+tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth:` field is
+ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
+plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
 
 **So a tunnel route's protection is the vendor's Access policy, and the edge's default basic-auth
 login does not follow the service there**. Guarden's own instrument for the vendor's
@@ -3372,9 +3400,11 @@ rule of any kind for this hop. The three consequences that shape the rest of thi
   sees the connection it is already `127.0.0.1:<publication>`, so every rendered rule's
   destination is `127.0.0.1`. `ingress.alias` is a *name the consumer resolves*; it is never a
   firewall destination, and a rule that matches on it matches nothing.
-- **The only host-side control that can see this hop is an `owner` match in `OUTPUT`.** Pasta
-  makes its sockets as the service user, so `-m owner --uid-owner` matches. Nothing in the
-  `nat` table participates and nothing could.
+- **The tunnel's 443 hop is a `nat OUTPUT` DNAT.** A connector uid dialling `127.0.0.1:443`
+  (after pasta maps `ingress.alias`) is translated to the registry-derived `warpsecure`
+  publication; port 80 is translated to `web`. The connector uid is accepted on those two
+  publications and on its claimed TCP slots, never on `websecure` or an HTTP application
+  container publication. Other local uids are not redirected and hit the loopback default deny.
 - **The alias is pinned, not derived.** It is the `-g` value in `[network] pasta_options` —
   `10.0.2.2` — and `soil install` derives `ingress.alias` from it (§6.1). It does not come from
   the host's route and it cannot drift: the same address is the container's gateway on every
@@ -3454,25 +3484,17 @@ no alias — to the host's loopback alias. The edge's route target is
 generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for a database
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 
-**The only `/etc/hosts` content guarden writes is the edge's, and it is not a service name map.**
-`weedr` rewrites a single fenced block in the host's `/etc/hosts` after `roots sync`:
+**The only `/etc/hosts` content guarden generates for the tunnel is the mounted hosts file.**
+`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
+`<ingress.alias> <host>` line per private hostname, preview host and dashboard host, and the
+cloudflared unit mounts it at `/etc/hosts` read-only. The old `weedr`-managed fenced block in the
+host `/etc/hosts` is retired by owned convergence with a backup; that writer no longer runs.
+Three limits are part of the mechanism:
 
-```
-# BEGIN guarden cloudflared (managed — do not edit)
-10.0.2.2 <name>
-# END guarden cloudflared
-```
-
-One sorted line per name. The names are the cloudflared `host` values in
-`/var/lib/guarden/shared/*/routes.toml` plus any `.guarden` host the edge's dynamic files name,
-because cloudflared and other consumers resolve through the system resolver and cannot use
-`AddHost=`. Three limits are
-part of the mechanism:
-
-- The block is **fenced and managed**: everything outside the fence is the operator's and is
-  never touched, and the block is removed when nothing needs it.
-- The address is the literal **`10.0.2.2`**, not `ingress.alias` read from `guarden.toml`, so a
-  changed `[network] pasta_options` range does not move it.
+- The generated file is **generated and swept by roots**: an operator's own entries live in a
+  different source, not in this file.
+- The address is **`ingress.alias`** read from `guarden.toml`, so the alias and the firewall
+  analysis use one pinned value.
 - It is **resolution, not reach**: it adds no firewall accept and no publication, and a
   container's service name still resolves through its pod's `AddHost=`.
 
@@ -3684,10 +3706,29 @@ The edge's API and dashboard are a control surface, not ingress: published on lo
 restricted in `OUTPUT` to `host.admin_user`, and never forwarded. The `api` publication is
 recognised by the record's `control_surface` flag, not by the publication's name, so an
 application whose own service is called `api` keeps the ordinary grants. (With
-`[edge] dashboard = "tunnel"` the dashboard may additionally be exposed on the plaintext
-`cloudflared` entrypoint at `traefik.<tunnel_domain>`; it is never attached to the forwarded
-`web`/`websecure` entrypoints. The default is `off`, because the host cannot verify that the
-tunnel hostname has an authentication layer of its own.)
+`[edge] dashboard = "tunnel"` the dashboard is exposed only on the TLS `warpsecure` entrypoint at
+`traefik.<tunnel_domain>`, as a private hostname route with no ingress row; it is never attached
+to the forwarded `web`/`websecure` entrypoints. Rendering it requires the Cloudflare state to
+record an Access application for that host, or the root-owned
+`[cloudflare] dashboard_gateway_policy = true` attestation. The default is `off`.)
+
+**Cloudflare routes are requests granted by the operator, not repository grants.**
+A manifest route may write `cloudflare: private | published` and optional `access: true`;
+`access: false` is refused, and `cloudflare` is refused on `protocol: tcp` or any destination
+other than exactly `tunnel` (UDP/non-HTTP private hostnames are out of scope: only TCP 443 and
+TCP 80 are translated to `warpsecure`/`web`). Root approval is recorded in the service registry
+with `weedr cloudflare grant <service> <label> <private|published|published-public>` (and
+`revoke`), including a pending grant before a new service exists; `weedr` ingest, `roots sync`,
+and `weedr cloudflare apply/check` all enforce the request/approval/destination invariant.
+`weedr cloudflare plan|apply|check|destroy` reconciles only state-owned Cloudflare resources
+with ownership markers, initializes a dedicated `0600 root` token at
+`/etc/guarden/cloudflare.api-token`, verifies the active zone from API metadata, and requires
+`zone_name` to match published host suffixes. `published-public` is the only access-free
+published grant; otherwise published and private routes get a self-hosted Access application
+(and published ingress rows carry origin Access JWT validation). Private hostname routes use the
+account default virtual network; a non-default `virtual_network` is reported by `plan`/`check`
+and refused by `apply`. The old `weedr`-managed `/etc/hosts` block is retired only by the
+explicit root verb `weedr hosts retire`, which keeps a backup.
 
 ### 7.6 Isolation between services
 

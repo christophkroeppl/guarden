@@ -61,7 +61,7 @@ TOP_LEVEL_KEYS = {
 BLOCK_KEYS = {
     "needs": {"service", "app", "as", "port", "auth", "databases", "via", "hostname"},
     "ports": {"container", "port"},
-    "routes": {"container", "port", "host", "auth", "protocol"},
+    "routes": {"container", "port", "host", "auth", "protocol", "cloudflare", "access"},
     "build": {"container", "dockerfile", "context", "image", "args"},
     "siblings": {"container", "port"},
     "widgets": {"container", "file"},
@@ -130,6 +130,7 @@ CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
 ROUTE_PROTOCOLS = ("http", "tcp")
+CLOUDFLARE_VALUES = ("none", "private", "published")
 PORT_MIN = 1
 PORT_MAX = 65535
 
@@ -234,6 +235,8 @@ class Route:
     host: str
     auth: bool
     protocol: str = "http"
+    cloudflare: str = "none"
+    access: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1184,17 +1187,61 @@ def _routes(value: Any, path: Path) -> list[Route]:
                 f"`<host_prefix><label>`, so a wildcard or a domain names nothing "
                 f"the track's prefix can allocate"
             )
+        port = _port(entry.get("port"), f"the routes entry for {container!r}", path)
+        protocol = _route_protocol(entry, container, path)
+        cloudflare, access = _route_cloudflare(entry, container, protocol, path)
         out.append(
             Route(
                 container=container,
-                port=_port(entry.get("port"), f"the routes entry for {container!r}", path),
+                port=port,
                 host=host,
                 auth=bool(entry.get("auth", False)),
-                protocol=_route_protocol(entry, container, path),
+                protocol=protocol,
+                cloudflare=cloudflare,
+                access=access,
             )
         )
     _check_route_set(out, path)
     return out
+
+
+def _route_cloudflare(
+    entry: dict, container: str, protocol: str, path: Path
+) -> tuple[str, bool | None]:
+    cloudflare = entry.get("cloudflare", "none")
+    if not isinstance(cloudflare, str) or cloudflare not in CLOUDFLARE_VALUES:
+        raise errors.GuardenError(
+            f"the manifest {path}: the routes entry for {container!r} has `cloudflare: "
+            f"{cloudflare!r}`, and the values are {', '.join(CLOUDFLARE_VALUES)}"
+        )
+    access: bool | None = None
+    if "access" in entry:
+        access = entry.get("access")
+        if not isinstance(access, bool):
+            raise errors.GuardenError(
+                f"the manifest {path}: the routes entry for {container!r} has `access: "
+                f"{access!r}`, and access is an optional boolean"
+            )
+        if access is False:
+            raise errors.GuardenError(
+                f"the manifest {path}: the routes entry for {container!r} asks for "
+                f"`access: false`, and a repository cannot opt out of the Cloudflare Access "
+                f"barrier; the root operator grants access-free publication with the "
+                f"published-public approval"
+            )
+        if cloudflare == "none":
+            raise errors.GuardenError(
+                f"the manifest {path}: the routes entry for {container!r} sets `access` with "
+                f"`cloudflare` absent or none; an access request is part of a cloudflare "
+                f"private or published route"
+            )
+    if cloudflare != "none" and protocol == "tcp":
+        raise errors.GuardenError(
+            f"the manifest {path}: the TCP route for {container!r} asks for "
+            f"`cloudflare: {cloudflare}`, and a private or published Cloudflare route is "
+            f"HTTP/TCP TLS on 443 only; protocol tcp with a cloudflare annotation is refused"
+        )
+    return cloudflare, access
 
 
 def _check_route_set(routes: list[Route], path: Path) -> None:
@@ -1647,6 +1694,8 @@ def _dump(document: Manifest) -> str:
                 "host": entry.host,
                 "auth": entry.auth,
                 **({"protocol": entry.protocol} if entry.protocol != "http" else {}),
+                **({"cloudflare": entry.cloudflare} if entry.cloudflare != "none" else {}),
+                **({"access": entry.access} if entry.access is not None else {}),
             }
             for entry in document.routes
         ]

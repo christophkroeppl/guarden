@@ -191,12 +191,11 @@ the spec. The short version:
   `<name>:<publication>`. The names are service names, with no suffix and no alias. The alias is
   a normative key in the `[ingress]` table of `guarden.toml`: empty until `soil install` derives
   it from the pinned `-g` in `[network] pasta_options`, and the edge does not start
-  without it. The only `/etc/hosts` content guarden writes is a fenced block `weedr` rewrites after
-  `roots sync`: `10.0.2.2 <name>` lines for the cloudflared tunnel hosts and the `.guarden` names
-  the edge serves, because those consumers resolve through the system resolver and cannot use
-  `AddHost=`. The fence leaves an operator's entries alone, the address is the literal
-  `10.0.2.2` rather than the configured alias, and it is resolution only. There is no `hosts`
-  lock; a service's name still goes into the consumer's own unit.
+  without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and
+  `<ingress.alias> <name>` lines for tunnel private/preview/dashboard hostnames, and the
+  cloudflared unit mounts it at `/etc/hosts` read-only. The old `weedr` fenced block is retired
+  by owned convergence with a backup; it is resolution only. There is no `hosts` lock; a
+  service's name still goes into the consumer's own unit.
 - **The alias is the container's default gateway, and every host-side rule matches `127.0.0.1`
   instead.** Pasta maps the gateway onto the host's loopback in userspace — "on the host such
   packets will appear to have both source and destination of `127.0.0.1`" — before the kernel's

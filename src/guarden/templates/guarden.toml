@@ -57,14 +57,57 @@ app = ""
 token_name = "share"
 scopes = [ "Access: Apps and Policies Write" ]
 
+# The root-owned Cloudflare reconciler for approved private hostname routes and
+# published applications. Nothing here is settable from a repository manifest:
+# a manifest's `cloudflare` field is a request, and a route needs both the
+# request and a root grant in its registry record (`weedr cloudflare grant`).
+#
+#   account         the Cloudflare account id; when [share] account is also set
+#                   they must agree, because this table is the reconciler's
+#                   single account owner
+#   zone            the authoritative Cloudflare zone id for published DNS;
+#                   separate from [ingress] tunnel_domain
+#   zone_name       the public zone name (domain suffix) matched against published hosts
+#   virtual_network non-empty is out of scope; plan/check report and apply refuses
+#   access_policy   reusable Access policy id; the reconciler verifies it and
+#                   attaches it to created Access applications
+#   team_name       Cloudflare One team name, used for Access JWT validation
+#   session_duration per-app Access session duration in guarden's duration
+#                   syntax; separate from [share] max
+#   token_name      the name of the API token, read from
+#                   /etc/guarden/cloudflare.api-token (0600 root). The *value*
+#                   is never in this file.
+#   gateway_passthrough      root attestation that the Gateway HTTP Allow
+#                            pass-through policy for the default Traefik
+#                            certificate exists
+#   gateway_policy           root attestation that a private route whose barrier
+#                            is a Gateway policy is covered (no Access app)
+#   dashboard_gateway_policy root attestation that traefik.<tunnel_domain> is
+#                            covered by a Gateway policy (no Access app)
+#
+# The token needs Cloudflare One Networks Write (or Cloudflare Tunnel Write)
+# for hostname routes, Access: Apps and Policies Write for Access applications,
+# DNS: Edit (or DNS: Write), and Zone: Read.
+[cloudflare]
+account = ""
+zone_name = ""             # public zone name (domain suffix) matched against published hosts
+virtual_network = ""       # non-empty is out of scope and plan/apply refuse it
+zone = ""
+access_policy = ""
+team_name = ""
+session_duration = "24h"
+token_name = "cloudflare"
+gateway_passthrough = false
+gateway_policy = false
+dashboard_gateway_policy = false
+
 # Host-level edge posture. Root-owned.
 #
 #   dashboard         "off": no route. "tunnel": the dashboard route exists
-#                     only on the cloudflared entrypoint, so it is reachable
-#                     through the tunnel hostname and nowhere else. Nothing on
-#                     this host checks that hostname's own authentication, so
-#                     `tunnel` is opt-in: enable it only when that hostname is
-#                     covered by an Access policy or an equivalent barrier.
+#                     only on the TLS warpsecure entrypoint, as a private
+#                     hostname route. It requires the Cloudflare state to record
+#                     an Access application for traefik.<tunnel_domain>, or the
+#                     root-owned [cloudflare] dashboard_gateway_policy attestation.
 #   origin_allowlist  "cloudflare": inbound 443 from outside is accepted only
 #                     from the ranges in /etc/guarden/cloudflare-ips.conf.
 #                     "off": the previous behaviour.

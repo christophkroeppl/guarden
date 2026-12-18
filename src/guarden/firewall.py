@@ -356,30 +356,105 @@ def route_publications(record, destination: str | None = None) -> set[str]:
     return {route.container for route in routes}
 
 
-def tunnel_uids() -> set[int]:
-    """Every service the tunnel module ships, by uid.
+TUNNEL_MODULE = "cloudflared"
 
-    Read the same way `edge_uids` reads the edge, and for the same reason: what
-    the tunnel is is what the configuration says, not a name in this program.
-    An empty set is a host with no tunnel and not an error.
-    """
+
+@dataclass(frozen=True)
+class TunnelTlsTargets:
+    module: str
+    service: str
+    entrypoint: str
+    warpsecure: int | None
+    web: int | None
+
+
+def _enabled_module_names(config) -> tuple[str, ...]:
+    if config is not None and hasattr(config, "modules"):
+        return tuple(str(name) for name in (getattr(config, "modules") or ()))
     try:
-        host = config_mod.load()
+        loaded = config_mod.load()
+    except errors.GuardenError:
+        return ()
+    return tuple(str(name) for name in (getattr(loaded, "modules", ()) or ()))
+
+
+def tunnel_connector_uids(config=None) -> set[int]:
+    """The uids of services declared by the enabled `cloudflared` module.
+
+    Only that module's services are tunnel connectors. Another module's
+    ingress-less service is an ordinary service and must not receive the
+    connector's nat OUTPUT DNAT or accepts.
+    """
+    if TUNNEL_MODULE not in _enabled_module_names(config):
+        return set()
+    try:
+        shipped = modules_mod.read(TUNNEL_MODULE)
     except errors.GuardenError:
         return set()
     found: set[int] = set()
-    for module in host.modules:
+    for entry in shipped.services:
         try:
-            shipped = modules_mod.read(module)
+            record = registry.load(entry.name)
         except errors.GuardenError:
             continue
-        for entry in shipped.services:
-            if entry.ingress:
-                continue
-            record = registry.load(entry.name)
-            if record is not None:
-                found.add(record.uid)
+        if record is not None:
+            found.add(record.uid)
     return found
+
+
+def _edge_tunnel_targets(config, *, warn: bool = False) -> TunnelTlsTargets | None:
+    for module_name in _enabled_module_names(config):
+        try:
+            module = modules_mod.read(module_name)
+        except errors.GuardenError:
+            continue
+        for entry in module.services:
+            entrypoint = getattr(entry, "tunnel_tls_entrypoint", "") or ""
+            if not entrypoint:
+                continue
+            try:
+                record = registry.load(entry.name)
+            except errors.GuardenError:
+                record = None
+            warpsecure = None
+            web = None
+            if record is not None:
+                warpsecure = record.publication.get(entrypoint)
+                web = record.publication.get("web")
+            if warpsecure is None and warn:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{module_name}: the edge service {entry.name} declares "
+                        f"tunnel_tls_entrypoint {entrypoint!r} and its registry record has no "
+                        f"publication for it; no nat OUTPUT DNAT or connector accept is "
+                        f"rendered for it"
+                    )
+                    + "\n"
+                )
+            return TunnelTlsTargets(
+                module=module_name,
+                service=entry.name,
+                entrypoint=entrypoint,
+                warpsecure=warpsecure,
+                web=web,
+            )
+    return None
+
+
+def tunnel_nat_rules(config=None, *, warn: bool = False) -> list[tuple[int, int, int]]:
+    """`(uid, dport, target publication)` for the connector's nat OUTPUT pair."""
+    connector = tunnel_connector_uids(config)
+    if not connector:
+        return []
+    targets = _edge_tunnel_targets(config, warn=warn)
+    if targets is None or targets.warpsecure is None:
+        return []
+    rules: list[tuple[int, int, int]] = []
+    for uid in sorted(connector):
+        rules.append((uid, 443, targets.warpsecure))
+        if targets.web is not None:
+            rules.append((uid, 80, targets.web))
+    return rules
 
 
 def tunnel_publications(record) -> set[str]:
@@ -445,7 +520,8 @@ def _service_accept_map(
     ``tunnel:<name>``.
     """
     edge = edge_uids()
-    tunnel = tunnel_uids()
+    connector = tunnel_connector_uids(config)
+    tunnel_tls = _edge_tunnel_targets(config)
     everything = [
         record for record in (registry.load(n) for n in registry.names())
         if record is not None
@@ -487,22 +563,28 @@ def _service_accept_map(
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
                         _add(port, e_uid, f"edge:{e_name}")
-                if name in tunnel_names and name not in tcp_names:
-                    for t_uid in sorted(tunnel):
-                        t_name = uid_to_name.get(t_uid, str(t_uid))
-                        _add(port, t_uid, f"tunnel:{t_name}")
                 if name in tunnel_names and (name not in edge_names or name in tcp_names):
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
                         _add(port, e_uid, f"cloudflared:{e_name}")
-                if record.uid in edge and name == "web":
-                    for t_uid in sorted(tunnel):
-                        t_name = uid_to_name.get(t_uid, str(t_uid))
-                        _add(port, t_uid, f"cloudflared:{t_name}")
-                if name == "cloudflared":
-                    for t_uid in sorted(tunnel):
-                        t_name = uid_to_name.get(t_uid, str(t_uid))
-                        _add(port, t_uid, f"tunnel:{t_name}")
+                if (
+                    tunnel_tls is not None
+                    and tunnel_tls.warpsecure is not None
+                    and (record.service == tunnel_tls.service or record.uid in edge)
+                    and name in (tunnel_tls.entrypoint, "web")
+                ):
+                    for c_uid in sorted(connector):
+                        c_name = uid_to_name.get(c_uid, str(c_uid))
+                        _add(port, c_uid, f"cloudflared:{c_name}")
+                if (
+                    name == "cloudflared"
+                    and tunnel_tls is not None
+                    and tunnel_tls.warpsecure is not None
+                    and (record.uid in edge or record.service == tunnel_tls.service)
+                ):
+                    for c_uid in sorted(connector):
+                        c_name = uid_to_name.get(c_uid, str(c_uid))
+                        _add(port, c_uid, f"tunnel:{c_name}")
         for instance in record.instances.values():
             for name, port in sorted(instance.publication.items()):
                 if registry.is_control_surface(record) and name == publications.API:
@@ -605,6 +687,21 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "}",
         "",
     ]
+    nat_rules = tunnel_nat_rules(config, warn=True)
+    if nat_rules:
+        lines += [
+            "table nat",
+            "chain OUTPUT {",
+        ]
+        for uid, dport, target in nat_rules:
+            lines.append(
+                f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport {dport} "
+                f"DNAT to {LOOPBACK}:{target};"
+            )
+        lines += [
+            "}",
+            "",
+        ]
     allowlist = getattr(getattr(config, "edge", None), "origin_allowlist", "off")
     if allowlist == "cloudflare":
         ranges = _cloudflare_ranges()
@@ -704,15 +801,7 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
             for name in sorted(registry.names())
             if registry.load(name) is not None
         ),
-        *(
-            f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport 80 jump ACCEPT;"
-            for uid in sorted(tunnel_uids())
-        ),
-        *(
-            f"    mod owner uid-owner {uid} daddr {LOOPBACK} proto tcp dport 443 jump ACCEPT;"
-            for uid in sorted(tunnel_uids())
-        ),
-        *tunnel_slot_accept_lines(),
+        *tunnel_slot_accept_lines(config),
         *granted_rule_lines(),
         f"    daddr {LOOPBACK_NETWORK} jump DROP;",
         "}",
@@ -761,7 +850,7 @@ def bind_policing_lines() -> list[str]:
             )
     return out
 
-def tunnel_slot_accept_lines() -> list[str]:
+def tunnel_slot_accept_lines(config=None) -> list[str]:
     """OUTPUT accepts for the edge TCP slots a tunnel TCP route dials.
 
     Cloudflared reaches the edge's slot publication, never the container's. The
@@ -770,7 +859,7 @@ def tunnel_slot_accept_lines() -> list[str]:
     """
     out: list[str] = []
     seen: set[tuple[int, int]] = set()
-    tunnel = sorted(tunnel_uids())
+    tunnel = sorted(tunnel_connector_uids(config))
     try:
         tcp_claims = tcpslots.claims()
     except errors.GuardenError as failure:

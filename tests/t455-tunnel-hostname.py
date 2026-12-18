@@ -62,8 +62,17 @@ def main() -> int:
         for rule in found or []:
             service = rule.get("service")
             check(
-                isinstance(service, str) and service.startswith("http://"),
-                f"the rule for {wanted!r} dials {service!r}, which is no service",
+                isinstance(service, str) and service.startswith("https://") and service.endswith(":443"),
+                f"the rule for {wanted!r} dials {service!r}, not https://<ingress.alias>:443",
+            )
+            origin = rule.get("originRequest") or {}
+            check(
+                origin.get("noTLSVerify") is True,
+                f"the rule for {wanted!r} does not disable origin TLS verification",
+            )
+            check(
+                origin.get("httpHostHeader") == wanted,
+                f"the rule for {wanted!r} has no matching httpHostHeader",
             )
 
     for failure in FAILURES:

@@ -29,7 +29,12 @@ http:
 {% endfor %}
       service: {{ row.router }}
 {% if row.tls %}
+{% if row.cert_resolver %}
+      tls:
+        certResolver: {{ row.cert_resolver }}
+{% else %}
       tls: {}
+{% endif %}
 {% endif %}
 {% if row.middleware or row.basicauth or row.strip %}
       middlewares:

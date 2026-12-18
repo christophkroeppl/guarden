@@ -377,6 +377,10 @@ def create(
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
+    cloudflare_approvals = _cloudflare_approvals(resolved.name, existing)
+    _check_cloudflare_requests(
+        resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
+    )
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
         if source.kind in ("poke", "service", "tree")
@@ -387,12 +391,14 @@ def create(
     converged = existing is not None and _converged(
         existing, resolved, manifest, project, source_hash, hosts, app
     )
-    # A module's source is guarden's own and unhashed, so a module that grew an
-    # entrypoint would otherwise answer `converged` and never allocate it. The
-    # publication set is what the module declares: a name the record lacks is a
-    # slot the edge would listen on and bind nothing.
+    # A module's source is guarden's own and unhashed, so a module that grew or
+    # dropped an entrypoint would otherwise answer `converged` and never move
+    # its publications. The publication set is what the module declares: a
+    # name the record lacks is a slot the edge would listen on and bind
+    # nothing, and a name the module no longer declares is a reserved port
+    # that has to be released.
     if converged and existing is not None and source.kind == "module":
-        if set(_wanted(manifest, source)) - set(existing.publication):
+        if set(_wanted(manifest, source)) != set(existing.publication):
             converged = False
     if check:
         outcome.converged = converged
@@ -453,6 +459,7 @@ def create(
         created=now,
         source=label,
     )
+    record.cloudflare_routes = dict(cloudflare_approvals)
     record.project = project
     record.environment = resolved.track.name
     record.uid = identity.uid
@@ -516,6 +523,8 @@ def create(
 
     with conf.lock("registry"):
         registry.save(record, root_owner)
+    from guarden import cloudflare as cloudflare_mod
+    cloudflare_mod.clear_pending(resolved.name)
 
     if source.kind != "module":
         with _render_source(directory) as staged:
@@ -776,8 +785,12 @@ def _wanted(manifest: manifest_mod.Manifest, source: Source) -> list[str]:
                     out.append(endpoint)
             if entry.api and publications.API not in out:
                 out.append(publications.API)
-            if entry.tunnel_entrypoint and entry.tunnel_entrypoint not in out:
-                out.append(entry.tunnel_entrypoint)
+            for endpoint in (
+                getattr(entry, "tunnel_tls_entrypoint", ""),
+                getattr(entry, "tunnel_entrypoint", ""),
+            ):
+                if endpoint and endpoint not in out:
+                    out.append(endpoint)
     return out
 
 
@@ -877,6 +890,69 @@ def _destinations(
     recorded = getattr(record, "route_destinations", None) or {}
     return {host: recorded.get(host, destination) for host, destination in resolved.items()}
 
+
+
+def _cloudflare_approvals(service_name: str, existing) -> dict[str, str]:
+    from guarden import cloudflare as cloudflare_mod
+
+    approvals = dict(getattr(existing, "cloudflare_routes", {}) or {}) if existing else {}
+    approvals.update(cloudflare_mod.pending_approvals(service_name))
+    return approvals
+
+
+def _check_cloudflare_requests(
+    service_name: str,
+    manifest: manifest_mod.Manifest,
+    approvals: dict[str, str],
+    destinations: dict[str, str],
+    hosts: dict[str, str],
+    config,
+) -> None:
+    from guarden import cloudflare as cloudflare_mod
+
+    for route in manifest.routes:
+        request = getattr(route, "cloudflare", "none")
+        approved = approvals.get(route.host)
+        if request != "none":
+            cloudflare_mod.validate_request(
+                service_name,
+                route.host,
+                request,
+                approved,
+                destinations.get(route.host),
+                route.protocol,
+            )
+            if getattr(route, "access", None) is True and approved == "published-public":
+                raise errors.GuardenError(
+                    f"{service_name}: route {route.host!r} requests Access but its root-owned "
+                    f"approval is published-public"
+                )
+            if request == "published":
+                cf = getattr(config, "cloudflare", None)
+                zone_name = (getattr(cf, "zone_name", "") or "").lower()
+                if not getattr(cf, "zone", "") or not zone_name:
+                    raise errors.GuardenError(
+                        f"{service_name}: route {route.host!r} is published and needs "
+                        f"[cloudflare] zone and zone_name"
+                    )
+                host = (hosts.get(route.host) or route.host).lower()
+                if host != zone_name and not host.endswith("." + zone_name):
+                    raise errors.GuardenError(
+                        f"{service_name}: route {route.host!r} host {host!r} is outside the "
+                        f"configured Cloudflare zone {zone_name!r}"
+                    )
+        elif approved:
+            raise errors.GuardenError(
+                f"{service_name}: route {route.host!r} has root-owned Cloudflare approval "
+                f"{approved!r} but the manifest does not request a Cloudflare route"
+            )
+    requested = {route.host for route in manifest.routes}
+    for label, approved in approvals.items():
+        if label not in requested:
+            raise errors.GuardenError(
+                f"{service_name}: route {label!r} has root-owned Cloudflare approval "
+                f"{approved!r} but no route with that label exists in the manifest"
+            )
 
 def _zone(track, destination: str, tunnel_domain: str, service: str, label: str = "") -> str:
     """The zone a route's allocated name is published in: `""` or `.`+domain.
@@ -2669,23 +2745,37 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
     uid = record.uid
     chain = firewall_mod.service_chain_name(name)
     granted_ports: list[int] = []
-    try:
-        for entry in overrides_mod.load(name).open:
-            number = entry.split("/", 1)[0]
-            if number.isdigit():
-                granted_ports.append(int(number))
-    except Exception:
-        granted_ports = []
+    granted_overrides = overrides_mod.load(name)
+    for entry in granted_overrides.open:
+        number = entry.split("/", 1)[0]
+        if number.isdigit():
+            granted_ports.append(int(number))
     services_file = firewall_mod.SERVICES_DIR / f"{name}.conf"
     main_file = firewall_mod.SERVICES_CONF
 
     pub_expected: dict[int, set[int]] = {}
     try:
         config = config_mod.load()
+    except Exception as exc:
+        raise errors.GuardenError(
+            f"{name}: firewall convergence could not read the host configuration: {exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
+    try:
         accept_map = firewall_mod._service_accept_map(config)
-        service_map = accept_map.get(record.service, {})
-    except Exception:
-        service_map = {}
+    except Exception as exc:
+        raise errors.GuardenError(
+            f"{name}: firewall convergence could not derive the accept map: {exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
+    service_map: dict[int, dict[int, str]] = accept_map.get(record.service, {})
+    try:
+        nat_rules = firewall_mod.tunnel_nat_rules(config, warn=True)
+    except Exception as exc:
+        raise errors.GuardenError(
+            f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
     for pub_name, port in pub_dict.items():
         uids = set(service_map.get(port, {}).keys())
         if not uids:
@@ -2694,6 +2784,10 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
 
     def _missing() -> list[str]:
         missing: list[str] = []
+        try:
+            main_text = main_file.read_text(encoding="utf-8") if main_file.is_file() else ""
+        except OSError:
+            main_text = ""
         if publications_list:
             try:
                 file_text = services_file.read_text(encoding="utf-8") if services_file.is_file() else ""
@@ -2709,18 +2803,30 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
                             f"publication {pub} accept rule (uid-owner {expected_uid}) in {services_file}"
                         )
         if granted_ports:
-            try:
-                main_text = main_file.read_text(encoding="utf-8") if main_file.is_file() else ""
-            except OSError:
-                main_text = ""
             for port in granted_ports:
                 if not any(
-                    "DNAT" in line and "127.0.0.1" in line and f"dport {port}" in line
+                    "DNAT" in line
+                    and "127.0.0.1" in line
+                    and f"dport {port}" in line
+                    and "uid-owner" not in line
                     for line in main_text.splitlines()
                 ):
                     missing.append(f"loopback DNAT rule for port {port} in {main_file} PREROUTING")
+        for connector_uid, dport, target in nat_rules:
+            if not any(
+                "DNAT" in line
+                and f"uid-owner {connector_uid}" in line
+                and f"dport {dport}" in line
+                and f"127.0.0.1:{target}" in line
+                for line in main_text.splitlines()
+            ):
+                missing.append(
+                    f"nat OUTPUT DNAT rule for uid-owner {connector_uid} dport {dport} "
+                    f"to 127.0.0.1:{target} in {main_file}"
+                )
 
         if not firewall_mod.unit_installed():
+            missing.append("guarden-firewall.service is not installed")
             return missing
         accept_output = hosttool_mod.run("iptables-legacy", "-S", chain)
         if accept_output.code != 127:
@@ -2746,11 +2852,33 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
                     text = nat_output.out
                     for port in granted_ports:
                         if not any(
-                            "DNAT" in line and "127.0.0.1" in line and f"--dport {port}" in line
+                            "DNAT" in line
+                            and "127.0.0.1" in line
+                            and f"--dport {port}" in line
+                            and "--uid-owner" not in line
                             for line in text.splitlines()
                         ):
                             missing.append(
                                 f"loopback DNAT rule for port {port} in running PREROUTING"
+                            )
+        if nat_rules:
+            nat_output = hosttool_mod.run("iptables-legacy", "-t", "nat", "-S", "OUTPUT")
+            if nat_output.code != 127:
+                if not nat_output.ok:
+                    missing.append("nat OUTPUT chain not present in the running ruleset")
+                else:
+                    text = nat_output.out
+                    for connector_uid, dport, target in nat_rules:
+                        if not any(
+                            "DNAT" in line
+                            and f"--uid-owner {connector_uid}" in line
+                            and f"--dport {dport}" in line
+                            and f"127.0.0.1:{target}" in line
+                            for line in text.splitlines()
+                        ):
+                            missing.append(
+                                f"nat OUTPUT DNAT rule for uid-owner {connector_uid} "
+                                f"dport {dport} to 127.0.0.1:{target} in running OUTPUT"
                             )
         if publications_list:
             main_chain_output = hosttool_mod.run("iptables-legacy", "-S", "guarden-svc")
@@ -2761,11 +2889,17 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
 
     try:
         firewall_mod.sync()
-    except Exception:
-        pass
+    except Exception as exc:
+        raise errors.GuardenError(
+            f"{name}: firewall convergence could not render or load the ruleset: {exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
 
     if not firewall_mod.unit_installed():
-        return
+        raise errors.GuardenError(
+            f"{name}: firewall convergence failed: guarden-firewall.service is not installed",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
 
     deadline = time.monotonic() + 10.0
     while True:

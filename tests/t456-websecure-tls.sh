@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# websecure TLS router: a Traefik v3 router on a plain entrypoint matches TLS
-# only when it carries a "tls:" section. The renderer therefore emits a second
-# router suffixed "-tls" on the websecure entrypoint with tls: {} (ticket 456).
+# Two TLS roles: public edge routers on websecure use the ACME resolver; tunnel
+# HTTP routers on warpsecure use the default certificate and no public
+# entrypoint. The old websecure TLS twin is gone.
 #
-# STATE only: no live HTTP. The assertions read the rendered edge file and the
+# STATE only: no live HTTP. The assertions read the rendered edge files and the
 # tunnel ingress.
 #
 # machine: fresh
@@ -94,17 +94,45 @@ seed "$GUARDEN_PREFIX/var/lib/guarden/shared/test-tls/routes.toml" \
     'target = "test-tls:32001"' \
     'destination = "tunnel"'
 
+seed "$GUARDEN_PREFIX/var/lib/guarden/shared/test-edge/routes.toml" \
+    'service = "test-edge"' \
+    'project = "test"' \
+    'track = "production"' \
+    '' \
+    '[[routes]]' \
+    'container = "web"' \
+    'port = 8080' \
+    'publication = 32002' \
+    'host = "public.example.com"' \
+    'label = "public"' \
+    'auth = false' \
+    'target = "test-edge:32002"' \
+    'destination = "edge"'
+
 run roots sync
 assert_exit 0
 
 edge=$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/test-tls.yml
 assert_file_exists "$edge"
-assert_file_has "$edge" "test-tls-test-tls:"
+assert_file_has "$edge" "test-tls-test:"
+assert_file_has "$edge" "- warpsecure"
 assert_file_has "$edge" "tls: {}"
+assert_file_lacks "$edge" "websecure"
+assert_file_lacks "$edge" "cloudflared"
+assert_file_lacks "$edge" "certResolver"
 [ "$(grep -c 'tls: {}' "$edge")" = 1 ] || _fail "expected exactly one tls: {} router"
+
+edge_public=$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/test-edge.yml
+assert_file_exists "$edge_public"
+assert_file_has "$edge_public" "- websecure"
+assert_file_has "$edge_public" "certResolver: le"
+assert_file_lacks "$edge_public" "warpsecure"
 
 tunnel=$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml
 assert_file_exists "$tunnel"
 assert_file_has "$tunnel" 'hostname: "test.guarden"'
+assert_file_has "$tunnel" 'service: "https://10.0.2.2:443"'
+assert_file_has "$tunnel" "noTLSVerify: true"
+assert_file_has "$tunnel" 'httpHostHeader: "test.guarden"'
 
 echo "ok t456-websecure-tls.sh"

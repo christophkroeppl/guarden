@@ -31,6 +31,7 @@ from guarden import manifest as manifest_mod
 REGISTRY_MODE = 0o640
 SOURCE_MANUAL = "manual"
 SOURCE_GITOPS = "gitops"
+CLOUDFLARE_CLASSES = ("private", "published", "published-public")
 
 
 @dataclass
@@ -361,6 +362,7 @@ class Registry:
     provides: list[str] = field(default_factory=list)
     route_hosts: dict[str, str] = field(default_factory=dict)
     route_destinations: dict[str, str] = field(default_factory=dict)
+    cloudflare_routes: dict[str, str] = field(default_factory=dict)
     ports_requested: list[int] = field(default_factory=list)
     ports_granted: list[int] = field(default_factory=list)
     firewall_requested: list[RuleEntry] = field(default_factory=list)
@@ -448,6 +450,11 @@ class Registry:
             document["route_hosts"] = dict(self.route_hosts)
         if self.route_destinations:
             document["route_destinations"] = dict(self.route_destinations)
+        if self.cloudflare_routes:
+            document["cloudflare_routes"] = {
+                label: self.cloudflare_routes[label]
+                for label in sorted(self.cloudflare_routes)
+            }
         if self.ports_requested or self.ports_granted:
             document["ports"] = {
                 "requested": list(self.ports_requested),
@@ -521,6 +528,7 @@ class Registry:
             provides=list(provides),
             route_hosts=dict(document.get("route_hosts") or {}),
             route_destinations=dict(document.get("route_destinations") or {}),
+            cloudflare_routes=_cloudflare_routes(document.get("cloudflare_routes")),
             ports_requested=list(ports.get("requested") or []),
             ports_granted=list(ports.get("granted") or []),
             firewall_requested=_rule_entries(firewall.get("requested")),
@@ -534,6 +542,31 @@ class Registry:
             basicauth=bool(document.get("basicauth")),
             exposure=_exposure(document.get("exposure")),
         )
+
+
+def _cloudflare_routes(value: Any) -> dict[str, str]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise errors.GuardenError(
+            "registry: cloudflare_routes is a table of route labels to approved classes",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    out: dict[str, str] = {}
+    for label, klass in value.items():
+        if (
+            not isinstance(label, str)
+            or not label
+            or not isinstance(klass, str)
+            or klass not in CLOUDFLARE_CLASSES
+        ):
+            raise errors.GuardenError(
+                f"registry: cloudflare_routes[{label!r}] is {klass!r}; an approved class is "
+                f"one of {', '.join(CLOUDFLARE_CLASSES)}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        out[label] = klass
+    return out
 
 
 def _app_of_document(document: dict) -> str:

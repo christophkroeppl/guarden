@@ -53,6 +53,7 @@ TOP_LEVEL_KEYS = {
     "edge",
     "providers",
     "swap",
+    "cloudflare",
 }
 TRACK_KEYS = {
     "name",
@@ -90,6 +91,32 @@ SHARE_DEFAULTS = {
 
 FIREWALL_KEYS = {"admin_dropin"}
 EDGE_KEYS = {"dashboard", "origin_allowlist"}
+CLOUDFLARE_KEYS = {
+    "account",
+    "zone",
+    "zone_name",
+    "virtual_network",
+    "access_policy",
+    "team_name",
+    "session_duration",
+    "token_name",
+    "gateway_passthrough",
+    "gateway_policy",
+    "dashboard_gateway_policy",
+}
+CLOUDFLARE_DEFAULTS = {
+    "account": "",
+    "zone": "",
+    "zone_name": "",
+    "virtual_network": "",
+    "access_policy": "",
+    "team_name": "",
+    "session_duration": "24h",
+    "token_name": "cloudflare",
+    "gateway_passthrough": False,
+    "gateway_policy": False,
+    "dashboard_gateway_policy": False,
+}
 DASHBOARD_VALUES = {"tunnel", "off"}
 ALLOWLIST_VALUES = {"off", "cloudflare"}
 FIREWALL_DEFAULTS = {
@@ -151,6 +178,23 @@ class Edge:
 
 
 @dataclass(frozen=True)
+class Cloudflare:
+    """The `[cloudflare]` table: root-owned Cloudflare reconciliation posture."""
+
+    account: str = ""
+    zone: str = ""
+    zone_name: str = ""
+    virtual_network: str = ""
+    access_policy: str = ""
+    team_name: str = ""
+    session_duration: str = "24h"
+    token_name: str = "cloudflare"
+    gateway_passthrough: bool = False
+    gateway_policy: bool = False
+    dashboard_gateway_policy: bool = False
+
+
+@dataclass(frozen=True)
 class Config:
     path: str
     domain: str
@@ -166,6 +210,7 @@ class Config:
     share: Share
     firewall: Firewall
     edge: Edge = field(default_factory=Edge)
+    cloudflare: Cloudflare = field(default_factory=Cloudflare)
     backend: str = BACKEND
     pasta_options: tuple[str, ...] = PASTA_OPTIONS
     zram: zram.Zram | None = None
@@ -265,8 +310,11 @@ def load(path: Any = None) -> Config:
     share = document.get("share", {})
     firewall = document.get("firewall", {})
     swap = document.get("swap", {})
+    cloudflare = document.get("cloudflare", {})
     if not isinstance(swap, dict):
         raise _type_error(str(where_file), "swap", "a table")
+    if not isinstance(cloudflare, dict):
+        raise _type_error(str(where_file), "cloudflare", "a table")
     edge = document.get("edge", {})
     for table, name, keys in (
         (host, "host", {"domain", "interface", "admin_user"}),
@@ -280,6 +328,7 @@ def load(path: Any = None) -> Config:
         (firewall, "firewall", FIREWALL_KEYS),
         (swap, "swap", {"max_gib"}),
         (edge, "edge", EDGE_KEYS),
+        (cloudflare, "cloudflare", CLOUDFLARE_KEYS),
         (build, "build", {"lanes"}),
         (modules, "modules", {"enabled"}),
     ):
@@ -304,6 +353,18 @@ def load(path: Any = None) -> Config:
 
     tracks = _tracks(document.get("environments", []), where_file)
     swap_max_gib_from(swap, where_file)
+    share_value = _share(share, where_file)
+    cloudflare_value = _cloudflare(cloudflare, where_file)
+    if (
+        share_value.account
+        and cloudflare_value.account
+        and share_value.account != cloudflare_value.account
+    ):
+        raise errors.GuardenError(
+            f"{where_file}: [share] account {share_value.account!r} differs from [cloudflare] "
+            f"account {cloudflare_value.account!r}; [cloudflare] account is the single account "
+            f"owner for the reconciler, and a mismatch is refused rather than guessed"
+        )
     return Config(
         path=str(where_file),
         providers=_providers(document.get("providers", {}), where_file, tracks),
@@ -317,9 +378,10 @@ def load(path: Any = None) -> Config:
         modules=tuple(enabled),
         lanes=int_value(build, "lanes", f"{where_file} [build]"),
         tracks=tuple(tracks),
-        share=_share(share, where_file),
+        share=share_value,
         firewall=_firewall(firewall, where_file),
         edge=_edge(edge, where_file),
+        cloudflare=cloudflare_value,
         backend=_backend(network, where_file),
         pasta_options=_pasta_options(network, where_file),
         zram=zram.knob(document, str(where_file)),
@@ -342,6 +404,36 @@ def _edge(table: dict, where_file: Any) -> Edge:
             errors.HOST_NOT_AS_ASSUMED,
         )
     return Edge(dashboard=dashboard, origin_allowlist=allowlist)
+
+
+def _cloudflare(table: dict, where_file: Any) -> Cloudflare:
+    where = f"{where_file} [cloudflare]"
+    session_duration = table.get("session_duration", CLOUDFLARE_DEFAULTS["session_duration"])
+    if not isinstance(session_duration, str):
+        raise _type_error(str(where_file), "cloudflare.session_duration", "a duration")
+    durations.parse(session_duration, f"{where} session_duration")
+    token_name = table.get("token_name", CLOUDFLARE_DEFAULTS["token_name"])
+    if not isinstance(token_name, str):
+        raise _type_error(str(where_file), "cloudflare.token_name", "a string")
+    booleans = {}
+    for key in ("gateway_passthrough", "gateway_policy", "dashboard_gateway_policy"):
+        value = table.get(key, CLOUDFLARE_DEFAULTS[key])
+        if not isinstance(value, bool):
+            raise _type_error(str(where_file), f"cloudflare.{key}", "a boolean")
+        booleans[key] = value
+    return Cloudflare(
+        account=_str(table, "account", where),
+        zone=_str(table, "zone", where),
+        zone_name=_str(table, "zone_name", where),
+        virtual_network=_str(table, "virtual_network", where),
+        access_policy=_str(table, "access_policy", where),
+        team_name=_str(table, "team_name", where),
+        session_duration=session_duration,
+        token_name=token_name,
+        gateway_passthrough=booleans["gateway_passthrough"],
+        gateway_policy=booleans["gateway_policy"],
+        dashboard_gateway_policy=booleans["dashboard_gateway_policy"],
+    )
 
 
 def _share(table: dict, where_file: Any) -> Share:

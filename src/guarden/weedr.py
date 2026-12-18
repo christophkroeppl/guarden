@@ -23,6 +23,7 @@ from guarden import (
     basicauth,
     cli,
     clone,
+    cloudflare,
     conf,
     creator,
     credentials,
@@ -170,6 +171,15 @@ MODULE = (
     ("remove", "the inverse, in the order spec 6.2 states"),
 )
 
+CLOUDFLARE = (
+    ("plan", "show the Cloudflare resources approved routes need"),
+    ("apply", "create or update owned Cloudflare resources"),
+    ("check", "report Cloudflare drift, missing approvals and conflicts"),
+    ("destroy", "delete only state-owned Cloudflare resources"),
+    ("grant", "approve a route's Cloudflare class (root only)"),
+    ("revoke", "revoke a route's Cloudflare approval (root only)"),
+)
+
 PROJECT = (
     ("list", "every project and the tracks its refs may deploy to"),
     ("add", "register a project and its repository"),
@@ -177,6 +187,10 @@ PROJECT = (
     ("keys", "the poke keys installed for a project"),
     ("grant", "install one poke key, bound to this project by a forced command"),
     ("revoke", "remove one poke key"),
+)
+
+HOSTS = (
+    ("retire", "remove the retired weedr/cloudflared /etc/hosts fence with a backup"),
 )
 
 GROUPS = (
@@ -188,6 +202,8 @@ GROUPS = (
     ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
     ("share", "the time-bounded grants that reach a tunnel route", SHARE),
     ("module", "the shipped bundles of services and shared programs", MODULE),
+    ("cloudflare", "Cloudflare private hostnames, published apps and Access", CLOUDFLARE),
+    ("hosts", "retire the old managed host /etc/hosts block", HOSTS),
     ("firewall", "the firewall rules a service asks for", FIREWALL),
     ("expose", "the per-service exposure record: loopback, tunnel or public", EXPOSE),
     ("basicauth", "the per-service opt-out from the default basic-auth middleware",
@@ -525,6 +541,16 @@ def build_parser() -> argparse.ArgumentParser:
     cli.add_json(top["module"]["verbs"]["list"])
     for verb in ("add", "remove"):
         top["module"]["verbs"][verb].add_argument("name", metavar="NAME", help="the module")
+
+    cf_grant = top["cloudflare"]["verbs"]["grant"]
+    cf_grant.add_argument("name", metavar="NAME", help="the service with the route")
+    cf_grant.add_argument("label", metavar="LABEL", help="the route label")
+    cf_grant.add_argument(
+        "klass", metavar="CLASS", help="private, published or published-public"
+    )
+    cf_revoke = top["cloudflare"]["verbs"]["revoke"]
+    cf_revoke.add_argument("name", metavar="NAME", help="the service with the route")
+    cf_revoke.add_argument("label", metavar="LABEL", help="the route label")
 
     share_issue = top["share"]["verbs"]["issue"]
     _add_service_name(share_issue, "the service, or one instance, whose route is shared")
@@ -2320,61 +2346,37 @@ def _converge_ingress() -> None:
         )
 
 
-def _sync_hosts() -> None:
-    """Rewrite the guarden-managed block in `/etc/hosts`.
-
-    Cloudflared resolves private hostnames through the host's resolver, and
-    the only way to make a name resolve to the pasta alias without a
-    capability is a hosts entry.  The block is fenced so an operator's own
-    entries are never touched.
-    """
+def _retire_managed_hosts() -> bool:
+    """Remove the old fenced cloudflared block, keeping one backup."""
     import re
-    import tomllib
-
-    hosts: set[str] = set()
-    shared = paths.SHARED
-    if shared.is_dir():
-        for route_file in sorted(shared.glob("*/routes.toml")):
-            try:
-                with route_file.open("rb") as handle:
-                    data = tomllib.load(handle)
-            except (OSError, tomllib.TOMLDecodeError):
-                continue
-            for entry in data.get("cloudflared", []):
-                host = entry.get("host")
-                if isinstance(host, str) and host:
-                    hosts.add(host)
 
     begin = "# BEGIN guarden cloudflared (managed — do not edit)"
     end = "# END guarden cloudflared"
     hosts_path = Path("/etc/hosts")
     try:
         text = hosts_path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        text = ""
-    text = re.sub(
+    except OSError:
+        return False
+    if begin not in text and end not in text:
+        return False
+    backup = paths.TUNNEL / "hosts.pre-retirement.bak"
+    try:
+        paths.TUNNEL.mkdir(parents=True, exist_ok=True)
+        if not backup.is_file():
+            backup.write_text(text, encoding="utf-8")
+            os.chmod(backup, 0o600)
+    except OSError:
+        pass
+    cleaned = re.sub(
         re.escape(begin) + r".*?" + re.escape(end) + r"\n?",
         "",
         text,
         flags=re.DOTALL,
     )
-    edge_dynamic = Path("/var/lib/guarden/edge/dynamic")
-    if edge_dynamic.is_dir():
-        for edge_file in sorted(edge_dynamic.glob("*.yml")):
-            try:
-                etext = edge_file.read_text(encoding="utf-8")
-            except OSError:
-                continue
-            for match in re.finditer(r"Host\(`([^`]+)`\)", etext):
-                host = match.group(1)
-                if isinstance(host, str) and host.endswith(".guarden"):
-                    hosts.add(host)
-
-    if hosts:
-        block = begin + "\n" + "".join(f"10.0.2.2 {name}\n" for name in sorted(hosts)) + end + "\n"
-        text = text.rstrip("\n") + "\n" + block
-    hosts_path.write_text(text, encoding="utf-8")
-
+    if cleaned != text:
+        hosts_path.write_text(cleaned, encoding="utf-8")
+        return True
+    return False
 
 def _sync_routes() -> bool:
     """`roots sync`, as `guarden`: a route change the edge reads without a restart."""
@@ -2386,7 +2388,6 @@ def _sync_routes() -> bool:
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
         )
         return False
-    _sync_hosts()
     return True
 
 
@@ -2617,6 +2618,16 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
+    for label, _klass in (getattr(record, "cloudflare_routes", {}) or {}).items():
+        if record.route_destinations.get(label) != "tunnel":
+            raise errors.GuardenError(
+                f"{record.service}: route {label!r} has a root-owned Cloudflare approval and "
+                f"the new exposure would make its destination "
+                f"{record.route_destinations.get(label)!r}, not tunnel; revoke the approval "
+                f"with `weedr cloudflare revoke {record.service} {label}` and prune its "
+                f"resources before moving the route away from the tunnel",
+                errors.REJECTED_INPUT,
+            )
     service.claim_route_hosts(record, track, record.route_destinations, config)
     with conf.lock("registry"):
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
@@ -2889,6 +2900,64 @@ def _reprobe(args) -> int:
     return 0
 
 
+def _hosts_retire(args) -> int:
+    del args
+    if _retire_managed_hosts():
+        sys.stdout.write("retired the guarden cloudflared /etc/hosts fence\n")
+    else:
+        sys.stdout.write("no guarden cloudflared /etc/hosts fence to retire\n")
+    return 0
+
+
+def _cloudflare_lines(lines: list[str]) -> None:
+    for line in lines:
+        stream = sys.stderr if line.startswith("warning: ") else sys.stdout
+        stream.write(f"{line}\n")
+
+
+def _cloudflare_plan(args) -> int:
+    del args
+    status, lines = cloudflare.plan()
+    _cloudflare_lines(lines)
+    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
+
+
+def _cloudflare_apply(args) -> int:
+    del args
+    status, lines = cloudflare.apply()
+    _cloudflare_lines(lines)
+    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
+
+
+def _cloudflare_check(args) -> int:
+    del args
+    status, lines = cloudflare.check()
+    _cloudflare_lines(lines)
+    return 1 if status in (cloudflare.DRIFT, cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
+
+
+def _cloudflare_destroy(args) -> int:
+    del args
+    status, lines = cloudflare.destroy()
+    _cloudflare_lines(lines)
+    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
+
+
+def _cloudflare_grant(args) -> int:
+    cloudflare.grant(args.name, args.label, args.klass)
+    sys.stdout.write(f"{args.name} {args.label} cloudflare {args.klass}\n")
+    return 0
+
+
+def _cloudflare_revoke(args) -> int:
+    changed = cloudflare.revoke(args.name, args.label)
+    if changed:
+        sys.stdout.write(f"{args.name} {args.label} cloudflare approval removed\n")
+    else:
+        sys.stdout.write(f"{args.name} {args.label} has no cloudflare approval\n")
+    return 0
+
+
 HANDLERS = {
     "weedr project list": projects.list_json,
     "weedr project add": projects.do_add,
@@ -2953,6 +3022,13 @@ HANDLERS = {
     "weedr share revoke": _share_revoke,
     "weedr share list": _share_list,
     "weedr share reconcile": _share_reconcile,
+    "weedr cloudflare plan": _cloudflare_plan,
+    "weedr cloudflare apply": _cloudflare_apply,
+    "weedr cloudflare check": _cloudflare_check,
+    "weedr cloudflare destroy": _cloudflare_destroy,
+    "weedr cloudflare grant": _cloudflare_grant,
+    "weedr cloudflare revoke": _cloudflare_revoke,
+    "weedr hosts retire": _hosts_retire,
 }
 
 

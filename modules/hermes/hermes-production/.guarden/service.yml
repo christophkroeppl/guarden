@@ -24,6 +24,7 @@ routes:
     port: 9119
     host: hermes
     auth: true
+    cloudflare: private
 
 ssh:
   - container: hermes

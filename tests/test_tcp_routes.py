@@ -280,7 +280,7 @@ class FirewallTcpTest(unittest.TestCase):
             with mock.patch.object(
                 firewall.tcpslots, "edge_publication", return_value=20010
             ):
-                with mock.patch.object(firewall, "tunnel_uids", return_value={1200}):
+                with mock.patch.object(firewall, "tunnel_connector_uids", return_value={1200}):
                     lines = firewall.tunnel_slot_accept_lines()
         self.assertEqual(len(lines), 1)
         self.assertIn("uid-owner 1200", lines[0])

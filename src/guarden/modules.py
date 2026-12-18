@@ -24,7 +24,9 @@ from typing import Any
 from guarden import conf, edgeconf, errors, names, paths
 
 TOP_LEVEL_KEYS = {"name", "requires", "services", "switches"}
-SERVICE_KEYS = {"service", "ingress", "tcp_ingress", "api", "tunnel_entrypoint"}
+SERVICE_KEYS = {
+    "service", "ingress", "tcp_ingress", "api", "tunnel_entrypoint", "tunnel_tls_entrypoint",
+}
 SWITCH_KEYS = {"program"}
 PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes")
 
@@ -39,6 +41,7 @@ class Service:
     ingress: tuple[str, ...]
     api: bool
     tunnel_entrypoint: str = ""
+    tunnel_tls_entrypoint: str = ""
     tcp_ingress: tuple[str, ...] = ()
 
 
@@ -209,6 +212,9 @@ def read(name: str) -> Module:
                 api=_bool(row, "api", f"{where} the service {service}"),
                 tunnel_entrypoint=_str(
                     row, "tunnel_entrypoint", f"{where} the service {service}", ""
+                ),
+                tunnel_tls_entrypoint=_str(
+                    row, "tunnel_tls_entrypoint", f"{where} the service {service}", ""
                 ),
                 tcp_ingress=tuple(_ingress(row, service, where, key="tcp_ingress")),
             )
@@ -392,6 +398,69 @@ def check_entrypoints(module: Module, service: str, found: dict[str, edgeconf.En
             f"source enables the traefik API on no entrypoint, so the publication it allocates "
             f"would be accepted by the firewall and answered by nothing"
         )
+    if declared is not None:
+        for field, endpoint in (
+            ("tunnel_entrypoint", declared.tunnel_entrypoint),
+            ("tunnel_tls_entrypoint", declared.tunnel_tls_entrypoint),
+        ):
+            if endpoint:
+                _check_tunnel_entrypoint(
+                    module, service, field, endpoint, found, plain,
+                    {item for name, item, _, _ in module.tcp_forwards() if name == service},
+                )
+
+
+def _check_tunnel_entrypoint(
+    module: Module,
+    service: str,
+    field: str,
+    endpoint: str,
+    found: dict[str, edgeconf.Entrypoint],
+    plain: set[str],
+    tcp_endpoints: set[str],
+) -> None:
+    entry = found.get(endpoint)
+    if entry is None:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"its shipped unit source declares {', '.join(found) or 'no entrypoint'}"
+        )
+    if field == "tunnel_tls_entrypoint" and not entry.tls:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"that entrypoint does not terminate TLS"
+        )
+    if entry.redirect:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"that entrypoint is a redirect"
+        )
+    if entry.api:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"that entrypoint serves the API"
+        )
+    if endpoint in plain or endpoint in tcp_endpoints:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"that entrypoint is also declared in ingress or tcp_ingress"
+        )
+    if field == "tunnel_tls_entrypoint" and endpoint == "websecure":
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares tunnel_tls_entrypoint = 'websecure' for "
+            f"{service}, and the public entrypoint cannot also be the tunnel entrypoint"
+        )
+    if not entry.port:
+        raise errors.GuardenError(
+            f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, and "
+            f"that entrypoint binds no port"
+        )
+    for other_name, other in found.items():
+        if other_name != endpoint and other.port == entry.port:
+            raise errors.GuardenError(
+                f"the module {module.name!r} declares {field} = {endpoint!r} for {service}, "
+                f"and {other_name!r} binds the same container port :{entry.port}"
+            )
 
 
 def listing(config) -> dict[str, list[str]]:

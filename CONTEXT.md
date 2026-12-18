@@ -248,12 +248,11 @@ measured: `soil install` derives it from the `-g` in `[network] pasta_options` a
 _Avoid_: host-gateway, host.containers.internal, publication
 
 **hosts block**:
-The fenced `# BEGIN guarden cloudflared` / `# END guarden cloudflared` region of the host's
-`/etc/hosts` that `weedr` rewrites after `roots sync`, one sorted `10.0.2.2 <name>` line per
-cloudflared tunnel host and per `.guarden` name the edge serves. It exists for consumers that
-resolve through the system resolver and cannot use `AddHost=`; it is not a service name map and
-grants no reach. Everything outside the fence is the operator's. The address is the literal
-`10.0.2.2`, not the configured alias, so it does not follow a range change.
+The generated `/var/lib/guarden/tunnel/hosts` file mounted at `/etc/hosts` in the cloudflared
+container, with localhost entries and one `<ingress.alias> <name>` line per private, preview and
+dashboard hostname. It exists for consumers that resolve through the system resolver and cannot
+use `AddHost=`; it is not a service name map and grants no reach. The old `weedr`-managed fenced
+block in the host `/etc/hosts` is retired by owned convergence with a backup.
 _Avoid_: name map, DNS, resolver
 
 **probe**:

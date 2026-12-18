@@ -91,6 +91,8 @@ GUARDEN_MAY = frozenset(
         "weedr firewall list",
         "weedr firewall show",
         "weedr firewall sync",
+        "weedr cloudflare plan",
+        "weedr cloudflare check",
         "weedr service list",
         "weedr service status",
         "weedr service commit",

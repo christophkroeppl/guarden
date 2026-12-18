@@ -117,7 +117,10 @@ run grep -qxF '  - hostname: "web.tunnel.example.net"' \
     "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
 assert_exit 0
 assert_file_has "$prod_svc_conf" \
-    "mod owner uid-owner $tunnel_uid daddr 127.0.0.1 proto tcp dport $prodpub jump ACCEPT;"
+    "mod owner uid-owner $edge_uid daddr 127.0.0.1 proto tcp dport $prodpub jump ACCEPT;"
+[ "$(grep -cE "uid-owner $tunnel_uid daddr 127\.0\.0\.1 proto tcp dport $prodpub jump ACCEPT;" \
+    "$prod_svc_conf" || true)" = 0 ] \
+    || _fail "the tunnel connector holds a direct accept on an HTTP application publication"
 
 # 5. Grandfathering: the service created before the tunnel existed keeps its
 # loopback posture across a substantive re-ingest, because its record was made
@@ -175,7 +178,9 @@ assert_exit 0
     || _fail "the slice moved without a render: $(destination_of "$prodslice")"
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_missing "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
+assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
+assert_file_lacks "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml" 'hostname:'
+assert_file_has "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml" 'http_status:404'
 assert_file_missing "$GUARDEN_PREFIX/var/lib/guarden/edge/dynamic/routed-production.yml"
 # The render catches up and the file stays gone: what is published follows the
 # record, and the slice catching up later changes no answer.
@@ -186,4 +191,6 @@ assert_exit 0
     || _fail "the demotion rendered destination $(destination_of "$prodslice") after the render"
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_missing "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
+assert_file_exists "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml"
+assert_file_lacks "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml" 'hostname:'
+assert_file_has "$GUARDEN_PREFIX/var/lib/guarden/tunnel/config.yml" 'http_status:404'

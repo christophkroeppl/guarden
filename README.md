@@ -297,12 +297,11 @@ The mutator owns `50-services.conf` and the per-service chains under `services/`
 uid-matched filter set and any service's own granted forwarding; `soil` owns the other two, and
 neither program writes the other's files.
 
-The edge's names also resolve on the box. `weedr` keeps one fenced block in `/etc/hosts`
-(`# BEGIN guarden cloudflared` … `# END guarden cloudflared`): one `10.0.2.2 <name>` line for
-each cloudflared tunnel host and each `.guarden` name the edge serves, because those consumers
-resolve through the system resolver and cannot use `AddHost=`. It is the only `/etc/hosts`
-content guarden writes, your own entries outside the fence are untouched, and it is resolution
-only. The address is written literally, so it does not follow a changed gateway range.
+The edge's names also resolve in cloudflared. `roots` generates
+`/var/lib/guarden/tunnel/hosts` and the cloudflared unit mounts it at `/etc/hosts` read-only,
+with one `<ingress.alias> <name>` line per private, preview and dashboard hostname, plus
+localhost entries. The old `weedr`-managed `/etc/hosts` fence is retired by owned convergence
+with a backup; the generated file is resolution only and adds no firewall rule or publication.
 
 **There is no masquerade, and the `DNAT` plus `route_localnet` is the whole mechanism.** An
 earlier draft of this document said otherwise and was wrong:

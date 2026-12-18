@@ -25,30 +25,21 @@
 # the forwarding worked. The edge's publication is the address the edge
 # actually binds (t50-slice makes the same point).
 #
-# **It goes to the edge's TLS publication, over plain HTTP, and that is
-# deliberate.** The routers `roots` renders are attached to `websecure` — the
-# entrypoint that terminates TLS — and a request has to reach THAT
-# entrypoint's container port, because the redirect entrypoint answers a
-# redirect before any router is consulted. Over plain HTTP the router matches
-# and the chain is visible end to end; over HTTPS it does not match at all,
-# because the rendered router carries no `tls:` section. The block at the end
-# of this file sets that out in full, with the measurement, and names it as
-# the defect it is. This suite asserts the chain that is real today and says
-# plainly what it does not claim.
+# **It goes to the edge's TLS publication over HTTPS.** The routers `roots`
+# renders for edge routes are attached to `websecure`, carry
+# `certResolver: le`, and the listener terminates TLS. The request uses
+# `curl -sk` (a throwaway machine has no ACME certificate) and reaches the
+# router and basic-auth chain end to end.
 #
-# What this suite therefore claims, and what it does not:
+# What this suite claims:
 #
-#   it claims   the edge is running, the route file names a router per
-#               instance, that router's rule carries the instance's own path
-#               and points at the instance's own publication, the EDGE has
-#               loaded that router, the edge's own load balancer has reached
-#               each instance, the firewall grants the edge's uid on that
-#               publication, and a request carrying the preview's own host
-#               and path is answered by the preview's own basic-auth policy
-#               and reaches the preview's container with the right credential;
-#   it does not claim  that an HTTPS request is served, because today the
-#               rendered router does not match on a TLS entrypoint. That is
-#               reported, not papered over.
+#   the edge is running, the route file names a router per instance, that
+#   router's rule carries the instance's own path and points at the
+#   instance's own publication, the EDGE has loaded that router, the edge's
+#   own load balancer has reached each instance, the firewall grants the
+#   edge's uid on that publication, and a request carrying the preview's own
+#   host and path is answered by the preview's own basic-auth policy and
+#   reaches the preview's container with the right credential.
 #
 # The firewall grant IS a live measurement: the rule is read out of the running
 # ruleset with `iptables-legacy -S`, which is the table that holds it.
@@ -88,22 +79,19 @@ assert_not_rejected
 # The edge's own publications, read from its registry: the redirect entrypoint
 # and the TLS one.
 #
-# **The request below goes to the TLS publication, over plain HTTP.** That is
-# deliberate and it is measured: the routers `roots` renders are attached to
-# `websecure` — the entrypoint that terminates TLS — and the request has to
-# reach THAT entrypoint's container port, because a router attached to the
-# redirect entrypoint would answer a redirect instead of the container. The
-# edge's own routing entrypoints are the serving ones (`edgeconf.
-# routing_entrypoints` drops the redirect and the API), so `websecure` is
-# where the chain lives. Over HTTPS the router does not match, for the reason
-# the block at the end of this file sets out in full.
+# **The request below goes to the TLS publication over HTTPS with -k.** The
+# router is on `websecure` with the ACME resolver, and the redirect
+# entrypoint would answer 301 before any router is consulted.
 edge_registry=/var/lib/guarden/registry/traefik-production.toml
 web_publication=$(sed -n 's/^web = \([0-9]*\)$/\1/p' "$edge_registry")
 tls_publication=$(sed -n 's/^websecure = \([0-9]*\)$/\1/p' "$edge_registry")
+warp_publication=$(sed -n 's/^warpsecure = \([0-9]*\)$/\1/p' "$edge_registry")
 [ -n "$web_publication" ] \
     || _fail "the edge holds no web publication, so there is nothing to request"
 [ -n "$tls_publication" ] \
     || _fail "the edge holds no websecure publication, so there is nothing to request"
+[ -n "$warp_publication" ] \
+    || _fail "the edge holds no warpsecure publication"
 
 # Two instances of ONE service, because the collision this suite exists for is
 # between two instances of one service: same route host, same container name
@@ -338,6 +326,8 @@ done
 run ss -ltn
 assert_exit 0
 assert_stdout_has "127.0.0.1:$web_publication"
+assert_stdout_has "127.0.0.1:$tls_publication"
+assert_stdout_has "127.0.0.1:$warp_publication"
 
 # --- the edge is READY, not merely started ----------------------------------
 # **`is-active` is not readiness, and this is the one wait the file needs.**
@@ -415,26 +405,9 @@ assert_stdout_has "http://routed-preview:$pub_a"
 assert_stdout_has "http://routed-preview:$pub_b"
 assert_stdout_has "UP"
 
-# **And the request itself, over PLAIN HTTP to the edge's TLS publication.**
-#
-# **This is not a workaround and not a fudge; it is where the chain is
-# measurable today, and the reason is measured.** `roots` renders the edge's
-# routers with no `tls:` section (`src/guarden/templates/edge-routes.yml.j2`)
-# and attaches them to `websecure`, the entrypoint that terminates TLS. In
-# traefik v3 a router on a TLS entrypoint matches only if it carries a `tls:`
-# section; without one it never matches and the request falls through to
-# traefik's default handler. Measured on a real machine: the same request over
-# HTTPS answers 404 (traefik's own, 19 bytes), and over plain HTTP to the same
-# container port answers 401 — the router matched and the basic-auth
-# middleware answered.
-#
-# So this suite asserts the link that is real — the router matches, it points
-# at the instance's own publication, the firewall admits the edge's uid on
-# that publication, and the instance's own port answers the host — and it
-# does NOT claim an HTTPS fetch works. That gap is a defect in the renderer,
-# it is reported as such, and it is not this suite's to paper over: a `tls:`
-# section needs a certificate, a throwaway machine cannot complete ACME, and
-# the template is not this file's to change.
+# **And the request itself, over HTTPS to the edge's TLS publication with -k.**
+# A throwaway machine cannot complete ACME, so the router still matches and
+# serves the default certificate while its resolver is declared.
 #
 # **The answer is 401, and that IS the claim.** A 401 with a `WWW-Authenticate`
 # header is the basic-auth middleware answering, which means the router
@@ -478,8 +451,8 @@ password=$(cat "$GUARDEN_STDOUT")
 # red and not slow.
 answer=''
 for _ in $(seq 1 30); do
-    run curl -s -o /dev/null -w '%{http_code}' \
-        -H 'Host: preview.web' "http://127.0.0.1:$tls_publication/alpha" || true
+    run curl -sk -o /dev/null -w '%{http_code}' \
+        -H 'Host: preview.web' "https://127.0.0.1:$tls_publication/alpha" || true
     answer=$(cat "$GUARDEN_STDOUT")
     case "$answer" in
         401) break ;;
@@ -491,8 +464,8 @@ done
 
 # And the wrong host answers 404 — which is what makes the 401 above a claim
 # about the ROUTE and not about the edge being up.
-run curl -s -o /dev/null -w '%{http_code}' \
-    -H 'Host: nosuchhost.example' "http://127.0.0.1:$tls_publication/alpha" || true
+run curl -sk -o /dev/null -w '%{http_code}' \
+    -H 'Host: nosuchhost.example' "https://127.0.0.1:$tls_publication/alpha" || true
 assert_stdout_has "404"
 
 # And with the service's OWN credential the request reaches the BACKEND, which
@@ -506,7 +479,7 @@ assert_stdout_has "404"
 # is what says WHO answered. Traefik's own default handler answers with no
 # server header at all, so the header is the discriminator between "the edge
 # answered because no router matched" and "the preview's container answered".
-run curl -s -D - -o /dev/null \
+run curl -sk -D - -o /dev/null \
     -u "routed-preview:$password" \
-    -H 'Host: preview.web' "http://127.0.0.1:$tls_publication/alpha" || true
+    -H 'Host: preview.web' "https://127.0.0.1:$tls_publication/alpha" || true
 assert_stdout_has "nginx"
