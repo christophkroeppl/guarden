@@ -19,7 +19,7 @@ and compares what the SPEC SAYS to what the allocator RETURNS:
   * the spec's own examples must be names the allocator can produce, so each
     is checked by ALLOCATING it rather than by reading it;
   * `host.domain` must be stated as the `${domain}` substitution source only;
-    the repository states the base host in full and guarden appends no domain;
+    the repository states the base host, and guarden appends no domain;
   * `tunnel_domain` must not add a suffix to a route or preview host.
 
 **It runs in a machine and not on the checkout.** It imports guarden's own
@@ -188,8 +188,9 @@ def main(argv: list[str]) -> int:
     flat_four = " ".join(four.split())
     flat_lower = flat_four.lower()
     check(
-        "the repository states the base host in full" in flat_lower,
-        "spec §4 does not say the repository states the base host in full",
+        "the repository states the base host, and guarden appends no domain" in flat_lower,
+        "spec §4 does not say the repository states the base host, and guarden appends "
+        "no domain",
     )
     check(
         "guarden appends no domain" in flat_lower,

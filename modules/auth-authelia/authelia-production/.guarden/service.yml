@@ -6,7 +6,7 @@
 #
 # The route is how sign-in is reached, and it is an ordinary `routes:` entry —
 # the edge still holds 80 and 443 and forwards them, and it dials this service's
-# loopback publication on the label `authelia`.
+# loopback publication on the route host `authelia.${domain}`.
 #
 # **`auth: true` is declared here on purpose.** A provider behind itself cannot
 # answer its own sign-in page, and the fix for that is not "remember not to

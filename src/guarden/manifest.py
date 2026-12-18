@@ -1172,6 +1172,79 @@ def _builds(value: Any, path: Path) -> list[Build]:
     return out
 
 
+def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
+    yaml = _yaml()
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError as exc:
+        raise errors.GuardenError(
+            f"the manifest {path} is not valid YAML: {errors.oneline(str(exc))}"
+        ) from exc
+    if root is None:
+        return text
+
+    def value_of(node: Any, key: str) -> Any:
+        if not isinstance(node, yaml.MappingNode):
+            return None
+        for key_node, value_node in node.value:
+            if isinstance(key_node, yaml.ScalarNode) and key_node.value == key:
+                return value_node
+        return None
+
+    routes = value_of(root, "routes")
+    if not isinstance(routes, yaml.SequenceNode):
+        return text
+    replacements: list[tuple[int, int, str]] = []
+    for entry in routes.value:
+        host_node = value_of(entry, "host")
+        if not isinstance(host_node, yaml.ScalarNode) or not isinstance(host_node.value, str):
+            continue
+        container_node = value_of(entry, "container")
+        container = (
+            container_node.value
+            if isinstance(container_node, yaml.ScalarNode)
+            and isinstance(container_node.value, str)
+            else "?"
+        )
+        host = _route_host(host_node.value, container, domain, path)
+        if host == host_node.value:
+            continue
+        start = host_node.start_mark.index
+        end = host_node.end_mark.index
+        segment = text[start:end]
+        if DOMAIN_PLACEHOLDER not in segment:
+            continue
+        replacements.append(
+            (start, end, segment.replace(DOMAIN_PLACEHOLDER, domain))
+        )
+    for start, end, replacement in sorted(replacements, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
+
+
+def has_domain_placeholder(text: str, path: Path) -> bool:
+    yaml = _yaml()
+    try:
+        root = yaml.compose(text)
+    except yaml.YAMLError:
+        return DOMAIN_PLACEHOLDER in text
+    if root is None:
+        return False
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, yaml.ScalarNode):
+            if isinstance(node.value, str) and DOMAIN_PLACEHOLDER in node.value:
+                return True
+        elif isinstance(node, (yaml.SequenceNode, yaml.MappingNode)):
+            for item in node.value:
+                if isinstance(item, tuple):
+                    stack.extend(item)
+                else:
+                    stack.append(item)
+    return False
+
+
 def _route_host(value: Any, container: str, domain: str, path: Path) -> Any:
     if not isinstance(value, str):
         return value

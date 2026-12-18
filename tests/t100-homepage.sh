@@ -166,6 +166,7 @@ publication=$(sed -n 's/^homepage = \([0-9]*\)$/\1/p' "$registry")
 [ "$publication" -ge 20000 ] && [ "$publication" -le 32767 ] \
     || _fail "publication $publication is outside ingress.publication_range"
 assert_file_has "$registry" '"homepage.example.com" = "homepage.example.com"'
+assert_file_lacks "$registry" 'homepage = "homepage"'
 assert_file_lacks "$registry" '${domain}'
 
 # The rendered dashboard unit, and the pod it belongs to: one loopback

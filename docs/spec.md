@@ -499,6 +499,7 @@ dashboard_gateway_policy = false
 # max_gib = 1
 
 [modules]
+# homepage's shipped route uses ${domain}; set [host] domain before adding it
 enabled = ["gate-traefik", "homepage"]
 
 [[environments]]  # a track
@@ -1484,15 +1485,15 @@ Validation rules:
 - **A base host that already starts with a configured track's non-empty `host_prefix` is
   refused.** With `preview.` configured, a manifest writing `preview.example.com` would
   allocate `preview.preview.example.com`; the allocator refuses the base host by name.
-- **The repository states the base host in full, and guarden appends no domain.**
-  `host.domain` is only the source of the `${domain}` manifest substitution (the
-  substitution rule below); a route's base host may write `name.${domain}` for
-  the host's configured domain, substituted before HOST_RE validation and before
-  allocation, and the substituted result is the base host the track's root-owned
-  `host_prefix` is prepended to. `${domain}` is refused when `[host] domain` is
-  empty, and every other placeholder is refused. `host.domain` is not appended to
-  a route's base host and does not constrain which host a repository states. A
-  repository that wants `app.example.net` writes that as its base host, and the
+- **The repository states the base host, and guarden appends no domain.**
+  A base host may be written literally or use the `${domain}` substitution from
+  `host.domain` (the substitution rule below): for example `name.${domain}`
+  becomes `name.example.com` with `[host] domain = "example.com"`. The
+  substituted result is validated and is the base host the track's root-owned
+  `host_prefix` is prepended to; `${domain}` is refused when `[host] domain` is
+  empty, and every other placeholder is refused. `host.domain` is not appended
+  to a route's base host and does not constrain which host a repository states.
+  A repository that wants `app.example.net` writes that as its base host, and the
   track's root-owned `host_prefix` is the only thing guarden prepends.
 - **The earlier revision combined the label and the domain and validated nothing.** It made the
   full name the label inside `host.domain`, and it validated neither the label nor the result — so

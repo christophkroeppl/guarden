@@ -24,13 +24,15 @@ renamed is a data problem and not a cosmetic one.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
-import time
 import shutil
+import stat
 import sys
 import tempfile
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -226,7 +228,7 @@ def _deploy_tree(source: Source, name: str) -> Path:
     return paths.service_home(name)
 
 
-def _app_name(source: Source, resolved, tree: Path) -> str:
+def _app_name(source: Source, resolved, tree: Path, domain: str = "") -> str:
     """The app this deploy is of, by name, from the one thing that says it.
 
     **A repository that ships one app at its root answers that app whatever the
@@ -251,7 +253,7 @@ def _app_name(source: Source, resolved, tree: Path) -> str:
     **A `one-service` repository ships every app in one service**, so the
     service name carries no app segment and the app is the tree root.
     """
-    shipped = apps_mod.discover(tree)
+    shipped = apps_mod.discover(tree, domain=domain)
     if len(shipped) == 1 and not shipped[0].name:
         return apps_mod.ROOT_APP
     if len(shipped) > 1 and shipped[0].grouping == manifest_mod.GROUPING_ONE_SERVICE:
@@ -282,7 +284,7 @@ def _app_name(source: Source, resolved, tree: Path) -> str:
     return apps_mod.ROOT_APP
 
 
-def _deploy_root(source: Source, resolved, tree: Path) -> str:
+def _deploy_root(source: Source, resolved, tree: Path, domain: str = "") -> str:
     """The app root inside the tree, refused unless that tree ships the app.
 
     Discovery is by the manifest's location (spec 5.3), so the refusal names the
@@ -290,7 +292,9 @@ def _deploy_root(source: Source, resolved, tree: Path) -> str:
     a deploy that asked for the old name meets the list rather than a service
     nobody deployed.
     """
-    return apps_mod.resolve(tree, _app_name(source, resolved, tree)).relative(tree)
+    return apps_mod.resolve(
+        tree, _app_name(source, resolved, tree, domain), domain=domain
+    ).relative(tree)
 
 
 def _source_label(source: Source) -> tuple[str, list[str]]:
@@ -352,10 +356,11 @@ def create(
 ) -> Outcome:
     existing = registry.load(resolved.name)
     tree = _deploy_tree(source, resolved.name)
-    app = _deploy_root(source, resolved, tree)
+    _refuse_symlinked_manifests(tree)
+    app = _deploy_root(source, resolved, tree, config.domain)
     directory = tree.joinpath(*app.split("/")) if app else tree
     held = source.kind == "service"
-    shipped = apps_mod.discover(tree, resolved.track.name)
+    shipped = apps_mod.discover(tree, resolved.track.name, config.domain)
     if not app or len(shipped) <= 1:
         apps_mod.order(shipped, domain=config.domain)
     one_service = len(shipped) > 1 and shipped[0].grouping == manifest_mod.GROUPING_ONE_SERVICE
@@ -443,9 +448,6 @@ def create(
 
     _make_tree(resolved.name, owner, resolved.escaped_ref)
     _copy_source(tree, resolved.name, owner, manifest.config_files)
-    _resolve_manifest_domain(
-        paths.service_home(resolved.name) / manifest_path.relative_to(tree), config.domain
-    )
 
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
     if manifest_path != base_manifest_path and manifest_path.is_file():
@@ -453,7 +455,7 @@ def create(
         home_manifest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(manifest_path, home_manifest, follow_symlinks=False)
         conf.set_owner(home_manifest, owner)
-        _resolve_manifest_domain(home_manifest, config.domain)
+    _resolve_home_manifests(paths.service_home(resolved.name), config.domain)
 
     with conf.lock("overrides"):
         granted = overrides_mod.seeded(resolved.track, overrides_mod.load(resolved.name))
@@ -1584,15 +1586,104 @@ def _reap_staging(parent: Path) -> None:
             entry.unlink(missing_ok=True)
 
 
+def _manifest_yml_files(root: Path) -> list[Path]:
+    if root.is_symlink():
+        raise errors.GuardenError(
+            f"the manifest tree {root} is a symbolic link; manifests must be regular files"
+        )
+    if not root.is_dir():
+        return []
+    found: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        base = Path(dirpath)
+        relative = base.relative_to(root)
+        for directory in list(dirnames):
+            if directory == ".guarden" and (base / directory).is_symlink():
+                raise errors.GuardenError(
+                    f"the manifest directory {base / directory} is a symbolic link; "
+                    f"manifests must be regular files"
+                )
+        dirnames[:] = sorted(
+            directory
+            for directory in dirnames
+            if not _excluded_from_source(
+                relative / directory if relative.parts else Path(directory)
+            )
+        )
+        for name in sorted(filenames):
+            path = base / name
+            if name.endswith(".yml") and ".guarden" in path.relative_to(root).parts:
+                found.append(path)
+    return found
+
+
+def _manifest_file_stat(path: Path) -> os.stat_result | None:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the manifest {path} could not be inspected: {exc.strerror}"
+        ) from exc
+    if stat.S_ISLNK(info.st_mode):
+        raise errors.GuardenError(
+            f"the manifest {path} is a symbolic link; a manifest must be a regular file"
+        )
+    if not stat.S_ISREG(info.st_mode):
+        raise errors.GuardenError(
+            f"the manifest {path} is not a regular file; a manifest must be a regular file"
+        )
+    return info
+
+
+def _read_manifest_text(path: Path) -> str:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise errors.GuardenError(
+                f"the manifest {path} is a symbolic link; a manifest must be a regular file"
+            ) from exc
+        raise errors.GuardenError(
+            f"the manifest {path} could not be read: {exc.strerror}"
+        ) from exc
+    with os.fdopen(fd, encoding="utf-8") as stream:
+        return stream.read()
+
+
 def _resolve_manifest_domain(path: Path, domain: str) -> None:
-    if not domain or not path.is_file():
+    info = _manifest_file_stat(path)
+    if info is None:
         return
-    text = path.read_text(encoding="utf-8")
-    if manifest_mod.DOMAIN_PLACEHOLDER not in text:
+    text = _read_manifest_text(path)
+    updated = manifest_mod.resolve_route_hosts(text, path, domain)
+    if updated == text:
         return
-    path.write_text(
-        text.replace(manifest_mod.DOMAIN_PLACEHOLDER, domain), encoding="utf-8"
+    conf.write_file(
+        path,
+        updated,
+        stat.S_IMODE(info.st_mode),
+        (info.st_uid, info.st_gid),
     )
+
+
+def _refuse_symlinked_manifests(root: Path) -> None:
+    for path in _manifest_yml_files(root):
+        _manifest_file_stat(path)
+
+
+def _resolve_home_manifests(home: Path, domain: str) -> None:
+    manifest_paths = _manifest_yml_files(home)
+    for path in manifest_paths:
+        _resolve_manifest_domain(path, domain)
+    for path in manifest_paths:
+        if manifest_mod.has_domain_placeholder(_read_manifest_text(path), path):
+            raise errors.GuardenError(
+                f"the manifest {path} still contains {manifest_mod.DOMAIN_PLACEHOLDER} "
+                f"after [host] domain substitution; set [host] domain in guarden.toml and "
+                f"resolve every manifest placeholder before deploying"
+            )
 
 
 def _flatten_one_service(

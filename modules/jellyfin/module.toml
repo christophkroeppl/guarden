@@ -20,6 +20,6 @@
 name = "jellyfin"
 
 [[services]]
-# The media server, reached through the edge on host jellyfin with the edge's
-# sign-in in front of it.
+# The media server, reached through the edge on host jellyfin.${domain} with the
+# edge's sign-in in front of it.
 service = "jellyfin-production"

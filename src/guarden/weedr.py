@@ -1533,7 +1533,7 @@ def _build(args) -> int:
         built = []
         app_dir = paths.app_home(resolved.name, record.app)
         if manifest.grouping == manifest_mod.GROUPING_ONE_SERVICE and not source.containers():
-            shipped = apps.discover(home)
+            shipped = apps.discover(home, domain=config.domain)
             for app in shipped:
                 app_dir = home / app.root.relative_to(home) if app.root != home else home
                 app_manifest = manifest_mod.read(

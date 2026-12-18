@@ -284,6 +284,8 @@ assert_file_has "$tunnel" 'hostname: "api.example.com"'
 # --- a route base host may write ${domain}, substituted before allocation ----
 seed "$other/.guarden/service.yml" "project: other" "units: .guarden/quadlet/" \
     "routes:" "  - container: web" "    port: 8080" '    host: dyn.${domain}'
+seed "$other/.guarden/service.preview.yml" "project: other" "units: .guarden/quadlet/" \
+    "routes:" "  - container: web" "    port: 8080" '    host: pv.${domain}'
 run weedr service ingest other-production --from poke other@9f2c1ab
 assert_exit 0
 run python3 "$GUARDEN_ROOT/tests/registryhost.py" "$registry/other-production.toml" \
@@ -293,6 +295,12 @@ assert_stdout_has "dyn.example.com"
 assert_file_lacks "$registry/other-production.toml" '${domain}'
 assert_file_lacks \
     /var/lib/guarden/services/other-production/home/.guarden/service.yml '${domain}'
+assert_file_has \
+    /var/lib/guarden/services/other-production/home/.guarden/service.preview.yml \
+    'host: pv.example.com'
+assert_file_lacks \
+    /var/lib/guarden/services/other-production/home/.guarden/service.preview.yml \
+    '${domain}'
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 assert_file_has "$tunnel" 'hostname: "dyn.example.com"'

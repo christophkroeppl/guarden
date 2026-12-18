@@ -195,6 +195,103 @@ class DomainPlaceholderTest(unittest.TestCase):
         self.assertNotIn("${domain}", output)
 
 
+class HomeManifestResolutionTest(unittest.TestCase):
+    def test_multi_app_and_non_active_env_manifests_are_resolved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            files = {
+                "apps/web/.guarden/service.yml": "web",
+                "apps/api/.guarden/service.yml": "api",
+                "apps/web/.guarden/service.preview.yml": "preview",
+            }
+            for relative, name in files.items():
+                path = home / relative
+                path.parent.mkdir(parents=True)
+                path.write_text(
+                    "project: shop\n"
+                    "units: .guarden/quadlet/\n"
+                    "routes:\n"
+                    "  - container: web\n"
+                    "    port: 3000\n"
+                    f"    host: {name}.${{domain}}\n",
+                    encoding="utf-8",
+                )
+            service._resolve_home_manifests(home, "example.com")
+            for relative, name in files.items():
+                text = (home / relative).read_text(encoding="utf-8")
+                self.assertIn(f"host: {name}.example.com", text)
+                self.assertNotIn("${domain}", text)
+
+    def test_home_refuses_a_remaining_domain_placeholder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            path = home / ".guarden" / "extra.yml"
+            path.parent.mkdir()
+            path.write_text("value: ${domain}\n", encoding="utf-8")
+            with self.assertRaises(errors.GuardenError) as caught:
+                service._resolve_home_manifests(home, "example.com")
+            self.assertIn("still contains ${domain}", str(caught.exception))
+
+    def test_home_keeps_a_domain_placeholder_in_a_comment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            path = home / ".guarden" / "service.yml"
+            path.parent.mkdir()
+            path.write_text(
+                "# keep ${domain}\n"
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "routes:\n"
+                "  - container: web\n"
+                "    port: 3000\n"
+                "    host: web.${domain}\n",
+                encoding="utf-8",
+            )
+            service._resolve_home_manifests(home, "example.com")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("# keep ${domain}", text)
+            self.assertIn("host: web.example.com", text)
+
+    def test_route_host_substitution_preserves_comments_and_other_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ".guarden" / "service.yml"
+            path.parent.mkdir()
+            path.write_text(
+                "# keep ${domain} in this comment\n"
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "routes:\n"
+                "  - container: web\n"
+                "    port: 3000\n"
+                "    host: web.${domain}  # ${domain} inline stays\n",
+                encoding="utf-8",
+            )
+            service._resolve_manifest_domain(path, "example.com")
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("# keep ${domain} in this comment", text)
+            self.assertIn("host: web.example.com  # ${domain} inline stays", text)
+            self.assertNotIn("host: web.${domain}", text)
+
+    def test_symlinked_manifest_is_refused_and_target_is_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "target.yml"
+            target.write_text(
+                "routes:\n"
+                "  - container: web\n"
+                "    port: 3000\n"
+                "    host: web.${domain}\n",
+                encoding="utf-8",
+            )
+            link = root / "service.yml"
+            link.symlink_to(target)
+            with self.assertRaises(errors.GuardenError) as caught:
+                service._resolve_manifest_domain(link, "example.com")
+            self.assertIn("symbolic link", str(caught.exception))
+            self.assertIn("${domain}", target.read_text(encoding="utf-8"))
+            self.assertTrue(link.is_symlink())
+
+
 class RefMatcherCharacterValidationTest(unittest.TestCase):
     def test_matcher_breaking_characters_are_refused_naming_ref_and_character(self) -> None:
         for ref, character, kind in (

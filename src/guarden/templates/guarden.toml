@@ -116,6 +116,8 @@ dashboard = "off"
 origin_allowlist = "off"
 
 [modules]
+# homepage's shipped route uses ${domain}; a fresh host with domain = "" fails
+# `weedr module add homepage` until [host] domain is set.
 enabled = ["gate-traefik", "homepage"]
 
 # A compressed swap device. This table is ABSENT by default and its absence is

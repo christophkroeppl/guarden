@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from guarden import apps, service
+from guarden import apps, errors, service
 
 
 class ManifestEnvSelectionTest(unittest.TestCase):
@@ -55,6 +55,34 @@ class ManifestEnvSelectionTest(unittest.TestCase):
             {"service.yml": "project: myapp\n", "service.staging.yml": "project: myapp\n"}
         )
         self.assertEqual(len(apps.discover(d, "staging")), 1)
+
+    def test_multi_app_placeholder_manifests_are_read_with_domain(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("web", "api"):
+                manifest_dir = root / "apps" / name / ".guarden"
+                manifest_dir.mkdir(parents=True)
+                (manifest_dir / "service.yml").write_text(
+                    "project: shop\n"
+                    "units: .guarden/quadlet/\n"
+                    "grouping: one-service-per-app\n"
+                    "routes:\n"
+                    f"  - container: {name}\n"
+                    "    port: 3000\n"
+                    f"    host: {name}.${{domain}}\n",
+                    encoding="utf-8",
+                )
+            discovered = apps.discover(root, "production", domain="example.com")
+            self.assertEqual([app.name for app in discovered], ["api", "web"])
+            self.assertTrue(
+                all(app.grouping == "one-service-per-app" for app in discovered)
+            )
+            self.assertEqual(
+                apps.resolve(root, "web", domain="example.com").name, "web"
+            )
+            with self.assertRaises(errors.GuardenError) as caught:
+                apps.discover(root, "production")
+            self.assertIn("[host] domain", str(caught.exception))
 
 
 if __name__ == "__main__":

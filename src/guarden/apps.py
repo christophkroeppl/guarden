@@ -93,7 +93,9 @@ def _host_owned(relative: Path) -> bool:
     return parts[: len(paths.QUADLET.parts[:2])] == paths.QUADLET.parts[:2]
 
 
-def discover(tree: Path, environment: str | None = None) -> list[App]:
+def discover(
+    tree: Path, environment: str | None = None, domain: str = ""
+) -> list[App]:
     """Every app this tree ships, by the manifest's location, sorted by root.
 
     **A name two apps share is refused**, because the name is what a service is
@@ -143,9 +145,11 @@ def discover(tree: Path, environment: str | None = None) -> list[App]:
             )
         seen[name] = root
         try:
-            document = manifest_mod.read(path)
+            document = manifest_mod.read(path, domain=domain)
             grouping = document.grouping
-        except errors.GuardenError:
+        except errors.GuardenError as exc:
+            if manifest_mod.DOMAIN_PLACEHOLDER in exc.message:
+                raise
             grouping = manifest_mod.GROUPING_DEFAULT
         found.append(App(name=name, root=root, grouping=grouping))
     return found
@@ -177,7 +181,7 @@ def named(apps: list[App], name: str) -> App | None:
     return None
 
 
-def resolve(tree: Path, name: str) -> App:
+def resolve(tree: Path, name: str, domain: str = "") -> App:
     """The app a service name names, or the refusal that says what the tree ships.
 
     The tree is **input** (spec 1.2) — a poke's staged tree, a service's copied
@@ -191,7 +195,7 @@ def resolve(tree: Path, name: str) -> App:
     resolve. A tree that ships apps and not *this* one is the other case, and
     there the list of what it does ship is the useful half.
     """
-    apps = discover(tree)
+    apps = discover(tree, domain=domain)
     app = named(apps, name)
     if app is not None:
         return app

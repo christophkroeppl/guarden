@@ -10,7 +10,8 @@
 #
 # The container binds loopback only (PublishPort=127.0.0.1:8096:8096), and
 # nothing forwards it until a route declares it. The route below is how it is
-# reached; the edge dials the service's loopback publication on host jellyfin,
+# reached; the edge dials the service's loopback publication on host
+# jellyfin.${domain},
 # with the edge's sign-in in front of it (`auth: true`) on top of Jellyfin's
 # own login.
 #
