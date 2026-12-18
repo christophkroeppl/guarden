@@ -378,9 +378,10 @@ def create(
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
     cloudflare_approvals = _cloudflare_approvals(resolved.name, existing)
-    _check_cloudflare_requests(
-        resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
-    )
+    if not resolved.escaped_ref:
+        _check_cloudflare_requests(
+            resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
+        )
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
         if source.kind in ("poke", "service", "tree")

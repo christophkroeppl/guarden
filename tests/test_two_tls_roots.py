@@ -201,6 +201,23 @@ class CloudflareStateAndApprovalOverlayTest(unittest.TestCase):
                 self.assertTrue(roots._cloudflare_has_access("app.example.com"))
 
 
+    def test_preview_route_ignores_cloudflare_class_validation_and_uses_shared_row(self):
+        config = _config()
+        preview_route = _route(
+            "web",
+            "preview.tunnel.example.net",
+            ref="alpha",
+            cloudflare="published",
+            access=True,
+            cloudflare_approved="published",
+        )
+        roots._validate_cloudflare_routes(config, "app", [preview_route])
+        with mock.patch.object(roots, "slices", return_value={"app": [preview_route]}):
+            body = roots.render_tunnel([preview_route], config, tunnel_id="tunnel-id")
+        self.assertIn('hostname: "preview.tunnel.example.net"', body)
+        self.assertNotIn("access:", body)
+        self.assertIn("noTLSVerify: true", body)
+
     def test_hosts_exclude_published_and_default_ingress_hosts(self):
         config = _config()
         routes = [

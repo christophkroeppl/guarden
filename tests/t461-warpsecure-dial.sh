@@ -82,13 +82,17 @@ assert_exit 0
 
 stage_poke routed 9f2c1ab
 manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
-sed -i '/    host: web/a\    cloudflare: private' "$manifest"
-run weedr cloudflare grant routed-production web private
+sed -i 's/^    host: web$/    host: "test.guarden"/' "$manifest"
+sed -i '/    host: "test.guarden"/a\    cloudflare: private' "$manifest"
+run weedr cloudflare grant routed-production test.guarden private
 assert_exit 0
 run weedr service ingest routed-production --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
+assert_file_has /var/lib/guarden/tunnel/hosts '10.0.2.2 test.guarden'
+assert_file_lacks /var/lib/guarden/tunnel/config.yml 'test.guarden'
+assert_file_has /var/lib/guarden/edge/dynamic/routed-production.yml 'Host(`test.guarden`)'
 run soil firewall --apply
 assert_not_rejected
 
@@ -126,22 +130,22 @@ done
 # Connector uid -> host loopback 443 -> nat OUTPUT -> warpsecure publication ->
 # Traefik default cert -> warpsecure router -> app container.
 run runuser -u cloudflared-production -- curl -sk -o /dev/null -w '%{http_code}' \
-    --resolve web.tunnel.example.net:443:127.0.0.1 https://web.tunnel.example.net/
+    --resolve test.guarden:443:127.0.0.1 https://test.guarden/
 assert_exit 0
 assert_stdout_has "200"
 
 # The cable presents a TLS certificate, and it is Traefik's default cert (no LE
 # possible for the private name on a throwaway machine), not plaintext.
 run runuser -u cloudflared-production -- sh -c \
-    "echo | openssl s_client -connect 127.0.0.1:443 -servername web.tunnel.example.net 2>/dev/null | grep -m1 'subject='"
+    "echo | openssl s_client -connect 127.0.0.1:443 -servername test.guarden 2>/dev/null | grep -m1 'subject='"
 assert_exit 0
 assert_stdout_has "TRAEFIK DEFAULT CERT"
 
 # Negative: the connector uid dialling the public websecure publication is
 # dropped by the OUTPUT deny; the process is not accepted there.
 run timeout 3 runuser -u cloudflared-production -- \
-    curl -sk -o /dev/null --resolve web.tunnel.example.net:$websecure_pub:127.0.0.1 \
-    "https://web.tunnel.example.net:$websecure_pub/"
+    curl -sk -o /dev/null --resolve test.guarden:$websecure_pub:127.0.0.1 \
+    "https://test.guarden:$websecure_pub/"
 [ "$GUARDEN_EXIT" != 0 ] || _fail "connector uid reached the websecure publication"
 
 # Negative: the connector uid dialling an HTTP app publication directly is
@@ -153,8 +157,8 @@ run timeout 3 runuser -u cloudflared-production -- \
 # Negative: a non-connector uid dialling 127.0.0.1:443 is not DNATed and finds
 # no listener.
 run timeout 3 runuser -u operator -- \
-    curl -sk -o /dev/null --resolve web.tunnel.example.net:443:127.0.0.1 \
-    https://web.tunnel.example.net/
+    curl -sk -o /dev/null --resolve test.guarden:443:127.0.0.1 \
+    https://test.guarden/
 [ "$GUARDEN_EXIT" != 0 ] || _fail "non-connector uid reached 127.0.0.1:443"
 
 # Real pasta-container dial as the connector uid: the mounted hosts file
@@ -167,7 +171,7 @@ run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="/run/user/
     podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
     -v /var/lib/guarden/tunnel/hosts:/etc/hosts:ro \
     docker.io/curlimages/curl:8.12.1 \
-    curl -sk -o /dev/null -w '%{http_code}' https://web.tunnel.example.net/
+    curl -sk -o /dev/null -w '%{http_code}' https://test.guarden/
 assert_exit 0
 assert_stdout_has "200"
 

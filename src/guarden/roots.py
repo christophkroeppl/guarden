@@ -695,6 +695,8 @@ def _cloudflare_has_access(host: str) -> bool:
 
 def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> None:
     for route in routes:
+        if route.get("ref"):
+            continue
         label = route.get("label") or route.get("host", "")
         host = route.get("host", "")
         dests = _route_destinations(route)

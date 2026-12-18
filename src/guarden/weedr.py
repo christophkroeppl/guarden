@@ -2360,13 +2360,13 @@ def _retire_managed_hosts() -> bool:
     if begin not in text and end not in text:
         return False
     backup = paths.TUNNEL / "hosts.pre-retirement.bak"
-    try:
-        paths.TUNNEL.mkdir(parents=True, exist_ok=True)
-        if not backup.is_file():
+    if not backup.is_file():
+        try:
+            paths.TUNNEL.mkdir(parents=True, exist_ok=True)
             backup.write_text(text, encoding="utf-8")
             os.chmod(backup, 0o600)
-    except OSError:
-        pass
+        except OSError:
+            return False
     cleaned = re.sub(
         re.escape(begin) + r".*?" + re.escape(end) + r"\n?",
         "",

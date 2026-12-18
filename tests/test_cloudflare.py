@@ -1496,8 +1496,6 @@ class ReconcilerTest(unittest.TestCase):
         self.assertTrue((self.locks / "cloudflare.lock").exists())
 
 
-if __name__ == "__main__":
-    unittest.main()
 
 
 class PaginationTest(unittest.TestCase):
@@ -1621,3 +1619,7 @@ class ZoneAndSecurityTest(unittest.TestCase):
         status, line = cloudflare._virtual_network_refusal(_cfg(virtual_network="vnet-2"), [hostname_route])
         self.assertEqual(status, cloudflare.FAILED)
         self.assertIn("virtual_network", line)
+
+
+if __name__ == "__main__":
+    unittest.main()

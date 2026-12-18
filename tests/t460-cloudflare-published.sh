@@ -143,6 +143,16 @@ hosts=/var/lib/guarden/tunnel/hosts
 assert_file_exists "$hosts"
 assert_file_lacks "$hosts" "staging.web.tunnel.example.net"
 
+# A preview instance of a published route ignores the class annotation and uses
+# the shared preview ingress row instead of being refused by zone validation.
+run weedr service ingest routed-preview/alpha --from poke routed@9f2c1ab
+assert_exit 0
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_file_has "$tunnel" 'hostname: "preview.tunnel.example.net"'
+assert_file_has "$tunnel" 'httpHostHeader: "preview.tunnel.example.net"'
+assert_file_has "$hosts" "10.0.2.2 preview.tunnel.example.net"
+
 sed -i 's/^dashboard = "off"$/dashboard = "tunnel"/' /etc/guarden/guarden.toml
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 2
