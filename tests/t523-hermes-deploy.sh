@@ -58,7 +58,7 @@ run weedr module add cloudflared
 assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
-run weedr cloudflare grant hermes-production hermes private
+run weedr cloudflare grant hermes-production hermes.guarden private
 assert_exit 0
 run weedr module add hermes
 assert_exit 0

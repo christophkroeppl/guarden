@@ -9,6 +9,6 @@
 name = "hermes"
 
 [[services]]
-# The Hermes agent, reached through the edge on host hermes with the edge's
-# sign-in in front of it.
+# The Hermes agent, reached through the edge on host hermes.guarden with the
+# edge's sign-in in front of it.
 service = "hermes-production"
