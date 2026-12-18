@@ -1229,7 +1229,7 @@ def _route_cloudflare(
                 f"the manifest {path}: the routes entry for {container!r} asks for "
                 f"`access: false`, and a repository cannot opt out of the Cloudflare Access "
                 f"barrier; the root operator grants access-free publication with the "
-                f"published-public approval"
+                f"published-public exception"
             )
         if cloudflare == "none":
             raise errors.GuardenError(
@@ -1237,6 +1237,13 @@ def _route_cloudflare(
                 f"`cloudflare` absent or none; an access request is part of a cloudflare "
                 f"private or published route"
             )
+    if cloudflare == "private" and access is True:
+        raise errors.GuardenError(
+            f"the manifest {path}: the routes entry for {container!r} sets `access: true` "
+            f"on a `cloudflare: private` route; private routes use the Cloudflare One/WARP "
+            f"baseline and create no Access application, so remove `access` or use "
+            f"`cloudflare: published`"
+        )
     if cloudflare != "none" and protocol == "tcp":
         raise errors.GuardenError(
             f"the manifest {path}: the TCP route for {container!r} asks for "

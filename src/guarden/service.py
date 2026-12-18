@@ -377,7 +377,7 @@ def create(
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
-    cloudflare_approvals = _cloudflare_approvals(resolved.name, existing)
+    cloudflare_approvals = _cloudflare_approvals(resolved.name, existing, manifest)
     _check_cloudflare_requests(
         resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
     )
@@ -407,6 +407,7 @@ def create(
     if converged and existing is not None:
         outcome.converged = True
         outcome.uid = existing.uid
+        existing.cloudflare_routes = dict(cloudflare_approvals)
         outcome.notes += _repair(existing, resolved)
         outcome.notes += _apply_volume_owners(
             manifest, resolved.name, granted, resolved.escaped_ref
@@ -887,12 +888,33 @@ def _destinations(
 
 
 
-def _cloudflare_approvals(service_name: str, existing) -> dict[str, str]:
+def _prune_cloudflare_approvals(
+    manifest: manifest_mod.Manifest, approvals: dict[str, str]
+) -> dict[str, str]:
+    routes = {route.host: route for route in manifest.routes}
+    out: dict[str, str] = {}
+    for label, klass in approvals.items():
+        route = routes.get(label)
+        if route is None:
+            continue
+        if klass != "published-public":
+            continue
+        if route.cloudflare != "published":
+            continue
+        out[label] = klass
+    return out
+
+
+def _cloudflare_approvals(
+    service_name: str, existing, manifest: manifest_mod.Manifest | None = None
+) -> dict[str, str]:
     from guarden import cloudflare as cloudflare_mod
 
     approvals = dict(getattr(existing, "cloudflare_routes", {}) or {}) if existing else {}
     approvals.update(cloudflare_mod.pending_approvals(service_name))
-    return approvals
+    if manifest is None:
+        return approvals
+    return _prune_cloudflare_approvals(manifest, approvals)
 
 
 def _check_cloudflare_requests(
@@ -917,6 +939,7 @@ def _check_cloudflare_requests(
             approved,
             destinations.get(route.host),
             route.protocol,
+            access=getattr(route, "access", None),
         )
         if getattr(route, "access", None) is True and klass == "published-public":
             raise errors.GuardenError(

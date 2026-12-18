@@ -14,7 +14,18 @@ from types import SimpleNamespace
 from unittest import mock
 from urllib.parse import urlsplit
 
-from guarden import cloudflare, config, errors, manifest, paths, registry, tool
+from guarden import (
+    cloudflare,
+    config,
+    errors,
+    manifest,
+    overrides,
+    paths,
+    registry,
+    service,
+    tool,
+    weedr,
+)
 
 HAS_YAML = importlib.util.find_spec("yaml") is not None
 
@@ -258,21 +269,38 @@ class ManifestCloudflareTest(unittest.TestCase):
                     "port": 3000,
                     "host": "web",
                     "cloudflare": "private",
-                    "access": True,
                 },
                 {
                     "container": "api",
                     "port": 3001,
                     "host": "api",
                     "cloudflare": "published",
+                    "access": True,
                 },
             ],
             _manifest_path(),
         )
         self.assertEqual(routes[0].cloudflare, "private")
-        self.assertTrue(routes[0].access)
+        self.assertIsNone(routes[0].access)
         self.assertEqual(routes[1].cloudflare, "published")
-        self.assertIsNone(routes[1].access)
+        self.assertTrue(routes[1].access)
+
+    def test_private_access_true_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            manifest._routes(
+                [
+                    {
+                        "container": "web",
+                        "port": 3000,
+                        "host": "web",
+                        "cloudflare": "private",
+                        "access": True,
+                    }
+                ],
+                _manifest_path(),
+            )
+        self.assertIn("access: true", str(caught.exception))
+        self.assertIn("private", str(caught.exception))
 
     def test_unknown_cloudflare_value_is_refused(self) -> None:
         with self.assertRaises(errors.GuardenError) as caught:
@@ -359,7 +387,7 @@ class ManifestCloudflareTest(unittest.TestCase):
                         "container": "web",
                         "port": 3000,
                         "host": "web",
-                        "cloudflare": "private",
+                        "cloudflare": "published",
                         "access": True,
                     }
                 ]
@@ -373,14 +401,14 @@ class ManifestCloudflareTest(unittest.TestCase):
         path.write_text(
             "units: compose.yaml\nroutes:\n"
             "  - container: web\n    port: 3000\n    host: web\n"
-            "    cloudflare: private\n    access: true\n",
+            "    cloudflare: published\n    access: true\n",
             encoding="utf-8",
         )
         document = manifest.read(path)
-        self.assertEqual(document.routes[0].cloudflare, "private")
+        self.assertEqual(document.routes[0].cloudflare, "published")
         self.assertTrue(document.routes[0].access)
         dumped = manifest._dump(document)
-        self.assertIn("cloudflare: private", dumped)
+        self.assertIn("cloudflare: published", dumped)
         self.assertIn("access: true", dumped)
 
 
@@ -509,6 +537,123 @@ class GrantRevokeTest(unittest.TestCase):
         with self.assertRaises(errors.GuardenError):
             cloudflare.revoke("app-staging", "absent")
 
+    def test_revoke_deletes_an_existing_approval_after_the_route_is_gone(self) -> None:
+        record = registry.load("app-staging")
+        record.route_hosts = {}
+        record.route_destinations = {}
+        record.cloudflare_routes = {"web": "published-public"}
+        registry.save(record, (0, 0))
+        self.assertTrue(cloudflare.revoke("app-staging", "web"))
+        self.assertEqual(registry.load("app-staging").cloudflare_routes, {})
+
+
+class ApprovalPruningTest(unittest.TestCase):
+    def manifest(self, routes):
+        return manifest.Manifest(
+            source=pathlib.Path("/tmp/service.yml"),
+            project="app",
+            units=None,
+            routes=manifest._routes(routes, _manifest_path()),
+        )
+
+    def test_route_removed_prunes_its_approval(self) -> None:
+        document = self.manifest(
+            [
+                {
+                    "container": "web",
+                    "port": 3000,
+                    "host": "web",
+                    "cloudflare": "published",
+                }
+            ]
+        )
+        self.assertEqual(
+            service._prune_cloudflare_approvals(
+                document,
+                {"web": "published-public", "gone": "published-public"},
+            ),
+            {"web": "published-public"},
+        )
+
+    def test_reclass_published_to_private_clears_published_public(self) -> None:
+        document = self.manifest(
+            [
+                {
+                    "container": "web",
+                    "port": 3000,
+                    "host": "web",
+                    "cloudflare": "private",
+                }
+            ]
+        )
+        self.assertEqual(
+            service._prune_cloudflare_approvals(
+                document, {"web": "published-public"}
+            ),
+            {},
+        )
+
+    def test_legacy_private_and_published_approvals_are_pruned(self) -> None:
+        document = self.manifest(
+            [
+                {
+                    "container": "web",
+                    "port": 3000,
+                    "host": "web",
+                    "cloudflare": "published",
+                }
+            ]
+        )
+        self.assertEqual(
+            service._prune_cloudflare_approvals(
+                document, {"web": "published", "web-private": "private"}
+            ),
+            {},
+        )
+
+    def test_write_exposure_skips_orphan_approval_absent_from_destinations(self) -> None:
+        record = SimpleNamespace(
+            service="app-staging",
+            app="",
+            cloudflare_routes={"gone": "published-public"},
+            route_hosts={"web": "staging.web"},
+            route_destinations={"web": "edge"},
+            exposure=None,
+        )
+        track = SimpleNamespace(name="staging", expose="")
+        config_value = SimpleNamespace(modules=())
+        saved = []
+        claimed = []
+
+        @contextmanager
+        def fake_lock(*names):
+            yield
+
+        with (
+            mock.patch.object(overrides, "load", return_value=overrides.Overrides()),
+            mock.patch.object(
+                weedr.paths, "manifest_in_home", return_value=pathlib.Path("/nonexistent")
+            ),
+            mock.patch.object(
+                service,
+                "claim_route_hosts",
+                side_effect=lambda *args, **kwargs: claimed.append(args),
+            ),
+            mock.patch.object(weedr.conf, "lock", side_effect=fake_lock),
+            mock.patch.object(
+                weedr.registry,
+                "save",
+                side_effect=lambda record, owner: saved.append(record),
+            ),
+            mock.patch.object(weedr.firewall, "install", return_value=""),
+            mock.patch.object(weedr.firewall, "print_diff", return_value=None),
+            mock.patch.object(weedr.firewall, "load_set", return_value=None),
+        ):
+            weedr._write_exposure(config_value, record, track, "loopback")
+        self.assertEqual(record.route_destinations, {"web": "loopback"})
+        self.assertTrue(claimed)
+        self.assertTrue(saved)
+
 
 class ApprovalTest(unittest.TestCase):
     def test_private_needs_no_approval(self) -> None:
@@ -532,6 +677,14 @@ class ApprovalTest(unittest.TestCase):
             ),
             "published-public",
         )
+
+    def test_private_access_true_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            cloudflare.validate_request(
+                "app", "web", "private", None, "tunnel", access=True
+            )
+        self.assertIn("access: true", str(caught.exception))
+        self.assertIn("private", str(caught.exception))
 
     def test_destination_and_protocol_are_refused(self) -> None:
         with self.assertRaises(errors.GuardenError):
@@ -591,7 +744,7 @@ class DesiredTest(unittest.TestCase):
             {
                 "app": (
                     record,
-                    {"web": _route("web", cloudflare_value="private", access=True)},
+                    {"web": _route("web", cloudflare_value="private")},
                 )
             },
         )
@@ -634,6 +787,34 @@ class DesiredTest(unittest.TestCase):
             },
         )
         self.assertEqual({r.kind for r in resources}, {"dns_record"})
+
+    def test_private_access_true_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            self.desired(
+                _cfg(),
+                {
+                    "app": (
+                        _record(),
+                        {"web": _route("web", cloudflare_value="private", access=True)},
+                    )
+                },
+            )
+        self.assertIn("access: true", str(caught.exception))
+        self.assertIn("private", str(caught.exception))
+
+    def test_dashboard_host_collision_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            self.desired(
+                _cfg(dashboard="tunnel"),
+                {
+                    "app": (
+                        _record(host="traefik.tunnel.example"),
+                        {"web": _route("web", cloudflare_value="private")},
+                    )
+                },
+            )
+        self.assertIn("dashboard", str(caught.exception))
+        self.assertIn("traefik.tunnel.example", str(caught.exception))
 
     def test_published_public_access_request_is_refused(self) -> None:
         with self.assertRaises(errors.GuardenError) as caught:
@@ -1095,7 +1276,7 @@ class ReconcilerTest(unittest.TestCase):
         record = _record()
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private", access=True)},
+            {"web": _route("web", cloudflare_value="private")},
         )
         cfg = _cfg()
         status, lines = cloudflare.apply(cfg)
@@ -1181,7 +1362,7 @@ class ReconcilerTest(unittest.TestCase):
         record = _record()
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private", access=True)},
+            {"web": _route("web", cloudflare_value="private")},
         )
         cfg = _cfg()
         status, lines = cloudflare.plan(cfg)
@@ -1279,7 +1460,7 @@ class ReconcilerTest(unittest.TestCase):
         record = _record()
         self.use_service(
             record,
-            {"web": _route("web", cloudflare_value="private", access=True)},
+            {"web": _route("web", cloudflare_value="private")},
         )
         self.fake.routes["foreign"] = {
             "id": "foreign",
@@ -1518,6 +1699,30 @@ class ReconcilerTest(unittest.TestCase):
         self.assertEqual(status, cloudflare.FAILED)
         self.assertEqual(self.fake.mutations(), [])
 
+    def test_private_hostname_route_resumes_after_api_failure(self) -> None:
+        record = _record()
+        self.use_service(record, {"web": _route("web", cloudflare_value="private")})
+        cfg = _cfg()
+        self.fake.fail_on = ("POST", "/zerotrust/routes/hostname")
+        status, lines = cloudflare.apply(cfg)
+        self.assertEqual(status, cloudflare.FAILED)
+        self.assertTrue(any("would not create hostname_route" in line for line in lines))
+        self.assertEqual(len(self.fake.routes), 0)
+        state = cloudflare.load_state()
+        self.assertEqual(set(state.resources), set())
+        self.fake.fail_on = None
+        status, lines = cloudflare.apply(cfg)
+        self.assertEqual(status, cloudflare.APPLIED, lines)
+        self.assertEqual(len(self.fake.routes), 1)
+        state = cloudflare.load_state()
+        self.assertEqual(set(state.resources), {"hostname_route:staging.dailydose"})
+        route_posts = [
+            call
+            for call in self.fake.calls
+            if call[0] == "POST" and "/zerotrust/routes/hostname" in call[1]
+        ]
+        self.assertEqual(len(route_posts), 2)
+
     def test_private_apply_needs_no_zone_access_team_or_gateway_prereq(self) -> None:
         record = _record()
         self.use_service(record, {"web": _route("web", cloudflare_value="private")})
@@ -1590,6 +1795,70 @@ class ReconcilerTest(unittest.TestCase):
         self.assertTrue(any("deleted hostname_route" in line for line in lines))
         self.assertEqual(cloudflare.load_state().resources, {})
         self.assertEqual(self.fake.routes, {})
+
+    def test_unreadable_manifest_is_an_issue_and_never_prunes_the_service(self) -> None:
+        record = _record()
+        state = cloudflare.State(
+            resources={
+                "hostname_route:staging.dailydose": {
+                    "id": "route-old",
+                    "kind": "hostname_route",
+                    "host": "staging.dailydose",
+                    "service": "app",
+                    "label": "web",
+                    "marker": "guarden cloudflare staging.dailydose",
+                    "owned": True,
+                    "tunnel_id": "tun-1",
+                }
+            }
+        )
+        cloudflare.save_state(state)
+        self.fake.routes["route-old"] = {
+            "id": "route-old",
+            "hostname": "staging.dailydose",
+            "tunnel_id": "tun-1",
+            "comment": "guarden cloudflare staging.dailydose",
+        }
+        with (
+            mock.patch.object(cloudflare.registry, "names", return_value=["app"]),
+            mock.patch.object(cloudflare.registry, "load", return_value=record),
+            mock.patch.object(
+                cloudflare,
+                "_record_routes",
+                side_effect=errors.GuardenError("the manifest could not be parsed"),
+            ),
+        ):
+            with self.assertRaises(errors.GuardenError) as caught:
+                cloudflare.apply(_cfg())
+            self.assertIn("could not be parsed", str(caught.exception))
+            self.assertEqual(self.fake.mutations(), [])
+            self.assertIn("route-old", self.fake.routes)
+            self.assertIn(
+                "hostname_route:staging.dailydose", cloudflare.load_state().resources
+            )
+            status, lines = cloudflare.check(_cfg())
+            self.assertEqual(status, cloudflare.DRIFT)
+            self.assertTrue(any("could not be parsed" in line for line in lines))
+
+    def test_missing_route_label_emits_issue_and_never_prunes_the_service(self) -> None:
+        record = _record()
+        record.route_hosts = {
+            "web": "staging.dailydose",
+            "orphan": "orphan.example.com",
+        }
+        routes = {"web": _route("web", cloudflare_value="private")}
+        with (
+            mock.patch.object(cloudflare.registry, "names", return_value=["app"]),
+            mock.patch.object(cloudflare.registry, "load", return_value=record),
+            mock.patch.object(cloudflare, "_record_routes", return_value=routes),
+        ):
+            with self.assertRaises(errors.GuardenError) as caught:
+                cloudflare.desired(_cfg())
+            self.assertIn("orphan", str(caught.exception))
+            self.assertIn("manifest has no route", str(caught.exception))
+            status, lines = cloudflare.check(_cfg())
+            self.assertEqual(status, cloudflare.DRIFT)
+            self.assertTrue(any("orphan" in line for line in lines))
 
     def test_apply_prunes_when_deployed_record_is_removed(self) -> None:
         record = _record()

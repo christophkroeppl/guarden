@@ -1219,9 +1219,14 @@ routes:  # published to the edge or carried by the tunnel
   # `staging.example.com` on staging, `preview.example.com` on preview with
   # the ref as a path segment (§9); no domain or tunnel suffix is added
   auth: true
-  cloudflare: private  # none | private | published: a REQUEST, never a grant;
-  # root-owned approval plus the root exposure destination must both agree
-  access: true  # optional access-barrier request; access: false is refused
+  cloudflare: published  # none | private | published: the deployed record's class
+  # drives Cloudflare desired state (private: one hostname route and no Access
+  # app; published: proxied DNS and an Access app). `published-public` is the
+  # only root-owned exception, recorded as a registry approval, and makes a
+  # published route access-free; private and normal published need no grant.
+  access: true  # optional Access request on a published route; access: true is
+  # refused on cloudflare: private (the WARP/Cloudflare One baseline creates no
+  # Access app), and access: false is refused
   - container: socks  # a TCP route: Traefik carries it on a claimed slot
     port: 1080
     host: "socks.example.com"

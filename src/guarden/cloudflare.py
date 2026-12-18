@@ -215,6 +215,7 @@ def validate_request(
     approved: str | None,
     destination: str | None,
     protocol: str = "http",
+    access: bool | None = None,
 ) -> str:
     if protocol == "tcp":
         raise errors.GuardenError(
@@ -225,6 +226,12 @@ def validate_request(
         raise errors.GuardenError(
             f"{service}: the route {label!r} requests cloudflare {request!r}, and a request "
             f"is one of {', '.join(CLOUDFLARE_REQUESTS)}"
+        )
+    if request == "private" and access is True:
+        raise errors.GuardenError(
+            f"{service}: route {label!r} sets `access: true` on a `cloudflare: private` route; "
+            f"private routes use the Cloudflare One/WARP baseline and create no Access "
+            f"application, so remove `access` or use `cloudflare: published`"
         )
     if approved is not None and approved not in APPROVED_CLASSES:
         raise errors.GuardenError(
@@ -246,10 +253,13 @@ def resolve_class(
     approved: str | None,
     destination: str | None,
     protocol: str = "http",
+    access: bool | None = None,
 ) -> str:
     if request in (None, "", "none"):
         return "none"
-    return validate_request(service, label, request, approved, destination, protocol)
+    return validate_request(
+        service, label, request, approved, destination, protocol, access=access
+    )
 
 
 def _pending_document() -> dict[str, dict[str, str]]:
@@ -362,6 +372,11 @@ def revoke(service: str, label: str) -> bool:
                 f"{service} has no registry entry, so it has no route to revoke",
                 errors.HOST_NOT_AS_ASSUMED,
             )
+        approvals = getattr(record, "cloudflare_routes", {}) or {}
+        if label in approvals:
+            del record.cloudflare_routes[label]
+            registry.save(record, _owner())
+            return True
         hosts = getattr(record, "route_hosts", {}) or {}
         destinations = getattr(record, "route_destinations", {}) or {}
         if label not in hosts and label not in destinations:
@@ -370,11 +385,6 @@ def revoke(service: str, label: str) -> bool:
                 f"{', '.join(sorted(set(hosts) | set(destinations))) or 'none'}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        approvals = getattr(record, "cloudflare_routes", {}) or {}
-        if label in approvals:
-            del record.cloudflare_routes[label]
-            registry.save(record, _owner())
-            changed = True
         return changed
 
 def token() -> str | None:
@@ -684,7 +694,9 @@ def _record_routes(record) -> dict[str, manifest_mod.Route]:
     return {route.host: route for route in document.routes}
 
 
-def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]]:
+def _desired(
+    config, strict: bool, protected: set[str] | None = None
+) -> tuple[list[Resource], list[str], list[str]]:
     desired: dict[str, Resource] = {}
     issues: list[str] = []
     config_issues: list[str] = []
@@ -694,16 +706,19 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
     edge = getattr(config, "edge", None)
     dashboard = getattr(edge, "dashboard", "off") if edge is not None else "off"
     tunnel_domain = getattr(config, "tunnel_domain", "") or ""
+    dashboard_host = f"traefik.{tunnel_domain}" if tunnel_domain else ""
 
     def add(resource: Resource) -> None:
         desired[resource.key] = resource
 
-    def fail(exc: errors.GuardenError) -> None:
+    def fail(exc: errors.GuardenError, service: str | None = None) -> None:
         if strict:
             raise exc
         issues.append(exc.message)
         if isinstance(exc, Unconfigured):
             config_issues.append(exc.message)
+        if protected is not None and service is not None:
+            protected.add(service)
 
     for service in registry.names():
         record = registry.load(service)
@@ -713,27 +728,44 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
         try:
             routes = _record_routes(record)
         except errors.GuardenError as exc:
-            if approvals:
-                fail(exc)
+            fail(exc, service)
             continue
         for label, host in sorted((getattr(record, "route_hosts", {}) or {}).items()):
             route = routes.get(label)
             if route is None:
+                fail(
+                    errors.GuardenError(
+                        f"{service}: the registry route_hosts names route {label!r}, but the "
+                        f"manifest has no route with that label; cannot compute Cloudflare "
+                        f"desired state for this service",
+                        errors.HOST_NOT_AS_ASSUMED,
+                    ),
+                    service,
+                )
                 continue
             request = getattr(route, "cloudflare", "none") or "none"
             if request == "none":
                 continue
             try:
                 approved = approvals.get(label)
-                if getattr(route, "access", None) is False:
+                access = getattr(route, "access", None)
+                if access is False:
                     raise errors.GuardenError(
                         f"{service}: route {label!r} carries access = false, and a repository "
                         f"cannot opt out of a Cloudflare Access barrier"
                     )
                 destination = (getattr(record, "route_destinations", {}) or {}).get(label)
                 protocol = getattr(route, "protocol", "http")
-                klass = validate_request(service, label, request, approved, destination, protocol)
-                if getattr(route, "access", None) is True and klass == "published-public":
+                klass = validate_request(
+                    service,
+                    label,
+                    request,
+                    approved,
+                    destination,
+                    protocol,
+                    access=access,
+                )
+                if access is True and klass == "published-public":
                     raise errors.GuardenError(
                         f"{service}: route {label!r} requests Access but has the root-owned "
                         f"published-public exception"
@@ -742,6 +774,12 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                     raise errors.GuardenError(
                         f"{service}: the route {label!r} names host {host!r}, which is not a "
                         f"hostname matching {manifest_mod.HOST_RE.pattern}"
+                    )
+                if dashboard_host and host.lower() == dashboard_host.lower():
+                    raise errors.GuardenError(
+                        f"{service}: route {label!r} host {host!r} collides with the reserved "
+                        f"tunnel dashboard host {dashboard_host!r}; choose another base host",
+                        errors.HOST_NOT_AS_ASSUMED,
                     )
                 if not tunnel_id:
                     raise Unconfigured(
@@ -810,7 +848,7 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                         )
                     )
             except errors.GuardenError as exc:
-                fail(exc)
+                fail(exc, service)
 
     if dashboard == "tunnel":
         try:
@@ -853,7 +891,7 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
                     )
                 )
         except errors.GuardenError as exc:
-            fail(exc)
+            fail(exc, "guarden")
 
     return (
         sorted(desired.values(), key=lambda resource: (resource.kind, resource.host)),
@@ -1407,12 +1445,18 @@ def _cloudflare_lock():
         yield
 
 
-def _prune_stale_for_issues(config, desired_resources: list[Resource], state: State) -> list[str]:
+def _prune_stale_for_issues(
+    config,
+    desired_resources: list[Resource],
+    state: State,
+    protected: set[str] | None = None,
+) -> list[str]:
     keys = {resource.key for resource in desired_resources}
+    protected = protected or set()
     stale = [
         (key, entry)
         for key, entry in state.resources.items()
-        if key not in keys
+        if key not in keys and entry.get("service") not in protected
     ]
     if not stale:
         return []
@@ -1459,7 +1503,10 @@ def _prune_stale_for_issues(config, desired_resources: list[Resource], state: St
 
 def apply(config=None) -> tuple[str, list[str]]:
     config = _load(config)
-    desired_resources, desired_issues, config_issues = _desired(config, strict=False)
+    protected: set[str] = set()
+    desired_resources, desired_issues, config_issues = _desired(
+        config, strict=False, protected=protected
+    )
     if desired_issues:
         lines = [errors.warn(issue) for issue in desired_issues]
         warning = _missing_config_warning(config, desired_resources)
@@ -1470,7 +1517,9 @@ def apply(config=None) -> tuple[str, list[str]]:
         pruned: list[str] = []
         with _cloudflare_lock():
             state = load_state()
-            pruned = _prune_stale_for_issues(config, desired_resources, state)
+            pruned = _prune_stale_for_issues(
+                config, desired_resources, state, protected=protected
+            )
         message = "; ".join([*desired_issues, *pruned])
         raise errors.GuardenError(message, errors.REJECTED_INPUT)
     warning = _missing_config_warning(config, desired_resources)

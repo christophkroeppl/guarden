@@ -685,6 +685,7 @@ def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> Non
                 approved or None,
                 "tunnel" if dests == ["tunnel"] else ",".join(dests),
                 route.get("protocol", "http"),
+                access=route.get("access"),
             )
             if route.get("access") is True and klass == "published-public":
                 raise errors.GuardenError(

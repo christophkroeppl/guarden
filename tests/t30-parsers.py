@@ -145,6 +145,16 @@ def manifests() -> None:
     for key in ("fork_from", "weight", "priority", "lineage", "cap", "keep_last"):
         refuses(f"{key}: whatever\n", 2, key, f"the {key} key")
 
+    # `access: true` on a private Cloudflare route is refused: the private
+    # baseline is WARP/Cloudflare One and creates no Access application.
+    refuses(
+        "routes:\n  - container: web\n    port: 3000\n    host: web\n"
+        "    cloudflare: private\n    access: true\n",
+        2,
+        "access: true",
+        "access: true on cloudflare: private",
+    )
+
     # A route's host is a base host: at least one label, and no wildcard, port,
     # empty label, leading/trailing dot, control character or Traefik matcher
     # metacharacter.

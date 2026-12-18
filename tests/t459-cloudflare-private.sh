@@ -111,11 +111,12 @@ tunnel=/var/lib/guarden/tunnel/config.yml
 hosts=/var/lib/guarden/tunnel/hosts
 edge=/var/lib/guarden/edge/dynamic/routed-staging.yml
 assert_file_exists "$tunnel"
+assert_file_lacks "$tunnel" 'hostname:'
 assert_file_lacks "$tunnel" "$host"
-assert_file_has "$tunnel" "- service: http_status:404"
 assert_file_exists "$hosts"
 assert_file_has "$hosts" "10.0.2.2 $host"
 assert_file_exists "$edge"
+assert_file_has "$edge" 'Host(`staging.web`)'
 assert_file_has "$edge" "- warpsecure"
 assert_file_lacks "$edge" "websecure"
 
@@ -124,7 +125,9 @@ assert_exit 2
 assert_stderr_has "Cloudflare route"
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_has "$tunnel" "- service: http_status:404"
+assert_file_lacks "$tunnel" 'hostname:'
+assert_file_has "$hosts" "10.0.2.2 $host"
+assert_file_has "$edge" 'Host(`staging.web`)'
 
 run weedr cloudflare plan
 assert_exit 1

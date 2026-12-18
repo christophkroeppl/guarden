@@ -172,12 +172,12 @@ MODULE = (
 )
 
 CLOUDFLARE = (
-    ("plan", "show the Cloudflare resources approved routes need"),
+    ("plan", "show the Cloudflare resources deployed routes need"),
     ("apply", "create or update owned Cloudflare resources"),
-    ("check", "report Cloudflare drift, missing approvals and conflicts"),
+    ("check", "report Cloudflare drift, missing resources and conflicts"),
     ("destroy", "delete only state-owned Cloudflare resources"),
-    ("grant", "approve a route's Cloudflare class (root only)"),
-    ("revoke", "revoke a route's Cloudflare approval (root only)"),
+    ("grant", "grant the published-public access-free exception (root only)"),
+    ("revoke", "remove a route's Cloudflare exception (root only)"),
 )
 
 PROJECT = (
@@ -2615,12 +2615,17 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
-    cloudflare_labels = set(getattr(record, "cloudflare_routes", {}) or {})
+    approvals = getattr(record, "cloudflare_routes", {}) or {}
+    cloudflare_labels = {
+        label for label in approvals if label in record.route_destinations
+    }
     manifest_path = paths.manifest_in_home(record.service, record.app)
     if manifest_path.is_file():
         document = manifest_mod.read(manifest_path)
         cloudflare_labels.update(
-            route.host for route in document.routes if route.cloudflare != "none"
+            route.host
+            for route in document.routes
+            if route.cloudflare != "none" and route.host in record.route_destinations
         )
     for label in sorted(cloudflare_labels):
         if record.route_destinations.get(label) != "tunnel":
