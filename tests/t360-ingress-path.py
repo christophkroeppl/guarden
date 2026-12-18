@@ -7,8 +7,7 @@ the edge (Traefik), and never an instance publication. The path boundary is
 Traefik's rule, so it is checked in the edge file: `Path(/<ref>)` or
 `PathPrefix(/<ref>/)`, never a bare prefix that would also match `/<ref>other`.
 
-Run by tests/t360-ingress-path.sh with the tunnel config, the edge file and the
-edge's cloudflared publication.
+Run by tests/t360-ingress-path.sh with the tunnel config and the edge file.
 """
 
 from __future__ import annotations
@@ -26,17 +25,15 @@ def check(condition: bool, what: str) -> None:
 
 
 def main() -> int:
-    if len(sys.argv) != 4:
-        sys.stderr.write(
-            "usage: t360-ingress-path.py TUNNEL-CONFIG EDGE-FILE EDGE-PUBLICATION\n"
-        )
+    if len(sys.argv) != 3:
+        sys.stderr.write("usage: t360-ingress-path.py TUNNEL-CONFIG EDGE-FILE\n")
         return 2
     with open(sys.argv[1], encoding="utf-8") as handle:
         tunnel = yaml.safe_load(handle)
     if not isinstance(tunnel, dict) or "ingress" not in tunnel:
         sys.stderr.write("error: the tunnel config is not a document with an ingress list\n")
         return 1
-    edge_target = f"http://10.0.2.2:{sys.argv[3]}"
+    edge_target = "https://10.0.2.2:443"
     hosts = {
         "dot.tunnel.example.net",
         "abc.tunnel.example.net",
