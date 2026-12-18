@@ -81,6 +81,10 @@ def _cfg(
         edge=SimpleNamespace(dashboard=dashboard, origin_allowlist="off"),
         tunnel_id=tunnel_id,
         tunnel_domain=tunnel_domain,
+        tracks=(
+            SimpleNamespace(name="production", kind="slot"),
+            SimpleNamespace(name="preview", kind="instance"),
+        ),
     )
 
 
@@ -91,11 +95,13 @@ def _record(
     destination: str = "tunnel",
     approval: str | None = "private",
     app: str = "",
+    environment: str = "production",
 ) -> SimpleNamespace:
     approvals = {label: approval} if approval is not None else {}
     return SimpleNamespace(
         service=service,
         app=app,
+        environment=environment,
         route_hosts={label: host},
         route_destinations={label: destination},
         cloudflare_routes=approvals,
@@ -732,6 +738,33 @@ class DesiredTest(unittest.TestCase):
                 },
             )
 
+    def test_preview_service_on_instance_track_is_ignored(self) -> None:
+        resources = self.desired(
+            _cfg(),
+            {
+                "app": (
+                    _record(approval="private"),
+                    {"web": _route("web", cloudflare_value="private")},
+                ),
+                "app-preview": (
+                    _record(
+                        service="app-preview",
+                        host="preview.web",
+                        approval=None,
+                        environment="preview",
+                    ),
+                    {"web": _route("web", cloudflare_value="published")},
+                ),
+            },
+        )
+        self.assertEqual(
+            {(r.kind, r.service, r.host) for r in resources},
+            {
+                ("hostname_route", "app", "staging.dailydose"),
+                ("access_app", "app", "staging.dailydose"),
+            },
+        )
+
     def test_missing_tunnel_id_is_refused(self) -> None:
         with self.assertRaises(errors.GuardenError):
             self.desired(
@@ -1141,6 +1174,54 @@ class ReconcilerTest(unittest.TestCase):
         cloudflare.apply(cfg)
         status, lines = cloudflare.check(cfg)
         self.assertEqual(status, cloudflare.CLEAN, lines)
+
+    def test_preview_service_on_instance_track_is_skipped_by_plan_check_and_apply(
+        self,
+    ) -> None:
+        base = _record(approval="private")
+        preview = _record(
+            service="app-preview",
+            host="preview.web",
+            approval=None,
+            environment="preview",
+        )
+        records = {"app": base, "app-preview": preview}
+        routes = {
+            "app": {"web": _route("web", cloudflare_value="private")},
+            "app-preview": {"web": _route("web", cloudflare_value="published")},
+        }
+        with (
+            mock.patch.object(
+                cloudflare.registry, "names", return_value=["app", "app-preview"]
+            ),
+            mock.patch.object(
+                cloudflare.registry,
+                "load",
+                side_effect=lambda name: records.get(name),
+            ),
+            mock.patch.object(
+                cloudflare,
+                "_record_routes",
+                side_effect=lambda record: routes[record.service],
+            ),
+        ):
+            cfg = _cfg()
+            status, lines = cloudflare.plan(cfg)
+            self.assertEqual(status, cloudflare.PLANNED, lines)
+            self.assertTrue(all("preview" not in line for line in lines), lines)
+            status, lines = cloudflare.check(cfg)
+            self.assertEqual(status, cloudflare.DRIFT, lines)
+            self.assertTrue(all("preview" not in line for line in lines), lines)
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            state = cloudflare.load_state()
+            self.assertEqual(
+                set(state.resources),
+                {
+                    "hostname_route:staging.dailydose",
+                    "access_app:staging.dailydose",
+                },
+            )
 
     def test_incremental_state_resumes_after_api_failure(self) -> None:
         record = _record(approval="private")

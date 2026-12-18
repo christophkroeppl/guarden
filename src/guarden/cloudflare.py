@@ -665,6 +665,14 @@ def _record_routes(record) -> dict[str, manifest_mod.Route]:
     return {route.host: route for route in document.routes}
 
 
+def _instance_track_names(config) -> set[str]:
+    return {
+        track.name
+        for track in (getattr(config, "tracks", ()) or ())
+        if getattr(track, "kind", "") == config_mod.INSTANCE
+    }
+
+
 def _access_required(klass: str, requested: Any, gateway_policy: bool) -> bool:
     if klass == "published":
         return True
@@ -697,9 +705,12 @@ def _desired(config, strict: bool) -> tuple[list[Resource], list[str], list[str]
         if isinstance(exc, Unconfigured):
             config_issues.append(exc.message)
 
+    instance_tracks = _instance_track_names(config)
     for service in registry.names():
         record = registry.load(service)
         if record is None:
+            continue
+        if getattr(record, "environment", "") in instance_tracks:
             continue
         approvals = dict(getattr(record, "cloudflare_routes", {}) or {})
         try:
