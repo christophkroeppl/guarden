@@ -28,6 +28,7 @@ LOOM = paths.BIN / "loom"
 SHARED_MODE = 0o750
 SHARED_FILE_MODE = 0o640
 SYSTEM_UNIT_MODE = 0o640
+USER_UNIT_MODE = 0o644
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
 LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
@@ -44,6 +45,13 @@ def unit_dir(service: str, escaped_ref: str | None = None) -> Path:
     if escaped_ref:
         home = paths.instance_home(service, escaped_ref)
     return home / paths.QUADLET
+
+
+def user_unit_dir(service: str, escaped_ref: str | None = None) -> Path:
+    home = paths.service_home(service)
+    if escaped_ref:
+        home = paths.instance_home(service, escaped_ref)
+    return home / ".config" / "systemd" / "user"
 
 
 def _module_source(source: Path, service: str) -> bool:
@@ -459,6 +467,20 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
             own_directory(mirror.parent, owner, paths.service_home(service))
             conf.write_file(mirror, body, paths.TREE_MODE, owner)
             written.append(str(mirror))
+
+    user_units = out / "systemd"
+    if user_units.is_dir():
+        for path in sorted(_files(user_units)):
+            relative = path.relative_to(user_units)
+            target = user_unit_dir(service, escaped_ref) / relative
+            own_directory(target.parent, owner, paths.service_home(service))
+            conf.write_file(
+                target,
+                path.read_text(encoding="utf-8"),
+                USER_UNIT_MODE,
+                owner,
+            )
+            written.append(str(target))
 
     written += _config_files(out, service, owner)
     drop_legacy_order(service, sorted(record.instances))

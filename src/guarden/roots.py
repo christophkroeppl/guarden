@@ -20,6 +20,7 @@ and removes that file when nothing is left for the tunnel to carry.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import re
 import sys
 
@@ -815,20 +816,44 @@ def render_tunnel(routes: list[dict], config,
         TUNNEL_TEMPLATE, rows=rows, previews=previews, tunnel_id=tunnel_id or ""
     )
 
-def write_tunnel(body: str) -> None:
+def _signal_tunnel_config_change(body: str) -> None:
+    directory = paths.TUNNEL_RESTART
+    directory.mkdir(parents=True, exist_ok=True)
+    directory.chmod(0o755)
+    digest = hashlib.sha256(body.encode("utf-8")).hexdigest() if body else "absent"
+    conf.write_file(directory / "generation", digest + "\n", 0o644)
+
+
+def write_tunnel(body: str) -> bool:
     """The tunnel's ingress file, written — and swept, like the edge's files.
 
     An empty body is not "write nothing": it is "this host publishes nothing
     through the tunnel", so a config left behind would keep dialling rows for
     routes that are gone. `sweep` gives the edge's per-service files that
     guarantee; this is the same guarantee for the one file the tunnel reads.
+
+    Returns whether the file changed. Identical bytes are left untouched so a
+    sync that changed nothing does not bump mtime or wake the restart watch.
+    A real change rewrites a marker in `/run/guarden/tunnel-restart` so the
+    service user's path unit sees a new entry in a directory it can watch;
+    `/var/lib/guarden` is only traversable for that user.
     """
+    path = paths.TUNNEL_CONFIG
     if not body:
-        if paths.TUNNEL_CONFIG.is_file():
-            paths.TUNNEL_CONFIG.unlink()
-        return
+        if not path.is_file():
+            return False
+        path.unlink()
+        _signal_tunnel_config_change(body)
+        return True
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == body:
+            return False
+    except (OSError, UnicodeDecodeError):
+        pass
     paths.TUNNEL.mkdir(parents=True, exist_ok=True)
-    conf.write_file(paths.TUNNEL_CONFIG, body, 0o644)
+    conf.write_file(path, body, 0o644)
+    _signal_tunnel_config_change(body)
+    return True
 
 
 def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) -> str:
@@ -885,6 +910,11 @@ def write_hosts(body: str) -> None:
         if path.is_file():
             path.unlink()
         return
+    try:
+        if path.is_file() and path.read_text(encoding="utf-8") == body:
+            return
+    except (OSError, UnicodeDecodeError):
+        pass
     paths.TUNNEL.mkdir(parents=True, exist_ok=True)
     conf.write_file(path, body, 0o644)
 

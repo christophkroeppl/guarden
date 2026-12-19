@@ -1,0 +1,7 @@
+[Unit]
+Description=restart cloudflared-production when the tunnel config changes
+
+[Path]
+PathChanged=/var/lib/guarden/tunnel/config.yml
+PathChanged=/run/guarden/tunnel-restart
+Unit=cloudflared-production-restart.service

@@ -2318,6 +2318,9 @@ def _tunnel_directory(module: modules.Module) -> None:
     service's own unit mounts it read-only. It is not the edge's directory and
     does not share its group: the reader here is a container mount, not a service
     user that needs the write bit's neighbour.
+
+    The runtime signal directory is also created here so `roots` can mark the
+    change before the next reboot's tmpfiles entry exists.
     """
     del module
     path = paths.TUNNEL
@@ -2326,6 +2329,13 @@ def _tunnel_directory(module: modules.Module) -> None:
     conf.set_owner(path, (uid, users.group_id(units.GUARDEN_USER)))
     os.chmod(path, DASHBOARD_MODE)
     sys.stdout.write(f"{path} is {units.GUARDEN_USER}:{units.GUARDEN_USER} {DASHBOARD_MODE:04o}\n")
+    restart = paths.TUNNEL_RESTART
+    restart.mkdir(parents=True, exist_ok=True)
+    conf.set_owner(restart, (uid, users.group_id(units.GUARDEN_USER)))
+    os.chmod(restart, DASHBOARD_MODE)
+    sys.stdout.write(
+        f"{restart} is {units.GUARDEN_USER}:{units.GUARDEN_USER} {DASHBOARD_MODE:04o}\n"
+    )
 
 
 def _converge_ingress() -> None:

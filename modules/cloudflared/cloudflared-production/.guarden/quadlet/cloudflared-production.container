@@ -2,6 +2,7 @@
 Description=the tunnel, which dials out and is reached by nobody
 After=cloudflared-dns.service
 Requires=cloudflared-dns.service
+Wants=cloudflared-production-restart.path
 
 [Container]
 Image=docker.io/cloudflare/cloudflared:2026.11.0

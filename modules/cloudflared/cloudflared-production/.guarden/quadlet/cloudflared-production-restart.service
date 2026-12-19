@@ -1,0 +1,7 @@
+[Unit]
+Description=restart cloudflared-production when the tunnel config changes
+
+[Service]
+Type=oneshot
+Environment=XDG_RUNTIME_DIR=/run/user/%U
+ExecStart=/usr/bin/systemctl --user restart cloudflared-production.service

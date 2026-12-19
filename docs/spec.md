@@ -221,6 +221,7 @@ to it.
   staging/<project>/<sha>/  a poke's unpacked source
 /var/lib/guarden/removed/<service>/<time>/<vol>/  volumes moved aside by a removal
 /run/guarden/locks/  one flock file per resource. tmpfs, gone on reboot.
+/run/guarden/tunnel-restart/  tunnel-config change marker written by roots. tmpfs, gone on reboot.
 /etc/snapper/configs/<service>-<vol>  written by soil, converged to a fixed value set
 ```
 
@@ -298,6 +299,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/var/lib/guarden/staging/<project>/<sha>/` | `0755`, files `0644` | the `hose` user | `hose`, and **`hose` removes it** once the deploy returns |
 | `/run/guarden/` | `0755` | `root:root` | `soil install`, via `tmpfiles.d` — it is tmpfs and must be recreated every boot |
 | `/run/guarden/locks/` | `2770` | `root:guarden` | `soil install`, via `tmpfiles.d`, mode and owner from the row above; setgid so a lock file created by either caller is group `guarden`, and `conf.lock` states `0664` on it |
+| `/run/guarden/tunnel-restart/` | `0755` | `guarden:guarden` | `soil install`, via `tmpfiles.d`; `weedr module add cloudflared` also creates it. The runtime marker `/run/guarden/tunnel-restart/generation` is written by `roots sync` as the `guarden` user. It lives under `/run` because the service user's path unit can watch a directory whose ancestors are readable, while `/var/lib/guarden` is `0751` |
 | `/etc/guarden/` | `0751` | `root:guarden` | `soil install`. **Stated in code, not inherited from the write protocol's `mkdir`** — that is `0777 & ~umask`, so an umask of `027` would silently produce the `0750` that locks `hose` and the service users out of the tree, the same defect `/var/lib/guarden` had |
 | `/etc/guarden/services/`, `/etc/guarden/projects.d/` | `0755` | `root:root` | `soil install`. A service user reads its own configuration through the first and `hose` globs the second, and both are in neither group; a listing here is names, not secrets |
 | `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code. The firewall's seed states it too, softly, because its phase runs before the `guarden` group exists; the edge's writer because the write protocol's `mkdir` is umask-dependent — the install rows converge the owner afterwards |
@@ -2866,6 +2868,22 @@ tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth
 ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
 plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
 
+`roots` writes `config.yml` and `hosts` atomically only when their rendered bytes differ: an
+identical sync changes neither file nor its mtime, and a hosts-only change leaves `config.yml`
+and the tunnel restart untouched. When `config.yml` changes, `roots` runs as `guarden` and also
+writes `/run/guarden/tunnel-restart/generation`. The `cloudflared` module ships
+`cloudflared-production-restart.path` and `cloudflared-production-restart.service`; `loom`
+renders them from the module's trusted source into the plan and `weedr` installs them into the
+`cloudflared-production` service home's `.config/systemd/user/` directory. The generated
+`cloudflared-production.service` (from `cloudflared-production.container`) carries
+`Wants=cloudflared-production-restart.path`, which starts the path unit in the
+`cloudflared-production` user manager. The path unit watches `/run/guarden/tunnel-restart` (and
+names `/var/lib/guarden/tunnel/config.yml`) and activates the oneshot, which runs as the
+`cloudflared-production` **user** and executes
+`/usr/bin/systemctl --user restart cloudflared-production.service`. There is no root daemon and
+no hand-written host unit: the generated user units restart the real connector only after a
+config change.
+
 **So a tunnel route's protection is the vendor's Access policy, and the edge's default basic-auth
 login does not follow the service there**. Guarden's own instrument for the vendor's
 policy is `weedr share issue` — a time-bounded issuance projected onto the vendor's `Allow`
@@ -3528,8 +3546,9 @@ edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 **The tunnel's private hostname resolver is pod-local, not a mounted `/etc/hosts` file.**
 `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
 `<ingress.alias> <host>` line per private hostname, preview host and dashboard host. The
-cloudflared service is a pod with two pinned containers: `cloudflared-production.container` and
-`cloudflared-dns.container`, a small Python stdlib DNS responder. The sidecar mounts
+cloudflared service is a pod (`cloudflared.pod`) with two pinned containers:
+`cloudflared-production.container` (`cloudflared-production.service`) and
+`cloudflared-dns.container` (`cloudflared-dns.service`), a small Python stdlib DNS responder. The sidecar mounts
 `/var/lib/guarden/tunnel` as a **directory** read-only, reads `/var/lib/guarden/tunnel/hosts` by
 path (re-reading it when the path's inode or metadata changes, so `roots`' atomic temp+rename
 writes apply live), answers A queries for generated names with the alias, returns `NOERROR` with
@@ -3541,8 +3560,18 @@ cloudflared starts after the sidecar (`After=cloudflared-dns.service`,
 virtual DNS path dials the sidecar directly rather than consulting `/etc/hosts`. The obsolete
 single-file `/etc/hosts` mount is gone; `/var/lib/guarden/tunnel:/etc/cloudflared:ro` remains the
 configuration mount. The old `weedr`-managed fenced block in the host `/etc/hosts` is retired by
-owned convergence with a backup; that writer no longer runs. Three limits are part of the
-mechanism:
+owned convergence with a backup; that writer no longer runs.
+
+The connector reads `config.yml` only at start. The module therefore also ships the generated
+user path unit `cloudflared-production-restart.path` and oneshot
+`cloudflared-production-restart.service`; `cloudflared-production.service` has
+`Wants=cloudflared-production-restart.path`. On a real config byte change, `roots sync` writes
+the marker under `/run/guarden/tunnel-restart`; the path unit in the
+`cloudflared-production` user manager triggers the oneshot, which runs as the
+`cloudflared-production` user and executes
+`/usr/bin/systemctl --user restart cloudflared-production.service`. An identical sync writes no
+marker and starts no restart, and a hosts-only change needs no restart because the sidecar
+re-reads `hosts` live. Three limits are part of the resolver mechanism:
 
 - The generated file is **generated and swept by roots**: an operator's own entries live in a
   different source, not in this file.

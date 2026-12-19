@@ -314,4 +314,21 @@ assert_exit 0
 run python3 "$GUARDEN_ROOT/tests/routename.py" "$SPEC"
 assert_exit 0
 
+# --- Phase 3b: tunnel config changes restart the generated connector unit ---
+#
+# The docs name the real generated unit and the user-manager path/marker
+# mechanism, and never the retired pod service name.
+assert_file_lacks "$DOC" "cloudflared-pod.service"
+assert_file_lacks "$SPEC" "cloudflared-pod.service"
+assert_file_has "$DOC" "cloudflared-production.service"
+assert_file_has "$SPEC" "cloudflared-production.service"
+assert_file_has "$DOC" "cloudflared-production-restart.path"
+assert_file_has "$SPEC" "cloudflared-production-restart.path"
+assert_file_has "$DOC" "cloudflared-production-restart.service"
+assert_file_has "$SPEC" "cloudflared-production-restart.service"
+assert_file_has "$DOC" "/run/guarden/tunnel-restart"
+assert_file_has "$SPEC" "/run/guarden/tunnel-restart"
+assert_file_has "$DOC" "systemctl --user restart cloudflared-production.service"
+assert_file_has "$SPEC" "systemctl --user restart cloudflared-production.service"
+
 echo "t480-doc-claims: ok"

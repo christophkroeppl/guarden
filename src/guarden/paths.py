@@ -56,6 +56,7 @@ DASHBOARD = SHARED / "dashboard"
 
 TUNNEL = LIB / "tunnel"
 TUNNEL_CONFIG = TUNNEL / "config.yml"
+TUNNEL_RESTART = PREFIX / "run" / "guarden" / "tunnel-restart"
 
 SHARE = LIB / "share"
 

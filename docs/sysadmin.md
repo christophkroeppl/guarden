@@ -829,6 +829,7 @@ always one of these numbers.
 | `/etc/guarden/edge/auth-provider` | `0640` | `root:guarden` |
 | `/etc/ssh/authorized_keys.d/hose` | `0644` | `root` |
 | `/run/guarden/locks/` | `2770`, gone on reboot | `root:guarden` — recreated by `/etc/tmpfiles.d/guarden-tmpfiles.conf` |
+| `/run/guarden/tunnel-restart/` | `0755`, gone on reboot | `guarden:guarden` — recreated by `/etc/tmpfiles.d/guarden-tmpfiles.conf`, written by `roots sync` as the marker the tunnel restart path unit watches |
 
 The `0700` on the service tree is the whole isolation scheme, and there is no carve-out for the
 home. Without it every service user can read every other service's state volumes straight off the
@@ -1384,26 +1385,48 @@ Access affects legacy or custom CGNAT ranges. `cloudflared` is pinned at `2026.1
 sidecar at `docker.io/library/python:3.12.16-alpine3.23` in the shipped module; the responder
 script is shared guarden code installed at `/usr/lib/guarden/lib/guarden/tunnel_dns.py`.
 
-### after a tunnel route change, restart the tunnel
+### after a tunnel route change, the tunnel restarts itself
 
-`roots sync` rewrites `/var/lib/guarden/tunnel/config.yml`, but cloudflared reads that file at
-start and does not watch it. A hostname added or removed by `roots` is not live until the tunnel
-restarts — the old ingress keeps serving, and a new one returns the connector's default 404:
+`roots sync` runs as `guarden` and writes `/var/lib/guarden/tunnel/config.yml` (and the generated
+`/var/lib/guarden/tunnel/hosts`) through the atomic write protocol only when the rendered bytes
+differ. An identical sync leaves the file untouched, mtime and inode included. A hosts-only
+change rewrites `hosts` only; the DNS sidecar re-reads that file live, so it needs no restart.
+
+When `config.yml` bytes do change, `roots sync` also rewrites the marker
+`/run/guarden/tunnel-restart/generation`. The `cloudflared` module ships
+`cloudflared-production-restart.path` and `cloudflared-production-restart.service`; `loom`
+renders them from the module's trusted source and `weedr` installs them into the
+`cloudflared-production` service home at `.config/systemd/user/`. The generated connector unit
+`cloudflared-production.service` (from `cloudflared-production.container`) carries
+`Wants=cloudflared-production-restart.path`, so starting the connector starts the path unit in
+the **`cloudflared-production` user manager**, not in root's system manager.
+
+The path unit watches `/run/guarden/tunnel-restart` (and names
+`/var/lib/guarden/tunnel/config.yml`) and triggers the oneshot, which runs as the
+**`cloudflared-production` user**:
+
+```sh
+/usr/bin/systemctl --user restart cloudflared-production.service
+```
+
+No root daemon and no operator restart are involved. To inspect the watcher and connector, use
+the same user manager:
 
 ```sh
 user=$(id -u cloudflared-production)
 sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
-  systemctl --user restart cloudflared-production.service
+  systemctl --user status cloudflared-production-restart.path
 sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
-  systemctl --user is-active cloudflared-production.service
+  systemctl --user status cloudflared-production-restart.service
+sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
+  systemctl --user status cloudflared-production.service
 ```
 
-The module renders a pod (`cloudflared.pod`, generated as `cloudflared-pod.service`) with two
-container units: `cloudflared-production.container` (`cloudflared-production.service`) and
+The module renders the pod file `cloudflared.pod` with two container units:
+`cloudflared-production.container` (`cloudflared-production.service`) and
 `cloudflared-dns.container` (`cloudflared-dns.service`). The cloudflared service requires and
-starts after `cloudflared-dns.service`. Restart `cloudflared-production.service` after a
-`config.yml` change; the sidecar re-reads `/var/lib/guarden/tunnel/hosts` live, so a hosts-only
-change needs no restart.
+starts after `cloudflared-dns.service`; only `cloudflared-production.service` is restarted on an
+ingress change.
 
 Traefik does watch its own dynamic directory, so a route change that stays on an existing
 entrypoint needs no restart of the edge.

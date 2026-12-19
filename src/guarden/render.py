@@ -1391,6 +1391,8 @@ def build(
         f"units/{pod}.pod",
         _pod_unit(source, context, pod, podman_name, ports, hosts, pod_dropin, domain),
     )
+    for name, text in _module_user_units(directory, source, domain):
+        plan.add(f"systemd/{name}", text)
     if pin is not None:
         plan.add(
             f"admin/{pod}.pod.d/{paths.KEEPID_DROPIN}",
@@ -1418,6 +1420,21 @@ def build(
     ):
         plan.add(relative, text)
     return plan
+
+
+def _module_user_units(
+    directory: Path, source: Source, domain: str
+) -> list[tuple[str, str]]:
+    if source.kind != "quadlet" or not (directory.parent / "module.toml").is_file():
+        return []
+    if paths.LIB.resolve() in directory.resolve().parents:
+        return []
+    out: list[tuple[str, str]] = []
+    for path in sorted(source.origin.iterdir()):
+        if not path.is_file() or path.suffix not in (".path", ".service"):
+            continue
+        out.append((path.name, _substitute(path.read_text(encoding="utf-8"), domain)))
+    return out
 
 
 def _dropins(context: Context | None, source: Source) -> dict[str, Unit]:

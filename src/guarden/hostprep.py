@@ -81,6 +81,7 @@ INSTALL_DIRECTORIES = (
     (("var", "lib", "guarden", "render"), 0o770, "guarden", "guarden"),
     (("run", "guarden"), 0o755, "root", "root"),
     (("run", "guarden", "locks"), 0o2770, "root", "guarden"),
+    (("run", "guarden", "tunnel-restart"), 0o755, "guarden", "guarden"),
     (("etc", "guarden"), 0o751, "root", "guarden"),
     (("etc", "guarden", "creds"), 0o700, "root", "root"),
     (("etc", "guarden", "edge"), 0o750, "root", "guarden"),

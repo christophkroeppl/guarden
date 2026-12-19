@@ -639,11 +639,12 @@ def _sync_roots() -> None:
     The edge watches its dynamic directory, so this is what makes a new or
     removed router visible without an edge restart. The tunnel's
     `/var/lib/guarden/tunnel/config.yml` ingress file is also written here,
-    and cloudflared reads that file only at start: an ingress-row change needs
-    the operator to restart `cloudflared-production.service` manually because
-    automatic restart-on-config-change is not implemented. The sidecar
-    re-reads `/var/lib/guarden/tunnel/hosts` live, so a hosts-only change
-    applies without any restart.
+    and a byte change writes the runtime marker the generated user path unit
+    watches. That unit triggers the oneshot that restarts
+    `cloudflared-production.service` in the tunnel's user manager, as the
+    `cloudflared-production` user. The sidecar re-reads
+    `/var/lib/guarden/tunnel/hosts` live, so a hosts-only change applies
+    without any restart.
     """
     roots = paths.BIN / "roots"
     if not roots.is_file():
