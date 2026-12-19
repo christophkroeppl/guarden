@@ -116,16 +116,19 @@ grep -q 'name = "peer-range", chain = "guarden-svc"' "$registry/tunnel-staging.t
 # `granted` mirror is absent after an ingest, because the only thing that writes
 # it is `weedr firewall open` and a poke cannot reach that.
 assert_file_lacks "$registry/tunnel-staging.toml" "granted = ["
-# **No rule was installed, and no firewall grant was recorded.** A request is a
-# request: the whole of what the ingest did about the firewall is write those
-# registry lines.
+# **No requested rule was installed, and no firewall grant was recorded.** A
+# request is a request: the ingest writes those registry lines, and because
+# `soil install --apply` now converges the firewall unit by default, the
+# mutator's render writes the default set beside them. The requested rule is
+# what must be absent from it.
 #
 # `overrides.toml` itself DOES exist by now and that is not the firewall's doing —
 # `units.install` seeds `[mounts] allow` from the module's own unit source. What
 # must be absent is the `[firewall]` table in it, because a repository cannot
 # grant itself a rule.
 assert_file_lacks "$overrides/tunnel-staging/overrides.toml" "[firewall]"
-assert_file_missing "$conf"
+assert_file_exists "$conf"
+assert_file_lacks "$conf" "dport 51820"
 
 run weedr firewall list
 assert_exit 0
@@ -153,13 +156,16 @@ assert_json_missing rules.0.uid
 # grant with no request behind it is an admin typing firewall text into a file
 # nobody will later find the counterpart of, so it is exit `2` naming the entry
 # it would have to be.
+before=$(sha256sum "$conf" | cut -d' ' -f1)
 run weedr firewall open tunnel-staging invented-rule
 assert_exit 2
 assert_one_diagnostic "error:"
 assert_stderr_has "invented-rule"
 assert_stderr_has "firewall:"
 assert_stderr_has "wireguard-peer"
-assert_file_missing "$conf"
+[ "$(sha256sum "$conf" | cut -d' ' -f1)" = "$before" ] \
+    || _fail "a refused grant rewrote the rendered set"
+assert_file_lacks "$conf" "dport 51820"
 assert_file_lacks "$overrides/tunnel-staging/overrides.toml" "[firewall]"
 
 # A service that does not exist has asked for nothing, which is the host and

@@ -95,6 +95,14 @@ run weedr service ingest podprobe-staging --from poke podprobe@0000001
 assert_exit 0
 assert_stdout_has "created podprobe-staging"
 
+# `soil install --apply` now converges the firewall phase, and this suite's
+# ad-hoc host publication on 127.0.0.1:<pub_port> is not a declared publication
+# with an accept rule. This file measures podman's pod/pasta mapping rather than
+# the firewall policy, so the default deny is stopped for that measurement.
+systemctl stop guarden-firewall.service
+wait_settled guarden-firewall.service
+assert_inactive guarden-firewall.service
+
 svc=podprobe-staging
 tree=/var/lib/guarden/services/$svc
 home=$tree/home

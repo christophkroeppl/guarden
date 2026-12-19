@@ -106,10 +106,9 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
-# The firewall phase installs the unit that loads a rendered set, so the act's
-# own stderr carries nothing but the act's diagnostics: an uninstalled unit is
-# a warning `weedr expose set` is right to print, and it would be measured here
-# as if it were the note's own.
+# `soil install --apply` already installed the unit that loads a rendered set, so
+# the act's own stderr carries nothing but the act's diagnostics; the explicit
+# apply keeps the standalone phase's idempotent path exercised.
 run soil firewall --apply
 assert_not_rejected
 

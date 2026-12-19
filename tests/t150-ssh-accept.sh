@@ -34,12 +34,15 @@ assert_not_rejected
 run soil install --apply
 assert_not_rejected
 
-                                                                                 
+# `soil install --apply` converges the firewall phase by default; the standalone
+# phase still reports and repairs a host whose files were removed.
+assert_file_exists /etc/guarden/firewall/00-ssh.conf
+rm -f /etc/guarden/firewall/00-ssh.conf /etc/guarden/firewall/10-framework.conf
+
 run soil firewall --check
 assert_exit 1
 assert_stderr_has "drift: 00-ssh.conf exists and is mode 0600 root:root"
 
-                                                                               
 run soil firewall --apply
 assert_exit 0
 
@@ -74,8 +77,9 @@ assert_file_has /etc/guarden/firewall/00-ssh.conf "dport 2222"
                                                                                                    
 grep -vE '^[[:space:]]*(#|;)' /etc/guarden/firewall/00-ssh.conf | grep -q "proto tcp dport 22 jump" && _fail "/etc/guarden/firewall/00-ssh.conf names dport 22 and should not"
 
-# Re-run soil install --apply (which runs firewall phase)
-run soil firewall --apply
+# Re-run soil install --apply, whose firewall convergence is ordered after the
+# install items; the seed-once file must survive it.
+run soil install --apply
 assert_exit 0
 
 # The edit must survive

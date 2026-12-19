@@ -42,8 +42,9 @@ cleanup() {
 trap cleanup EXIT
 
 # This file owns the phase's starting state: a fresh distribution has no
-# firewall installed (ufw is not installed by guarden). The machine is left in
-# the converged state rather than put back.
+# firewall installed (ufw is not installed by guarden). `soil install --apply`
+# now converges the firewall phase by default after install items, so the
+# starting state is reached there and the standalone phase remains idempotent.
 
 # **The distribution's own apt timers are off first, and that is a precondition
 # rather than tidiness.** On a host with ufw installed, `apt-daily-upgrade.service`
@@ -71,18 +72,17 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
+# `soil install --apply` converges the firewall phase after installing the
+# templates and units, so the default files and the unit are already present
+# and the standalone phase reports no drift.
 run soil firewall --check
-assert_exit 1
-# `soil install` does not converge the firewall phase, so at this point nothing
-# the phase owns exists yet and every one of its items reports drift. Asserting
-# one that is genuinely absent is what proves the check is about this phase.
-assert_stderr_has "drift: 10-framework.conf carries the skeleton"
-
-run soil firewall --apply
 assert_exit 0
+assert_stderr_empty
 assert_file_exists /etc/guarden/firewall/10-framework.conf
 assert_file_exists /etc/guarden/firewall/20-ingress-nat.conf
 assert_file_exists /etc/systemd/system/guarden-firewall.service
+run soil firewall --apply
+assert_exit 0
 
 # 10-framework.conf is the skeleton, and it carries the ingress interface's
 # route_localnet because that is the whole requirement for the forwarding to

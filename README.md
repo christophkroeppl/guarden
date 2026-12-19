@@ -104,7 +104,7 @@ installer above, or the same phases run by hand — with `install` first, becaus
 
 ```sh
 # 1. Install. `storage` reboots the machine twice to convert the root filesystem to btrfs.
-soil install  --apply   # the programs, the groups, the files every phase reads
+soil install  --apply   # the programs, the groups, the files every phase reads; converges firewall once substrate packages exist
 soil packages --apply   # the distribution packages and the pinned podlet release
 soil storage  --apply   # schedules the btrfs conversion; run it again after each reboot
 soil sysctl   --apply
@@ -123,7 +123,10 @@ weedr project add myapp --repository git@github.com:you/myapp.git
 
 `soil install` derives `ingress.alias` from the pinned `[network] pasta_options` — there is no
 probe, no container image to fetch and nothing the host has to measure — so the first
-run converges fully. The edge still refuses to start while `ingress.alias` is empty, which after
+run converges fully. It also converges the firewall phase after its own items when the
+substrate packages are installed, enabling and starting `guarden-firewall.service` with the
+rendered default rules; `soil firewall --check` and `soil firewall --apply` stay available and
+idempotent. The edge still refuses to start while `ingress.alias` is empty, which after
 a successful install it is not.
 
 `soil --check` is safe to run over ssh at any time: it reports and changes nothing.

@@ -55,3 +55,7 @@ keep_last = 0
 kind = "instance"
 fork_from = "staging"
 cap = 3
+
+[edge]
+dashboard = "off"
+origin_allowlist = "off"

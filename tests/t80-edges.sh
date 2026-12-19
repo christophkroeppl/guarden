@@ -72,9 +72,9 @@ stage_poke needy 9f2c1ab
 stage_poke unpublished 9f2c1ab
 
 # `soil install --apply` is a precondition, not the subject: ingest renders through
-# `loom`, and the programs are not on this host until install has run. The note
-# below about the firewall unit is still true — install installs the unit but this
-# file does not converge the rendered set, which is t20-firewall's business.
+# `loom`, and the programs are not on this host until install has run. Install
+# now also converges the firewall phase, so the unit that loads a rendered set
+# is present; the render itself still belongs to the mutator.
 stage_podlet_release
 run soil packages --apply
 assert_not_rejected
@@ -85,11 +85,9 @@ assert_exit 0
 # not exist is a separate case, asserted below.
 run weedr service ingest pgprov-staging --from poke pgprov@9f2c1ab
 assert_exit 0
-# **No assertion on stderr being empty here**, and the reason is the firewall
-# rather than this edge: every mutating verb that changes the rendered set asks
-# `guarden-firewall.service` to load it, and on a host where `soil install` has
-# never run that unit is not installed and says so. `t20-firewall.sh` owns that
-# phase; converging it here would make this file's subject the install.
+# Every mutating verb that changes the rendered set asks
+# `guarden-firewall.service` to load it; install has already converged the unit
+# that loads it, and the rendered set remains the mutator's half.
 
 db_pub=$(sed -n 's/^db = \([0-9]*\)$/\1/p' "$registry/pgprov-staging.toml")
 vault_pub=$(sed -n 's/^vault = \([0-9]*\)$/\1/p' "$registry/pgprov-staging.toml")

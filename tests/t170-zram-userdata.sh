@@ -49,7 +49,7 @@ assert_file_has "$document" "harness: the throwaway machine"
 run soil list
 assert_exit 0
 phases=$(awk '{print $1}' "$GUARDEN_STDOUT" | tr '\n' ' ')
-document_order=$(grep -oE 'soil (packages|storage|sysctl|firewall|install|units) --apply' \
+document_order=$(grep -oE 'soil (packages|storage|sysctl|install|firewall|units) --apply' \
     "$document" | sed 's/soil //; s/ --apply//' | tr '\n' ' ')
 [ "$document_order" = "$phases" ] \
     || _fail "the document converges [$document_order], soil list says [$phases]"

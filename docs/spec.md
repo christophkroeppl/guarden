@@ -303,7 +303,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/run/guarden/tunnel-restart/` | `0755` | `guarden:guarden` | `soil install`, via `tmpfiles.d`; `weedr module add cloudflared` also creates it. It is runtime state on tmpfs, gone at boot and recreated by tmpfiles; the marker `generation` is written by `roots sync` as the `guarden` user. It lives under `/run` because the service user's path unit can watch a directory whose ancestors are readable, while `/var/lib/guarden` is `0751`; a boot with no marker needs no catch-up because the connector starts with the current config |
 | `/etc/guarden/` | `0751` | `root:guarden` | `soil install`. **Stated in code, not inherited from the write protocol's `mkdir`** — that is `0777 & ~umask`, so an umask of `027` would silently produce the `0750` that locks `hose` and the service users out of the tree, the same defect `/var/lib/guarden` had |
 | `/etc/guarden/services/`, `/etc/guarden/projects.d/` | `0755` | `root:root` | `soil install`. A service user reads its own configuration through the first and `hose` globs the second, and both are in neither group; a listing here is names, not secrets |
-| `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code. The firewall's seed states it too, softly, because its phase runs before the `guarden` group exists; the edge's writer because the write protocol's `mkdir` is umask-dependent — the install rows converge the owner afterwards |
+| `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code. The firewall's seed states it too, softly, because the standalone firewall phase may run before `install` creates the `guarden` group; the edge's writer because the write protocol's `mkdir` is umask-dependent — the install rows converge the owner afterwards |
 | `/etc/guarden/firewall/services/` | `0750` | `root:guarden` | `soil install`, stated in code. The mutator's first render creates it, and because that `mkdir` carries the mutator's umask the install row converges the mode and owner afterwards |
 | `/etc/guarden/**` (files) | `0640` | `root:guarden` | the write protocol |
 | `/etc/guarden/projects.toml`, the files under `/etc/guarden/projects.d/`, `/etc/guarden/allow-gated-drop` | `0444` | `root:root` | |
@@ -2047,7 +2047,7 @@ soil --check  # every phase
 soil list  # the phases and what each owns
 ```
 
-Phases in order: `packages`, `storage`, `sysctl`, `firewall`, `install`, `units`. `soil` is
+Phases in order: `packages`, `storage`, `sysctl`, `install`, `firewall`, `units`. `soil` is
 the only program with two modes and the only other one with a `--check`. It **must not**
 create a service user, a service directory, or any identity belonging to a service. There is
 no `soil users` phase: the two program users are created by `install`.
@@ -2168,15 +2168,21 @@ still converge and the run still exits `1`.
   alias is a constant and there is nothing about it for `--check` to compare, and the one host
   state that can collide with the pin is a route into the reserved range. The remedy is named in
   the warning — change the range in the one place it is written, `[network] pasta_options`.
-  - `firewall` installs ferm and fail2ban and
-  `guarden-firewall.service`, writes `00-ssh.conf` — the SSH accept rule, root:root 0600, seed-once,
-  its own `guarden-ssh` chain with the accept as the first rule, and the INPUT jump as the first
-  rule after conntrack and lo — writes `10-framework.conf`, writes `30-admin.conf` (optional),
-  and writes `20-ingress-nat.conf` from the enabled modules' declared ingress. It owns the
-  framework, the SSH accept, the admin drop-in and the edge's forwarding; the mutator owns
-  `50-services.conf` and the per-service `services/<name>.conf` files: any service's own
-  forwarding, the per-service accepts and any service's own granted firewall rules (§7.6, §7.7).
-  The files are disjoint and each is written by exactly one program.
+  - `firewall` installs `guarden-firewall.service`, writes `00-ssh.conf` — the SSH accept rule,
+  root:root 0600, seed-once, its own `guarden-ssh` chain with the accept as the first rule, and
+  the INPUT jump as the first rule after conntrack and lo — writes `10-framework.conf`, writes
+  `30-admin.conf` (optional), writes `20-ingress-nat.conf` from the enabled modules' declared
+  ingress, converges this host's iptables variant, and enables and starts
+  `guarden-firewall.service`. It owns the framework, the SSH accept, the admin drop-in and the
+  edge's forwarding; the mutator owns `50-services.conf` and the per-service
+  `services/<name>.conf` files: any service's own forwarding, the per-service accepts and any
+  service's own granted firewall rules (§7.6, §7.7). The files are disjoint and each is written
+  by exactly one program. **`soil install --apply` converges these same firewall items after its
+  own install items**, so templates are installed before the unit is rendered and a host that has
+  run `soil install --apply` has the unit enabled and running with the default rules;
+  `soil firewall --check` and `soil firewall --apply` remain the standalone, idempotent phase.
+  On a fresh bootstrap where the substrate packages are not installed yet, the install phase
+  leaves firewall convergence to the `firewall` phase after `packages`.
 
   **`soil firewall --apply` refuses (exit 1, installs nothing) unless all of:** `00-ssh.conf` exists,
   is 0600 root:root, its accept is the first rule in `guarden-ssh`, and the INPUT jump to
@@ -2191,8 +2197,10 @@ still converge and the run still exits `1`.
   writes it** , and installs the credential materialiser. It creates no group beyond
   `guarden`: the `edge` group belongs to `weedr module add gate-traefik`. It installs no service, so a
   fresh host has no ingress and no dashboard until a module is added, and it refuses to start the
-  edge if `ingress.alias` is still empty. It is the only phase that writes outside the host's own
-  storage.
+  edge if `ingress.alias` is still empty. It **also converges the firewall phase after its own
+  items** (when the substrate packages are present), installing and starting
+  `guarden-firewall.service` with rendered default rules. It is the only phase that writes outside
+  the host's own storage.
 
   **There is no alias probe, and `ingress.alias` is not a measurement.** An earlier revision of
   this section ran a throwaway rootless container and recorded four facts from it, and that

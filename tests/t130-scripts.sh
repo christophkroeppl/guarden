@@ -48,7 +48,7 @@ assert_exit 0
 # the two descriptions against six phase names and reported a disagreement
 # between two things that had never disagreed.
 phases=$(awk '{print $1}' "$GUARDEN_STDOUT" | tr '\n' ' ')
-for phase in packages storage sysctl firewall install units; do
+for phase in packages storage sysctl install firewall units; do
     assert_file_has "$user_data" "soil $phase"
     assert_stdout_has "$phase"
 done
@@ -57,14 +57,14 @@ done
 # render time, so this comparison is the two of them agreeing rather than a third
 # copy written here: a document that converged `units` before `install` would
 # render units against a tree that is not there.
-document_order=$(grep -oE 'soil (packages|storage|sysctl|firewall|install|units) --apply' \
+document_order=$(grep -oE 'soil (packages|storage|sysctl|install|firewall|units) --apply' \
     "$user_data" | sed 's/soil //; s/ --apply//' | tr '\n' ' ')
 [ "$document_order" = "$phases" ] \
     || _fail "the document converges [$document_order], soil list says [$phases]"
 # And the check half is in the same command, so a boot that applied everything and
 # never asked — a boot that reported success without having looked — is not
 # expressible by this document.
-check_order=$(grep -oE 'soil (packages|storage|sysctl|firewall|install|units) --check' \
+check_order=$(grep -oE 'soil (packages|storage|sysctl|install|firewall|units) --check' \
     "$user_data" | sed 's/soil //; s/ --check//' | tr '\n' ' ')
 [ "$check_order" = "$phases" ] \
     || _fail "the document checks [$check_order], soil list says [$phases]"

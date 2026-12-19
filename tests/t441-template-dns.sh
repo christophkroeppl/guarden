@@ -41,9 +41,13 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
-# `soil firewall --apply` comes LATER here, after the first creation: it is the
-# phase that installs `guarden-firewall.service`, and finding 4's subject is a
-# creation on a host that holds a rendered set but has not installed the unit.
+# `soil install --apply` now converges the firewall phase by default, so this
+# suite stages finding 4's starting state itself by removing the unit: a host
+# that holds a rendered set while no unit is installed to load it. The explicit
+# `soil firewall --apply` below restores the unit after the first creation.
+systemctl disable --now guarden-firewall.service >/dev/null 2>&1 || true
+rm -f /etc/systemd/system/guarden-firewall.service
+systemctl daemon-reload
 
 services=/etc/guarden/firewall/50-services.conf
 

@@ -128,7 +128,7 @@ doc_order=$(sed -n 's/^Phases in order: \(.*\)\.$/\1/p' "$DOC" \
     || _fail "the runbook says [$doc_order], soil list says [$phases]"
 # **There are two orders, and the spec says which is which** (ticket 310's
 # measured correction). The PHASE LIST — the order `soil list` prints and the
-# spec states — is `packages, storage, sysctl, firewall, install, units`: the
+# spec states — is `packages, storage, sysctl, install, firewall, units`: the
 # order the phases are *described* in. The BOOTSTRAP order — the order a fresh
 # host runs them in — puts `install` first, and that is tools/install.sh's
 # PHASE_ORDER, the only implementer of the fresh-host flow. `install` goes

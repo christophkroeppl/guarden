@@ -159,6 +159,16 @@ assert_file_has /etc/systemd/system/guarden-creds.path "PathChanged=/etc/guarden
 assert_enabled guarden-creds.path
 assert_enabled guarden-creds-boot.service
 
+# `soil install --apply` converges the firewall phase after the install items,
+# so the templates exist when the unit is written and the default rules load.
+assert_file_exists /etc/systemd/system/guarden-firewall.service
+assert_file_exists /etc/guarden/firewall/00-ssh.conf
+assert_file_exists /etc/guarden/firewall/10-framework.conf
+assert_file_exists /etc/guarden/firewall/20-ingress-nat.conf
+assert_enabled guarden-firewall.service
+wait_settled guarden-firewall.service
+assert_active guarden-firewall.service
+
 # **The alias item is still the phase's last, and the count is re-derived
 # against it.** The old shape could leave one drift line on a converged host
 # because the probe could not run; the new one holds on any host whose table

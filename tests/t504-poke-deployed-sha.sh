@@ -64,10 +64,8 @@ assert_not_rejected
 run soil install --apply
 assert_not_rejected
 
-# `assert_no_error` rather than `assert_stderr_empty`: the golden carries
-# `/etc/guarden/firewall/50-services.conf` while `guarden-firewall.service` is not
-# installed, so every render of the uid-matched filter set says so with one
-# `warning:`, and that is a fact about this machine rather than about the poke.
+# `assert_no_error` rather than `assert_stderr_empty`: this file asserts the
+# poke and not every warning a render may emit, so only an error line fails it.
 assert_no_error() {
     assert_stderr_lacks "error:"
 }

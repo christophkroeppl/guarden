@@ -1197,6 +1197,17 @@ def _template(name: str) -> str:
     return h.template(name)
 
 
+def _template_item(what: str, path: Path, name: str, mode: int = 0o640) -> Item:
+    def content() -> str:
+        return _template(name)
+
+    return Item(
+        what,
+        lambda: path.is_file() and path.read_text(encoding="utf-8") == content(),
+        lambda: h.write_file(path, content(), mode),
+    )
+
+
 
 
 def _sysctl_value(key: str) -> str:
@@ -1707,8 +1718,7 @@ def firewall_items(family: str | None = None) -> list[Item]:
     interface = h.ingress_interface(config)
     items: list[Item] = [
         *[
-            h.text_item(f"/{unit} is installed", hostpath(*SYSTEMD_DIR, unit),
-                        _template(unit), 0o644)
+            _template_item(f"/{unit} is installed", hostpath(*SYSTEMD_DIR, unit), unit, 0o644)
             for unit in ("guarden-firewall.service",)
         ],
         Item(
@@ -1793,18 +1803,18 @@ def firewall_items(family: str | None = None) -> list[Item]:
     )
     allowlist = (config.get("edge", {}) or {}).get("origin_allowlist", "off")
     items.append(
-        h.text_item(
+        _template_item(
             "guarden-cloudflare-ips.service is installed",
             hostpath(*SYSTEMD_DIR, "guarden-cloudflare-ips.service"),
-            _template("guarden-cloudflare-ips.service"),
+            "guarden-cloudflare-ips.service",
             0o644,
         )
     )
     items.append(
-        h.text_item(
+        _template_item(
             "guarden-cloudflare-ips.timer is installed",
             hostpath(*SYSTEMD_DIR, "guarden-cloudflare-ips.timer"),
-            _template("guarden-cloudflare-ips.timer"),
+            "guarden-cloudflare-ips.timer",
             0o644,
         )
     )
@@ -2327,7 +2337,9 @@ def _record_admin_user(user: str) -> None:
         )
 
 
-def install_items(modules: list[str] | None = None) -> list[Item]:
+def install_items(
+    modules: list[str] | None = None, family: str | None = None
+) -> list[Item]:
     modules = list(modules or [])
     config_path = h.config_path()
 
@@ -2505,6 +2517,8 @@ def install_items(modules: list[str] | None = None) -> list[Item]:
             _write_derived_alias,
         )
     )
+    if _installed("ferm", packagelist.family(family)):
+        items.extend(firewall_items(family))
     return items
 
 
@@ -2663,7 +2677,7 @@ def _enable_share_reconciler() -> None:
 
 
 
-PHASES = ("packages", "storage", "sysctl", "firewall", "install", "units")
+PHASES = ("packages", "storage", "sysctl", "install", "firewall", "units")
 
 
 def items_for(
@@ -2679,7 +2693,7 @@ def items_for(
     if phase == "firewall":
         return firewall_items(family)
     if phase == "install":
-        return install_items(modules)
+        return install_items(modules, family)
     if phase == "units":
         return units_items()
     h.error(f"unknown phase: {phase}")
@@ -2695,6 +2709,7 @@ def what_for(phase: str) -> str:
                   "and vm.swappiness when this host asked for a zram device",
         "firewall": "ferm, fail2ban, 10-framework.conf, 20-ingress-nat.conf",
         "install": "guarden into /usr/lib/guarden, the two program users, the derived "
-                   "ingress alias, and the zram device when this host asked for one",
+                   "ingress alias, and the zram device when this host asked for one, then "
+                   "the firewall files, unit and running service after the templates exist",
         "units": "the system units of the unprivileged programs",
     }[phase]

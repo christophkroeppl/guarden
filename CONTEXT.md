@@ -288,9 +288,12 @@ _Avoid_: userns, idmap, chown
 Garden names are for guarden's own programs and nothing else.
 
 **soil**:
-The host converger. `--check` and `--apply` over the host: packages, storage, sysctl, firewall,
-install, units. The only other program with two modes. It creates no service identity of any kind
-and has no `users` phase.
+The host converger. `--check` and `--apply` over the host: packages, storage, sysctl, install,
+firewall, units. The only other program with two modes. It creates no service identity of any
+kind and has no `users` phase. `soil install --apply` converges the firewall phase after its own
+install items, so `guarden-firewall.service` is installed, enabled and running with rendered
+default rules; `soil firewall --check` and `soil firewall --apply` remain available and
+idempotent.
 _Avoid_: base, bootstrap
 
 **weedr**:

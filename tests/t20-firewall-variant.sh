@@ -69,6 +69,11 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
+# Install converges the firewall phase after its own items, including the
+# variant selection, so the host is converged before the drift is planted.
+run soil firewall --check
+assert_exit 0
+assert_stderr_empty
 
 # --- the phase converges a named variant -------------------------------------
 

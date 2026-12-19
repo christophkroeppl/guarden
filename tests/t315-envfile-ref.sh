@@ -57,8 +57,8 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
-# The firewall phase is what installs `guarden-firewall.service`, and the
-# render writes `50-services.conf` whether or not anything has loaded it.
+# `soil install --apply` already converged the firewall phase; the explicit apply
+# keeps the standalone phase's idempotent path exercised.
 run soil firewall --apply
 assert_not_rejected
 

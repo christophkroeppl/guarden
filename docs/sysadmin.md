@@ -109,7 +109,7 @@ host needs them — `install` first, because it is what seeds the file `packages
 fetch against and puts the programs on `PATH`:
 
 ```sh
-soil install  --apply   # the programs, the groups, the files every phase reads
+soil install  --apply   # the programs, the groups, the files every phase reads; converges firewall once substrate packages exist
 soil packages --apply   # the distribution packages and the pinned podlet release
 soil storage  --apply   # schedules the btrfs conversion; run it again after each reboot
 soil sysctl   --apply
@@ -132,8 +132,11 @@ weedr service list                   # confirm nothing changed underneath you
 `/usr/lib/guarden` is where the programs live, root-owned; it is not a checkout and there
 is no `.git` in it. The checkout is `/usr/local/src/guarden`.
 
-`soil install` is the only phase that writes outside the host's own storage. It never stops a
-running service.
+`soil install` is the only phase that writes outside the host's own storage. It converges the
+firewall phase after its own items when the substrate packages are installed, including the
+enabled and running `guarden-firewall.service` with rendered default rules; the standalone
+`soil firewall --check` and `soil firewall --apply` remain idempotent. It never stops a running
+service.
 
 **The checkout is `/usr/local/src/guarden`, and `/usr/lib/guarden` is not one.**
 `/usr/lib/guarden` holds guarden's own files — the programs, the templates, the
@@ -153,7 +156,7 @@ soil --check              # every phase
 soil list                 # what each phase owns
 ```
 
-Phases in order: `packages`, `storage`, `sysctl`, `firewall`, `install`, `units`.
+Phases in order: `packages`, `storage`, `sysctl`, `install`, `firewall`, `units`.
 
 **`soil list` prints that order, and it is the order the phases are
 described in — not the order a fresh host runs them.** On a host that is
@@ -162,7 +165,7 @@ so each one is skipped when it has already converged. On a **fresh** host the
 bootstrap order is different, and it is `install` first:
 
 ```sh
-soil install  --apply   # the programs, the groups, the files every phase reads
+soil install  --apply   # the programs, the groups, the files every phase reads; converges firewall once substrate packages exist
 soil packages --apply   # the distribution packages and the pinned podlet release
 soil storage  --apply
 soil sysctl   --apply
@@ -823,7 +826,7 @@ always one of these numbers.
 | `/etc/guarden/` | `0751` | `root:guarden` | `soil install`, stated in code |
 | `/etc/guarden/` (below), files | `0640` | `root:guarden` | the write protocol |
 | `/etc/guarden/services/`, `/etc/guarden/projects.d/` | `0755` | `root:root` | `soil install` |
-| `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code; each seeding writer states its own softly — the firewall's because its phase runs before the `guarden` group exists, the edge's because the write protocol's `mkdir` is umask-dependent |
+| `/etc/guarden/edge/`, `/etc/guarden/firewall/` | `0750` | `root:guarden` | `soil install`, stated in code; each seeding writer states its own softly — the firewall's because the standalone firewall phase may run before `install` creates the `guarden` group, the edge's because the write protocol's `mkdir` is umask-dependent |
 | `/etc/guarden/projects.toml`, the files under `/etc/guarden/projects.d/`, `/etc/guarden/allow-gated-drop` | `0444` | `root:root` | |
 | `/etc/guarden/creds/` | `0700` | `root` |
 | `/etc/guarden/edge/auth-provider` | `0640` | `root:guarden` |
@@ -876,7 +879,7 @@ The rest of the host, and where to look when a path is not what you expected:
 | `/var/lib/guarden/soil/` | the btrfs convert state and the reboot marker |
 | `/var/lib/systemd/credential.secret` | the encryption key: `weedr secret set` encrypts with `systemd-creds --with-key=host` |
 | `/etc/ssh/authorized_keys.d/hose` | the poke keys, one forced command per project |
-| `guarden-firewall.service` | the unit `soil firewall` installs to load the set |
+| `guarden-firewall.service` | the unit `soil firewall` and `soil install --apply` install and enable to load the set |
 | `/etc/containers/systemd/users/<uid>/` | where admin units and drop-ins go, and the only place — there is no staging copy of them |
 | `/var/lib/guarden/removed/<service>/<time>/<vol>/` | volumes a removal moved aside |
 

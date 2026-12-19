@@ -37,9 +37,8 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
-# The firewall phase is the one that installs `guarden-firewall.service`,
-# and it is what loads what the mutator renders: without it the render
-# below writes `50-services.conf` and warns that nothing loaded it.
+# `soil install --apply` converged the firewall phase and its unit; the explicit
+# apply keeps the standalone phase's idempotent path exercised before the render.
 run soil firewall --apply
 assert_not_rejected
 

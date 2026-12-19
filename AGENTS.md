@@ -133,8 +133,12 @@ the spec. The short version:
   `soil firewall`   writes `10-framework.conf` and `20-ingress-nat.conf` — the edge's three
   forwarding rules, from the enabled modules' declared ingress — and the mutator writes
   `50-services.conf` and `services/<name>.conf`: the per-service uid-matched filter set, any
-  service's own granted forwarding and any service's own granted firewall rules.
-  The two programs' files are disjoint and each has exactly one writer. `443/udp` is a
+  service's own granted forwarding and any service's own granted firewall rules. `soil install
+  --apply` also converges the firewall phase's items after its own install items (templates
+  first), so an installed host has `guarden-firewall.service` installed, enabled and running
+  with the rendered default rules; `soil firewall --check` and `soil firewall --apply` remain
+  available and idempotent. The two programs' files are disjoint and each has exactly one
+  writer. `443/udp` is a
   different protocol from `443/tcp`, so the edge's ingress is three rules, not two. No
   unprivileged process binds anything below 1024 and no program gains a capability. `REDIRECT` does not work here: it
   rewrites the destination to the incoming interface's own address, and the edge listens only on

@@ -34,7 +34,7 @@ assert_exit 0
 # `tools/cloud-init/user-data.yaml` and refuse to boot when a fresh render
 # differed from it; the render is now the document, so what the plan has to
 # prove is that one is produced and that it is the list's rather than a copy.
-assert_stdout_has "packages storage sysctl firewall install units"
+assert_stdout_has "packages storage sysctl install firewall units"
 assert_stdout_has "soil packages --apply"
 assert_stdout_has "soil units --check"
 
@@ -45,7 +45,7 @@ printf '%s\n' '#cloud-config' 'packages: [btrfs-progs, snapper]' >"$GUARDEN_FIXT
 # every soil phase converged, then every phase checked for drift.
 tool golden-vm --user-data "$GUARDEN_FIXTURES/cloud-init/user-data.yaml" --print
 assert_exit 0
-assert_stdout_has "packages storage sysctl firewall install units"
+assert_stdout_has "packages storage sysctl install firewall units"
 assert_stdout_has "soil packages --apply"
 assert_stdout_has "soil units --check"
 

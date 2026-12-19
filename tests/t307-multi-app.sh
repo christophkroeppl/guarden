@@ -71,11 +71,8 @@ homes=/var/lib/guarden/services
 fixtures=$GUARDEN_ROOT/fixtures/projects
 
 # assert_no_error: the verb printed no `error:`. NOT `assert_stderr_empty`, and
-# the reason is a fact about this machine rather than about this ticket: the
-# golden carries `/etc/guarden/firewall/50-services.conf` while
-# `guarden-firewall.service` is not installed, so every render of the uid-matched
-# filter set says so with one `warning:` — a host state `soil firewall --apply`
-# is the verb for, and not what this suite is measuring.
+# the reason is that this file asserts the poke and not every warning a render
+# may emit.
 assert_no_error() {
     assert_stderr_lacks "error:"
 }

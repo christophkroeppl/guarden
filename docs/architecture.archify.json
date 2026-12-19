@@ -447,7 +447,7 @@
       "dot": "amber",
       "title": "Host substrate",
       "items": [
-        "soil phases: packages, storage, sysctl, firewall, install, units",
+        "soil phases: packages, storage, sysctl, install, firewall, units",
         "ferm is the only firewall; route_localnet plus nat DNAT forwards 80/tcp, 443/tcp and 443/udp",
         "the kernel owns 80 and 443; every service binds only an allocated loopback publication",
         "soil units installs the nightly snapshot timer and the pin-sync path unit, and the btrfs conversion spans two reboots"
