@@ -122,6 +122,51 @@ assert_file_exists /usr/lib/guarden/lib/guarden/tunnel_dns.py
 assert_owner /usr/lib/guarden/lib/guarden/tunnel_dns.py root:root
 assert_mode /usr/lib/guarden/lib/guarden/tunnel_dns.py 644
 
+# --- upgrade path -----------------------------------------------------------
+#
+# Simulate a host where cloudflared was installed before the sidecar existed:
+# its overrides lack the sidecar script's mount allow, its service-home source
+# copy predates the two-container module, and its installed unit set has no
+# cloudflared-dns container. The normal root re-render path (`weedr service
+# reprobe`, not `weedr module add`) must use the shipped module source, restore
+# the mount allow before loom runs, and install the new sidecar unit.
+overrides=/etc/guarden/services/cloudflared-production/overrides.toml
+assert_file_has "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+python3 - "$overrides" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = re.sub(
+    r"(?m)^allow = \[[^\n]*\]$",
+    'allow = ["/var/lib/guarden/tunnel"]',
+    path.read_text(encoding="utf-8"),
+    count=1,
+)
+path.write_text(text, encoding="utf-8")
+PY
+assert_file_lacks "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+
+service_home=/var/lib/guarden/services/cloudflared-production/home
+rm -f "$service_home/.guarden/quadlet/cloudflared-dns.container"
+sed -i '/^After=cloudflared-dns.service$/d' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+sed -i '/^Requires=cloudflared-dns.service$/d' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+sed -i 's|run --dns-resolver-addrs=127.0.0.1:5353|run|' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+rm -f "$units/cloudflared-dns.container"
+
+run weedr service reprobe cloudflared-production
+assert_exit 0
+assert_stdout_has "reprobed cloudflared-production"
+assert_stdout_has "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+assert_file_has "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+assert_file_exists "$units/cloudflared-dns.container"
+assert_file_has "$units/cloudflared-production.container" \
+    "run --dns-resolver-addrs=127.0.0.1:5353"
+
 tunnel_uid=$(getent passwd cloudflared-production | cut -d: -f3)
 home=/var/lib/guarden/services/cloudflared-production/home
 runtime=/run/user/"$tunnel_uid"

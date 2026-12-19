@@ -2163,8 +2163,6 @@ def _install_module(module: modules.Module, config) -> int:
             _now(),
         )
         sys.stdout.write(f"{entry.name} uid {outcome.uid}\n")
-        for allowed in units.allow_mounts(source, entry.name):
-            sys.stdout.write(f"{entry.name} may bind {allowed}\n")
         units.report(units.install(source, entry.name))
         if module.name == GATE_MODULE:
             acme_dir = paths.service_tree(entry.name) / "volume" / "acme"

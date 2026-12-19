@@ -1918,6 +1918,13 @@ group is what makes every `root:guarden` path readable to the unprivileged progr
 is only ever created here. A host with no edge module has no `edge` group, and
 `/var/lib/guarden/edge/dynamic/` does not exist.
 
+Upgrading a module's unit changes on an existing host does not require re-adding the module.
+A service a module installed re-renders from the root-owned shipped tree under
+`/usr/lib/guarden/modules/` on the root render/install path (`weedr service reprobe`, the start
+path, and edge re-renders), and that path converges the host paths the shipped unit source names
+into the service's `[mounts] allow` before `loom` runs. Repository-owned unit sources get no
+such automatic entry and remain subject to `[mounts] allow` and `check_mount_paths`.
+
 ---
 
 ## Reaching a tunnel route: `weedr share`

@@ -637,9 +637,13 @@ def _sync_roots() -> None:
     """`roots sync` as the same guarden user, after a unit change.
 
     The edge watches its dynamic directory, so this is what makes a new or
-    removed router visible without an edge restart. The tunnel's ingress file
-    is also written here but cloudflared reads it only at start; a changed
-    hostname still needs the pod restarted, and that is an operator step.
+    removed router visible without an edge restart. The tunnel's
+    `/var/lib/guarden/tunnel/config.yml` ingress file is also written here,
+    and cloudflared reads that file only at start: an ingress-row change needs
+    the operator to restart `cloudflared-production.service` manually because
+    automatic restart-on-config-change is not implemented. The sidecar
+    re-reads `/var/lib/guarden/tunnel/hosts` live, so a hosts-only change
+    applies without any restart.
     """
     roots = paths.BIN / "roots"
     if not roots.is_file():

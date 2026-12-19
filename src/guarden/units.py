@@ -45,6 +45,16 @@ def unit_dir(service: str, escaped_ref: str | None = None) -> Path:
     return home / paths.QUADLET
 
 
+def _module_source(source: Path, service: str) -> bool:
+    try:
+        relative = source.resolve().relative_to(paths.MODULES.resolve())
+    except (OSError, ValueError):
+        return False
+    if len(relative.parts) != 2 or relative.parts[1] != service:
+        return False
+    return (paths.MODULES / relative.parts[0] / "module.toml").is_file()
+
+
 def render_units(source: Path, service: str, escaped_ref: str | None = None) -> Path:
     """Run `loom` as `guarden` and return the directory it rendered into.
 
@@ -52,7 +62,18 @@ def render_units(source: Path, service: str, escaped_ref: str | None = None) -> 
     mutator never writes into a tree the unprivileged renderer owns, and it
     cannot create it either — a directory root owns is a directory `guarden`
     cannot render into.
+
+    A module's shipped source is root-owned in `/usr/lib/guarden/modules`, so
+    the root-side render/install path converges the host paths that source
+    names into the service's `[mounts] allow` before `loom` runs. This runs for
+    every caller installing module units, not only `weedr module add`, so an
+    upgraded module's new mount heals on the next render of an existing
+    service. Repository-owned sources never take this path and remain subject
+    to `check_mount_paths`.
     """
+    if _module_source(source, service):
+        for allowed in allow_mounts(source, service):
+            sys.stdout.write(f"{service} may bind {allowed}\n")
     out = render_dir(service, escaped_ref)
     gid = users.group_id(GUARDEN_USER)
     uid = users.passwd_entries()[GUARDEN_USER][0]

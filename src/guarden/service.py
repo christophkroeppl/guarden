@@ -2594,12 +2594,12 @@ def _installed_pod_pin(record, pod: str, escaped_ref: str | None) -> str | None:
 
 @contextmanager
 def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[Path]:
-    """Where `units.install` gets its source for this service: the tree the units
-    being re-rendered were installed from — an instance's own home first when
-    this start is an instance's, then the service's home, and the module's
-    shipped tree for a service a module created. The same sources the installs
-    that created these units read from, looked up in the same order the
-    directory they are being installed into resolves.
+    """Where `units.install` gets its source for this service: the module's
+    shipped tree first for a service a module created, so a guarden upgrade's
+    changed unit source and mount allows reach the existing service without
+    re-adding the module; otherwise the tree the units were installed from —
+    an instance's own home first when this start is an instance's, then the
+    service's home.
 
     A CONTEXT MANAGER, because the service's own home is not readable by the
     renderer (it is `0700` to that service) and has to be staged for it
@@ -2610,6 +2610,11 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     "<contextlib._GeneratorContextManager object at 0x…>" — a manifest that
     "does not exist" for a reason that has nothing to do with the manifest.
     """
+    if record.installed_by:
+        shipped = modules_mod.source_of(record.installed_by, name)
+        if _manifest_in(shipped).is_file():
+            yield shipped
+            return
     homes = [paths.service_home(name)]
     if escaped_ref:
         homes.insert(0, paths.instance_home(name, escaped_ref))
@@ -2618,11 +2623,6 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
         if _manifest_in(root).is_file():
             with _render_source(root) as staged:
                 yield staged
-            return
-    if record.installed_by:
-        shipped = modules_mod.source_of(record.installed_by, name)
-        if _manifest_in(shipped).is_file():
-            yield shipped
             return
     raise errors.GuardenError(
         f"{name}: no manifest in {homes[-1]} and no module source, so its units cannot be "

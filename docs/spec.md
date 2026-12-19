@@ -2632,6 +2632,18 @@ service's own volumes, `/etc/guarden`, and the paths the admin listed in `mounts
 the pod is the renderer's: a repository that could name another container's namespace could put
 its own container beside a service it does not own.
 
+**The root-side render/install path converges a module's own host-path allows, and only a
+module's.** `units.render_units` detects the root-owned shipped module source under
+`/usr/lib/guarden/modules/<module>/<service>`, adds the host paths its unit files name to the
+service's `[mounts] allow` under the `overrides` lock, and then invokes `loom`. This happens for
+every caller that renders module units — `weedr module add`, an edge unit re-render, and a
+module service's `weedr service reprobe`/start — not only module add, so an upgraded module's
+new bind path heals an existing host on the next render without re-adding the module. A source
+that is not a shipped module tree receives no such grant and is still refused by
+`check_mount_paths`. For a service a module installed, `service._unit_source` renders from that
+shipped module tree before the service-home copy, so an upgrade's new units reach the existing
+service instead of rendering a stale copy.
+
 The service tree is the one place `check` and `render` disagree, because `check` has no
 service context and `render` does:
 
