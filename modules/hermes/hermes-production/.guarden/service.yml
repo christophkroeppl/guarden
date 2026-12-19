@@ -8,8 +8,10 @@
 # rendered).
 #
 # The container binds no host port of its own; the route below is how it is
-# reached, with the edge's sign-in in front of it (`auth: true`) on top of
-# Hermes' own dashboard authentication. The state volume is snapshotted.
+# reached. It is reached through the tunnel: the private route is carried by
+# cloudflared, and its protection is the Cloudflare One/WARP baseline plus
+# Hermes' own dashboard login, not an edge sign-in middleware. The state volume
+# is snapshotted.
 #
 # Production only: this module declares no staging service.
 project: hermes
@@ -23,7 +25,6 @@ routes:
   - container: hermes
     port: 9119
     host: hermes.${domain}
-    auth: true
     cloudflare: private
 
 ssh:

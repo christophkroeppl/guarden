@@ -9,7 +9,8 @@ Volume=hermes-data:/opt/data
 # HERMES_HOME is the container's data dir: config, memories, skills, vault.
 Environment=HERMES_HOME=/opt/data
 # Enable the web dashboard and bind it to all interfaces inside the container;
-# the edge dials it on 9119 with the edge's sign-in in front of it.
+# cloudflared carries the private route to it on 9119 through the tunnel, and
+# its protection is the Cloudflare One/WARP baseline plus Hermes' own login.
 Environment=HERMES_DASHBOARD=1
 Environment=HERMES_DASHBOARD_HOST=0.0.0.0
 # The image's entrypoint is `hermes`; these are its arguments.

@@ -4,11 +4,17 @@
 # The container is the template's file, copied verbatim:
 # src/guarden/templates/services/hermes/hermes.container.
 #
+# `requires` names cloudflared: the service is reached through the CF tunnel,
+# so the tunnel terminator has to be installed first. `weedr module add hermes`
+# is a whole operation and nothing else depends on it.
+#
 # Production only: one service, on the gated production track. There is no
 # staging service.
 name = "hermes"
+requires = ["cloudflared"]
 
 [[services]]
-# The Hermes agent, reached through the edge on host hermes.${domain} with the
-# edge's sign-in in front of it.
+# The Hermes agent, reached through the tunnel on host hermes.${domain}. The
+# private route is carried by cloudflared, and its protection is the Cloudflare
+# One/WARP baseline plus Hermes' own login.
 service = "hermes-production"
