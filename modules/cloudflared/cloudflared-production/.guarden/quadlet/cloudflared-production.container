@@ -1,5 +1,7 @@
 [Unit]
 Description=the tunnel, which dials out and is reached by nobody
+After=cloudflared-dns.service
+Requires=cloudflared-dns.service
 
 [Container]
 Image=docker.io/cloudflare/cloudflared:2026.11.0
@@ -8,6 +10,5 @@ Image=docker.io/cloudflare/cloudflared:2026.11.0
 # route — which is why `roots` renders into this directory and not into a
 # service's own tree.
 Volume=/var/lib/guarden/tunnel:/etc/cloudflared:ro
-Volume=/var/lib/guarden/tunnel/hosts:/etc/hosts:ro
-Exec=tunnel --config /etc/cloudflared/config.yml run
+Exec=tunnel --config /etc/cloudflared/config.yml run --dns-resolver-addrs=127.0.0.1:5353
 Secret=TUNNEL_CREDENTIAL,type=mount

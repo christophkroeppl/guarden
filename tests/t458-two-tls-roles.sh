@@ -132,10 +132,19 @@ assert_file_has "$hosts" "127.0.0.1 localhost"
 assert_file_has "$hosts" "::1 localhost"
 assert_file_lacks "$hosts" "10.0.2.2 web"
 
-cloudflared_unit=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container
+cloudflared_units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
+cloudflared_unit=$cloudflared_units/cloudflared-production.container
+cloudflared_dns_unit=$cloudflared_units/cloudflared-dns.container
 assert_file_exists "$cloudflared_unit"
 assert_file_has "$cloudflared_unit" "cloudflared:2026.11.0"
-assert_file_has "$cloudflared_unit" "/var/lib/guarden/tunnel/hosts:/etc/hosts:ro"
+assert_file_has "$cloudflared_unit" "run --dns-resolver-addrs=127.0.0.1:5353"
+assert_file_has "$cloudflared_unit" "Volume=/var/lib/guarden/tunnel:/etc/cloudflared:ro"
+assert_file_lacks "$cloudflared_unit" "/var/lib/guarden/tunnel/hosts:/etc/hosts:ro"
+assert_file_exists "$cloudflared_dns_unit"
+assert_file_has "$cloudflared_dns_unit" "Image=docker.io/library/python:3.12.16-alpine3.23"
+assert_file_has "$cloudflared_dns_unit" "Volume=/var/lib/guarden/tunnel:/var/lib/guarden/tunnel:ro"
+assert_file_lacks "$cloudflared_dns_unit" "/var/lib/guarden/tunnel/hosts:"
+assert_file_exists "$cloudflared_units/cloudflared.pod"
 
 tunnel_uid=$(getent passwd cloudflared-production | cut -d: -f3)
 traefik_uid=$(getent passwd traefik-production | cut -d: -f3)

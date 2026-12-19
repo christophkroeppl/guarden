@@ -298,10 +298,12 @@ uid-matched filter set and any service's own granted forwarding; `soil` owns the
 neither program writes the other's files.
 
 The edge's names also resolve in cloudflared. `roots` generates
-`/var/lib/guarden/tunnel/hosts` and the cloudflared unit mounts it at `/etc/hosts` read-only,
-with one `<ingress.alias> <name>` line per private, preview and dashboard hostname, plus
-localhost entries. The old `weedr`-managed `/etc/hosts` fence is retired by owned convergence
-with a backup; the generated file is resolution only and adds no firewall rule or publication.
+`/var/lib/guarden/tunnel/hosts` with one `<ingress.alias> <name>` line per private, preview and
+dashboard hostname, plus localhost entries. The cloudflared pod's pinned Python DNS-responder
+sidecar reads that file from a directory mount on `127.0.0.1:5353` and cloudflared dials it with
+`--dns-resolver-addrs`; the old `weedr`-managed `/etc/hosts` fence is retired by owned
+convergence with a backup. The generated file is resolution only and adds no firewall rule or
+publication.
 
 **There is no masquerade, and the `DNAT` plus `route_localnet` is the whole mechanism.** An
 earlier draft of this document said otherwise and was wrong:

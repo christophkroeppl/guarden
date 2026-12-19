@@ -1077,10 +1077,11 @@ read-modify-write of `[modules] enabled` re-reads the file under the lock rather
 what it saw before it, so `soil install` seeding the list and `weedr module add` appending to it
 cannot lose one another. Two writers of one key is legal here because both take the lock; two
 writers of one key with neither taking it would not be. There is no `hosts` lock: a service's
-name goes into the consumer's own unit (§7.3), and the one `/etc/hosts` writer is `weedr`'s
-fenced block, which is rewritten whole on each sync (§7.3). The pin
-store is deliberately exempt from the protocol's locking: one file per snapshot, created and
-removed by name, never aggregated, so there is no read-modify-write to lose.
+name goes into the consumer's own unit (§7.3), the tunnel's `/var/lib/guarden/tunnel/hosts` is
+written by `roots` and read by its pod-local DNS sidecar, and the old `weedr`-managed fenced
+`/etc/hosts` block is retired. The pin store is deliberately exempt from the protocol's
+locking: one file per snapshot, created and removed by name, never aggregated, so there is no
+read-modify-write to lose.
 
 ### 3.6 `/usr/lib/guarden/modules/<name>/module.toml`
 
@@ -2844,7 +2845,8 @@ certificate and no public entrypoint, and writes the tunnel's own ingress
 (`/var/lib/guarden/tunnel/config.yml`, §2) with `originRequest.noTLSVerify` and
 `httpHostHeader` on every HTTPS row; cloudflared dials `https://<ingress.alias>:443`, which the
 kernel `nat OUTPUT` DNAT translates to the registry-derived `warpsecure` publication. A private
-hostname route has no ingress row and resolves through the generated tunnel hosts file. The
+hostname route has no ingress row and resolves through the tunnel pod's DNS sidecar, which
+serves the generated tunnel hosts file. The
 tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth:` field is
 ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
 plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
@@ -3420,10 +3422,10 @@ kernel's packet path and therefore before any firewall rule is consulted. guarde
 rule of any kind for this hop. The three consequences that shape the rest of this section:
 
 - **The alias is a name, never a firewall destination.** It appears in `AddHost=` and in the
-  fenced `/etc/hosts` block (§7.3). At the point the host's `OUTPUT` chain
-  sees the connection it is already `127.0.0.1:<publication>`, so every rendered rule's
-  destination is `127.0.0.1`. `ingress.alias` is a *name the consumer resolves*; it is never a
-  firewall destination, and a rule that matches on it matches nothing.
+  generated tunnel hosts file served by the cloudflared pod's DNS sidecar (§7.3). At the point
+  the host's `OUTPUT` chain sees the connection it is already `127.0.0.1:<publication>`, so
+  every rendered rule's destination is `127.0.0.1`. `ingress.alias` is a *name the consumer
+  resolves*; it is never a firewall destination, and a rule that matches on it matches nothing.
 - **The tunnel's 443 hop is a `nat OUTPUT` DNAT.** A connector uid dialling `127.0.0.1:443`
   (after pasta maps `ingress.alias`) is translated to the registry-derived `warpsecure`
   publication; port 80 is translated to `web`. The connector uid is accepted on those two
@@ -3508,12 +3510,24 @@ no alias — to the host's loopback alias. The edge's route target is
 generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for a database
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 
-**The only `/etc/hosts` content guarden generates for the tunnel is the mounted hosts file.**
+**The tunnel's private hostname resolver is pod-local, not a mounted `/etc/hosts` file.**
 `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
-`<ingress.alias> <host>` line per private hostname, preview host and dashboard host, and the
-cloudflared unit mounts it at `/etc/hosts` read-only. The old `weedr`-managed fenced block in the
-host `/etc/hosts` is retired by owned convergence with a backup; that writer no longer runs.
-Three limits are part of the mechanism:
+`<ingress.alias> <host>` line per private hostname, preview host and dashboard host. The
+cloudflared service is a pod with two pinned containers: `cloudflared-production.container` and
+`cloudflared-dns.container`, a small Python stdlib DNS responder. The sidecar mounts
+`/var/lib/guarden/tunnel` as a **directory** read-only, reads `/var/lib/guarden/tunnel/hosts` by
+path (re-reading it when the path's inode or metadata changes, so `roots`' atomic temp+rename
+writes apply live), answers A queries for generated names with the alias, returns `NOERROR` with
+zero answers (NODATA) for AAAA, serves UDP and TCP on `127.0.0.1:5353`, forwards all other queries
+to the container's `/etc/resolv.conf` nameservers, and tolerates a missing or empty hosts file.
+cloudflared starts after the sidecar (`After=cloudflared-dns.service`,
+`Requires=cloudflared-dns.service`) and runs
+`tunnel --config /etc/cloudflared/config.yml run --dns-resolver-addrs=127.0.0.1:5353`, so its
+virtual DNS path dials the sidecar directly rather than consulting `/etc/hosts`. The obsolete
+single-file `/etc/hosts` mount is gone; `/var/lib/guarden/tunnel:/etc/cloudflared:ro` remains the
+configuration mount. The old `weedr`-managed fenced block in the host `/etc/hosts` is retired by
+owned convergence with a backup; that writer no longer runs. Three limits are part of the
+mechanism:
 
 - The generated file is **generated and swept by roots**: an operator's own entries live in a
   different source, not in this file.

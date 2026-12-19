@@ -241,19 +241,22 @@ _Avoid_: gate, proxy, ingress controller
 **alias**:
 The one address a rootless container can reach the host on. Pasta maps the container's default
 gateway to the host's loopback, so the alias is that gateway address and it is a *name a consumer
-resolves* — `AddHost=<provider>:<alias>`, and the fenced `/etc/hosts` block for consumers that
-have no `AddHost` (see **hosts block**) — never a firewall destination. It is pinned, not
-measured: `soil install` derives it from the `-g` in `[network] pasta_options` and writes it into
-`guarden.toml`, so it is a constant no host's route can drift.
+resolves* — `AddHost=<provider>:<alias>`, and the generated tunnel hosts file served by the
+cloudflared pod's DNS sidecar (see **hosts block**) — never a firewall destination. It is pinned,
+not measured: `soil install` derives it from the `-g` in `[network] pasta_options` and writes it
+into `guarden.toml`, so it is a constant no host's route can drift.
 _Avoid_: host-gateway, host.containers.internal, publication
 
 **hosts block**:
-The generated `/var/lib/guarden/tunnel/hosts` file mounted at `/etc/hosts` in the cloudflared
-container, with localhost entries and one `<ingress.alias> <name>` line per private, preview and
-dashboard hostname. It exists for consumers that resolve through the system resolver and cannot
-use `AddHost=`; it is not a service name map and grants no reach. The old `weedr`-managed fenced
-block in the host `/etc/hosts` is retired by owned convergence with a backup.
-_Avoid_: name map, DNS, resolver
+The generated `/var/lib/guarden/tunnel/hosts` file read from a directory mount by the cloudflared
+pod's pinned DNS-responder sidecar, with localhost entries and one `<ingress.alias> <name>` line
+per private, preview and dashboard hostname. The sidecar answers A queries for those names with
+the alias on `127.0.0.1:5353`, returns AAAA NODATA, forwards everything else upstream, and
+re-reads the path when `roots` atomically replaces it; cloudflared runs with
+`--dns-resolver-addrs=127.0.0.1:5353`. It is not a service name map and grants no reach. The old
+`weedr`-managed fenced block in the host `/etc/hosts` is retired by owned convergence with a
+backup.
+_Avoid_: name map, `/etc/hosts` mount
 
 **probe**:
 The one reading of an image's own user, done at a start that has no answer yet: `podman image

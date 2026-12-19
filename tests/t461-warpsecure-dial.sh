@@ -159,15 +159,15 @@ run timeout 3 runuser -u operator -- \
     https://test.guarden/
 [ "$GUARDEN_EXIT" != 0 ] || _fail "non-connector uid reached 127.0.0.1:443"
 
-# Real pasta-container dial as the connector uid: the mounted hosts file
-# resolves the private name to 10.0.2.2, pasta maps that to host loopback 443,
-# and nat OUTPUT reaches warpsecure.
+# Real pasta-container dial as the connector uid: this test client maps the
+# private name to 10.0.2.2 with --add-host; the tunnel itself reaches the same
+# answer through its pod-local DNS sidecar.
 mkdir -p "/run/user/$tunnel_uid"
 chown "$tunnel_uid:$tunnel_uid" "/run/user/$tunnel_uid"
 chmod 700 "/run/user/$tunnel_uid"
 run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="/run/user/$tunnel_uid" \
     podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
-    -v /var/lib/guarden/tunnel/hosts:/etc/hosts:ro \
+    --add-host test.guarden:10.0.2.2 \
     docker.io/curlimages/curl:8.12.1 \
     curl -sk -o /dev/null -w '%{http_code}' https://test.guarden/
 assert_exit 0
