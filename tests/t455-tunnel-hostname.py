@@ -6,8 +6,8 @@ usage: t455-tunnel-hostname.py <tunnel-config> <hostname> [<hostname>...]
 The tunnel's ingress file is YAML and cloudflared matches it **first match
 wins**, so a hostname that is not in the list is a hostname the tunnel does not
 answer: the request falls through to the `http_status:404` catch-all. Ticket
-324's defect was a route published at a bare label — `web` — which is in no
-zone at all, so no DNS could answer it and nothing said so.
+324's defect was a route published without its allocated final host, so no DNS
+could answer it and nothing said so.
 
 The file is parsed with pyyaml — the same YAML layer the written config goes
 through before cloudflared ever sees it — and the hostnames are read out of the

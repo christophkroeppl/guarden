@@ -159,8 +159,8 @@ run loom render "$project" --service myapp-staging --out "$render"
 assert_exit 2
 assert_stderr_has "widgets"
 
-# A route's `host:` is a label, not a domain, and the pattern is closed because a
-# wildcard was the shape that would have been dangerous.
+# A route's `host:` is a base host and the pattern is closed because a wildcard
+# was the shape that would have been dangerous.
 seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
     "state:" "  - data" "routes:" "  - container: web" "    port: 3000" \
     '    host: "*.example.com"'

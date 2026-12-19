@@ -97,8 +97,8 @@ def main(argv: list[str]) -> int:
     production = allocated("example.com", "")
     staging = allocated("example.com", "staging.")
     preview = allocated("example.com", "preview.")
-    stage_label = allocated("web", "staging.")
-    preview_label = allocated("web", "preview.")
+    stage_web = allocated("web", "staging.")
+    preview_web = allocated("web", "preview.")
 
     check(
         "<track host_prefix><base host>" in four,
@@ -117,13 +117,13 @@ def main(argv: list[str]) -> int:
         f"the allocator computes {preview!r} for preview; expected `preview.example.com`",
     )
     check(
-        stage_label == "staging.web",
-        f"the allocator computes {stage_label!r} for staging label `web`; "
+        stage_web == "staging.web",
+        f"the allocator computes {stage_web!r} for base host `web` on staging; "
         f"expected `staging.web`",
     )
     check(
-        preview_label == "preview.web",
-        f"the allocator computes {preview_label!r} for preview label `web`; "
+        preview_web == "preview.web",
+        f"the allocator computes {preview_web!r} for base host `web` on preview; "
         f"expected `preview.web`",
     )
     check(

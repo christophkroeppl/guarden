@@ -177,9 +177,9 @@ stagehost=$(cat "$GUARDEN_STDOUT")
 # --- a grant names the name the tunnel serves --------------------------------
 #
 # `weedr share issue` writes a Cloudflare Access policy keyed on the route's
-# recorded name. A grant that named the bare label would grant access to a
-# hostname the tunnel does not answer, and the customer would be refused for
-# a reason nobody can see.
+# recorded final host. A grant that named another name would grant access to a
+# hostname the tunnel does not answer, and the customer would be refused for a
+# reason nobody can see.
 run weedr share issue routed-production alice@example.com --until 2d
 assert_exit 0
 first=$(sed -n 's/^issued \([0-9a-f]*\) .*/\1/p' "$GUARDEN_STDOUT")

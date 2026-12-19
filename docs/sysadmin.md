@@ -926,10 +926,12 @@ first, so the cap is never briefly exceeded.
 not carry one and a `kind = "instance"` track must; either mistake is exit 2 naming the track,
 and there is no top-level `[preview]` table to disagree with it.
 
-A preview appears at a **path** on one host, not at a host of its own: `preview.web/<ref>`.
-The `host_prefix` for the track is `preview.` and the ref is a path segment, which is why
-previews need no wildcard certificate and no per-ref DNS. Production is the bare label and
-staging takes the `staging.` prefix.
+A preview appears at a **path** on one host, not at a host of its own:
+`preview.<base host>/<ref>`. A manifest's route `host:` is the full base host (for example
+`example.com`), and the track's `host_prefix` is prepended once: `example.com` on production,
+`staging.example.com` on staging, and `preview.example.com/<ref>` on preview. The ref is a path
+segment, which is why previews need no wildcard certificate and no per-ref DNS. No tunnel zone
+or other domain is appended to a route name.
 
 Every instance of one preview service shares the service's uid, home, image store, podman secret
 store and the other instances' directories. An allowlist of `*` will build an instance for any
@@ -1393,16 +1395,21 @@ differ. An identical sync leaves the file untouched, mtime and inode included. A
 change rewrites `hosts` only; the DNS sidecar re-reads that file live, so it needs no restart.
 
 When `config.yml` bytes do change, `roots sync` also rewrites the marker
-`/run/guarden/tunnel-restart/generation`. The `cloudflared` module ships
+`/run/guarden/tunnel-restart/generation`. That directory is runtime state on tmpfs: it is gone
+at boot and recreated by tmpfiles, and the connector starts with the current config, so no
+marker is needed after a reboot. The `cloudflared` module ships
 `cloudflared-production-restart.path` and `cloudflared-production-restart.service`; `loom`
 renders them from the module's trusted source and `weedr` installs them into the
 `cloudflared-production` service home at `.config/systemd/user/`. The generated connector unit
 `cloudflared-production.service` (from `cloudflared-production.container`) carries
-`Wants=cloudflared-production-restart.path`, so starting the connector starts the path unit in
-the **`cloudflared-production` user manager**, not in root's system manager.
+`Wants=cloudflared-production-restart.path`, and `weedr service start` also starts the path unit
+explicitly so an upgraded host does not leave the watcher dormant. The watcher runs in the
+**`cloudflared-production` user manager**, not in root's system manager.
 
-The path unit watches `/run/guarden/tunnel-restart` (and names
-`/var/lib/guarden/tunnel/config.yml`) and triggers the oneshot, which runs as the
+The path unit watches `/run/guarden/tunnel-restart`; it also names
+`/var/lib/guarden/tunnel/config.yml`, but `/var/lib/guarden` is `0751` and systemd's path
+watcher requires read permission on every ancestor, so the runtime marker is the working
+trigger and the config path is not. The marker activates the oneshot, which runs as the
 **`cloudflared-production` user**:
 
 ```sh
@@ -1426,7 +1433,9 @@ The module renders the pod file `cloudflared.pod` with two container units:
 `cloudflared-production.container` (`cloudflared-production.service`) and
 `cloudflared-dns.container` (`cloudflared-dns.service`). The cloudflared service requires and
 starts after `cloudflared-dns.service`; only `cloudflared-production.service` is restarted on an
-ingress change.
+ingress change. A module upgrade sweeps generated user `.path` and `.service` files that the
+module no longer ships, and stopping or removing the service stops both the `.path` unit and
+its triggered `.service` oneshot before the connector units.
 
 Traefik does watch its own dynamic directory, so a route change that stays on an existing
 entrypoint needs no restart of the edge.

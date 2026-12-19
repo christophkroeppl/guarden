@@ -185,9 +185,9 @@ assert_file_exists "$record"
 assert_file_has "$record" 'deadline = "'
 assert_file_has "$record" 'email = "alice@example.com"'
 # **The grant names the hostname the tunnel serves**, which is the route's
-# recorded name IN THE TUNNEL'S ZONE (ticket 324). A grant naming a bare label
-# would grant access to a hostname no DNS answers, and the customer would be
-# refused for a reason nobody can see.
+# recorded final host (ticket 324). A grant naming anything else would grant
+# access to a hostname no DNS answers, and the customer would be refused for a
+# reason nobody can see.
 assert_file_has "$record" 'hosts = ["staging.web"]'
 assert_file_lacks "$record" "duration"
 assert_file_lacks "$record" "never"

@@ -198,7 +198,7 @@ needs:
 
 routes:
   - container: web                  # routes and widgets name a container in this service
-    host: "web"                     # a label; the host allocates the name from it
+    host: "example.com"             # the base host; the track prefix is prepended once
     port: 3000
 
 widgets:
@@ -236,20 +236,20 @@ code. Each row is a **track**: it carries its own host prefix, gate, weight, ret
 and instance-or-slot kind. Three ship; appending a fourth — `preprod` — is a configuration change
 and needs no code change.
 
-| track | route host | gated | weight | kind |
+| track | route host for base host `example.com` | gated | weight | kind |
 |---|---|---|---|---|
-| `production` | `web`, the bare label | yes | 1000 | one service per workload |
-| `staging` | `staging.web` | no | 100 | one service per workload |
-| `preview` | `preview.web`, one host and the ref as a path on it | no | 10 | up to `cap = 3` per service |
+| `production` | `example.com` | yes | 1000 | one service per workload |
+| `staging` | `staging.example.com` | no | 100 | one service per workload |
+| `preview` | `preview.example.com`, one host with the ref as a path on it | no | 10 | up to `cap = 3` per service |
 
-`host_prefix` is where a host name comes from: empty for production, `staging.` for staging,
-and for a preview a **path prefix on one host** rather than a host per ref — which is why
-previews need no wildcard certificate and no per-ref DNS. A route published through the tunnel
-adds the tunnel's own zone to that name (`staging.web.example.net`); a route served by the edge
-has no domain in its name at all. `gated` is what makes a service in that
-track refuse to start on a missing or placeholder credential. A project that needs a different
-host name says so in its own manifest, and that is the only place it can. `cap` belongs to an
-instance track and to nothing else: a `kind = "slot"` track must not carry one.
+A manifest route's `host:` is a **base host** stated in full (or `name.${domain}` using
+`host.domain`); guarden prepends the track's root-owned `host_prefix` once and appends no
+domain or tunnel zone. The prefix is empty for production, `staging.` for staging, and for a
+preview the ref is a **path prefix on one host** rather than a host per ref — which is why
+previews need no wildcard certificate and no per-ref DNS. `[ingress] tunnel_domain` is not part
+of route or preview host allocation. `gated` is what makes a service in that track refuse to
+start on a missing or placeholder credential. `cap` belongs to an instance track and to nothing
+else: a `kind = "slot"` track must not carry one.
 
 ```toml
 # /etc/guarden/guarden.toml
@@ -297,7 +297,7 @@ The mutator owns `50-services.conf` and the per-service chains under `services/`
 uid-matched filter set and any service's own granted forwarding; `soil` owns the other two, and
 neither program writes the other's files.
 
-The edge's names also resolve in cloudflared. `roots` generates
+Private and preview names also resolve in cloudflared. `roots` generates
 `/var/lib/guarden/tunnel/hosts` with one `<ingress.alias> <name>` line per private, preview and
 dashboard hostname, plus localhost entries. The cloudflared pod's pinned Python DNS-responder
 sidecar reads that file from a directory mount on `127.0.0.1:5353` and cloudflared dials it with
@@ -447,8 +447,9 @@ weedr service add myapp-preview/feature-login --from myapp-staging
 weedr service remove myapp-preview/feature-login      # one instance; alias: rm
 ```
 
-It appears at `preview.web/feature-login`, it is capped at three concurrent instances per
-service with the oldest evicted first, and when it is evicted its directory and its claim on
+It appears at `preview.example.com/feature-login` for a base host `example.com`, it is
+capped at three concurrent instances per service with the oldest evicted first, and when it is
+evicted its directory and its claim on
 the snapshot it was forked from go away — while any other branch forked from the same snapshot
 keeps it. `weedr service remove <name>/<ref>` is the verb that does it: it stops that instance's
 units, deletes its directory, releases its `seed`, frees its publications, and leaves the service

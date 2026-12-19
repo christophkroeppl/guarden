@@ -255,8 +255,9 @@ the spec. The short version:
   `[modules] enabled` from cloud-init — and two of them share a key, so every one takes the
   `modules` lock, goes through the write protocol, and re-reads the file under the lock
   rather than trusting what it saw before it. Queue state is durable under `/var/lib/guarden/queue`;
-  only the locks are tmpfs, in `/run/guarden/locks`, and the lock directory is recreated at boot
-  by a `tmpfiles.d` entry `soil install` writes.
+  only the locks in `/run/guarden/locks` and the tunnel restart marker in
+  `/run/guarden/tunnel-restart` are tmpfs, and both directories are recreated at boot by a
+  `tmpfiles.d` entry `soil install` writes.
 - **Lanes bound builds; `deploy-<service>` bounds deploys.** `build.lanes` is how many container
   builds may be in flight, and the `queue` lock covers enqueue and dequeue. One deploy of one
   service holds `deploy-<service>` end to end, so two deploys of the same service cannot overlap

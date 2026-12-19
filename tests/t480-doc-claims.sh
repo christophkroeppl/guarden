@@ -292,16 +292,15 @@ assert_exit 0
 # that program, not against a copy of its answer.** Spec §4 said a route's full
 # name was `<track host_prefix><host:>` inside the host's domain, and gave
 # `web.myapp.com` as the example — while the allocator computes
-# `<host_prefix><label><zone>` and `service._zone` returns `""` for every
-# non-tunnel destination, so an edge route is `staging.web` with no domain at
-# all. The spec's own formula and its own example disagreed with each other
-# AND with the code, and three suites (`t50-route.sh`, `t50-slice.sh`,
-# `t455-tunnel-hostname.sh`) pinned the allocator's answer while the contract
-# said otherwise.
+# `<host_prefix><base host>` with no tunnel zone, so an edge route is
+# `staging.web` with no domain at all. The spec's own formula and its own
+# example disagreed with each other AND with the code, and three suites
+# (`t50-route.sh`, `t50-slice.sh`, `t455-tunnel-hostname.sh`) pinned the
+# allocator's answer while the contract said otherwise.
 #
 # **So the check asks the allocator.** `tests/routename.py` imports
-# `publications.claim_host` and `service._zone` and calls them with the real
-# arguments, then asks whether the spec says what those calls returned. An
+# `publications.claim_host` and calls it with the real arguments, then asks
+# whether the spec says what that allocation returned. An
 # assertion written as a string copied out of the spec would be green the
 # moment the two drifted apart — which is the defect itself — so the examples
 # are checked by ALLOCATING them rather than by reading them.
@@ -330,5 +329,22 @@ assert_file_has "$DOC" "/run/guarden/tunnel-restart"
 assert_file_has "$SPEC" "/run/guarden/tunnel-restart"
 assert_file_has "$DOC" "systemctl --user restart cloudflared-production.service"
 assert_file_has "$SPEC" "systemctl --user restart cloudflared-production.service"
+
+# --- Phase 4: docs align with the base-host and sidecar model ---------------
+assert_file_lacks "$DOC" "cloudflared-pod.service"
+assert_file_lacks "$README" "the tunnel's own zone"
+assert_file_lacks "$DOC" "Production is the bare label"
+assert_file_has "$README" "base host"
+assert_file_has "$DOC" "runtime state on tmpfs"
+assert_file_has "$SPEC" "runtime state on tmpfs"
+assert_file_has "$DOC" "the runtime marker is the working"
+assert_file_has "$SPEC" "not a working trigger"
+assert_file_has "$SPEC" "Exception to the"
+assert_file_has "$SPEC" "unit-file rule"
+assert_file_has "$AGENTS" "/run/guarden/tunnel-restart"
+assert_file_has "$PRD" "/var/lib/guarden/tunnel/hosts"
+assert_file_has "$SECURITY" "/var/lib/guarden/tunnel/hosts"
+assert_file_lacks "$PRD" 'only `/etc/hosts` content guarden writes'
+assert_file_lacks "$SECURITY" "root mutator also rewrites"
 
 echo "t480-doc-claims: ok"
