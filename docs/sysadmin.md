@@ -1968,12 +1968,15 @@ is not public on the edge. Getting somebody to it is a **grant**, and a grant is
 an issuance that always expires.
 
 **A tunnel route carries no middleware, and the edge's basic-auth login does not follow it
-there.** The tunnel is a *different terminator*: cloudflared dials the service's publication
-over TLS (`https://<ingress.alias>:443` in `/var/lib/guarden/tunnel/config.yml`, translated by
-`nat OUTPUT` to the registry-derived `warpsecure` publication), so traefik
-is never in that path and the per-service `basicAuth` login is never in it either. The
-protection on a tunnel route is **Cloudflare's Access policy**, and `weedr share issue` is
-guarden's own instrument for it.
+there.** The tunnel is a *different terminator*: cloudflared dials `https://<ingress.alias>:443`
+from `/var/lib/guarden/tunnel/config.yml`, which the kernel `nat OUTPUT` translates to the
+registry-derived `warpsecure` publication. Traefik terminates that hop with its default
+certificate and its tunnel router dials the service's publication over loopback, but the route
+is rendered with no edge `basicAuth` or forward-auth middleware. The connector uid is accepted on
+the edge's `warpsecure` and `web` entryports and never directly on the application publication;
+the edge uid is the one accepted on that publication. The protection on a tunnel route is
+**Cloudflare's Access policy** (or the private WARP/Cloudflare One baseline), and `weedr share
+issue` is guarden's own instrument for it.
 
 `weedr expose set <name> tunnel` says so on stdout, in one line, whenever the service carries
 the default edge login:

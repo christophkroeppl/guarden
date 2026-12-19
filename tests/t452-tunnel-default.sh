@@ -90,7 +90,7 @@ assert_exit 0
 # 4. With the tunnel installed, a service created afterwards goes behind it,
 # with no manifest change and no host-facing bind: the slice says tunnel, the
 # edge renders nothing for it, cloudflared's config carries its host, and the
-# tunnel's uid is the one granted the publication.
+# edge's uid is the one granted the application publication.
 sed -i '/^\[ingress\]$/a tunnel_domain = "tunnel.example.net"' \
     "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
 run weedr module add cloudflared
@@ -162,8 +162,8 @@ assert_exit 0
 # 8. The record is the destination's authority and the tunnel config follows
 # it at the next sync, not the next render. `weedr expose set` moves the
 # record and the firewall's accept set in one act; the rendered slice is the
-# next render's (ticket 294). A tunnel ingress row kept in the meantime dials
-# a publication the tunnel's uid is no longer accepted on, and the OUTPUT deny
+# next render's (ticket 294). A tunnel ingress row kept in the meantime points
+# at a publication the edge uid is no longer accepted on, and the OUTPUT deny
 # behind it is defence in depth rather than a design (review finding 6).
 run weedr expose set routed-production loopback
 assert_exit 0

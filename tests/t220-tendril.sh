@@ -200,23 +200,28 @@ svc_conf=$GUARDEN_PREFIX/etc/guarden/firewall/services/routed-staging.conf
 assert_file_exists "$services"
 assert_file_has "$services" "127.0.0.0/8"
 
-# **The tunnel's uid is granted the publication it fronts, and nothing else.**
-# Without this the route is in the tunnel's config and reachable by nobody: the
-# deny stops the tunnel's uid before it reaches the service, so a tunnel-declared
-# route 404s at the tunnel rather than answering.
+# **The edge's uid is granted the publication the tunnel route fronts, and the
+# connector uid is not granted it directly.** Cloudflared reaches the edge's
+# warpsecure entrypoint; Traefik dials the application publication. The accept
+# is above the deny, because a grant below the default deny is unreachable while
+# still appearing in the file.
 tunnel_uid=$(getent passwd cloudflared-production | cut -d: -f3)
 [ -n "$tunnel_uid" ] || _fail "the cloudflared service user has no uid"
+edge_uid=$(getent passwd traefik-production | cut -d: -f3)
+[ -n "$edge_uid" ] || _fail "the traefik service user has no uid"
 routed_publication=$(sed -n 's/^publication = //p' \
     "$GUARDEN_PREFIX/var/lib/guarden/shared/routed-staging/routes.toml" | head -n 1)
 [ -n "$routed_publication" ] || _fail "routed-staging holds no publication"
 
-grant="uid-owner $tunnel_uid daddr 127.0.0.1 proto tcp dport $routed_publication"
+grant="uid-owner $edge_uid daddr 127.0.0.1 proto tcp dport $routed_publication"
 grep -vE '^[[:space:]]*#' "$svc_conf" | grep -qF "$grant" \
-    || _fail "the tunnel's uid is not granted the publication it fronts: $grant"
+    || _fail "the edge's uid is not granted the publication the tunnel route fronts: $grant"
+if grep -vE '^[[:space:]]*#' "$svc_conf" | grep -qF \
+    "uid-owner $tunnel_uid daddr 127.0.0.1 proto tcp dport $routed_publication"; then
+    _fail "the tunnel connector holds a direct accept on the application publication"
+fi
 
-# And the accept is above the deny, because a grant that lands below a default
-# deny is unreachable while still appearing in the file.
 grant_line=$(grep -nF "$grant" "$svc_conf" | head -n 1 | cut -d: -f1)
 deny_line=$(grep -nF 'daddr 127.0.0.0/8 jump DROP' "$services" | head -n 1 | cut -d: -f1)
 [ -n "$grant_line" ] && [ -n "$deny_line" ] && [ "$grant_line" -lt "$deny_line" ] \
-    || _fail "the tunnel's accept is not above the deny (grant line $grant_line, deny line $deny_line)"
+    || _fail "the edge's accept is not above the deny (grant line $grant_line, deny line $deny_line)"
