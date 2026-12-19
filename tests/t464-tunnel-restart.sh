@@ -88,7 +88,9 @@ run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
 tunnel_config=/var/lib/guarden/tunnel/config.yml
+marker=/run/guarden/tunnel-restart/generation
 assert_file_has "$tunnel_config" 'hostname: "staging.web"'
+assert_file_exists "$marker"
 
 home=/var/lib/guarden/services/cloudflared-production/home
 user_units=$home/.config/systemd/user
@@ -107,6 +109,19 @@ assert_file_has "$restart_unit" \
 assert_file_has "$home/.config/containers/systemd/cloudflared-production.container" \
     "Wants=cloudflared-production-restart.path"
 
+expected_marker=$(sha256sum "$tunnel_config" | awk '{print $1}')
+[ "$(cat "$marker")" = "$expected_marker" ] \
+    || _fail "the tunnel change marker does not record the rendered config digest"
+
+seed "$user_units/stale.path" "[Path]" "PathChanged=/tmp/stale-tunnel-unit"
+seed "$user_units/stale.service" "[Service]" "Type=oneshot"
+run weedr module add cloudflared
+assert_exit 0
+assert_file_missing "$user_units/stale.path"
+assert_file_missing "$user_units/stale.service"
+assert_file_exists "$path_unit"
+assert_file_exists "$restart_unit"
+
 secret='{"AccountTag":"00000000000000000000000000000000","TunnelSecret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","TunnelID":"11111111-1111-1111-1111-111111111111","Endpoint":""}'
 run weedr secret set cloudflared-production TUNNEL_CREDENTIAL <<<"$secret"
 assert_exit 0
@@ -124,20 +139,40 @@ start_ts() {
     cat "$GUARDEN_STDOUT"
 }
 
+restart_stamp() {
+    run systemctl --user --machine cloudflared-production@ show \
+        cloudflared-production-restart.service \
+        --property=ExecMainStartTimestampMonotonic --value
+    assert_exit 0
+    cat "$GUARDEN_STDOUT"
+}
+
+marker_stamp() {
+    stat -c '%i %y' "$marker"
+}
+
 before_ts=$(start_ts)
 [ -n "$before_ts" ] || _fail "cloudflared-production.service has no start timestamp"
-
+before_restart=$(restart_stamp)
 before_stat=$(stat -c '%i %y' "$tunnel_config")
+before_marker=$(marker_stamp)
+before_marker_body=$(cat "$marker")
 
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 same_stat=$(stat -c '%i %y' "$tunnel_config")
 [ "$same_stat" = "$before_stat" ] \
     || _fail "an identical roots sync rewrote config.yml"
+[ "$(marker_stamp)" = "$before_marker" ] \
+    || _fail "an identical roots sync rewrote the tunnel change marker"
+[ "$(cat "$marker")" = "$before_marker_body" ] \
+    || _fail "an identical roots sync changed the tunnel change marker"
 sleep 3
 after_same=$(start_ts)
 [ "$after_same" = "$before_ts" ] \
     || _fail "an identical roots sync restarted cloudflared-production.service"
+[ "$(restart_stamp)" = "$before_restart" ] \
+    || _fail "an identical roots sync ran cloudflared-production-restart.service"
 
 priv=/var/lib/guarden/staging/privadd/9f2c1ab
 mkdir -p "$priv/.guarden/quadlet"
@@ -155,10 +190,16 @@ assert_file_has /var/lib/guarden/tunnel/hosts '10.0.2.2 staging.private.guarden'
 same_stat=$(stat -c '%i %y' "$tunnel_config")
 [ "$same_stat" = "$before_stat" ] \
     || _fail "a hosts-only roots sync rewrote config.yml"
+[ "$(marker_stamp)" = "$before_marker" ] \
+    || _fail "a hosts-only roots sync rewrote the tunnel change marker"
+[ "$(cat "$marker")" = "$before_marker_body" ] \
+    || _fail "a hosts-only roots sync changed the tunnel change marker"
 sleep 3
 after_hosts=$(start_ts)
 [ "$after_hosts" = "$before_ts" ] \
     || _fail "a hosts-only roots sync restarted cloudflared-production.service"
+[ "$(restart_stamp)" = "$before_restart" ] \
+    || _fail "a hosts-only roots sync ran cloudflared-production-restart.service"
 
 pub=/var/lib/guarden/staging/pubadd/9f2c1ab
 mkdir -p "$pub/.guarden/quadlet"
@@ -172,26 +213,59 @@ assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 assert_file_has "$tunnel_config" 'hostname: "staging.added.guarden"'
+expected_marker=$(sha256sum "$tunnel_config" | awk '{print $1}')
+[ "$(cat "$marker")" = "$expected_marker" ] \
+    || _fail "a changed config did not write the matching tunnel change marker"
+[ "$(marker_stamp)" != "$before_marker" ] \
+    || _fail "a changed config did not rewrite the tunnel change marker"
 
-restarted=0
-for _ in $(seq 1 30); do
+seen_ts=$before_ts
+seen_restart=$before_restart
+connector_starts=0
+restart_runs=0
+for _ in $(seq 1 120); do
     now_ts=$(start_ts)
-    if [ "$now_ts" != "$before_ts" ]; then
-        restarted=1
+    now_restart=$(restart_stamp)
+    if [ "$now_ts" != "$seen_ts" ]; then
+        connector_starts=$((connector_starts + 1))
+        seen_ts=$now_ts
+    fi
+    if [ "$now_restart" != "$seen_restart" ]; then
+        restart_runs=$((restart_runs + 1))
+        seen_restart=$now_restart
+    fi
+    if [ "$connector_starts" -ge 1 ] && [ "$restart_runs" -ge 1 ]; then
         break
     fi
-    sleep 1
+    sleep 0.25
 done
-if [ "$restarted" != 1 ]; then
+if [ "$connector_starts" -ge 1 ] && [ "$restart_runs" -ge 1 ]; then
+    sleep 1
+    for _ in $(seq 1 24); do
+        now_ts=$(start_ts)
+        now_restart=$(restart_stamp)
+        if [ "$now_ts" != "$seen_ts" ]; then
+            connector_starts=$((connector_starts + 1))
+            seen_ts=$now_ts
+        fi
+        if [ "$now_restart" != "$seen_restart" ]; then
+            restart_runs=$((restart_runs + 1))
+            seen_restart=$now_restart
+        fi
+        sleep 0.25
+    done
+fi
+if [ "$connector_starts" != 1 ] || [ "$restart_runs" != 1 ]; then
     diag=$( {
+        echo "--- restart observations: connector=$connector_starts restart-service=$restart_runs ---"
         echo '--- config stat ---'
         stat -c '%i %y' "$tunnel_config"
         echo '--- tunnel dir ---'
         ls -la /var/lib/guarden/tunnel
         echo '--- change marker ---'
         sha256sum "$tunnel_config"
-        stat -c '%i %y' /run/guarden/tunnel-restart/generation
-        cat /run/guarden/tunnel-restart/generation 2>&1 || :
+        stat -c '%i %y' "$marker" 2>&1 || :
+        cat "$marker" 2>&1 || :
         echo '--- installed path unit ---'
         cat "$path_unit"
         echo '--- path unit ---'
@@ -204,15 +278,70 @@ if [ "$restarted" != 1 ]; then
         systemctl --user --machine cloudflared-production@ show cloudflared-production-restart.path --no-pager 2>&1 || :
         systemctl --user --machine cloudflared-production@ show cloudflared-production-restart.service --no-pager 2>&1 || :
         echo '--- readable marker ---'
-        runuser -u cloudflared-production -- cat /run/guarden/tunnel-restart/generation 2>&1 || :
+        runuser -u cloudflared-production -- cat "$marker" 2>&1 || :
         echo '--- system journal ---'
         journalctl -o short-precise -n 120 --no-pager 2>&1 | tail -120
     } 2>&1 )
-    _fail "a changed tunnel config did not restart cloudflared-production.service: $diag"
+    _fail "a changed tunnel config did not restart exactly once: $diag"
 fi
+final_ts=$(start_ts)
+final_restart=$(restart_stamp)
+sleep 3
+[ "$(start_ts)" = "$final_ts" ] || _fail "the connector restarted again after settling"
+[ "$(restart_stamp)" = "$final_restart" ] \
+    || _fail "the restart oneshot ran again after settling"
 
 run systemctl --user --machine cloudflared-production@ is-active cloudflared-production-restart.path
 assert_exit 0
 assert_stdout_has "active"
+
+run systemctl --user --machine cloudflared-production@ stop cloudflared-production-restart.path
+assert_exit 0
+run systemctl --user --machine cloudflared-production@ is-active cloudflared-production-restart.path
+[ "$GUARDEN_EXIT" != 0 ] || _fail "cloudflared-production-restart.path did not stop"
+run weedr expose set pubadd-staging loopback
+assert_exit 0
+rm -rf /run/guarden/tunnel-restart
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_one_diagnostic "warning:"
+assert_stderr_has "/run/guarden/tunnel-restart"
+assert_file_lacks "$tunnel_config" 'hostname: "staging.added.guarden"'
+assert_file_missing "$marker"
+sleep 2
+[ "$(start_ts)" = "$final_ts" ] \
+    || _fail "a missing marker directory still restarted cloudflared-production.service"
+
+run install -d -m 755 -o guarden -g guarden /run/guarden/tunnel-restart
+assert_exit 0
+run weedr service start cloudflared-production
+assert_exit 0
+run systemctl --user --machine cloudflared-production@ is-active cloudflared-production-restart.path
+assert_exit 0
+assert_stdout_has "active"
+
+run weedr service stop cloudflared-production
+assert_exit 0
+run systemctl --user --machine cloudflared-production@ show \
+    cloudflared-production-restart.path --property=ActiveState --value
+assert_exit 0
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ] \
+    || _fail "service stop did not stop cloudflared-production-restart.path"
+run systemctl --user --machine cloudflared-production@ show \
+    cloudflared-production-restart.service --property=ActiveState --value
+assert_exit 0
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ] \
+    || _fail "service stop did not stop cloudflared-production-restart.service"
+
+run systemctl --user --machine cloudflared-production@ start cloudflared-production-restart.path
+assert_exit 0
+touch /etc/guarden/allow-gated-drop
+run weedr service remove cloudflared-production
+assert_exit 0
+assert_file_missing "$home"
+run systemctl --user --machine cloudflared-production@ is-active \
+    cloudflared-production-restart.path
+[ "$GUARDEN_EXIT" != 0 ] \
+    || _fail "service remove did not stop cloudflared-production-restart.path"
 
 echo "ok t464-tunnel-restart.sh"

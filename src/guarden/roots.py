@@ -818,10 +818,20 @@ def render_tunnel(routes: list[dict], config,
 
 def _signal_tunnel_config_change(body: str) -> None:
     directory = paths.TUNNEL_RESTART
-    directory.mkdir(parents=True, exist_ok=True)
-    directory.chmod(0o755)
     digest = hashlib.sha256(body.encode("utf-8")).hexdigest() if body else "absent"
-    conf.write_file(directory / "generation", digest + "\n", 0o644)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        directory.chmod(0o755)
+        conf.write_file(directory / "generation", digest + "\n", 0o644)
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        sys.stderr.write(
+            errors.warn(
+                f"could not write the tunnel restart marker under {directory}: {detail}; "
+                f"the tunnel config is updated but the connector was not signalled"
+            )
+            + "\n"
+        )
 
 
 def write_tunnel(body: str) -> bool:

@@ -18,10 +18,12 @@ and the credential requests. What is left — image, command, entrypoint,
 environment, user, working directory, labels — belongs to the repository, and
 podlet owns the translation of those.
 
-The plan has four directories rather than one flat pile, and each names who
+The plan has five directories rather than one flat pile, and each names who
 installs it:
 
     <out>/units/     the quadlet files the mutator copies into the service's home
+    <out>/systemd/   module-generated user path/service units for the home's
+                     `.config/systemd/user/`
     <out>/config/    files the mutator writes into the service home at their
                      own paths
     <out>/shared/    the slices `roots` and `twig` read (spec 2)
@@ -1391,7 +1393,8 @@ def build(
         f"units/{pod}.pod",
         _pod_unit(source, context, pod, podman_name, ports, hosts, pod_dropin, domain),
     )
-    for name, text in _module_user_units(directory, source, domain):
+    service = context.service if context is not None else ""
+    for name, text in _module_user_units(directory, source, domain, service):
         plan.add(f"systemd/{name}", text)
     if pin is not None:
         plan.add(
@@ -1423,11 +1426,13 @@ def build(
 
 
 def _module_user_units(
-    directory: Path, source: Source, domain: str
+    directory: Path, source: Source, domain: str, service: str
 ) -> list[tuple[str, str]]:
-    if source.kind != "quadlet" or not (directory.parent / "module.toml").is_file():
-        return []
-    if paths.LIB.resolve() in directory.resolve().parents:
+    if (
+        source.kind != "quadlet"
+        or not service
+        or not units._module_source(directory, service)
+    ):
         return []
     out: list[tuple[str, str]] = []
     for path in sorted(source.origin.iterdir()):

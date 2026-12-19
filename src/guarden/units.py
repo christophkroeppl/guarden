@@ -469,18 +469,31 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
             written.append(str(mirror))
 
     user_units = out / "systemd"
-    if user_units.is_dir():
-        for path in sorted(_files(user_units)):
-            relative = path.relative_to(user_units)
-            target = user_unit_dir(service, escaped_ref) / relative
-            own_directory(target.parent, owner, paths.service_home(service))
-            conf.write_file(
-                target,
-                path.read_text(encoding="utf-8"),
-                USER_UNIT_MODE,
-                owner,
-            )
-            written.append(str(target))
+    rendered_user_units = (
+        {path.relative_to(user_units) for path in _files(user_units)}
+        if user_units.is_dir()
+        else set()
+    )
+    user_directory = user_unit_dir(service, escaped_ref)
+    for relative in sorted(rendered_user_units):
+        path = user_units / relative
+        target = user_directory / relative
+        own_directory(target.parent, owner, paths.service_home(service))
+        conf.write_file(
+            target,
+            path.read_text(encoding="utf-8"),
+            USER_UNIT_MODE,
+            owner,
+        )
+        written.append(str(target))
+    if user_directory.is_dir():
+        for path in sorted(user_directory.iterdir()):
+            if (
+                path.is_file()
+                and path.suffix in (".path", ".service")
+                and path.relative_to(user_directory) not in rendered_user_units
+            ):
+                path.unlink()
 
     written += _config_files(out, service, owner)
     drop_legacy_order(service, sorted(record.instances))

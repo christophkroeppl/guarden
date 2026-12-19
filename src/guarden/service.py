@@ -2662,16 +2662,23 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     )
 
 
-def _user_path_units(name: str, escaped_ref: str | None = None) -> list[str]:
+def _user_units(
+    name: str, suffix: str, escaped_ref: str | None = None
+) -> list[str]:
     directory = units.user_unit_dir(name, escaped_ref)
     if not directory.is_dir():
         return []
-    return sorted(path.name for path in directory.glob("*.path") if path.is_file())
+    return sorted(
+        path.name
+        for path in directory.iterdir()
+        if path.is_file() and path.name.endswith(suffix)
+    )
 
 
 def stop_units(name: str, escaped_ref: str | None = None) -> None:
-    for path_unit in _user_path_units(name, escaped_ref):
-        _unit(name, "stop", path_unit)
+    for suffix in (".path", ".service"):
+        for unit in _user_units(name, suffix, escaped_ref):
+            _unit(name, "stop", unit)
     for unit in units_of(name, escaped_ref):
         _unit(name, "stop", units.entry_stem(unit, escaped_ref))
     for pod in pods_of(name, escaped_ref):
@@ -2689,6 +2696,8 @@ def start_units(name: str, escaped_ref: str | None = None) -> None:
     start, and `weedr service start` is the only one.
     """
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
+    for path_unit in _user_units(name, ".path", escaped_ref):
+        _unit(name, "start", path_unit)
     for unit in units_of(name, escaped_ref):
         _unit(name, "start", units.entry_stem(unit, escaped_ref))
 
