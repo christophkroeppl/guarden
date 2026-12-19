@@ -1612,7 +1612,13 @@ def _manifest_yml_files(root: Path) -> list[Path]:
         )
         for name in sorted(filenames):
             path = base / name
-            if name.endswith(".yml") and ".guarden" in path.relative_to(root).parts:
+            if (
+                ".guarden" in path.relative_to(root).parts
+                and (
+                    (name.startswith("service.") and name.endswith(".yml"))
+                    or name.endswith(".service.yml")
+                )
+            ):
                 found.append(path)
     return found
 

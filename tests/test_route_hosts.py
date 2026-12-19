@@ -206,7 +206,7 @@ class HomeManifestResolutionTest(unittest.TestCase):
             }
             for relative, name in files.items():
                 path = home / relative
-                path.parent.mkdir(parents=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(
                     "project: shop\n"
                     "units: .guarden/quadlet/\n"
@@ -225,7 +225,7 @@ class HomeManifestResolutionTest(unittest.TestCase):
     def test_home_refuses_a_remaining_domain_placeholder(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
-            path = home / ".guarden" / "extra.yml"
+            path = home / ".guarden" / "service.preview.yml"
             path.parent.mkdir()
             path.write_text("value: ${domain}\n", encoding="utf-8")
             with self.assertRaises(errors.GuardenError) as caught:
@@ -251,6 +251,27 @@ class HomeManifestResolutionTest(unittest.TestCase):
             text = path.read_text(encoding="utf-8")
             self.assertIn("# keep ${domain}", text)
             self.assertIn("host: web.example.com", text)
+
+    def test_home_ignores_a_widget_yml_domain_literal(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            manifest_path = home / ".guarden" / "service.yml"
+            manifest_path.parent.mkdir(parents=True)
+            manifest_path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "routes:\n"
+                "  - container: web\n"
+                "    port: 3000\n"
+                "    host: web.${domain}\n",
+                encoding="utf-8",
+            )
+            widget_path = home / ".guarden" / "widgets" / "card.yml"
+            widget_path.parent.mkdir(parents=True)
+            widget_path.write_text("name: ${domain}\n", encoding="utf-8")
+            service._resolve_home_manifests(home, "example.com")
+            self.assertIn("host: web.example.com", manifest_path.read_text(encoding="utf-8"))
+            self.assertEqual(widget_path.read_text(encoding="utf-8"), "name: ${domain}\n")
 
     def test_route_host_substitution_preserves_comments_and_other_fields(self):
         with tempfile.TemporaryDirectory() as directory:
