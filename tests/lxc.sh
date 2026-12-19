@@ -64,6 +64,7 @@ LXC=${GUARDEN_LXC:-/snap/bin/lxc}
 GOLDEN=${GUARDEN_LXC_GOLDEN:-guarden-golden}
 RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run}
 RUNNER_ROOT_SIZE=${GUARDEN_LXC_RUNNER_ROOT_SIZE:-20GiB}
+RUNNER_MEMORY=${GUARDEN_LXC_RUNNER_MEMORY:-6GiB}
 SNAPSHOT=${GUARDEN_LXC_SNAPSHOT:-base}
 IMAGE=${GUARDEN_LXC_IMAGE:-ubuntu:26.04}
 POOL=${GUARDEN_LXC_POOL:-guarden-btrfs}
@@ -982,14 +983,14 @@ _reset() {
     if _has_snapshot "$GOLDEN"; then
         # Copying *from the snapshot* is the documented form and the cheap one:
         # on a btrfs pool it is a subvolume snapshot, not a disk copy.
-        # 4GiB per runner, not the golden's 8GiB: measured, a booted-but-idle
-        # guest costs ~1.1GB of HOST memory and dpkg peaked at 1.4GB, so 4GiB is
-        # headroom over any observed use and is what makes three parallel runners
-        # uneventful rather than watchdog-managed. Set at CUT time because LXD
+        # 6GiB per runner, not the golden's 8GiB: measured, a booted-but-idle
+        # guest costs ~1.1GB of HOST memory and dpkg peaked at 1.4GB. Six is
+        # headroom for two parallel runners on this host, and
+        # GUARDEN_LXC_RUNNER_MEMORY overrides it. Set at CUT time because LXD
         # refuses to RAISE memory on a running instance ("Cannot increase memory
         # size beyond boot time size"), and lowering it live works but then the
         # boot-time size and the limit disagree.
-        $LXC copy "$GOLDEN/$SNAPSHOT" "$RUNNER" -c limits.memory=4GiB \
+        $LXC copy "$GOLDEN/$SNAPSHOT" "$RUNNER" -c limits.memory="$RUNNER_MEMORY" \
             >/dev/null 2>&1 || return 1
     else
         $LXC copy "$GOLDEN" "$RUNNER" >/dev/null || return 1
