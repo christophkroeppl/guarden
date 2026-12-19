@@ -1273,6 +1273,123 @@ class ReconcilerTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_record_with_no_route_hosts_needs_no_manifest(self) -> None:
+        record = _record()
+        record.route_hosts = {}
+        record.route_destinations = {}
+        with (
+            mock.patch.object(cloudflare.registry, "names", return_value=["template"]),
+            mock.patch.object(cloudflare.registry, "load", return_value=record),
+            mock.patch.object(
+                cloudflare,
+                "_record_routes",
+                side_effect=errors.GuardenError("the manifest does not exist"),
+            ) as routes,
+        ):
+            cfg = _cfg()
+            self.assertEqual(cloudflare.desired(cfg), [])
+            routes.assert_not_called()
+            status, lines = cloudflare.check(cfg)
+            self.assertEqual(status, cloudflare.CLEAN, lines)
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertEqual(self.fake.mutations(), [])
+
+    def test_template_record_without_manifest_does_not_block_a_normal_service(self) -> None:
+        template = _record(service="template")
+        template.route_hosts = {}
+        template.route_destinations = {}
+        normal = _record(service="app")
+        records = {"template": template, "app": normal}
+
+        def routes(record):
+            if record.service == "template":
+                raise AssertionError("a record with no route hosts must not have its manifest read")
+            return {"web": _route("web", cloudflare_value="private")}
+
+        with (
+            mock.patch.object(cloudflare.registry, "names", side_effect=lambda: list(records)),
+            mock.patch.object(cloudflare.registry, "load", side_effect=records.get),
+            mock.patch.object(cloudflare, "_record_routes", side_effect=routes),
+        ):
+            cfg = _cfg()
+            self.assertEqual(
+                [(r.kind, r.host) for r in cloudflare.desired(cfg)],
+                [("hostname_route", "staging.dailydose")],
+            )
+            status, lines = cloudflare.plan(cfg)
+            self.assertEqual(status, cloudflare.PLANNED, lines)
+            self.assertTrue(any("staging.dailydose" in line for line in lines), lines)
+            status, lines = cloudflare.check(cfg)
+            self.assertEqual(status, cloudflare.DRIFT, lines)
+            self.assertFalse(any("template" in line for line in lines), lines)
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertIn("hostname_route:staging.dailydose", cloudflare.load_state().resources)
+
+    def test_template_record_with_no_route_hosts_is_not_protected_and_its_state_is_pruned(self) -> None:
+        record = _record(service="template")
+        record.route_hosts = {}
+        record.route_destinations = {}
+        cloudflare.save_state(
+            cloudflare.State(
+                resources={
+                    "hostname_route:staging.dailydose": {
+                        "id": "route-old",
+                        "kind": "hostname_route",
+                        "host": "staging.dailydose",
+                        "service": "template",
+                        "label": "web",
+                        "marker": "guarden cloudflare staging.dailydose",
+                        "owned": True,
+                        "tunnel_id": "tun-1",
+                    }
+                }
+            )
+        )
+        self.fake.routes["route-old"] = {
+            "id": "route-old",
+            "hostname": "staging.dailydose",
+            "tunnel_id": "tun-1",
+            "comment": "guarden cloudflare staging.dailydose",
+        }
+        with (
+            mock.patch.object(cloudflare.registry, "names", return_value=["template"]),
+            mock.patch.object(cloudflare.registry, "load", return_value=record),
+            mock.patch.object(
+                cloudflare,
+                "_record_routes",
+                side_effect=AssertionError("the manifest must not be read"),
+            ),
+        ):
+            status, lines = cloudflare.apply(_cfg())
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertEqual(cloudflare.load_state().resources, {})
+            self.assertEqual(self.fake.routes, {})
+            self.assertEqual([call[0] for call in self.fake.mutations()], ["DELETE"])
+
+    def test_template_record_does_not_block_the_dashboard_resources(self) -> None:
+        template = _record(service="template")
+        template.route_hosts = {}
+        template.route_destinations = {}
+        with (
+            mock.patch.object(cloudflare.registry, "names", return_value=["template"]),
+            mock.patch.object(cloudflare.registry, "load", return_value=template),
+            mock.patch.object(
+                cloudflare,
+                "_record_routes",
+                side_effect=AssertionError("the manifest must not be read"),
+            ),
+        ):
+            cfg = _cfg(dashboard="tunnel")
+            self.assertEqual(
+                [(r.kind, r.host) for r in cloudflare.desired(cfg)],
+                [("access_app", "traefik.tunnel.example"), ("hostname_route", "traefik.tunnel.example")],
+            )
+            status, lines = cloudflare.apply(cfg)
+            self.assertEqual(status, cloudflare.APPLIED, lines)
+            self.assertIn("hostname_route:traefik.tunnel.example", cloudflare.load_state().resources)
+
     def test_private_creates_only_hostname_route_and_persists_state(self) -> None:
         record = _record()
         self.use_service(
@@ -1799,6 +1916,7 @@ class ReconcilerTest(unittest.TestCase):
 
     def test_unreadable_manifest_is_an_issue_and_never_prunes_the_service(self) -> None:
         record = _record()
+        record.route_hosts = {"web": "staging.dailydose"}
         state = cloudflare.State(
             resources={
                 "hostname_route:staging.dailydose": {

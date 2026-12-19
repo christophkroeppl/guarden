@@ -724,6 +724,8 @@ def _desired(
         record = registry.load(service)
         if record is None:
             continue
+        if not getattr(record, "route_hosts", None):
+            continue
         approvals = dict(getattr(record, "cloudflare_routes", {}) or {})
         try:
             routes = _record_routes(record)
