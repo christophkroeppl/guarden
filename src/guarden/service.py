@@ -1968,12 +1968,17 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
     `90-admin.conf` override it by name order alone.
 
     A later start finds every unit answered and does not probe again, and
-    re-renders only when the drop-in guarden owns does not hold exactly the
-    line the record renders for that unit — so the line is stable across
-    starts, re-renders and re-ingests, an edited record is rendered through
-    rather than overwritten by a second probe, a unit a re-ingest added (or an
-    image that changed) is the probe's condition again, and a record with the
-    probe removed is probed again.
+    re-renders when the drop-in guarden owns does not hold exactly the line the
+    record renders for that unit — so the line is stable across starts,
+    re-renders and re-ingests, an edited record is rendered through rather than
+    overwritten by a second probe, a unit a re-ingest added (or an image that
+    changed) is the probe's condition again, and a record with the probe
+    removed is probed again.
+
+    A matching drop-in does not suppress a module upgrade: a module-installed
+    service also re-renders when the shipped module source's wanted container
+    set, source fingerprint, or host-path mount allows differ from what is
+    installed. The drop-in remains the pin-only condition for ordinary services.
     """
     record = registry.load(name)
     if record is None:
@@ -2005,9 +2010,35 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
         for path in sorted(units_dir(name, escaped_ref).glob("*.container")):
             unit = unitsource.parse(path)
             render.refuse_pinned_user(unit, pin, f"{name}: the unit {path.name}")
-    if not _carries_pod_pin(name, escaped_ref, record):
+    if (
+        not _carries_pod_pin(name, escaped_ref, record)
+        or _module_render_needed(name, record, escaped_ref)
+    ):
         with _unit_source(name, record, escaped_ref) as source:
             units.install(source, name, escaped_ref)
+
+
+def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
+    if not record.installed_by:
+        return False
+    shipped = modules_mod.source_of(record.installed_by, name)
+    if not _manifest_in(shipped).is_file():
+        return False
+    quadlet = shipped / ".guarden" / "quadlet"
+    if quadlet.is_dir():
+        wanted = sorted(path.stem for path in quadlet.glob("*.container"))
+        directory = units_dir(name, escaped_ref)
+        installed = (
+            sorted(path.stem for path in directory.glob("*.container"))
+            if directory.is_dir()
+            else []
+        )
+        if wanted != installed:
+            return True
+    granted = overrides_mod.load(name).mounts
+    if any(mount not in granted for mount in units.host_mounts(shipped)):
+        return True
+    return record.source_hash != units.module_source_hash(shipped)
 
 
 ROOT_DECLARATIONS = frozenset({"", "0", "root"})

@@ -359,4 +359,53 @@ assert_exit 0
 line=$(probe_line test.guarden A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
+# --- started-host upgrade path ----------------------------------------------
+#
+# The service has now been started and has a keep-id drop-in matching the
+# probed pin. Corrupt the mount allow, the service-home source copy, the
+# installed sidecar unit, and the installed cloudflared unit's resolver flag.
+# The normal root re-render path must still render even though the pin carries.
+keepid=/etc/containers/systemd/users/"$tunnel_uid"/cloudflared.pod.d/50-guarden-keepid.conf
+run weedr service reprobe cloudflared-production
+assert_exit 0
+assert_file_exists "$keepid"
+keepid_before=$(cat "$keepid")
+
+python3 - "$overrides" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = re.sub(
+    r"(?m)^allow = \[[^\n]*\]$",
+    'allow = ["/var/lib/guarden/tunnel"]',
+    path.read_text(encoding="utf-8"),
+    count=1,
+)
+path.write_text(text, encoding="utf-8")
+PY
+assert_file_lacks "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+rm -f "$service_home/.guarden/quadlet/cloudflared-dns.container"
+sed -i '/^After=cloudflared-dns.service$/d' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+sed -i '/^Requires=cloudflared-dns.service$/d' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+sed -i 's|run --dns-resolver-addrs=127.0.0.1:5353|run|' \
+    "$service_home/.guarden/quadlet/cloudflared-production.container"
+rm -f "$units/cloudflared-dns.container"
+sed -i 's| --dns-resolver-addrs=127.0.0.1:5353||' "$units/cloudflared-production.container"
+assert_file_lacks "$units/cloudflared-production.container" "--dns-resolver-addrs=127.0.0.1:5353"
+
+run weedr service reprobe cloudflared-production
+assert_exit 0
+assert_stdout_has "reprobed cloudflared-production"
+assert_stdout_has "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+assert_file_has "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+assert_file_exists "$units/cloudflared-dns.container"
+assert_file_has "$units/cloudflared-production.container" \
+    "run --dns-resolver-addrs=127.0.0.1:5353"
+[ "$(cat "$keepid")" = "$keepid_before" ] \
+    || _fail "the started host's keep-id drop-in changed across the upgrade render"
+
 echo "ok t463-tunnel-resolver.sh"

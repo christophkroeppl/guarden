@@ -1922,8 +1922,10 @@ Upgrading a module's unit changes on an existing host does not require re-adding
 A service a module installed re-renders from the root-owned shipped tree under
 `/usr/lib/guarden/modules/` on the root render/install path (`weedr service reprobe`, the start
 path, and edge re-renders), and that path converges the host paths the shipped unit source names
-into the service's `[mounts] allow` before `loom` runs. Repository-owned unit sources get no
-such automatic entry and remain subject to `[mounts] allow` and `check_mount_paths`.
+into the service's `[mounts] allow` before `loom` runs. On an already-started host an existing
+keep-id drop-in does not suppress this: a different shipped unit set, source fingerprint, or
+missing module mount allow triggers the re-render. Repository-owned unit sources get no such
+automatic entry and remain subject to `[mounts] allow` and `check_mount_paths`.
 
 ---
 

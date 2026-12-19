@@ -2642,7 +2642,10 @@ new bind path heals an existing host on the next render without re-adding the mo
 that is not a shipped module tree receives no such grant and is still refused by
 `check_mount_paths`. For a service a module installed, `service._unit_source` renders from that
 shipped module tree before the service-home copy, so an upgrade's new units reach the existing
-service instead of rendering a stale copy.
+service instead of rendering a stale copy. A matching keep-id drop-in alone does not suppress
+that render: the start/reprobe path also renders when the shipped module source's wanted
+container set, source fingerprint, or declared host-path allows differ from what is installed,
+while the drop-in remains the pin-only condition for ordinary services.
 
 The service tree is the one place `check` and `render` disagree, because `check` has no
 service context and `render` does:

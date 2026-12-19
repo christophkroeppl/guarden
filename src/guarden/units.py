@@ -12,6 +12,7 @@ and the mutator itself never runs a converter over anything.
 
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 import sys
@@ -53,6 +54,28 @@ def _module_source(source: Path, service: str) -> bool:
     if len(relative.parts) != 2 or relative.parts[1] != service:
         return False
     return (paths.MODULES / relative.parts[0] / "module.toml").is_file()
+
+
+def module_source_hash(source: Path) -> str:
+    digest = hashlib.sha256()
+    for path in sorted(source.rglob("*")):
+        if not path.is_file():
+            continue
+        digest.update(path.relative_to(source).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _record_module_source(service: str, source: Path) -> None:
+    digest = module_source_hash(source)
+    with conf.lock("registry"):
+        record = registry.load(service)
+        if record is None or record.source_hash == digest:
+            return
+        record.source_hash = digest
+        registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
 
 
 def render_units(source: Path, service: str, escaped_ref: str | None = None) -> Path:
@@ -461,6 +484,8 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
                             (0, gid))
             written.append(str(target))
 
+    if _module_source(source, service):
+        _record_module_source(service, source)
     reload_system()
     return written
 
