@@ -83,13 +83,12 @@ assert_exit 0
 stage_poke routed 9f2c1ab
 manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
 sed -i 's/^    host: web$/    host: "test.guarden"/' "$manifest"
-sed -i '/    host: "test.guarden"/a\    cloudflare: private' "$manifest"
 run weedr service ingest routed-production --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_has /var/lib/guarden/tunnel/hosts '10.0.2.2 test.guarden'
-assert_file_lacks /var/lib/guarden/tunnel/config.yml 'test.guarden'
+assert_file_lacks /var/lib/guarden/tunnel/hosts 'test.guarden'
+assert_file_has /var/lib/guarden/tunnel/config.yml 'test.guarden'
 assert_file_has /var/lib/guarden/edge/dynamic/routed-production.yml 'Host(`test.guarden`)'
 run soil firewall --apply
 assert_not_rejected

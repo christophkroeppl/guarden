@@ -41,12 +41,6 @@ protocol = "tcp"
 {% if route.ref %}
 ref = "{{ route.ref }}"
 {% endif %}
-{% if route.get("cloudflare", "none") != "none" %}
-cloudflare = "{{ route.cloudflare }}"
-{% endif %}
-{% if route.get("access") is not none %}
-access = {{ "true" if route.access else "false" }}
-{% endif %}
 
 {% elif route.destination == "tunnel" %}
 [[cloudflared]]
@@ -63,12 +57,6 @@ protocol = "tcp"
 {% endif %}
 {% if route.ref %}
 ref = "{{ route.ref }}"
-{% endif %}
-{% if route.get("cloudflare", "none") != "none" %}
-cloudflare = "{{ route.cloudflare }}"
-{% endif %}
-{% if route.get("access") is not none %}
-access = {{ "true" if route.access else "false" }}
 {% endif %}
 
 {% else %}

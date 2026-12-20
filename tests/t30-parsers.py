@@ -17,6 +17,8 @@ Run by tests/t30-parsers.sh.
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -49,6 +51,23 @@ def refuses(document: str, code: int, contains: str, what: str) -> None:
         check(contains in exc.message, f"{what}: {exc.message!r} does not name {contains!r}")
     else:
         FAILURES.append(f"{what}: accepted")
+    finally:
+        path.unlink()
+
+
+def accepts(document: str, what: str) -> None:
+    path = _write(document)
+    stderr = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(stderr):
+            manifest.read(path)
+    except errors.GuardenError as exc:
+        FAILURES.append(f"{what}: refused: {exc.message}")
+    else:
+        check(
+            "no longer used" in stderr.getvalue(),
+            f"{what}: the retirement warning was not written",
+        )
     finally:
         path.unlink()
 
@@ -145,14 +164,12 @@ def manifests() -> None:
     for key in ("fork_from", "weight", "priority", "lineage", "cap", "keep_last"):
         refuses(f"{key}: whatever\n", 2, key, f"the {key} key")
 
-    # `access: true` on a private Cloudflare route is refused: the private
-    # baseline is WARP/Cloudflare One and creates no Access application.
-    refuses(
+    # `cloudflare`/`access` are retired route keys: still accepted for one
+    # cycle, ignored (with a warning on stderr), and never acted on.
+    accepts(
         "routes:\n  - container: web\n    port: 3000\n    host: web\n"
         "    cloudflare: private\n    access: true\n",
-        2,
-        "access: true",
-        "access: true on cloudflare: private",
+        "a retired cloudflare/access route key",
     )
 
     # A route's host is a base host: at least one label, and no wildcard, port,
@@ -297,6 +314,30 @@ def registries() -> None:
     check(
         [v.name for v in back.volume_list()] == ["data", "chainstate"],
         "state volumes are listed before bulk ones",
+    )
+    # A record written by the release that had `cloudflare_routes` still loads:
+    # the key is simply not read, and a save does not carry it back.
+    legacy = Path(tempfile.mkdtemp()) / "legacy-production.toml"
+    legacy.write_text(
+        'service = "legacy-production"\n'
+        'uid = 1005\n'
+        '\n[route_hosts]\n'
+        'web = "legacy.example.com"\n'
+        '\n[route_destinations]\n'
+        'web = "tunnel"\n'
+        '\n[cloudflare_routes]\n'
+        'web = "private"\n',
+        encoding="utf-8",
+    )
+    old = registry.Registry.from_document(conf.read_toml(legacy))
+    check(old.uid == 1005, "a legacy record keeps its uid")
+    check(
+        old.route_hosts == {"web": "legacy.example.com"},
+        "a legacy record keeps its route hosts",
+    )
+    check(
+        "cloudflare_routes" not in old.to_document(),
+        "the removed field is not written back",
     )
 
     # A grants file with a key that is not a grant is refused by name, because a

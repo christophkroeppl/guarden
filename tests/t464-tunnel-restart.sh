@@ -174,32 +174,33 @@ after_same=$(start_ts)
 [ "$(restart_stamp)" = "$before_restart" ] \
     || _fail "an identical roots sync ran cloudflared-production-restart.service"
 
-priv=/var/lib/guarden/staging/privadd/9f2c1ab
-mkdir -p "$priv/.guarden/quadlet"
-seed "$priv/.guarden/service.yml" \
-    "project: privadd" "units: .guarden/quadlet/" \
-    "routes:" "  - container: web" "    port: 8080" "    host: private.guarden" \
-    "    cloudflare: private"
-seed "$priv/.guarden/quadlet/web.container" "[Container]" \
-    "Image=docker.io/library/nginx:1.27"
-run weedr service ingest privadd-staging --from poke privadd@9f2c1ab
-assert_exit 0
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
-assert_exit 0
-assert_file_has /var/lib/guarden/tunnel/hosts '10.0.2.2 staging.private.guarden'
+python3 - /var/lib/guarden/tunnel/hosts <<'PY'
+import os
+import sys
+import tempfile
+
+path = sys.argv[1]
+info = os.stat(path)
+fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    stream.write(open(path, encoding="utf-8").read() + "10.0.2.2 staging.private.guarden\n")
+os.chmod(temporary, 0o644)
+os.chown(temporary, info.st_uid, info.st_gid)
+os.replace(temporary, path)
+PY
 same_stat=$(stat -c '%i %y' "$tunnel_config")
 [ "$same_stat" = "$before_stat" ] \
-    || _fail "a hosts-only roots sync rewrote config.yml"
+    || _fail "a hosts-only change rewrote config.yml"
 [ "$(marker_stamp)" = "$before_marker" ] \
-    || _fail "a hosts-only roots sync rewrote the tunnel change marker"
+    || _fail "a hosts-only change rewrote the tunnel change marker"
 [ "$(cat "$marker")" = "$before_marker_body" ] \
-    || _fail "a hosts-only roots sync changed the tunnel change marker"
+    || _fail "a hosts-only change changed the tunnel change marker"
 sleep 3
 after_hosts=$(start_ts)
 [ "$after_hosts" = "$before_ts" ] \
-    || _fail "a hosts-only roots sync restarted cloudflared-production.service"
+    || _fail "a hosts-only change restarted cloudflared-production.service"
 [ "$(restart_stamp)" = "$before_restart" ] \
-    || _fail "a hosts-only roots sync ran cloudflared-production-restart.service"
+    || _fail "a hosts-only change ran cloudflared-production-restart.service"
 
 pub=/var/lib/guarden/staging/pubadd/9f2c1ab
 mkdir -p "$pub/.guarden/quadlet"

@@ -40,12 +40,12 @@ lanes = 1
 #   max         the longest a `--until` may be. There is no spelling of "never",
 #               and a grant above this is refused naming the value. Guarden's own
 #               duration syntax: <number><unit> terms, units s m h d w.
-#   account     the Cloudflare account id the reconciler projects onto
+#   account     the Cloudflare account id `weedr share` projects onto
 #   app         the Access application id whose policies are the projection
 #   token_name  the name of the API token, read from /etc/guarden/share.api-token
 #               (0600 root). The *value* is never in this file.
 #   scopes      what that token needs, recorded here so an operator can audit
-#               what a leaked one would reach. The reconciler is the only thing
+#               what a leaked one would reach. `weedr share` is the only thing
 #               that calls the vendor.
 #
 # `session_duration` on every projected policy is `max`, converted to the vendor's
@@ -58,56 +58,14 @@ app = ""
 token_name = "share"
 scopes = [ "Access: Apps and Policies Write" ]
 
-# The root-owned Cloudflare reconciler for deployed private hostname routes and
-# published applications. A deployed record's manifest `cloudflare` class drives
-# desired state; the registry carries only the root-owned access-free
-# published-public exception (`weedr cloudflare grant ... published-public`).
-#
-#   account         the Cloudflare account id; when [share] account is also set
-#                   they must agree, because this table is the reconciler's
-#                   single account owner
-#   zone            the authoritative Cloudflare zone id for published DNS;
-#                   separate from [ingress] tunnel_domain
-#   zone_name       the public zone name (domain suffix) matched against published hosts
-#   virtual_network non-empty is out of scope; plan/check report and apply refuses
-#   access_policy   reusable Access policy id; the reconciler verifies it and
-#                   attaches it to created Access applications
-#   team_name       Cloudflare One team name, used for Access JWT validation
-#   session_duration per-app Access session duration in guarden's duration
-#                   syntax; separate from [share] max
-#   token_name      the name of the API token, read from
-#                   /etc/guarden/cloudflare.api-token (0600 root). The *value*
-#                   is never in this file.
-#   gateway_passthrough      retained compatibility key; private routes do not
-#                            require or consult it
-#   gateway_policy           retained compatibility key; private routes do not
-#                            create an Access application or consult it
-#   dashboard_gateway_policy root attestation that traefik.<tunnel_domain> is
-#                            covered by a Gateway policy (no Access app)
-#
-# The token needs Cloudflare One Networks Write (or Cloudflare Tunnel Write)
-# for hostname routes, Access: Apps and Policies Write for Access applications,
-# DNS: Edit (or DNS: Write), and Zone: Read.
-[cloudflare]
-account = ""
-zone_name = ""             # public zone name (domain suffix) matched against published hosts
-virtual_network = ""       # non-empty is out of scope and plan/apply refuse it
-zone = ""
-access_policy = ""
-team_name = ""
-session_duration = "24h"
-token_name = "cloudflare"
-gateway_passthrough = false
-gateway_policy = false
-dashboard_gateway_policy = false
-
 # Host-level edge posture. Root-owned.
 #
 #   dashboard         "off": no route. "tunnel": the dashboard route exists
-#                     only on the TLS warpsecure entrypoint, as a private
-#                     hostname route. It requires the Cloudflare state to record
-#                     an Access application for traefik.<tunnel_domain>, or the
-#                     root-owned [cloudflare] dashboard_gateway_policy attestation.
+#                     only on the TLS warpsecure entrypoint. guarden does NOT
+#                     verify Cloudflare-side protection: the dashboard is
+#                     reachable by any WARP-enrolled client unless you configure
+#                     Access or a Gateway policy for traefik.<tunnel_domain>
+#                     yourself in the Cloudflare dashboard.
 #   origin_allowlist  "cloudflare": inbound 443 from outside is accepted only
 #                     from the ranges in /etc/guarden/cloudflare-ips.conf.
 #                     "off": the previous behaviour.

@@ -290,7 +290,7 @@ Two things follow, and the second is the one that has been got wrong before:
   option set rather than from the host's route. `soil install` records it as `ingress.alias`, and
   the edge does not start without it. The old root-mutator `/etc/hosts` fence is retired; `roots`
   generates `/var/lib/guarden/tunnel/hosts` and the cloudflared pod's pinned DNS sidecar reads it
-  from a directory mount and answers private, preview and dashboard names on `127.0.0.1:5353`,
+  from a directory mount and answers the dashboard name on `127.0.0.1:5353`,
   with cloudflared started using `--dns-resolver-addrs=127.0.0.1:5353`. The generated file is
   resolution only and adds no firewall accept and no publication.
 - **Every host-side rule matches `127.0.0.1`, not the alias.** The translation is done by pasta

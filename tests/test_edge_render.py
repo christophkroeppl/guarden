@@ -220,11 +220,11 @@ class RenderServiceTest(unittest.TestCase):
         self.assertFalse(rows["app-web-private"]["basicauth"])
         self.assertEqual(rows["app-web-private"]["cert_resolver"], "")
 
-    def test_cloudflare_route_must_be_tunnel_and_not_tcp(self) -> None:
-        with self.assertRaises(Exception):
-            self.render([_route("web", ["edge"], cloudflare="private")])
-        with self.assertRaises(Exception):
-            self.render([_route("web", ["tunnel"], protocol="tcp", cloudflare="private")])
+    def test_cloudflare_route_field_is_ignored(self) -> None:
+        self.assertIsInstance(self.render([_route("web", ["edge"], cloudflare="private")]), str)
+        self.assertIsInstance(
+            self.render([_route("web", ["tunnel"], protocol="tcp", cloudflare="private")]), str
+        )
 
 
 class ControlSurfaceGrantsTest(unittest.TestCase):

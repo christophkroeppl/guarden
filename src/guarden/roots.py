@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import re
 import sys
 
 from guarden import (
@@ -354,9 +353,6 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
             else:
                 route = {**route, "destination": destination}
         route = {**route, "host": host}
-        approvals = getattr(record, "cloudflare_routes", None) or {}
-        if label:
-            route = {**route, "cloudflare_approved": approvals.get(label, "")}
         out.append(route)
     return out
 
@@ -463,23 +459,6 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         ref = route.get("ref", "")
         if ref:
             names.validate_ref_for_matcher(ref)
-        cloudflare = route.get("cloudflare", "none") or "none"
-        if cloudflare != "none":
-            if route.get("protocol") == "tcp":
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} carries cloudflare = {cloudflare!r} on a TCP "
-                    f"route, and tunnel TLS is HTTP only"
-                )
-            if dests != ["tunnel"]:
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} carries cloudflare = {cloudflare!r} and its "
-                    f"destination is {dests!r}, not exactly ['tunnel']"
-                )
-            if route.get("access") is False:
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} carries access = false, and a repository "
-                    f"cannot opt out of an access barrier"
-                )
         strip = ""
         if ref:
             strip = f"{service}-strip-{names.systemd_escape(ref).encode().hex()}"
@@ -636,83 +615,10 @@ def write(service: str, body: str) -> None:
     conf.write_file(paths.EDGE_DYNAMIC / file_name(service), body, 0o640)
 
 
-def _cloudflare_state() -> dict:
-    path = getattr(paths, "CLOUDFLARE_STATE", None)
-    if path is None or not path.is_file():
-        return {}
-    return conf.read_toml(path)
-
-
-def _cloudflare_access_auds() -> dict[str, str]:
-    state = _cloudflare_state()
-    out: dict[str, str] = {}
-
-    def walk(value) -> None:
-        if isinstance(value, dict):
-            host = value.get("host") or value.get("hostname")
-            aud = value.get("aud") or value.get("aud_tag")
-            kind = str(value.get("kind") or value.get("type") or "")
-            if isinstance(host, str) and isinstance(aud, str) and aud:
-                if "access" in kind.lower() or "app" in kind.lower():
-                    out[host] = aud
-            for child in value.values():
-                walk(child)
-        elif isinstance(value, list):
-            for child in value:
-                walk(child)
-
-    walk(state)
-    return out
-
-
-def _cloudflare_has_access(host: str) -> bool:
-    return host in _cloudflare_access_auds()
-
-
-def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> None:
-    from guarden import cloudflare as cloudflare_mod
-
+def _validate_edge_hosts(config, service: str, routes: list[dict]) -> None:
     for route in routes:
-        label = route.get("label") or route.get("host", "")
         host = route.get("host", "")
         dests = _route_destinations(route)
-        request = route.get("cloudflare", "none") or "none"
-        approved = route.get("cloudflare_approved", "") or ""
-        if request != "none":
-            klass = cloudflare_mod.validate_request(
-                service,
-                label,
-                request,
-                approved or None,
-                "tunnel" if dests == ["tunnel"] else ",".join(dests),
-                route.get("protocol", "http"),
-                access=route.get("access"),
-            )
-            if route.get("access") is True and klass == "published-public":
-                raise errors.GuardenError(
-                    f"{service}: route {label!r} requests Access but has the root-owned "
-                    f"published-public exception"
-                )
-            if request == "published":
-                cf = getattr(config, "cloudflare", None)
-                zone_name = getattr(cf, "zone_name", "") if cf is not None else ""
-                if cf is None or not getattr(cf, "zone", ""):
-                    raise errors.GuardenError(
-                        f"{service}: route {label!r} is a published Cloudflare route and "
-                        f"[cloudflare] zone is empty"
-                    )
-                if not zone_name:
-                    raise errors.GuardenError(
-                        f"{service}: route {label!r} is a published Cloudflare route and "
-                        f"[cloudflare] zone_name is empty"
-                    )
-                host_lower = str(host).lower()
-                suffix = str(zone_name).lower()
-                if host_lower != suffix and not host_lower.endswith("." + suffix):
-                    raise errors.GuardenError(
-                        f"{service}: route {label!r} host {host!r} is outside the active "
-                        f"Cloudflare zone {zone_name!r}"
-                    )
         tunnel_domain = getattr(config, "tunnel_domain", "")
         if "edge" in dests and tunnel_domain and (
             host == tunnel_domain or host.endswith("." + tunnel_domain)
@@ -723,49 +629,22 @@ def _validate_cloudflare_routes(config, service: str, routes: list[dict]) -> Non
             )
 
 
-def _origin_request(host: str, route: dict, config, access_aud: dict[str, str]) -> dict:
-    approved = route.get("cloudflare_approved", "") or ""
-    request = route.get("cloudflare", "none") or "none"
-    origin = {
+def _origin_request(host: str) -> dict:
+    return {
         "no_tls_verify": True,
         "host_header": host,
-        "access": None,
     }
-    if request == "published" and approved != "published-public":
-        aud = access_aud.get(host)
-        if not aud:
-            raise errors.GuardenError(
-                f"the published Cloudflare route {host!r} requires Access, and the "
-                f"Cloudflare state records no Access audience for it; run "
-                f"`weedr cloudflare apply` first"
-            )
-        cf = getattr(config, "cloudflare", None)
-        team_name = getattr(cf, "team_name", "") if cf is not None else ""
-        if not team_name:
-            raise errors.GuardenError(
-                f"the published Cloudflare route {host!r} requires Access, and "
-                f"[cloudflare] team_name is empty"
-            )
-        origin["access"] = {
-            "team_name": team_name,
-            "aud_tag": [aud],
-        }
-    return origin
 
 
 def render_tunnel(routes: list[dict], config,
                   tunnel_id: str | None = None,
-                  tcp_publications: dict[str, int] | None = None,
-                  access_aud: dict[str, str] | None = None) -> str:
+                  tcp_publications: dict[str, int] | None = None) -> str:
     """The host's tunnel ingress, as cloudflared reads it.
 
     Consumes the normalized route collection built by `sync()`; it never
     rescans slices or the registry. Every HTTPS ingress row dials the ingress
-    alias on 443 and carries the origin TLS/host settings. Private hostnames
-    have no ingress row; their hostname route resolves through the generated
-    hosts file.
+    alias on 443 and carries the origin TLS/host settings.
     """
-    access_aud = access_aud or {}
     publications = tcp_publications or {}
     rows = []
     previews = []
@@ -776,9 +655,6 @@ def render_tunnel(routes: list[dict], config,
         if route.get("ref"):
             if route.get("protocol") == "tcp":
                 continue
-            request = route.get("cloudflare", "none") or "none"
-            if request == "private":
-                continue
             hostname = str(route.get("host", ""))
             if not hostname or hostname in seen_preview_hosts:
                 continue
@@ -786,7 +662,7 @@ def render_tunnel(routes: list[dict], config,
             previews.append({
                 "hostname": hostname,
                 "service": f"https://{config.alias}:443",
-                "origin_request": _origin_request(hostname, route, config, access_aud),
+                "origin_request": _origin_request(hostname),
             })
             continue
         if route.get("protocol") == "tcp":
@@ -799,14 +675,10 @@ def render_tunnel(routes: list[dict], config,
                 "service": f"tcp://{config.alias}:{publication}",
             })
             continue
-        request = route.get("cloudflare", "none") or "none"
-        host = route.get("host", "")
-        if request == "private":
-            continue
         rows.append({
-            "hostname": host,
+            "hostname": route.get("host", ""),
             "service": f"https://{config.alias}:443",
-            "origin_request": _origin_request(host, route, config, access_aud),
+            "origin_request": _origin_request(route.get("host", "")),
         })
 
     modules = getattr(config, "modules", ())
@@ -875,30 +747,6 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
     modules = getattr(config, "modules", ())
     hostnames: list[str] = []
     seen: set[str] = set()
-    for route in routes:
-        if "tunnel" not in _route_destinations(route):
-            continue
-        if route.get("ref") or route.get("protocol") == "tcp":
-            continue
-        request = route.get("cloudflare", "none") or "none"
-        if request != "private":
-            continue
-        hostname = route.get("host", "")
-        if isinstance(hostname, str) and hostname and hostname not in seen:
-            seen.add(hostname)
-            hostnames.append(hostname)
-    for route in routes:
-        if "tunnel" not in _route_destinations(route) or not route.get("ref"):
-            continue
-        if route.get("protocol") == "tcp":
-            continue
-        request = route.get("cloudflare", "none") or "none"
-        if request != "private":
-            continue
-        hostname = str(route.get("host", ""))
-        if hostname and hostname not in seen:
-            seen.add(hostname)
-            hostnames.append(hostname)
     if dashboard_host and dashboard_host not in seen:
         seen.add(dashboard_host)
         hostnames.append(dashboard_host)
@@ -1070,7 +918,7 @@ def sync() -> int:
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
     for service, entries in routes.items():
-        _validate_cloudflare_routes(config, service, entries)
+        _validate_edge_hosts(config, service, entries)
     tcp_claims: dict[str, dict[str, str]] = {}
     for claim in tcpslots.claims(config):
         tcp_claims.setdefault(claim.service, {})[claim.label] = claim.entrypoint
@@ -1100,15 +948,6 @@ def sync() -> int:
                 "[edge] dashboard = 'tunnel' needs the configured tunnel TLS entrypoint"
             )
         dashboard_host = f"traefik.{config.tunnel_domain}"
-        cf = getattr(config, "cloudflare", None)
-        if not getattr(cf, "dashboard_gateway_policy", False) and not _cloudflare_has_access(
-            dashboard_host
-        ):
-            raise errors.GuardenError(
-                f"[edge] dashboard = 'tunnel' names {dashboard_host!r}, and the Cloudflare "
-                f"state records no Access application for it and "
-                f"[cloudflare] dashboard_gateway_policy is false"
-            )
         dashboard_enabled = True
     policies, policy_diagnostics = basicauth_flags()
     plan = [
@@ -1125,7 +964,6 @@ def sync() -> int:
         all_routes, config,
         tunnel_id=config.tunnel_id,
         tcp_publications=slot_publications,
-        access_aud=_cloudflare_access_auds(),
     )
     hosts_body = render_hosts(all_routes, config, dashboard_host if dashboard_enabled else None)
 

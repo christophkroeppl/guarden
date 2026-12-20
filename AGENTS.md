@@ -196,7 +196,7 @@ the spec. The short version:
   a normative key in the `[ingress]` table of `guarden.toml`: empty until `soil install` derives
   it from the pinned `-g` in `[network] pasta_options`, and the edge does not start
   without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and
-  `<ingress.alias> <name>` lines for tunnel private/preview/dashboard hostnames; the cloudflared
+  the `<ingress.alias> <name>` line for the dashboard hostname; the cloudflared
   pod's pinned Python DNS sidecar reads it from a directory mount on `127.0.0.1:5353`, and
   cloudflared runs with `--dns-resolver-addrs=127.0.0.1:5353`. The old `weedr` fenced block is
   retired by owned convergence with a backup; it is resolution only. There is no `hosts` lock; a

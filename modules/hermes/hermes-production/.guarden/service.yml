@@ -25,7 +25,6 @@ routes:
   - container: hermes
     port: 9119
     host: hermes.${domain}
-    cloudflare: private
 
 ssh:
   - container: hermes

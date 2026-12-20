@@ -27,6 +27,7 @@ manifest is input and a manifest's failures are the ones nobody hears about.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -131,7 +132,7 @@ CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
 ROUTE_PROTOCOLS = ("http", "tcp")
-CLOUDFLARE_VALUES = ("none", "private", "published")
+
 PORT_MIN = 1
 PORT_MAX = 65535
 
@@ -237,8 +238,6 @@ class Route:
     host: str
     auth: bool
     protocol: str = "http"
-    cloudflare: str = "none"
-    access: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -1291,7 +1290,8 @@ def _routes(value: Any, path: Path, domain: str = "") -> list[Route]:
             )
         port = _port(entry.get("port"), f"the routes entry for {container!r}", path)
         protocol = _route_protocol(entry, container, path)
-        cloudflare, access = _route_cloudflare(entry, container, protocol, path)
+        if "cloudflare" in entry or "access" in entry:
+            _warn_retired_cloudflare(path)
         out.append(
             Route(
                 container=container,
@@ -1299,58 +1299,27 @@ def _routes(value: Any, path: Path, domain: str = "") -> list[Route]:
                 host=host,
                 auth=bool(entry.get("auth", False)),
                 protocol=protocol,
-                cloudflare=cloudflare,
-                access=access,
             )
         )
     _check_route_set(out, path)
     return out
 
 
-def _route_cloudflare(
-    entry: dict, container: str, protocol: str, path: Path
-) -> tuple[str, bool | None]:
-    cloudflare = entry.get("cloudflare", "none")
-    if not isinstance(cloudflare, str) or cloudflare not in CLOUDFLARE_VALUES:
-        raise errors.GuardenError(
-            f"the manifest {path}: the routes entry for {container!r} has `cloudflare: "
-            f"{cloudflare!r}`, and the values are {', '.join(CLOUDFLARE_VALUES)}"
+_RETIRED_WARNED: set[str] = set()
+
+
+def _warn_retired_cloudflare(path: Path) -> None:
+    if str(path) in _RETIRED_WARNED:
+        return
+    _RETIRED_WARNED.add(str(path))
+    sys.stderr.write(
+        errors.warn(
+            f"the manifest {path}: `cloudflare`/`access` on a route are no longer used and "
+            f"will be refused after the next release; every tunnel route is rendered as a "
+            f"normal cloudflared ingress row"
         )
-    access: bool | None = None
-    if "access" in entry:
-        access = entry.get("access")
-        if not isinstance(access, bool):
-            raise errors.GuardenError(
-                f"the manifest {path}: the routes entry for {container!r} has `access: "
-                f"{access!r}`, and access is an optional boolean"
-            )
-        if access is False:
-            raise errors.GuardenError(
-                f"the manifest {path}: the routes entry for {container!r} asks for "
-                f"`access: false`, and a repository cannot opt out of the Cloudflare Access "
-                f"barrier; the root operator grants access-free publication with the "
-                f"published-public exception"
-            )
-        if cloudflare == "none":
-            raise errors.GuardenError(
-                f"the manifest {path}: the routes entry for {container!r} sets `access` with "
-                f"`cloudflare` absent or none; an access request is part of a cloudflare "
-                f"private or published route"
-            )
-    if cloudflare == "private" and access is True:
-        raise errors.GuardenError(
-            f"the manifest {path}: the routes entry for {container!r} sets `access: true` "
-            f"on a `cloudflare: private` route; private routes use the Cloudflare One/WARP "
-            f"baseline and create no Access application, so remove `access` or use "
-            f"`cloudflare: published`"
-        )
-    if cloudflare != "none" and protocol == "tcp":
-        raise errors.GuardenError(
-            f"the manifest {path}: the TCP route for {container!r} asks for "
-            f"`cloudflare: {cloudflare}`, and a private or published Cloudflare route is "
-            f"HTTP/TCP TLS on 443 only; protocol tcp with a cloudflare annotation is refused"
-        )
-    return cloudflare, access
+        + "\n"
+    )
 
 
 def _check_route_set(routes: list[Route], path: Path) -> None:
@@ -1803,8 +1772,6 @@ def _dump(document: Manifest) -> str:
                 "host": entry.host,
                 "auth": entry.auth,
                 **({"protocol": entry.protocol} if entry.protocol != "http" else {}),
-                **({"cloudflare": entry.cloudflare} if entry.cloudflare != "none" else {}),
-                **({"access": entry.access} if entry.access is not None else {}),
             }
             for entry in document.routes
         ]

@@ -23,7 +23,6 @@ from guarden import (
     basicauth,
     cli,
     clone,
-    cloudflare,
     conf,
     creator,
     credentials,
@@ -171,15 +170,6 @@ MODULE = (
     ("remove", "the inverse, in the order spec 6.2 states"),
 )
 
-CLOUDFLARE = (
-    ("plan", "show the Cloudflare resources deployed routes need"),
-    ("apply", "create or update owned Cloudflare resources"),
-    ("check", "report Cloudflare drift, missing resources and conflicts"),
-    ("destroy", "delete only state-owned Cloudflare resources"),
-    ("grant", "grant the published-public access-free exception (root only)"),
-    ("revoke", "remove a route's Cloudflare exception (root only)"),
-)
-
 PROJECT = (
     ("list", "every project and the tracks its refs may deploy to"),
     ("add", "register a project and its repository"),
@@ -202,7 +192,6 @@ GROUPS = (
     ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
     ("share", "the time-bounded grants that reach a tunnel route", SHARE),
     ("module", "the shipped bundles of services and shared programs", MODULE),
-    ("cloudflare", "Cloudflare private hostnames, published apps and Access", CLOUDFLARE),
     ("hosts", "retire the old managed host /etc/hosts block", HOSTS),
     ("firewall", "the firewall rules a service asks for", FIREWALL),
     ("expose", "the per-service exposure record: loopback, tunnel or public", EXPOSE),
@@ -541,16 +530,6 @@ def build_parser() -> argparse.ArgumentParser:
     cli.add_json(top["module"]["verbs"]["list"])
     for verb in ("add", "remove"):
         top["module"]["verbs"][verb].add_argument("name", metavar="NAME", help="the module")
-
-    cf_grant = top["cloudflare"]["verbs"]["grant"]
-    cf_grant.add_argument("name", metavar="NAME", help="the service with the route")
-    cf_grant.add_argument("label", metavar="LABEL", help="the route label")
-    cf_grant.add_argument(
-        "klass", metavar="CLASS", help="published-public (the access-free exception)"
-    )
-    cf_revoke = top["cloudflare"]["verbs"]["revoke"]
-    cf_revoke.add_argument("name", metavar="NAME", help="the service with the route")
-    cf_revoke.add_argument("label", metavar="LABEL", help="the route label")
 
     share_issue = top["share"]["verbs"]["issue"]
     _add_service_name(share_issue, "the service, or one instance, whose route is shared")
@@ -2489,16 +2468,6 @@ def _module_remove(args) -> int:
             sys.stderr.write(failure.report("weedr") + "\n")
             return failure.code
 
-    if module.name == "cloudflared":
-        from guarden import vendor as vendor_mod
-        status, lines = vendor_mod.delete_application(config)
-        for line in lines:
-            if status == vendor_mod.FAILED:
-                sys.stderr.write(line + "\n")
-                return errors.HOST_NOT_AS_ASSUMED
-            else:
-                sys.stdout.write(line + "\n")
-
     _remove_module(config, module)
     if module.name == GATE_MODULE:
         basicauth.drop_policy()
@@ -2625,27 +2594,6 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
-    approvals = getattr(record, "cloudflare_routes", {}) or {}
-    cloudflare_labels = {
-        label for label in approvals if label in record.route_destinations
-    }
-    manifest_path = paths.manifest_in_home(record.service, record.app)
-    if manifest_path.is_file():
-        document = manifest_mod.read(manifest_path)
-        cloudflare_labels.update(
-            route.host
-            for route in document.routes
-            if route.cloudflare != "none" and route.host in record.route_destinations
-        )
-    for label in sorted(cloudflare_labels):
-        if record.route_destinations.get(label) != "tunnel":
-            raise errors.GuardenError(
-                f"{record.service}: route {label!r} is a Cloudflare route and the new exposure "
-                f"would make its destination {record.route_destinations.get(label)!r}, not "
-                f"tunnel; remove the route's cloudflare class or prune its resources before "
-                f"moving the route away from the tunnel",
-                errors.REJECTED_INPUT,
-            )
     service.claim_route_hosts(record, track, record.route_destinations)
     with conf.lock("registry"):
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
@@ -2927,55 +2875,6 @@ def _hosts_retire(args) -> int:
     return 0
 
 
-def _cloudflare_lines(lines: list[str]) -> None:
-    for line in lines:
-        stream = sys.stderr if line.startswith("warning: ") else sys.stdout
-        stream.write(f"{line}\n")
-
-
-def _cloudflare_plan(args) -> int:
-    del args
-    status, lines = cloudflare.plan()
-    _cloudflare_lines(lines)
-    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
-
-
-def _cloudflare_apply(args) -> int:
-    del args
-    status, lines = cloudflare.apply()
-    _cloudflare_lines(lines)
-    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
-
-
-def _cloudflare_check(args) -> int:
-    del args
-    status, lines = cloudflare.check()
-    _cloudflare_lines(lines)
-    return 1 if status in (cloudflare.DRIFT, cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
-
-
-def _cloudflare_destroy(args) -> int:
-    del args
-    status, lines = cloudflare.destroy()
-    _cloudflare_lines(lines)
-    return 1 if status in (cloudflare.FAILED, cloudflare.UNCONFIGURED) else 0
-
-
-def _cloudflare_grant(args) -> int:
-    cloudflare.grant(args.name, args.label, args.klass)
-    sys.stdout.write(f"{args.name} {args.label} cloudflare {args.klass}\n")
-    return 0
-
-
-def _cloudflare_revoke(args) -> int:
-    changed = cloudflare.revoke(args.name, args.label)
-    if changed:
-        sys.stdout.write(f"{args.name} {args.label} cloudflare approval removed\n")
-    else:
-        sys.stdout.write(f"{args.name} {args.label} has no cloudflare approval\n")
-    return 0
-
-
 HANDLERS = {
     "weedr project list": projects.list_json,
     "weedr project add": projects.do_add,
@@ -3040,12 +2939,6 @@ HANDLERS = {
     "weedr share revoke": _share_revoke,
     "weedr share list": _share_list,
     "weedr share reconcile": _share_reconcile,
-    "weedr cloudflare plan": _cloudflare_plan,
-    "weedr cloudflare apply": _cloudflare_apply,
-    "weedr cloudflare check": _cloudflare_check,
-    "weedr cloudflare destroy": _cloudflare_destroy,
-    "weedr cloudflare grant": _cloudflare_grant,
-    "weedr cloudflare revoke": _cloudflare_revoke,
     "weedr hosts retire": _hosts_retire,
 }
 

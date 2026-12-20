@@ -387,10 +387,6 @@ def create(
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
-    cloudflare_approvals = _cloudflare_approvals(resolved.name, existing, manifest)
-    _check_cloudflare_requests(
-        resolved.name, manifest, cloudflare_approvals, destinations, hosts, config
-    )
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
         if source.kind in ("poke", "service", "tree")
@@ -417,7 +413,6 @@ def create(
     if converged and existing is not None:
         outcome.converged = True
         outcome.uid = existing.uid
-        existing.cloudflare_routes = dict(cloudflare_approvals)
         outcome.notes += _repair(existing, resolved)
         outcome.notes += _apply_volume_owners(
             manifest, resolved.name, granted, resolved.escaped_ref
@@ -471,7 +466,6 @@ def create(
         created=now,
         source=label,
     )
-    record.cloudflare_routes = dict(cloudflare_approvals)
     record.project = project
     record.environment = resolved.track.name
     record.uid = identity.uid
@@ -535,8 +529,6 @@ def create(
 
     with conf.lock("registry"):
         registry.save(record, root_owner)
-    from guarden import cloudflare as cloudflare_mod
-    cloudflare_mod.clear_pending(resolved.name)
 
     if source.kind != "module":
         with _render_source(directory) as staged:
@@ -900,79 +892,6 @@ def _destinations(
     return {host: recorded.get(host, destination) for host, destination in resolved.items()}
 
 
-
-def _prune_cloudflare_approvals(
-    manifest: manifest_mod.Manifest, approvals: dict[str, str]
-) -> dict[str, str]:
-    routes = {route.host: route for route in manifest.routes}
-    out: dict[str, str] = {}
-    for label, klass in approvals.items():
-        route = routes.get(label)
-        if route is None:
-            continue
-        if klass != "published-public":
-            continue
-        if route.cloudflare != "published":
-            continue
-        out[label] = klass
-    return out
-
-
-def _cloudflare_approvals(
-    service_name: str, existing, manifest: manifest_mod.Manifest | None = None
-) -> dict[str, str]:
-    from guarden import cloudflare as cloudflare_mod
-
-    approvals = dict(getattr(existing, "cloudflare_routes", {}) or {}) if existing else {}
-    approvals.update(cloudflare_mod.pending_approvals(service_name))
-    if manifest is None:
-        return approvals
-    return _prune_cloudflare_approvals(manifest, approvals)
-
-
-def _check_cloudflare_requests(
-    service_name: str,
-    manifest: manifest_mod.Manifest,
-    approvals: dict[str, str],
-    destinations: dict[str, str],
-    hosts: dict[str, str],
-    config,
-) -> None:
-    from guarden import cloudflare as cloudflare_mod
-
-    for route in manifest.routes:
-        request = getattr(route, "cloudflare", "none")
-        approved = approvals.get(route.host)
-        if request == "none":
-            continue
-        klass = cloudflare_mod.validate_request(
-            service_name,
-            route.host,
-            request,
-            approved,
-            destinations.get(route.host),
-            route.protocol,
-            access=getattr(route, "access", None),
-        )
-        if getattr(route, "access", None) is True and klass == "published-public":
-            raise errors.GuardenError(
-                f"{service_name}: route {route.host!r} requests Access but has the root-owned "
-                f"published-public exception"
-            )
-        if request == "published":
-            cf = getattr(config, "cloudflare", None)
-            zone_name = (getattr(cf, "zone_name", "") or "").lower()
-            if not getattr(cf, "zone", "") or not zone_name:
-                raise errors.GuardenError(
-                    f"{service_name}: route {route.host!r} is published and needs "
-                    f"[cloudflare] zone and zone_name"
-                )
-            host = (hosts.get(route.host) or route.host).lower()
-            if host != zone_name and not host.endswith("." + zone_name):
-                raise errors.GuardenError(
-                    f"{service_name}: route {route.host!r} host {host!r} is outside the "
-                    f"configured Cloudflare zone {zone_name!r}"
-                )
 
 def _check_base_host_prefixes(
     name: str, manifest: manifest_mod.Manifest, config

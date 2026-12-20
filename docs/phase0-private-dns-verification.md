@@ -1,6 +1,10 @@
 # Phase 0: private-hostname resolver verification
 
 Date: 2026-12-19
+Status: historical. The private-route model this verified was removed on 2026-12-20
+(`2026-12-20-remove-cloudflare-api-reconciler.md`): hostnames and Access are the operator's, every
+tunnel route is an ingress row, and the DNS sidecar remains only for the dashboard host. The VM
+evidence about `/etc/hosts` versus raw DNS queries still holds and is kept as history.
 
 ## Verdict
 

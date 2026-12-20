@@ -119,14 +119,14 @@ assert_file_has "$registry" 'installed_by = "hermes"'
 
 manifest=/var/lib/guarden/services/hermes-production/home/.guarden/service.yml
 assert_file_exists "$manifest"
-assert_file_has "$manifest" 'cloudflare: private'
+assert_file_lacks "$manifest" 'cloudflare:'
 assert_file_lacks "$manifest" 'auth: true'
 
 slice=/var/lib/guarden/shared/hermes-production/routes.toml
 assert_file_exists "$slice"
 assert_file_has "$slice" '[[cloudflared]]'
 assert_file_has "$slice" 'destination = "tunnel"'
-assert_file_has "$slice" 'cloudflare = "private"'
+assert_file_lacks "$slice" 'cloudflare ='
 assert_file_has "$slice" 'auth = false'
 assert_file_exists /var/lib/guarden/edge/dynamic/hermes-production.yml
-assert_file_has /var/lib/guarden/tunnel/hosts '10.0.2.2 hermes.example.com'
+assert_file_lacks /var/lib/guarden/tunnel/hosts 'hermes.example.com'

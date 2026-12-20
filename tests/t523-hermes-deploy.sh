@@ -124,8 +124,8 @@ sshd_before=$(sha256sum /etc/ssh/sshd_config | awk '{print $1}')
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
-# A private hostname route has no ingress row; cloudflared resolves it through
-# the generated hosts file and reaches Traefik's TLS warpsecure entrypoint.
+# A tunnel route is an ordinary ingress row now; the generated hosts file
+# carries only the dashboard, so cloudflared matches hermes by hostname.
 tunnel=/var/lib/guarden/tunnel/config.yml
 hosts_file=/var/lib/guarden/tunnel/hosts
 if [ ! -f "$tunnel" ]; then
@@ -134,12 +134,12 @@ if [ ! -f "$tunnel" ]; then
              echo '--- roots stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; } 2>&1 )
     _fail "tunnel ingress was not rendered: $diag"
 fi
-if grep -qF 'hermes.example.com' "$tunnel"; then
-    _fail "private hostname hermes.example.com is still an ingress row in $tunnel"
+if ! grep -qF 'hermes.example.com' "$tunnel"; then
+    _fail "tunnel hostname hermes.example.com is not an ingress row in $tunnel"
 fi
 assert_file_has "$tunnel" '- service: http_status:404'
 assert_file_exists "$hosts_file"
-assert_file_has "$hosts_file" '10.0.2.2 hermes.example.com'
+assert_file_lacks "$hosts_file" 'hermes.example.com'
 assert_file_has /var/lib/guarden/registry/hermes-production.toml \
     '"hermes.example.com" = "hermes.example.com"'
 assert_file_lacks /var/lib/guarden/registry/hermes-production.toml '${domain}'

@@ -433,9 +433,10 @@ lanes = 1  # concurrent builds; 1 is the default and the recommendation
 [edge]  # host-level edge posture. Root-owned, and nothing in a manifest reaches it
 dashboard = "off"  # "off": no dashboard route. "tunnel": the dashboard is served
   # on the TLS `warpsecure` tunnel-origin entrypoint only, through
-  # `traefik.<tunnel_domain>`, and requires either the Cloudflare state to
-  # record an Access application for that host or the root-owned
-  # `[cloudflare] dashboard_gateway_policy = true` attestation.
+  # `traefik.<tunnel_domain>`. guarden does NOT verify Cloudflare-side
+  # protection: the dashboard is reachable by any WARP-enrolled client unless
+  # the operator configures Access or a Gateway policy for that host in the
+  # Cloudflare dashboard.
 origin_allowlist = "off"  # "cloudflare": external traffic that dialled 443 or a
   # public TCP slot port is accepted only from the prefixes in
   # /etc/guarden/cloudflare-ips.conf, refreshed weekly by
@@ -452,30 +453,12 @@ max = "168h"  # the longest a `weedr share issue --until` may be. Guarden's own
   # It is also the `session_duration` on every projected vendor
   # policy, converted to the vendor's Go syntax (7d -> 168h) — a
   # second, shorter bound under guarden's own deadline.
-account = ""  # the Cloudflare account id the reconciler projects onto
+account = ""  # the Cloudflare account id `weedr share` projects onto
 app = ""  # the Access application id whose policies are the projection
 token_name = "share"  # the API token's name, read from /etc/guarden/share.api-token,
   # 0600 root. The *value* is never in this file
 scopes = [ "Access: Apps and Policies Write" ]  # what that token needs, recorded so an operator
   # can audit what a leaked one would reach
-
-# Root-owned Cloudflare reconciliation posture for deployed private hostname
-# routes and published applications. A deployed record's manifest class drives
-# desired state; the service registry carries only the root-owned access-free
-# published-public exception. The token is read from
-# /etc/guarden/cloudflare.api-token, 0600 root, never from argv.
-[cloudflare]
-account = ""
-zone = ""  # authoritative Cloudflare zone id for published DNS
-zone_name = ""  # public zone name (domain suffix) matched against published hosts
-virtual_network = ""  # non-empty is out of scope and plan/apply refuse it
-access_policy = ""
-team_name = ""
-session_duration = "24h"
-token_name = "cloudflare"
-gateway_passthrough = false
-gateway_policy = false
-dashboard_gateway_policy = false
 
 # [zram]  # a compressed swap device. ABSENT by default, and
   # its absence is the default rather than a value:
@@ -1228,20 +1211,10 @@ routes:  # published to the edge or carried by the tunnel
   # `staging.example.com` on staging, `preview.example.com` on preview with
   # the ref as a path segment (§9); no domain or tunnel suffix is added
   auth: true
-  cloudflare: published  # none | private | published: the deployed record's class
-  # drives Cloudflare desired state (private: one hostname route and no Access
-  # app; published: proxied DNS and an Access app). `published-public` is the
-  # only root-owned exception, recorded in the registry's `cloudflare_routes`,
-  # and makes a published route access-free; private and normal published need
-  # no grant.
-  access: true  # optional Access request on a published route; access: true is
-  # refused on cloudflare: private (the WARP/Cloudflare One baseline creates no
-  # Access app), and access: false is refused
   - container: socks  # a TCP route: Traefik carries it on a claimed slot
     port: 1080
     host: "socks.example.com"
     protocol: tcp  # http (default) | tcp; tcp refuses auth: true (ADR-0031)
-    # cloudflare/access are refused on protocol tcp
 
 siblings:  # a container of THIS service another container may dial (§7.3)
   - container: api  # a container in THIS service
@@ -2874,9 +2847,9 @@ the route, once, on every sync — so `auth: true` in a manifest is never silent
 certificate and no public entrypoint, and writes the tunnel's own ingress
 (`/var/lib/guarden/tunnel/config.yml`, §2) with `originRequest.noTLSVerify` and
 `httpHostHeader` on every HTTPS row; cloudflared dials `https://<ingress.alias>:443`, which the
-kernel `nat OUTPUT` DNAT translates to the registry-derived `warpsecure` publication. A private
-hostname route has no ingress row and resolves through the tunnel pod's DNS sidecar, which
-serves the generated tunnel hosts file. The
+kernel `nat OUTPUT` DNAT translates to the registry-derived `warpsecure` publication. Every
+tunnel host is an ordinary ingress row; the generated tunnel hosts file carries only the
+dashboard host, served by the pod's DNS sidecar. The
 tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth:` field is
 ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
 plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
@@ -3562,9 +3535,9 @@ no alias — to the host's loopback alias. The edge's route target is
 generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for a database
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 
-**The tunnel's private hostname resolver is pod-local, not a mounted `/etc/hosts` file.**
-`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
-`<ingress.alias> <host>` line per private hostname, preview host and dashboard host. The
+**The tunnel's resolver is pod-local, not a mounted `/etc/hosts` file.**
+`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and the dashboard host
+(the only name it now carries, because every route is an ordinary ingress row). The
 cloudflared service is a pod (`cloudflared.pod`) with two pinned containers:
 `cloudflared-production.container` (`cloudflared-production.service`) and
 `cloudflared-dns.container` (`cloudflared-dns.service`), a small Python stdlib DNS responder. The sidecar mounts
@@ -3811,32 +3784,20 @@ restricted in `OUTPUT` to `host.admin_user`, and never forwarded. The `api` publ
 recognised by the record's `control_surface` flag, not by the publication's name, so an
 application whose own service is called `api` keeps the ordinary grants. (With
 `[edge] dashboard = "tunnel"` the dashboard is exposed only on the TLS `warpsecure` entrypoint at
-`traefik.<tunnel_domain>`, as a private hostname route with no ingress row; it is never attached
-to the forwarded `web`/`websecure` entrypoints. Rendering it requires the Cloudflare state to
-record an Access application for that host, or the root-owned
-`[cloudflare] dashboard_gateway_policy = true` attestation. The default is `off`.)
+`traefik.<tunnel_domain>`, never on the forwarded `web`/`websecure` entrypoints. guarden does not
+verify Cloudflare-side protection: any WARP-enrolled client reaches it unless the operator
+configures Access or a Gateway policy for that host in the Cloudflare dashboard. The default is
+`off`.)
 
-**Cloudflare routes are manifest-driven by deployed service records.**
-A manifest route may write `cloudflare: private | published` and optional `access: true` on a
-published route; `access: true` on `cloudflare: private` is refused, `access: false` is refused,
-and `cloudflare` is refused on `protocol: tcp` or any destination
-other than exactly `tunnel` (UDP/non-HTTP private hostnames are out of scope: only TCP 443 and
-TCP 80 are translated to `warpsecure`/`web`). The class on each deployed record drives desired
-state, including instance-track preview records: a `private` route creates one Cloudflare One
-hostname route (`hostname -> tunnel_id`) per final deployed host with no zone, DNS, Access,
-gateway or `gateway_passthrough` prerequisite; a `published` route creates the proxied DNS CNAME
-and the self-hosted Access application (with origin Access JWT validation) for its final hosts;
-a route with `cloudflare: none` creates no resource. Preview refs on one service share its final
-host and one resource set, with no per-ref Cloudflare resources.
-`weedr cloudflare grant/revoke` retains only the root-owned access-free `published-public`
-exception for a published route; `private` and normal `published` routes need no per-route grant.
-`weedr cloudflare plan|apply|check|destroy` reconciles only deployed records and state-owned
-resources with ownership markers keyed by final host and kind, prunes resources when a deployed
-record, route or class is removed, initializes a dedicated `0600 root` token at
-`/etc/guarden/cloudflare.api-token`, verifies the active zone from API metadata, and requires
-`zone_name` to match published host suffixes. Private hostname routes use the account default
-virtual network; a non-default `virtual_network` is reported by `plan`/`check` and refused by
-`apply`. The old `weedr`-managed `/etc/hosts` block is retired only by the explicit root verb
+**Cloudflare hostnames, routes and Access policies are the operator's.**
+A route may still carry `cloudflare`/`access` for one compatibility cycle; the parser accepts
+them, writes one `warning:`, and ignores them. Every tunnel route is rendered as a normal
+cloudflared ingress row with `noTLSVerify` and `httpHostHeader`; guarden creates no DNS record,
+hostname route or Access application and holds no Cloudflare API token for route exposure, so
+cloudflared no longer validates an Access JWT at the origin. Private hostname protection is
+configured in the Cloudflare dashboard (WARP baseline, or Access/Gateway policies), and
+`weedr share` is a separate time-bounded-grant feature with its own `[share]` token.
+The old `weedr`-managed `/etc/hosts` block is retired only by the explicit root verb
 `weedr hosts retire`, which keeps a backup.
 
 ### 7.6 Isolation between services

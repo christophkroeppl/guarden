@@ -2082,8 +2082,6 @@ def _routes(
             "destination": dests.get(route.host, exposure.EDGE),
             "protocol": route.protocol,
             "ref": context.instance_ref() if context else "",
-            "cloudflare": route.cloudflare,
-            "access": route.access,
         }
         for route in document.routes
     ]

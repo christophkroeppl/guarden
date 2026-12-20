@@ -300,9 +300,9 @@ The mutator owns `50-services.conf` and the per-service chains under `services/`
 uid-matched filter set and any service's own granted forwarding; `soil` owns the other two, and
 neither program writes the other's files.
 
-Private and preview names also resolve in cloudflared. `roots` generates
-`/var/lib/guarden/tunnel/hosts` with one `<ingress.alias> <name>` line per private, preview and
-dashboard hostname, plus localhost entries. The cloudflared pod's pinned Python DNS-responder
+Tunnel routes are ordinary cloudflared ingress rows. `roots` generates
+`/var/lib/guarden/tunnel/hosts` with the dashboard hostname, plus localhost entries. The
+cloudflared pod's pinned Python DNS-responder
 sidecar reads that file from a directory mount on `127.0.0.1:5353` and cloudflared dials it with
 `--dns-resolver-addrs`; the old `weedr`-managed `/etc/hosts` fence is retired by owned
 convergence with a backup. The generated file is resolution only and adds no firewall rule or

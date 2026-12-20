@@ -39,6 +39,10 @@ publication_range = [20000, 32767]
 backend = "pasta"
 pasta_options = [ "--map-gw", "--ipv4-only", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2" ]
 
+[edge]
+dashboard = "tunnel"
+origin_allowlist = "off"
+
 [build]
 lanes = 1
 
@@ -89,16 +93,11 @@ assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
 
-stage_poke routed 9f2c1ab
-manifest=/var/lib/guarden/staging/routed/9f2c1ab/.guarden/service.yml
-sed -i 's/^    host: web$/    host: "test.guarden"/' "$manifest"
-sed -i '/    host: "test.guarden"/a\    cloudflare: private' "$manifest"
-run weedr service ingest routed-production --from poke routed@9f2c1ab
-assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 hosts=/var/lib/guarden/tunnel/hosts
-assert_file_has "$hosts" '10.0.2.2 test.guarden'
+dash=traefik.tunnel.example.net
+assert_file_has "$hosts" "10.0.2.2 $dash"
 
 units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
 prod_unit=$units/cloudflared-production.container
@@ -221,7 +220,7 @@ probe_line() {
 
 probe_ready=0
 for _ in $(seq 1 30); do
-    probe --query "test.guarden:A:udp"
+    probe --query "$dash:A:udp"
     if [ "$GUARDEN_EXIT" = 0 ] \
         && grep -qF "addresses=10.0.2.2" "$GUARDEN_STDOUT"; then
         probe_ready=1
@@ -234,7 +233,7 @@ if [ "$probe_ready" != 1 ]; then
               echo '--- probe stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; \
               podman_as logs cloudflared-production-cloudflared-dns 2>&1 || :; \
               podman_as ps -a 2>&1 || :; } 2>&1 )
-    _fail "the tunnel DNS sidecar never answered test.guarden: $diag"
+    _fail "the tunnel DNS sidecar never answered $dash: $diag"
 fi
 
 podman_as inspect --format '{{.Id}}' cloudflared-production-cloudflared-dns
@@ -242,21 +241,21 @@ assert_exit 0
 sidecar_id=$(cat "$GUARDEN_STDOUT")
 
 probe \
-    --query "test.guarden:A:udp" \
-    --query "test.guarden:AAAA:udp" \
-    --query "test.guarden:A:tcp" \
-    --query "test.guarden:AAAA:tcp" \
+    --query "$dash:A:udp" \
+    --query "$dash:AAAA:udp" \
+    --query "$dash:A:tcp" \
+    --query "$dash:AAAA:tcp" \
     --query "example.com:A:udp" \
     --query "example.com:A:tcp"
 assert_exit 0
 
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
-line=$(probe_line test.guarden AAAA udp)
+line=$(probe_line $dash AAAA udp)
 assert_string_contains "$line" "status=NOERROR answers=0 addresses="
-line=$(probe_line test.guarden A tcp)
+line=$(probe_line $dash A tcp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
-line=$(probe_line test.guarden AAAA tcp)
+line=$(probe_line $dash AAAA tcp)
 assert_string_contains "$line" "status=NOERROR answers=0 addresses="
 
 forwarded=$(probe_line example.com A udp)
@@ -277,60 +276,59 @@ esac
 addresses=${forwarded##*addresses=}
 [ -n "$addresses" ] || _fail "example.com A tcp returned no address: $forwarded"
 
+rewrite_hosts() {
+    python3 - "$hosts" "${1:-}" "${2:-}" <<'PY'
+import os
+import sys
+import tempfile
+
+path, add, drop = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = [line for line in open(path, encoding="utf-8").read().splitlines() if line != drop]
+if add and add not in lines:
+    lines.append(add)
+info = os.stat(path)
+fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path))
+with os.fdopen(fd, "w", encoding="utf-8") as stream:
+    stream.write("\n".join(lines) + "\n")
+os.chmod(temporary, 0o644)
+os.chown(temporary, info.st_uid, info.st_gid)
+os.replace(temporary, path)
+PY
+}
+
 ino_before=$(stat -c %i "$hosts")
-added=/var/lib/guarden/staging/added/9f2c1ab
-mkdir -p "$added/.guarden/quadlet"
-seed "$added/.guarden/service.yml" \
-    "project: added" "units: .guarden/quadlet/" \
-    "routes:" "  - container: web" "    port: 8080" "    host: added.guarden" \
-    "    cloudflare: private"
-seed "$added/.guarden/quadlet/web.container" "[Container]" \
-    "Image=docker.io/library/nginx:1.27"
-run weedr service ingest added-staging --from poke added@9f2c1ab
-assert_exit 0
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
-assert_exit 0
-assert_file_has "$hosts" '10.0.2.2 staging.added.guarden'
+rewrite_hosts "10.0.2.2 staging.added.guarden"
 ino_after=$(stat -c %i "$hosts")
 [ "$ino_before" != "$ino_after" ] \
-    || _fail "roots replaced the hosts content without changing the inode"
+    || _fail "the hosts rewrite did not replace the file"
 
 podman_as inspect --format '{{.Id}}' cloudflared-production-cloudflared-dns
 assert_exit 0
 [ "$(cat "$GUARDEN_STDOUT")" = "$sidecar_id" ] \
     || _fail "the sidecar restarted across a hosts rewrite"
 
-probe --query "staging.added.guarden:A:udp" --query "test.guarden:A:udp"
+probe --query "staging.added.guarden:A:udp" --query "$dash:A:udp"
 assert_exit 0
 line=$(probe_line staging.added.guarden A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
-ino_before_remove=$(stat -c %i "$hosts")
-run weedr service remove added-staging
-assert_exit 0
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
-assert_exit 0
-assert_file_lacks "$hosts" 'staging.added.guarden'
-ino_after_remove=$(stat -c %i "$hosts")
-[ "$ino_before_remove" != "$ino_after_remove" ] \
-    || _fail "roots removal did not replace the hosts file"
-
-probe --query "staging.added.guarden:A:udp" --query "test.guarden:A:udp"
+rewrite_hosts "" "10.0.2.2 staging.added.guarden"
+probe --query "staging.added.guarden:A:udp" --query "$dash:A:udp"
 assert_exit 0
 line=$(probe_line staging.added.guarden A udp)
 assert_string_contains "$line" "answers=0"
 case "$line" in
     *"addresses=10.0.2.2"*) _fail "removed hostname still answered the tunnel alias: $line" ;;
 esac
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
 mv "$hosts" /tmp/tunnel-hosts-missing
-probe --query "test.guarden:A:udp"
+probe --query "$dash:A:udp"
 assert_exit 0
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "answers=0"
 case "$line" in
     *"addresses=10.0.2.2"*) _fail "a missing hosts file still answered the tunnel alias: $line" ;;
@@ -339,24 +337,24 @@ rm -f /tmp/tunnel-hosts-missing
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 assert_file_exists "$hosts"
-probe --query "test.guarden:A:udp"
+probe --query "$dash:A:udp"
 assert_exit 0
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
 : >"$hosts"
-probe --query "test.guarden:A:udp"
+probe --query "$dash:A:udp"
 assert_exit 0
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "answers=0"
 case "$line" in
     *"addresses=10.0.2.2"*) _fail "an empty hosts file still answered the tunnel alias: $line" ;;
 esac
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-probe --query "test.guarden:A:udp"
+probe --query "$dash:A:udp"
 assert_exit 0
-line=$(probe_line test.guarden A udp)
+line=$(probe_line $dash A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
 # --- started-host upgrade path ----------------------------------------------

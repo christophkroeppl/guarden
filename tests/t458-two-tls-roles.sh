@@ -33,11 +33,6 @@ pasta_options = [ "--map-gw", "--ipv4-only", "-a", "10.0.2.100", "-n", "24", "-g
 [build]
 lanes = 1
 
-[cloudflare]
-account = "account-id"
-zone = "zone-id"
-team_name = "team-name"
-
 [edge]
 dashboard = "off"
 origin_allowlist = "off"
