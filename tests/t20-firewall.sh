@@ -77,7 +77,10 @@ assert_not_rejected
 # and the standalone phase reports no drift.
 run soil firewall --check
 assert_exit 0
-assert_stderr_empty
+# The golden still carries the retired [cloudflare] table; its one-cycle
+# compatibility warning is expected and is the only stderr allowed here.
+[ -z "$(grep -v 'the \[cloudflare\] table is no longer used' "$GUARDEN_STDERR")" ] \
+    || _fail "unexpected stderr: $(cat "$GUARDEN_STDERR")"
 assert_file_exists /etc/guarden/firewall/10-framework.conf
 assert_file_exists /etc/guarden/firewall/20-ingress-nat.conf
 assert_file_exists /etc/systemd/system/guarden-firewall.service

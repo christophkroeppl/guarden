@@ -73,7 +73,10 @@ assert_not_rejected
 # variant selection, so the host is converged before the drift is planted.
 run soil firewall --check
 assert_exit 0
-assert_stderr_empty
+# The golden still carries the retired [cloudflare] table; its one-cycle
+# compatibility warning is expected and is the only stderr allowed here.
+[ -z "$(grep -v 'the \[cloudflare\] table is no longer used' "$GUARDEN_STDERR")" ] \
+    || _fail "unexpected stderr: $(cat "$GUARDEN_STDERR")"
 
 # --- the phase converges a named variant -------------------------------------
 
@@ -137,7 +140,10 @@ assert_stdout_has "DROP"
 # items converged is how a suite ends up green against code that was never run.
 run soil firewall --check
 assert_exit 0
-assert_stderr_empty
+# The golden still carries the retired [cloudflare] table; its one-cycle
+# compatibility warning is expected and is the only stderr allowed here.
+[ -z "$(grep -v 'the \[cloudflare\] table is no longer used' "$GUARDEN_STDERR")" ] \
+    || _fail "unexpected stderr: $(cat "$GUARDEN_STDERR")"
 
 # Re-applying is a no-op, which is what makes the phase idempotent: a converge
 # that re-selected the variant every run would report work it did not do.
