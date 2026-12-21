@@ -1961,6 +1961,59 @@ keep-id drop-in does not suppress this: a different shipped unit set, source fin
 missing module mount allow triggers the re-render. Repository-owned unit sources get no such
 automatic entry and remain subject to `[mounts] allow` and `check_mount_paths`.
 
+### Auth provider: Authelia
+
+`auth-authelia` ships a real Authelia deployment (`authelia-production`, listening on 9091) and
+`roots`'s `guarden-forward-auth` middleware points at
+`http://authelia-production:<publication>/api/authz/forward-auth` with
+`authResponseHeaders` carrying `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name`.
+The old `docker.io/traefik/forward-auth:v2.7.1` image no longer exists; the module now pins
+`docker.io/authelia/authelia:4.39.28` with its digest. An existing host whose pod published
+`20000:9000` must recreate the pod after the module update and the credential/users steps below
+(`weedr service stop authelia-production` then `weedr service start authelia-production`) so it
+binds the new port.
+
+The service is on the gated production track and its three required credentials block
+`weedr service start` until planted:
+
+```sh
+weedr secret set authelia-production AUTHELIA_SESSION_SECRET
+weedr secret set authelia-production AUTHELIA_STORAGE_ENCRYPTION_KEY
+weedr secret set authelia-production AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET
+```
+
+The operator-provided users file must exist before the first start, owned by the service user and
+readable only by it:
+`/var/lib/guarden/services/authelia-production/state/authelia-data/data/users.yml`. Its format
+and hashed password algorithm are Authelia's; generate a hash with the pinned image's own CLI:
+
+```sh
+podman run --rm docker.io/authelia/authelia:4.39.28 \
+  authelia crypto hash generate argon2 --password 'the password'
+```
+
+The module renders a minimal configuration to
+`/var/lib/guarden/services/authelia-production/home/config/configuration.yml` (mounted read-only
+at `/config/configuration.yml`): domain-scoped session cookie and `https://authelia.<domain>`
+portal URL, the file authentication backend at `/data/users.yml`, SQLite storage at
+`/data/db.sqlite3`, filesystem notifications at `/data/notification.txt`, and a one-factor
+default access policy. The users file and SQLite database sit in the snapshotted `authelia-data`
+state volume (`/data` inside the container), while the configuration is re-rendered into the
+service home from the module template; sessions use Authelia's in-memory provider, so restarting
+the container resets sessions and users sign in again while storage and the users file persist.
+
+After planting the credentials and creating the users file:
+
+```sh
+weedr service start authelia-production
+curl -fsS "http://127.0.0.1:$(sed -n 's/^authelia = \([0-9]*\)$/\1/p' \
+  /var/lib/guarden/registry/authelia-production.toml)/api/health"
+```
+
+The health probe answers `200` from `/api/health`; the sign-in portal is reached through the
+edge at `authelia.<domain>` and the forward-auth challenge is `302` to that portal or `200` from
+the protected backend once authenticated.
+
 ---
 
 ## Reaching a tunnel route: `weedr share`
