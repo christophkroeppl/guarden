@@ -54,6 +54,13 @@ assert_file_missing /etc/guarden/edge/auth-provider
 
 run weedr module add gate-traefik
 assert_exit 0
+edge_pod=/var/lib/guarden/services/traefik-production/home/.config/containers/systemd/traefik.pod
+assert_file_lacks "$edge_pod" "AddHost=authelia-production:"
+# The edge is started before the provider is added: module add rewrites the edge
+# pod unit's AddHost entry, and a running edge keeps the old /etc/hosts until it
+# is restarted.
+run weedr service start traefik-production
+assert_exit 0
 run weedr module add auth-authelia
 assert_exit 0
 marker=/etc/guarden/edge/auth-provider
@@ -97,9 +104,7 @@ assert_file_has "$auth_config" "filename: '/data/notification.txt'"
 assert_file_has "$auth_config" "default_policy: 'one_factor'"
 assert_file_exists \
     /var/lib/guarden/services/authelia-production/state/authelia-data/data
-assert_file_has \
-    /var/lib/guarden/services/traefik-production/home/.config/containers/systemd/traefik.pod \
-    "AddHost=authelia-production:"
+assert_file_has "$edge_pod" "AddHost=authelia-production:"
 
 # Written **once**: a re-add rewrites nothing, and neither does any other verb.
 inode=$(stat -c %i "$marker")
@@ -112,7 +117,7 @@ assert_exit 0
 [ "$(stat -c %i "$marker")" = "$inode" ] \
     || _fail "$marker was rewritten by adding a different module"
 run soil firewall --apply
-assert_not_rejected
+assert_exit 0
 [ "$(stat -c %i "$marker")" = "$inode" ] \
     || _fail "$marker was rewritten by a firewall converge"
 
@@ -131,13 +136,20 @@ assert_owner /var/lib/guarden/edge/dynamic "guarden:edge"
 # the same rendered file, so the unprotected route in it is the comparison the
 # byte-for-byte claim is made against.
 staged=$GUARDEN_PREFIX/var/lib/guarden/staging/protected/9f2c1ab
-mkdir -p "$staged/.guarden/quadlet"
+mkdir -p "$staged/.guarden/quadlet" "$staged/templates"
 seed "$staged/.guarden/service.yml" "project: protected" "units: .guarden/quadlet/" \
     "routes:" \
     "  - container: web" "    port: 80" "    host: web.example.com" "    auth: true" \
-    "  - container: web" "    port: 80" "    host: open.example.com"
+    "  - container: web" "    port: 80" "    host: open.example.com" \
+    "config_files:" "  - source: templates/default.conf.j2" \
+    "    target: /etc/nginx/conf.d/default.conf"
+seed "$staged/templates/default.conf.j2" "server {" "    listen 80;" "    location / {" \
+    "        default_type text/plain;" \
+    '        return 200 "user=$http_remote_user";' \
+    "    }" "}"
 seed "$staged/.guarden/quadlet/web.container" "[Unit]" "Description=protected" \
-    "[Container]" "Image=docker.io/library/nginx:1.27"
+    "[Container]" "Image=docker.io/library/nginx:1.27" \
+    "Volume=/var/lib/guarden/services/protected-staging/home/etc/nginx/conf.d:/etc/nginx/conf.d:ro"
 run weedr service ingest protected-staging --from poke protected@9f2c1ab
 assert_exit 0
 assert_file_has "$staged/.guarden/service.yml" "auth: true"
@@ -414,14 +426,19 @@ assert_exit 0
 # the protected backend (200).
 #
 # The protected service's default basic auth is switched off so the only login
-# on the route is the forward-auth middleware; the route host is under the
-# host's `example.com` domain so Authelia's session cookie domain covers it.
+# on the route is the forward-auth middleware, and the provider's own edge basic
+# auth is switched off so the portal login is reached without the double gate.
+# The route host is under the host's `example.com` domain so Authelia's session
+# cookie domain covers it.
 run weedr basicauth off protected-staging
+assert_exit 0
+run weedr basicauth off authelia-production
 assert_exit 0
 roots
 assert_exit 0
 assert_file_has "$rendered" "- guarden-forward-auth"
 assert_file_lacks "$rendered" "basicAuth:"
+assert_file_lacks "$own" "basicAuth:"
 
 # Without the credentials planted, the gated track refuses the start and names
 # the schema's required keys.
@@ -458,7 +475,7 @@ YAML
 chown "authelia-production:$(id -gn authelia-production)" "$users_file"
 chmod 0640 "$users_file"
 run soil firewall --apply
-assert_not_rejected
+assert_exit 0
 
 run weedr service start authelia-production
 assert_exit 0
@@ -479,7 +496,7 @@ assert_file_exists "$state_data/db.sqlite3"
 
 run weedr service start protected-staging
 assert_exit 0
-run weedr service start traefik-production
+run weedr service restart traefik-production
 assert_exit 0
 
 edge_tls_publication=$(sed -n 's/^websecure = \([0-9]*\)$/\1/p' \
@@ -560,3 +577,24 @@ for _ in $(seq 1 30); do
 done
 [ "$admitted" = 200 ] \
     || _fail "the authenticated forward-auth request answered '$admitted', not 200"
+run curl -sk -u "guarden:$authelia_password" \
+    -H "Host: $protected_host" "https://127.0.0.1:$edge_tls_publication/"
+assert_exit 0
+assert_stdout_has "user=guarden"
+
+jar=$GUARDEN_FIXTURES/authelia.cookies
+rm -f "$jar"
+run curl -sk -c "$jar" -o /dev/null -w '%{http_code}' \
+    --connect-to "authelia.example.com:443:127.0.0.1:$edge_tls_publication" \
+    -H 'Content-Type: application/json' \
+    -d "{\"username\":\"guarden\",\"password\":\"$authelia_password\",\"keepMeLoggedIn\":false}" \
+    "https://authelia.example.com/api/firstfactor"
+assert_exit 0
+assert_stdout_has "200"
+assert_file_has "$jar" "authelia_session"
+
+run curl -sk -b "$jar" \
+    --connect-to "$protected_host:443:127.0.0.1:$edge_tls_publication" \
+    "https://$protected_host/"
+assert_exit 0
+assert_stdout_has "user=guarden"
