@@ -1965,42 +1965,104 @@ automatic entry and remain subject to `[mounts] allow` and `check_mount_paths`.
 
 `auth-authelia` ships a real Authelia deployment (`authelia-production`, listening on 9091) and
 `roots`'s `guarden-forward-auth` middleware points at
-`http://authelia-production:<publication>/api/authz/forward-auth` with
-`authResponseHeaders` carrying `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name`.
-The old `docker.io/traefik/forward-auth:v2.7.1` image no longer exists; the module now pins
-`docker.io/authelia/authelia:4.39.28` with its digest. An existing host whose pod published
-`20000:9000` must recreate the pod after the module update and the credential/users steps below
-(`weedr service stop authelia-production` then `weedr service start authelia-production`) so it
-binds the new port.
+`http://authelia-production:<publication>/api/authz/forward-auth` with `trustForwardHeader: true`
+and `authResponseHeaders` carrying `Remote-User`, `Remote-Groups`, `Remote-Email` and
+`Remote-Name`. The old `docker.io/traefik/forward-auth:v2.7.1` image no longer exists, and the
+old `X-Guarden-Authenticated-User` header is no longer emitted or forwarded; backends must read
+the `Remote-*` headers instead. The module pins
+`docker.io/authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54`
+and listens on 9091.
 
-The service is on the gated production track and its three required credentials block
-`weedr service start` until planted:
+The generated session cookie domain is `[host] domain` when that domain contains a dot; when a
+single-label domain is configured, the configuration render refuses with a named error because
+Authelia rejects a dot-less session cookie domain before `/api/health` can answer. The portal
+URL (`authelia_url`) is derived from the allocated route host of the `authelia` container
+(`authelia.<domain>` plus the track's host prefix), not written by hand.
+
+**Upgrading an existing host.** An existing host whose old pod published `20000:9000` must not be
+migrated by `weedr service stop` and `weedr service start` alone: the home manifest and credential
+schema are stale, so the new `authelia-data` state volume is never created and the gate evaluates
+the old units. The migration order is:
 
 ```sh
+soil install --apply                       # install updated programs and shipped module source
+weedr module add auth-authelia             # refresh home manifest/schema, create volume, re-render
+# create users.yml in the new payload, as below
 weedr secret set authelia-production AUTHELIA_SESSION_SECRET
 weedr secret set authelia-production AUTHELIA_STORAGE_ENCRYPTION_KEY
 weedr secret set authelia-production AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET
+weedr service reprobe authelia-production  # re-probe image owner and install unit/drop-in changes
+weedr service restart authelia-production  # recreate the pod on <publication>:9091
+weedr service restart traefik-production   # running edge reloads AddHost /etc/hosts
+weedr basicauth off authelia-production    # optional: portal behind Authelia alone
 ```
 
-The operator-provided users file must exist before the first start, owned by the service user and
-readable only by it:
-`/var/lib/guarden/services/authelia-production/state/authelia-data/data/users.yml`. Its format
-and hashed password algorithm are Authelia's; generate a hash with the pinned image's own CLI:
+The last command removes the edge's basic-auth gate in front of the portal (the double gate
+described below); for an `auth: true` route where only Authelia should prompt, use
+`weedr basicauth off <service>`.
+
+`weedr module add auth-authelia` re-renders the edge pod unit's `AddHost=` entry, but a running
+edge container keeps its old `/etc/hosts` until restarted; the last command makes the running
+edge resolve `authelia-production`.
+
+The service is on the gated production track and its three required credentials block
+`weedr service start` and `weedr service restart` until planted. Generate each with
+`openssl rand -hex 32` (64 alphanumeric characters): Authelia recommends 64 or more random
+characters for the session secret and storage encryption key, and the storage key has a hard
+minimum of 20. Each is planted with `weedr secret set`, materialised into a podman secret, and
+referenced by the unit through the `..._FILE=/run/secrets/...` environment variables; no secret
+value is written into the generated configuration. **`AUTHELIA_STORAGE_ENCRYPTION_KEY` must not
+be rotated after the database exists:** it encrypts sensitive columns in `/data/db.sqlite3`, and
+changing it makes existing encrypted rows unreadable (changing it requires Authelia's CLI
+migration and a backup). Rotating the reset-password JWT secret only invalidates outstanding
+reset tokens; rotating the session secret ends Redis sessions, while this module's memory
+provider ends sessions on any restart.
+
+The operator-provided users file must exist before the first start at
+`/var/lib/guarden/services/authelia-production/state/authelia-data/data/users.yml`, owned by the
+service user and readable only by it. Its extension selects the format (`.yml`/`.yaml`, `.toml`
+or `.json`); a YAML example is:
+
+```yaml
+users:
+  alice:
+    disabled: false
+    displayname: 'Alice'
+    password: '$argon2id$v=19$m=65536,t=3,p=4$...'
+    email: 'alice@example.com'
+    groups: []
+```
+
+Generate the hashed password with the pinned image's own CLI, and install the file with the
+service's ownership and mode:
 
 ```sh
-podman run --rm docker.io/authelia/authelia:4.39.28 \
+podman run --rm docker.io/authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54 \
   authelia crypto hash generate argon2 --password 'the password'
+install -o authelia-production -g authelia-production -m 0640 users.yml \
+  /var/lib/guarden/services/authelia-production/state/authelia-data/data/users.yml
 ```
+
+The generated configuration does not enable the file backend's watch option, so `users.yml` is
+read only at startup; restart `authelia-production` after editing it.
+
+**The portal double gate.** The gate mints the default edge basic-auth login for services created
+while its policy is in force. That login sits ahead of forward-auth on every `auth: true` route,
+and it also sits on the provider's own route (which never carries forward-auth). To reach the
+Authelia portal through Authelia alone rather than edge basic auth plus Authelia, turn the edge
+login off for the provider with `weedr basicauth off authelia-production`; do the same for any
+protected service with `weedr basicauth off <service>` where only Authelia is wanted. Each act
+writes the service's root-owned `overrides.toml` and re-syncs the edge.
 
 The module renders a minimal configuration to
 `/var/lib/guarden/services/authelia-production/home/config/configuration.yml` (mounted read-only
-at `/config/configuration.yml`): domain-scoped session cookie and `https://authelia.<domain>`
-portal URL, the file authentication backend at `/data/users.yml`, SQLite storage at
-`/data/db.sqlite3`, filesystem notifications at `/data/notification.txt`, and a one-factor
-default access policy. The users file and SQLite database sit in the snapshotted `authelia-data`
-state volume (`/data` inside the container), while the configuration is re-rendered into the
-service home from the module template; sessions use Authelia's in-memory provider, so restarting
-the container resets sessions and users sign in again while storage and the users file persist.
+at `/config/configuration.yml`): domain-scoped session cookie and portal URL, the file
+authentication backend at `/data/users.yml`, SQLite storage at `/data/db.sqlite3`, filesystem
+notifications at `/data/notification.txt`, and a one-factor default access policy. The users file
+and SQLite database sit in the snapshotted `authelia-data` state volume (`/data` inside the
+container), while the configuration is re-rendered into the service home from the module template;
+sessions use Authelia's in-memory provider, so restarting the container resets sessions and users
+sign in again while storage and the users file persist.
 
 After planting the credentials and creating the users file:
 
