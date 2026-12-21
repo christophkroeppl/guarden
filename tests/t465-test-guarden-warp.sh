@@ -350,9 +350,8 @@ assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
 
 run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
     podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
-    --resolve app.test.guarden:443:10.0.2.2 \
     docker.io/curlimages/curl:8.12.1 \
-    curl -sk -o /dev/null -w '%{http_code}' https://app.test.guarden/
+    curl -sk -o /dev/null -w '%{http_code}' --resolve app.test.guarden:443:10.0.2.2 https://app.test.guarden/
 assert_exit 0
 assert_stdout_has "200"
 
