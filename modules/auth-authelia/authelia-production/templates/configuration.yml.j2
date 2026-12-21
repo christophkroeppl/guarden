@@ -1,3 +1,17 @@
+{% set ns = namespace(portal='') %}
+{% for route in routes %}
+{% if route.container == 'authelia' and not ns.portal %}
+{% set ns.portal = route.host %}
+{% endif %}
+{% endfor %}
+{% set portal_host = ns.portal | lower %}
+{% set cookie_domain = domain | lower %}
+{% if domain and not portal_host %}
+{{ refuse("the authelia route has no allocated host, so authelia_url cannot be derived") }}
+{% endif %}
+{% if domain and '.' not in cookie_domain %}
+{{ refuse("Authelia requires a dotted session cookie domain, but [host] domain " ~ domain ~ " gives " ~ (cookie_domain or "<none>") ~ "; set a multi-label [host] domain") }}
+{% endif %}
 theme: 'auto'
 
 server:
@@ -12,8 +26,8 @@ ntp:
 
 session:
   cookies:
-    - domain: '{{ domain }}'
-      authelia_url: 'https://authelia.{{ domain }}'
+    - domain: '{{ cookie_domain }}'
+      authelia_url: 'https://{{ portal_host }}'
 
 authentication_backend:
   file:

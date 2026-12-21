@@ -126,6 +126,7 @@ class FirewallTlsFixture(unittest.TestCase):
             ),
             mock.patch.object(firewall, "tcp_route_containers", return_value=set()),
             mock.patch.object(firewall, "consumer_uids", return_value={}),
+            mock.patch.object(firewall.edgeconf, "read_marker", return_value=None),
             mock.patch("guarden.hostprep.module_ingress", return_value=[]),
         ):
             stderr = io.StringIO()

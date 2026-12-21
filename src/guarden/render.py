@@ -2017,6 +2017,14 @@ def _render_config_file(
         lstrip_blocks=True,
         autoescape=False,
     )
+
+    def refuse(message: str) -> str:
+        raise errors.GuardenError(
+            f"the config file {entry.source!r} declared by the manifest {document.source}: "
+            f"{message}"
+        )
+
+    environment.globals["refuse"] = refuse
     try:
         template = environment.get_template(entry.source)
     except jinja2.TemplateNotFound:
@@ -2034,6 +2042,19 @@ def _render_config_file(
         fields["rows"] = rows
         fields["service"] = context.service if context else ""
         fields["domain"] = context.config.domain if context else ""
+        fields["routes"] = [
+            {
+                "container": route.container,
+                "port": route.port,
+                "host": (
+                    context.record.route_hosts.get(route.host, route.host)
+                    if context is not None
+                    else route.host
+                ),
+                "base_host": route.host,
+            }
+            for route in document.routes
+        ]
         return template.render(**fields)
     except jinja2.TemplateError as exc:
         raise errors.GuardenError(
