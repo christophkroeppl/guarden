@@ -162,5 +162,5 @@ def host_holders(records, config=None) -> dict[str, str]:
             out[full] = record.service
     reserved = dashboard_host(config)
     if reserved:
-        out[reserved] = DASHBOARD_HOST_HOLDER
+        out[reserved.lower()] = DASHBOARD_HOST_HOLDER
     return out

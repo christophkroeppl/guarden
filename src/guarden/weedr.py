@@ -2575,6 +2575,17 @@ def _exposure_record(config, name: str):
     return record, track
 
 
+def _tcp_route_labels(record) -> set[str]:
+    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
+    if not path.is_file():
+        return set()
+    try:
+        document = manifest_mod.read(path)
+    except errors.GuardenError:
+        return set()
+    return {route.host for route in document.routes if route.protocol == "tcp"}
+
+
 def _write_exposure(config, record, track, value: str | None) -> None:
     """One record written, and every decision it makes re-resolved with it.
 
@@ -2597,7 +2608,10 @@ def _write_exposure(config, record, track, value: str | None) -> None:
     service.claim_route_hosts(
         record, track, record.route_destinations, config=config
     )
+    tcp_labels = _tcp_route_labels(record)
     for label, destination in record.route_destinations.items():
+        if label in tcp_labels:
+            continue
         host = record.route_hosts.get(label, "")
         if destination != exposure.EDGE:
             continue

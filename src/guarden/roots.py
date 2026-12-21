@@ -618,6 +618,8 @@ def write(service: str, body: str) -> None:
 
 def _validate_edge_hosts(config, service: str, routes: list[dict]) -> None:
     for route in routes:
+        if route.get("protocol") == "tcp":
+            continue
         host = route.get("host", "")
         dests = _route_destinations(route)
         if "edge" in dests and publications.host_under_tunnel_domain(config, host):

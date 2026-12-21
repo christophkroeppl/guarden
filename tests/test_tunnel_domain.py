@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -27,7 +28,7 @@ def _config(**extra):
     return SimpleNamespace(**base)
 
 
-def _manifest(hosts: list[str]):
+def _manifest(hosts: list[str], protocol: str = "http"):
     return manifest.Manifest(
         source=Path("/tmp/service.yml"),
         project="app",
@@ -38,6 +39,7 @@ def _manifest(hosts: list[str]):
                 port=3000 + index,
                 host=host,
                 auth=False,
+                protocol=protocol,
             )
             for index, host in enumerate(hosts)
         ],
@@ -90,6 +92,18 @@ class IngestTunnelDomainTest(unittest.TestCase):
             )
         self.assertEqual(allocated, {host: host})
 
+    def test_ingest_allows_a_tcp_edge_route_under_tunnel_domain(self) -> None:
+        host = "socks.tunnel.example.net"
+        with mock.patch.object(service, "_others", return_value=[]):
+            allocated = service.check_hosts(
+                "app-production",
+                _manifest([host], protocol="tcp"),
+                _track(),
+                _config(),
+                {host: "edge"},
+            )
+        self.assertEqual(allocated, {host: host})
+
     def test_track_prefix_induced_violation_is_refused(self) -> None:
         track = _track("tunnel.")
         with mock.patch.object(service, "_others", return_value=[]):
@@ -124,7 +138,15 @@ class ExposeTunnelDomainTest(unittest.TestCase):
             weedr.overrides, "load", return_value=overrides.Overrides()
         ):
             with mock.patch.object(service, "_others", return_value=[]):
-                weedr._write_exposure(config, record, track, value)
+                with mock.patch.object(weedr.conf, "lock", return_value=mock.MagicMock()):
+                    with mock.patch.object(weedr.registry, "save"):
+                        with mock.patch.object(weedr.users, "group_id", return_value=0):
+                            with mock.patch.object(weedr.firewall, "print_diff"):
+                                with mock.patch.object(
+                                    weedr.firewall, "install", return_value=None
+                                ):
+                                    with mock.patch.object(weedr.firewall, "load_set"):
+                                        weedr._write_exposure(config, record, track, value)
 
     def test_expose_set_public_refuses_an_edge_route_under_tunnel_domain(self) -> None:
         host = "app.tunnel.example.net"
@@ -154,6 +176,31 @@ class ExposeTunnelDomainTest(unittest.TestCase):
         message = str(caught.exception)
         self.assertIn("app-production", message)
         self.assertIn(host, message)
+
+    def test_expose_set_public_allows_a_tcp_edge_route_under_tunnel_domain(self) -> None:
+        host = "socks.tunnel.example.net"
+        record = SimpleNamespace(
+            service="app-production",
+            exposure=None,
+            route_hosts={host: host},
+            route_destinations={},
+            app="",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "service.yml"
+            path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "routes:\n"
+                "  - container: socks\n"
+                "    port: 80\n"
+                f"    host: {host}\n"
+                "    protocol: tcp\n",
+                encoding="utf-8",
+            )
+            with mock.patch.object(weedr.paths, "manifest_in_home", return_value=path):
+                self._write(record, _track(), _config(), "public")
+        self.assertEqual(record.route_destinations, {host: "edge"})
 
 
 class DashboardReservationTest(unittest.TestCase):
@@ -210,7 +257,8 @@ class DashboardReservationTest(unittest.TestCase):
     def test_host_holders_reserve_the_dashboard_host_when_enabled(self) -> None:
         dashboard = "traefik.tunnel.example.net"
         config = _config(
-            edge=SimpleNamespace(dashboard="tunnel", origin_allowlist="off")
+            tunnel_domain="Tunnel.Example.NET",
+            edge=SimpleNamespace(dashboard="tunnel", origin_allowlist="off"),
         )
         self.assertEqual(
             publications.host_holders([], config),

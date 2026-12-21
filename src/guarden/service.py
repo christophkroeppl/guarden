@@ -939,7 +939,8 @@ def check_hosts(
             name,
         )
         if (
-            destinations.get(route.host) == exposure.EDGE
+            route.protocol != "tcp"
+            and destinations.get(route.host) == exposure.EDGE
             and publications.host_under_tunnel_domain(config, final)
         ):
             raise errors.GuardenError(

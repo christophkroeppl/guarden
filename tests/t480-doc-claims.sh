@@ -219,6 +219,8 @@ assert_file_has "$DOC" "three"
 # The template is editable (it is a template, and the vps profile is the
 # operator's own document), so the contract is in the document the operator
 # reads rather than only in this repository's prose.
+assert_file_has "$SPEC" 'A final HTTP route host under `[ingress] tunnel_domain`'
+assert_file_has "$SPEC" 'A `protocol: tcp` edge route'
 assert_file_has "$TEMPLATE" "cloud-init status"
 assert_file_has "$TEMPLATE" "75"
 assert_file_has "$TEMPLATE" "re-run"

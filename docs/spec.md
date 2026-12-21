@@ -1465,10 +1465,11 @@ Validation rules:
   it claims `example.com`. The destination adds no suffix: a route whose destination is
   `tunnel` is allocated the same `<track host_prefix><base host>` as one whose destination
   is `edge` or `loopback`, and `[ingress] tunnel_domain` does not participate in route or
-  preview host allocation. **A final route host under `[ingress] tunnel_domain` cannot have
-  the public `edge` destination**: `weedr service ingest`, `weedr expose set`/`unset` and
-  `roots sync` refuse it, because a public edge router needs a Let's Encrypt certificate
-  and the tunnel zone is not served on the public entrypoints.
+  preview host allocation. **A final HTTP route host under `[ingress] tunnel_domain`
+  cannot have the public `edge` destination**: `weedr service ingest`, `weedr expose set`/`unset`
+  and `roots sync` refuse it, because a public edge router needs a Let's Encrypt certificate
+  and the tunnel zone is not served on the public entrypoints. A `protocol: tcp` edge route
+  is exempt: it renders on a public TCP slot entrypoint and never uses TLS on the edge path.
 - **A base host that already starts with a configured track's non-empty `host_prefix` is
   refused.** With `preview.` configured, a manifest writing `preview.example.com` would
   allocate `preview.preview.example.com`; the allocator refuses the base host by name.

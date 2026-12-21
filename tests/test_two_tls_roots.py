@@ -67,6 +67,14 @@ class RenderTunnelTest(unittest.TestCase):
         self.assertIn('hostname: "preview.web"', body)
         self.assertIn('service: "https://10.0.2.2:443"', body)
 
+    def test_tunnel_id_renders_the_tunnel_line(self):
+        body = roots.render_tunnel(
+            [_route("web", "web.tunnel.example.net")],
+            _config(),
+            tunnel_id="tunnel-id",
+        )
+        self.assertIn("tunnel: tunnel-id", body.splitlines())
+
     def test_tcp_route_remains_plaintext_slot(self):
         route = _route(
             "socks",
@@ -228,6 +236,15 @@ class EdgeHostValidationTest(unittest.TestCase):
 
     def test_tunnel_host_under_tunnel_domain_is_allowed(self):
         route = _route("web", "web.tunnel.example.net", destination="tunnel")
+        roots._validate_edge_hosts(_config(), "app", [route])
+
+    def test_tcp_edge_host_under_tunnel_domain_is_allowed(self):
+        route = _route(
+            "socks",
+            "socks.tunnel.example.net",
+            destination="edge",
+            protocol="tcp",
+        )
         roots._validate_edge_hosts(_config(), "app", [route])
 
     def test_dashboard_route_host_collision_is_refused(self):
