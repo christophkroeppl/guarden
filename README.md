@@ -301,8 +301,10 @@ uid-matched filter set and any service's own granted forwarding; `soil` owns the
 neither program writes the other's files.
 
 Tunnel routes are ordinary cloudflared ingress rows. `roots` generates
-`/var/lib/guarden/tunnel/hosts` with the dashboard hostname, plus localhost entries. The
-cloudflared pod's pinned Python DNS-responder
+`/var/lib/guarden/tunnel/hosts` with the dashboard hostname and every tunnel-destination HTTP
+route host (previews included), plus localhost entries; TCP tunnel routes are excluded. Under a
+remotely managed tunnel the ingress rows are inert and this file is the resolver source for
+private hostnames. The cloudflared pod's pinned Python DNS-responder
 sidecar reads that file from a directory mount on `127.0.0.1:5353` and cloudflared dials it with
 `--dns-resolver-addrs`; the old `weedr`-managed `/etc/hosts` fence is retired by owned
 convergence with a backup. The generated file is resolution only and adds no firewall rule or

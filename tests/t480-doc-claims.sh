@@ -36,6 +36,8 @@
 # reads: docs/sysadmin.md README.md examples/README.md tools/install.sh
 # reads: src/guarden/templates/cloud-init/template.yaml
 # reads: src/guarden/templates/cloud-init/provision.sh
+# reads: src/guarden/templates/guarden.toml
+# reads: docs/phase0-private-dns-verification.md
 # reads: packages/packages.toml
 # reads: docs/spec.md CONTEXT.md AGENTS.md docs/PRD.md SECURITY.md
 # reads: src/guarden/publications.py src/guarden/service.py tests/t50-route.sh
@@ -49,6 +51,8 @@ EXAMPLES=$GUARDEN_ROOT/examples/README.md
 INSTALL=$GUARDEN_ROOT/tools/install.sh
 TEMPLATE=$GUARDEN_ROOT/src/guarden/templates/cloud-init/template.yaml
 PROVISION=$GUARDEN_ROOT/src/guarden/templates/cloud-init/provision.sh
+GUARDEN_TEMPLATE=$GUARDEN_ROOT/src/guarden/templates/guarden.toml
+PHASE0=$GUARDEN_ROOT/docs/phase0-private-dns-verification.md
 PACKAGES=$GUARDEN_ROOT/packages/packages.toml
 SPEC=$GUARDEN_ROOT/docs/spec.md
 CONTEXT=$GUARDEN_ROOT/CONTEXT.md
@@ -346,5 +350,30 @@ assert_file_has "$PRD" "/var/lib/guarden/tunnel/hosts"
 assert_file_has "$SECURITY" "/var/lib/guarden/tunnel/hosts"
 assert_file_lacks "$PRD" 'only `/etc/hosts` content guarden writes'
 assert_file_lacks "$SECURITY" "root mutator also rewrites"
+
+# --- tunnel hosts carry every HTTP host, and remote management is stated ----
+assert_file_has "$SPEC" "A remotely managed tunnel applies Cloudflare's ingress, not this file."
+assert_file_has "$SPEC" 'The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries'
+assert_file_has "$SPEC" 'TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried'
+assert_file_has "$SPEC" "in a locally managed tunnel; under a remotely managed"
+assert_file_has "$SPEC" "Under a remotely managed tunnel the ingress rows described here"
+assert_file_has "$SPEC" '`traefik.<tunnel_domain>` is reserved: no service route may claim it'
+assert_file_has "$SPEC" 'tunnel_id = ""  # optional: the Cloudflare tunnel id'
+assert_file_has "$GUARDEN_TEMPLATE" 'tunnel_id = ""'
+assert_file_has "$GUARDEN_TEMPLATE" 'and that host is reserved: no service route may'
+assert_file_has "$DOC" 'The hosts file carries one'
+assert_file_has "$DOC" 'TCP tunnel routes (`protocol: tcp`) are excluded'
+assert_file_has "$DOC" 'Under a remotely managed tunnel the ingress rows'
+assert_file_has "$CONTEXT" 'for every HTTP host the tunnel carries'
+assert_file_has "$AGENTS" 'for every HTTP host the tunnel carries'
+assert_file_has "$PRD" "the tunnel's HTTP hostnames"
+assert_file_has "$SECURITY" "answers the tunnel's HTTP hostnames"
+assert_file_has "$README" 'every tunnel-destination HTTP'
+assert_file_has "$README" 'remotely managed tunnel'
+assert_file_has "$PHASE0" 'every tunnel-carried HTTP host'
+assert_file_lacks "$DOC" 'The hosts file now carries the dashboard host'
+assert_file_lacks "$CONTEXT" 'for the dashboard hostname (service routes'
+assert_file_lacks "$PRD" 'serves the dashboard name'
+assert_file_lacks "$SECURITY" 'answers the dashboard name'
 
 echo "t480-doc-claims: ok"

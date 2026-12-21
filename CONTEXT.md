@@ -250,7 +250,10 @@ _Avoid_: host-gateway, host.containers.internal, publication
 **hosts block**:
 The generated `/var/lib/guarden/tunnel/hosts` file read from a directory mount by the cloudflared
 pod's pinned DNS-responder sidecar, with localhost entries and one `<ingress.alias> <name>` line
-for the dashboard hostname (service routes are ordinary ingress rows). The sidecar answers A queries for those names with
+for every HTTP host the tunnel carries: the dashboard when enabled and every tunnel-destination
+route, previews included, lowercased and deduplicated with the first occurrence winning. TCP
+tunnel routes are excluded. Under a remotely managed tunnel it is the resolver source for
+private hostnames. The sidecar answers A queries for those names with
 the alias on `127.0.0.1:5353`, returns AAAA NODATA, forwards everything else upstream, and
 re-reads the path when `roots` atomically replaces it; cloudflared runs with
 `--dns-resolver-addrs=127.0.0.1:5353`. It is not a service name map and grants no reach. The old

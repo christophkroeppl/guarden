@@ -195,12 +195,13 @@ the spec. The short version:
   `<name>:<publication>`. The names are service names, with no suffix and no alias. The alias is
   a normative key in the `[ingress]` table of `guarden.toml`: empty until `soil install` derives
   it from the pinned `-g` in `[network] pasta_options`, and the edge does not start
-  without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and
-  the `<ingress.alias> <name>` line for the dashboard hostname; the cloudflared
-  pod's pinned Python DNS sidecar reads it from a directory mount on `127.0.0.1:5353`, and
-  cloudflared runs with `--dns-resolver-addrs=127.0.0.1:5353`. The old `weedr` fenced block is
-  retired by owned convergence with a backup; it is resolution only. There is no `hosts` lock; a
-  service's name still goes into the consumer's own unit.
+  without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
+  `<ingress.alias> <name>` line for every HTTP host the tunnel carries — the dashboard when
+  enabled and every tunnel-destination route, previews included (TCP routes excluded) — and the
+  cloudflared pod's pinned Python DNS sidecar reads it from a directory mount on
+  `127.0.0.1:5353`; cloudflared runs with `--dns-resolver-addrs=127.0.0.1:5353`. The old `weedr`
+  fenced block is retired by owned convergence with a backup; it is resolution only. There is no
+  `hosts` lock; a service's name still goes into the consumer's own unit.
 - **The alias is the container's default gateway, and every host-side rule matches `127.0.0.1`
   instead.** Pasta maps the gateway onto the host's loopback in userspace — "on the host such
   packets will appear to have both source and destination of `127.0.0.1`" — before the kernel's

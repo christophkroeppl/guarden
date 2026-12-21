@@ -111,7 +111,8 @@ exposes the host's loopback at exactly one alias. So there is one shared namespa
 name a consumer resolves is written by the renderer as `AddHost=` into the consumer's own
 units. There is no name map between services and guarden no longer writes `/etc/hosts`: `roots`
 generates `/var/lib/guarden/tunnel/hosts` and the cloudflared pod's pinned DNS sidecar serves
-the dashboard name from a directory mount on `127.0.0.1:5353`. That is
+the tunnel's HTTP hostnames (the dashboard and every tunnel-destination route) from a directory
+mount on `127.0.0.1:5353`. That is
 resolution and not reach. The isolation that exists is uid-matched firewall rules on declared
 edges, whose exact limits are stated in the spec rather than implied.
 

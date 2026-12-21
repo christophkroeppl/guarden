@@ -413,6 +413,8 @@ tunnel_domain = ""  # the public zone used for the tunnel's compatibility
   # always `<track host_prefix><base host>` (§4), recorded in `[route_hosts]`
   # (§3.4). Empty until the operator sets it, and `weedr` refuses to install
   # `cloudflared` without it
+tunnel_id = ""  # optional: the Cloudflare tunnel id written into the generated
+  # tunnel ingress as `tunnel:` when non-empty; empty when absent
 publication_range = [20000, 32767]  # loopback ports guarden may allocate
 forwarded = [ "80/tcp", "443/tcp", "443/udp" ]  # what soil forwards to the edge
 
@@ -433,10 +435,11 @@ lanes = 1  # concurrent builds; 1 is the default and the recommendation
 [edge]  # host-level edge posture. Root-owned, and nothing in a manifest reaches it
 dashboard = "off"  # "off": no dashboard route. "tunnel": the dashboard is served
   # on the TLS `warpsecure` tunnel-origin entrypoint only, through
-  # `traefik.<tunnel_domain>`. guarden does NOT verify Cloudflare-side
-  # protection: the dashboard is reachable by any WARP-enrolled client unless
-  # the operator configures Access or a Gateway policy for that host in the
-  # Cloudflare dashboard.
+  # `traefik.<tunnel_domain>`, and that host is reserved: no service route may
+  # claim it and `roots sync` refuses a collision. guarden does NOT verify
+  # Cloudflare-side protection: the dashboard is reachable by any WARP-enrolled
+  # client unless the operator configures Access or a Gateway policy for that
+  # host in the Cloudflare dashboard.
 origin_allowlist = "off"  # "cloudflare": external traffic that dialled 443 or a
   # public TCP slot port is accepted only from the prefixes in
   # /etc/guarden/cloudflare-ips.conf, refreshed weekly by
@@ -1462,7 +1465,10 @@ Validation rules:
   it claims `example.com`. The destination adds no suffix: a route whose destination is
   `tunnel` is allocated the same `<track host_prefix><base host>` as one whose destination
   is `edge` or `loopback`, and `[ingress] tunnel_domain` does not participate in route or
-  preview host allocation.
+  preview host allocation. **A final route host under `[ingress] tunnel_domain` cannot have
+  the public `edge` destination**: `weedr service ingest`, `weedr expose set`/`unset` and
+  `roots sync` refuse it, because a public edge router needs a Let's Encrypt certificate
+  and the tunnel zone is not served on the public entrypoints.
 - **A base host that already starts with a configured track's non-empty `host_prefix` is
   refused.** With `preview.` configured, a manifest writing `preview.example.com` would
   allocate `preview.preview.example.com`; the allocator refuses the base host by name.
@@ -2848,8 +2854,8 @@ certificate and no public entrypoint, and writes the tunnel's own ingress
 (`/var/lib/guarden/tunnel/config.yml`, §2) with `originRequest.noTLSVerify` and
 `httpHostHeader` on every HTTPS row; cloudflared dials `https://<ingress.alias>:443`, which the
 kernel `nat OUTPUT` DNAT translates to the registry-derived `warpsecure` publication. Every
-tunnel host is an ordinary ingress row; the generated tunnel hosts file carries only the
-dashboard host, served by the pod's DNS sidecar. The
+tunnel host is an ordinary ingress row in a locally managed tunnel; under a remotely managed
+one the ingress is Cloudflare's, and the generated hosts file is the resolver source (§7.3). The
 tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth:` field is
 ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
 plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
@@ -3536,9 +3542,11 @@ generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 
 **The tunnel's resolver is pod-local, not a mounted `/etc/hosts` file.**
-`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and the dashboard host
-(the only name it now carries, because every route is an ordinary ingress row). The
-cloudflared service is a pod (`cloudflared.pod`) with two pinned containers:
+`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
+`<ingress.alias> <host>` line for every HTTP host the tunnel carries — the dashboard when
+enabled and every tunnel-destination route, previews included — lowercased and deduplicated
+with the first occurrence winning. The cloudflared service is a pod (`cloudflared.pod`) with
+two pinned containers:
 `cloudflared-production.container` (`cloudflared-production.service`) and
 `cloudflared-dns.container` (`cloudflared-dns.service`), a small Python stdlib DNS responder. The sidecar mounts
 `/var/lib/guarden/tunnel` as a **directory** read-only, reads `/var/lib/guarden/tunnel/hosts` by
@@ -3553,6 +3561,8 @@ virtual DNS path dials the sidecar directly rather than consulting `/etc/hosts`.
 single-file `/etc/hosts` mount is gone; `/var/lib/guarden/tunnel:/etc/cloudflared:ro` remains the
 configuration mount. The old `weedr`-managed fenced block in the host `/etc/hosts` is retired by
 owned convergence with a backup; that writer no longer runs.
+
+A remotely managed tunnel applies Cloudflare's ingress, not this file. `--config` and the ingress rows in `/var/lib/guarden/tunnel/config.yml` are read by a locally managed connector only; when the tunnel is remotely managed, cloudflared applies the ingress stored in Cloudflare, and resetting that configuration leaves the tunnel remotely managed. Private-hostname traffic does not use ingress at all: with a hostname route in place, cloudflared resolves the requested HTTP host through its virtual DNS, whose resolver is the pod's DNS sidecar reading `/var/lib/guarden/tunnel/hosts`. The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries - the dashboard and every tunnel-destination route, previews included - because a name missing from it is a name cloudflared forwards upstream and cannot reach. TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried: they are plaintext slot routes and need a locally managed tunnel. Ordinary ingress rows are inert while the tunnel is remotely managed; `roots` still renders them for a locally managed host.
 
 The connector reads `config.yml` only at start. The module therefore also ships the generated
 user path unit `cloudflared-production-restart.path` and oneshot
@@ -3784,10 +3794,12 @@ restricted in `OUTPUT` to `host.admin_user`, and never forwarded. The `api` publ
 recognised by the record's `control_surface` flag, not by the publication's name, so an
 application whose own service is called `api` keeps the ordinary grants. (With
 `[edge] dashboard = "tunnel"` the dashboard is exposed only on the TLS `warpsecure` entrypoint at
-`traefik.<tunnel_domain>`, never on the forwarded `web`/`websecure` entrypoints. guarden does not
-verify Cloudflare-side protection: any WARP-enrolled client reaches it unless the operator
-configures Access or a Gateway policy for that host in the Cloudflare dashboard. The default is
-`off`.)
+`traefik.<tunnel_domain>`, never on the forwarded `web`/`websecure` entrypoints, and
+`traefik.<tunnel_domain>` is reserved: no service route may claim it, and `roots sync` refuses a
+collision. guarden does not verify Cloudflare-side protection: any WARP-enrolled client reaches it
+unless the operator configures Access or a Gateway policy for that host in the Cloudflare
+dashboard. The default is `off`.) Under a remotely managed tunnel the ingress rows described here
+are not applied; §7.3 states what carries private traffic instead.
 
 **Cloudflare hostnames, routes and Access policies are the operator's.**
 A route may still carry `cloudflare`/`access` for one compatibility cycle; the parser accepts
