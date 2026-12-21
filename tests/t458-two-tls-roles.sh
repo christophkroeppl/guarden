@@ -125,7 +125,7 @@ assert_file_has "$tunnel" "- service: http_status:404"
 assert_file_exists "$hosts"
 assert_file_has "$hosts" "127.0.0.1 localhost"
 assert_file_has "$hosts" "::1 localhost"
-assert_file_lacks "$hosts" "10.0.2.2 web"
+assert_file_has "$hosts" "10.0.2.2 web"
 
 cloudflared_units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
 cloudflared_unit=$cloudflared_units/cloudflared-production.container

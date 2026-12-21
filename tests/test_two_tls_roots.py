@@ -85,14 +85,20 @@ class RenderTunnelTest(unittest.TestCase):
 
 
 class RenderHostsTest(unittest.TestCase):
-    def test_hosts_carry_localhost_and_the_dashboard_only(self):
+    def test_hosts_carry_localhost_dashboard_and_every_http_host(self):
         config = _config(edge=SimpleNamespace(dashboard="tunnel", origin_allowlist="off"))
         routes = [_route("web", "web.tunnel.example.net", cloudflare="private")]
         body = roots.render_hosts(routes, config, dashboard_host="traefik.tunnel.example.net")
         self.assertIn("127.0.0.1 localhost", body)
         self.assertIn("::1 localhost", body)
-        self.assertIn("10.0.2.2 traefik.tunnel.example.net", body)
-        self.assertNotIn("web.tunnel.example.net", body)
+        host_lines = [line for line in body.splitlines() if line.startswith("10.0.2.2 ")]
+        self.assertEqual(
+            host_lines,
+            [
+                "10.0.2.2 traefik.tunnel.example.net",
+                "10.0.2.2 web.tunnel.example.net",
+            ],
+        )
 
     def test_hosts_use_configured_alias_not_literal(self):
         config = _config(
@@ -102,6 +108,55 @@ class RenderHostsTest(unittest.TestCase):
         body = roots.render_hosts([], config, dashboard_host="traefik.tunnel.example.net")
         self.assertIn("192.0.2.10 traefik.tunnel.example.net", body)
         self.assertNotIn("10.0.2.2", body)
+
+    def test_hosts_lowercase_deduplicate_and_keep_first_occurrence(self):
+        config = _config()
+        routes = [
+            _route("web", "Web.Tunnel.Example.NET"),
+            _route("web-preview", "web.tunnel.example.net", ref="alpha"),
+            _route("api", "api.tunnel.example.net"),
+            _route("api-again", "api.tunnel.example.net"),
+        ]
+        hosts = roots.render_hosts(
+            routes, config, dashboard_host="traefik.tunnel.example.net"
+        )
+        host_lines = [line for line in hosts.splitlines() if line.startswith("10.0.2.2 ")]
+        self.assertEqual(
+            host_lines,
+            [
+                "10.0.2.2 traefik.tunnel.example.net",
+                "10.0.2.2 web.tunnel.example.net",
+                "10.0.2.2 api.tunnel.example.net",
+            ],
+        )
+        tunnel = roots.render_tunnel(routes, config, tunnel_id="tunnel-id")
+        self.assertEqual(tunnel.count('hostname: "web.tunnel.example.net"'), 1)
+        self.assertEqual(tunnel.count('hostname: "api.tunnel.example.net"'), 1)
+
+    def test_tcp_tunnel_routes_are_excluded_from_hosts(self):
+        config = _config()
+        route = _route("socks", "socks.example.net", protocol="tcp", tcp_entrypoint="tcp0")
+        tunnel = roots.render_tunnel(
+            [route],
+            config,
+            tunnel_id="tunnel-id",
+            tcp_publications={"tcp0": 20010},
+        )
+        self.assertIn('hostname: "socks.example.net"', tunnel)
+        self.assertIn('service: "tcp://10.0.2.2:20010"', tunnel)
+        hosts = roots.render_hosts([route], config)
+        self.assertNotIn("socks.example.net", hosts)
+
+    def test_hosts_creation_matches_tunnel_for_module_absent_and_empty(self):
+        route = _route("web", "web.tunnel.example.net")
+        no_module = _config(modules=())
+        self.assertEqual(roots.render_tunnel([], no_module), "")
+        self.assertEqual(roots.render_hosts([], no_module), "")
+        self.assertNotEqual(roots.render_tunnel([route], no_module), "")
+        self.assertIn("10.0.2.2 web.tunnel.example.net", roots.render_hosts([route], no_module))
+        with_module = _config(modules=("cloudflared",))
+        self.assertNotEqual(roots.render_tunnel([], with_module), "")
+        self.assertNotEqual(roots.render_hosts([], with_module), "")
 
     def test_renderers_do_not_rescan_slices_or_registry(self):
         config = _config()
@@ -118,7 +173,7 @@ class RenderHostsTest(unittest.TestCase):
                 hosts = roots.render_hosts(routes, config)
         self.assertIn('hostname: "preview.web"', tunnel)
         self.assertIn("127.0.0.1 localhost", hosts)
-        self.assertNotIn("preview.web", hosts)
+        self.assertIn("10.0.2.2 preview.web", hosts)
 
 
 class RecordedTest(unittest.TestCase):
@@ -143,12 +198,22 @@ class RecordedTest(unittest.TestCase):
 class EdgeHostValidationTest(unittest.TestCase):
     def test_edge_host_under_tunnel_domain_is_refused_for_acme(self):
         route = _route("web", "web.tunnel.example.net", destination="edge")
-        with self.assertRaises(errors.GuardenError):
+        with self.assertRaises(errors.GuardenError) as caught:
             roots._validate_edge_hosts(_config(), "app", [route])
+        self.assertIn("app", str(caught.exception))
+        self.assertIn("web.tunnel.example.net", str(caught.exception))
 
     def test_tunnel_host_under_tunnel_domain_is_allowed(self):
         route = _route("web", "web.tunnel.example.net", destination="tunnel")
         roots._validate_edge_hosts(_config(), "app", [route])
+
+    def test_dashboard_route_host_collision_is_refused(self):
+        with self.assertRaises(errors.GuardenError) as caught:
+            roots._validate_dashboard_host(
+                "app", [{"host": "traefik.tunnel.example.net"}], "traefik.tunnel.example.net"
+            )
+        self.assertIn("app", str(caught.exception))
+        self.assertIn("traefik.tunnel.example.net", str(caught.exception))
 
 
 if __name__ == "__main__":

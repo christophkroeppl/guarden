@@ -826,7 +826,8 @@ def _allocate(resolved, record, manifest, config, source: Source,
     )
     claim_route_hosts(
         record, resolved.track, destinations,
-        holders=publications.host_holders(records),
+        holders=publications.host_holders(records, config),
+        config=config,
     )
     record.route_destinations = dict(destinations)
 
@@ -928,20 +929,31 @@ def check_hosts(
     repaired by the next ingest rather than left stale.
     """
     _check_base_host_prefixes(name, manifest, config)
-    holders = publications.host_holders(_others(name))
+    holders = publications.host_holders(_others(name), config)
     hosts: dict[str, str] = {}
     for route in manifest.routes:
-        hosts[route.host] = publications.claim_host(
+        final = publications.claim_host(
             route.host,
             track.host_prefix,
             holders,
             name,
         )
+        if (
+            destinations.get(route.host) == exposure.EDGE
+            and publications.host_under_tunnel_domain(config, final)
+        ):
+            raise errors.GuardenError(
+                f"{name}: route host {final!r} is under tunnel_domain "
+                f"{getattr(config, 'tunnel_domain', '')!r} and cannot be published on "
+                f"the edge with a Let's Encrypt certificate"
+            )
+        hosts[route.host] = final
     return hosts
 
 
 def claim_route_hosts(
-    record, track, destinations: dict[str, str], holders: dict[str, str] | None = None
+    record, track, destinations: dict[str, str], holders: dict[str, str] | None = None,
+    config=None,
 ) -> None:
     """Allocate every route host the record's routes imply, in place.
 
@@ -961,7 +973,7 @@ def claim_route_hosts(
     recalculation stay in one act.
     """
     if holders is None:
-        holders = publications.host_holders(_others(record.service))
+        holders = publications.host_holders(_others(record.service), config)
     record.route_hosts = {
         label: publications.claim_host(
             label,

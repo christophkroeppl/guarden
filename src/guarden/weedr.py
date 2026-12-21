@@ -2594,7 +2594,20 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
-    service.claim_route_hosts(record, track, record.route_destinations)
+    service.claim_route_hosts(
+        record, track, record.route_destinations, config=config
+    )
+    for label, destination in record.route_destinations.items():
+        host = record.route_hosts.get(label, "")
+        if destination != exposure.EDGE:
+            continue
+        if not publications.host_under_tunnel_domain(config, host):
+            continue
+        raise errors.GuardenError(
+            f"{record.service}: route host {host!r} is under tunnel_domain "
+            f"{getattr(config, 'tunnel_domain', '')!r} and cannot be published on the "
+            f"edge with a Let's Encrypt certificate"
+        )
     with conf.lock("registry"):
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
     firewall.print_diff(firewall.install(config))

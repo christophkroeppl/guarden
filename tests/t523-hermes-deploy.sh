@@ -125,7 +125,8 @@ run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
 # A tunnel route is an ordinary ingress row now; the generated hosts file
-# carries only the dashboard, so cloudflared matches hermes by hostname.
+# carries the dashboard and every tunnel HTTP host, so cloudflared resolves
+# hermes through its pod-local DNS sidecar by hostname.
 tunnel=/var/lib/guarden/tunnel/config.yml
 hosts_file=/var/lib/guarden/tunnel/hosts
 if [ ! -f "$tunnel" ]; then
@@ -139,7 +140,7 @@ if ! grep -qF 'hermes.example.com' "$tunnel"; then
 fi
 assert_file_has "$tunnel" '- service: http_status:404'
 assert_file_exists "$hosts_file"
-assert_file_lacks "$hosts_file" 'hermes.example.com'
+assert_file_has "$hosts_file" 'hermes.example.com'
 assert_file_has /var/lib/guarden/registry/hermes-production.toml \
     '"hermes.example.com" = "hermes.example.com"'
 assert_file_lacks /var/lib/guarden/registry/hermes-production.toml '${domain}'

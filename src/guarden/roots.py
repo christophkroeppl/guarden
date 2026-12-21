@@ -31,6 +31,7 @@ from guarden import (
     errors,
     names,
     paths,
+    publications,
     registry,
     render,
     tcpslots,
@@ -619,14 +620,52 @@ def _validate_edge_hosts(config, service: str, routes: list[dict]) -> None:
     for route in routes:
         host = route.get("host", "")
         dests = _route_destinations(route)
-        tunnel_domain = getattr(config, "tunnel_domain", "")
-        if "edge" in dests and tunnel_domain and (
-            host == tunnel_domain or host.endswith("." + tunnel_domain)
-        ):
+        if "edge" in dests and publications.host_under_tunnel_domain(config, host):
             raise errors.GuardenError(
                 f"{service}: edge router host {host!r} is under tunnel_domain "
-                f"{tunnel_domain!r} and cannot obtain a Let's Encrypt certificate"
+                f"{getattr(config, 'tunnel_domain', '')!r} and cannot obtain a "
+                f"Let's Encrypt certificate"
             )
+
+
+def _validate_dashboard_host(service: str, routes: list[dict], dashboard_host: str) -> None:
+    if not dashboard_host:
+        return
+    reserved = dashboard_host.lower()
+    for route in routes:
+        host = str(route.get("host", ""))
+        if host.lower() == reserved:
+            raise errors.GuardenError(
+                f"{service}: route host {host!r} is the tunnel dashboard host "
+                f"{dashboard_host!r} reserved by [edge] dashboard = 'tunnel'"
+            )
+
+
+def tunnel_http_entries(routes: list[dict], dashboard_host: str | None = None) -> list[dict]:
+    """Every HTTP host the tunnel carries, in one deterministic order.
+
+    The dashboard comes first when enabled, then each tunnel-destination HTTP
+    route once, with hostnames lowercased and the first occurrence winning.
+    TCP tunnel routes are excluded: they are not carried by this file.
+    """
+    seen: set[str] = set()
+    entries: list[dict] = []
+    candidates: list[tuple[str, dict | None]] = []
+    if dashboard_host:
+        candidates.append((str(dashboard_host), None))
+    for route in routes:
+        if "tunnel" not in _route_destinations(route):
+            continue
+        if route.get("protocol") == "tcp":
+            continue
+        candidates.append((str(route.get("host", "")), route))
+    for raw, route in candidates:
+        hostname = raw.lower()
+        if not hostname or hostname in seen:
+            continue
+        seen.add(hostname)
+        entries.append({"hostname": hostname, "route": route})
+    return entries
 
 
 def _origin_request(host: str) -> dict:
@@ -645,40 +684,36 @@ def render_tunnel(routes: list[dict], config,
     rescans slices or the registry. Every HTTPS ingress row dials the ingress
     alias on 443 and carries the origin TLS/host settings.
     """
-    publications = tcp_publications or {}
+    slots = tcp_publications or {}
     rows = []
     previews = []
-    seen_preview_hosts: set[str] = set()
-    for route in routes:
-        if "tunnel" not in _route_destinations(route):
-            continue
+    for entry in tunnel_http_entries(routes):
+        hostname = entry["hostname"]
+        route = entry["route"]
         if route.get("ref"):
-            if route.get("protocol") == "tcp":
-                continue
-            hostname = str(route.get("host", ""))
-            if not hostname or hostname in seen_preview_hosts:
-                continue
-            seen_preview_hosts.add(hostname)
             previews.append({
                 "hostname": hostname,
                 "service": f"https://{config.alias}:443",
                 "origin_request": _origin_request(hostname),
             })
             continue
-        if route.get("protocol") == "tcp":
-            entrypoint = route.get("tcp_entrypoint", "")
-            publication = publications.get(entrypoint)
-            if not entrypoint or publication is None:
-                continue
-            rows.append({
-                "hostname": route.get("host", ""),
-                "service": f"tcp://{config.alias}:{publication}",
-            })
+        rows.append({
+            "hostname": hostname,
+            "service": f"https://{config.alias}:443",
+            "origin_request": _origin_request(hostname),
+        })
+    for route in routes:
+        if "tunnel" not in _route_destinations(route):
+            continue
+        if route.get("protocol") != "tcp" or route.get("ref"):
+            continue
+        entrypoint = route.get("tcp_entrypoint", "")
+        publication = slots.get(entrypoint)
+        if not entrypoint or publication is None:
             continue
         rows.append({
             "hostname": route.get("host", ""),
-            "service": f"https://{config.alias}:443",
-            "origin_request": _origin_request(route.get("host", "")),
+            "service": f"tcp://{config.alias}:{publication}",
         })
 
     modules = getattr(config, "modules", ())
@@ -745,11 +780,9 @@ def render_hosts(routes: list[dict], config, dashboard_host: str | None = None) 
     rescans slices or the registry.
     """
     modules = getattr(config, "modules", ())
-    hostnames: list[str] = []
-    seen: set[str] = set()
-    if dashboard_host and dashboard_host not in seen:
-        seen.add(dashboard_host)
-        hostnames.append(dashboard_host)
+    hostnames = [
+        entry["hostname"] for entry in tunnel_http_entries(routes, dashboard_host)
+    ]
     if not hostnames and "cloudflared" not in modules:
         return ""
     lines = [
@@ -917,8 +950,10 @@ def sync() -> int:
     provider = provider_for(config)
     routes = {service: _recorded(service, entries)
               for service, entries in slices().items()}
+    reserved_dashboard = publications.dashboard_host(config)
     for service, entries in routes.items():
         _validate_edge_hosts(config, service, entries)
+        _validate_dashboard_host(service, entries, reserved_dashboard)
     tcp_claims: dict[str, dict[str, str]] = {}
     for claim in tcpslots.claims(config):
         tcp_claims.setdefault(claim.service, {})[claim.label] = claim.entrypoint

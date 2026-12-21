@@ -27,6 +27,27 @@ from guarden import errors
 
 API = "api"
 CLOUDFLARED = "cloudflared"
+DASHBOARD_HOST_HOLDER = "the tunnel dashboard"
+
+
+def host_under_tunnel_domain(config, host: str) -> bool:
+    """Whether a final route host sits under `[ingress] tunnel_domain`."""
+    domain = str(getattr(config, "tunnel_domain", "") or "").strip().lower()
+    if not domain:
+        return False
+    name = str(host or "").strip().lower()
+    return name == domain or name.endswith("." + domain)
+
+
+def dashboard_host(config) -> str:
+    """The dashboard host reserved while `[edge] dashboard = "tunnel"`."""
+    edge = getattr(config, "edge", None)
+    if getattr(edge, "dashboard", "off") != "tunnel":
+        return ""
+    domain = str(getattr(config, "tunnel_domain", "") or "").strip().lower()
+    if not domain:
+        return ""
+    return f"traefik.{domain}"
 
 
 def held(records) -> set[int]:
@@ -134,9 +155,12 @@ def _filter_set(name: str) -> None:
         sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
 
 
-def host_holders(records) -> dict[str, str]:
+def host_holders(records, config=None) -> dict[str, str]:
     out: dict[str, str] = {}
     for record in records:
         for full in record.route_hosts.values():
             out[full] = record.service
+    reserved = dashboard_host(config)
+    if reserved:
+        out[reserved] = DASHBOARD_HOST_HOLDER
     return out

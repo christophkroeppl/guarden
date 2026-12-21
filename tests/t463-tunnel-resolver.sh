@@ -93,11 +93,16 @@ assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
 
+stage_poke routed 9f2c1ab
+run weedr service ingest routed-production --from poke routed@9f2c1ab
+assert_exit 0
+
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 hosts=/var/lib/guarden/tunnel/hosts
 dash=traefik.tunnel.example.net
 assert_file_has "$hosts" "10.0.2.2 $dash"
+assert_file_has "$hosts" "10.0.2.2 web"
 
 units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
 prod_unit=$units/cloudflared-production.container

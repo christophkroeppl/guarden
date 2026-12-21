@@ -129,4 +129,4 @@ assert_file_has "$slice" 'destination = "tunnel"'
 assert_file_lacks "$slice" 'cloudflare ='
 assert_file_has "$slice" 'auth = false'
 assert_file_exists /var/lib/guarden/edge/dynamic/hermes-production.yml
-assert_file_lacks /var/lib/guarden/tunnel/hosts 'hermes.example.com'
+assert_file_has /var/lib/guarden/tunnel/hosts 'hermes.example.com'

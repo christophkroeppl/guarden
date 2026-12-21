@@ -87,7 +87,7 @@ run weedr service ingest routed-production --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_lacks /var/lib/guarden/tunnel/hosts 'test.guarden'
+assert_file_has /var/lib/guarden/tunnel/hosts 'test.guarden'
 assert_file_has /var/lib/guarden/tunnel/config.yml 'test.guarden'
 assert_file_has /var/lib/guarden/edge/dynamic/routed-production.yml 'Host(`test.guarden`)'
 run soil firewall --apply
