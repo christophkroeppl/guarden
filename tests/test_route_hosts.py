@@ -168,6 +168,10 @@ class DomainPlaceholderTest(unittest.TestCase):
                 record,
                 SimpleNamespace(host_prefix="staging."),
                 {"name.example.com": "tunnel"},
+                config=SimpleNamespace(
+                    tunnel_domain="",
+                    edge=SimpleNamespace(dashboard="off"),
+                ),
             )
         self.assertEqual(record.route_hosts, {"name.example.com": "staging.name.example.com"})
         document = manifest.Manifest(

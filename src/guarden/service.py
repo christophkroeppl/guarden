@@ -953,7 +953,7 @@ def check_hosts(
 
 def claim_route_hosts(
     record, track, destinations: dict[str, str], holders: dict[str, str] | None = None,
-    config=None,
+    *, config,
 ) -> None:
     """Allocate every route host the record's routes imply, in place.
 

@@ -147,16 +147,39 @@ class RenderHostsTest(unittest.TestCase):
         hosts = roots.render_hosts([route], config)
         self.assertNotIn("socks.example.net", hosts)
 
-    def test_hosts_creation_matches_tunnel_for_module_absent_and_empty(self):
+    def test_hosts_creation_matches_tunnel_for_dashboard_only_and_empty(self):
         route = _route("web", "web.tunnel.example.net")
+        dashboard = "traefik.tunnel.example.net"
         no_module = _config(modules=())
         self.assertEqual(roots.render_tunnel([], no_module), "")
         self.assertEqual(roots.render_hosts([], no_module), "")
+        self.assertEqual(
+            roots.render_hosts([], no_module, dashboard_host=dashboard), ""
+        )
         self.assertNotEqual(roots.render_tunnel([route], no_module), "")
-        self.assertIn("10.0.2.2 web.tunnel.example.net", roots.render_hosts([route], no_module))
+        self.assertIn(
+            "10.0.2.2 web.tunnel.example.net",
+            roots.render_hosts([route], no_module),
+        )
         with_module = _config(modules=("cloudflared",))
         self.assertNotEqual(roots.render_tunnel([], with_module), "")
-        self.assertNotEqual(roots.render_hosts([], with_module), "")
+        self.assertNotEqual(
+            roots.render_hosts([], with_module, dashboard_host=dashboard), ""
+        )
+
+    def test_tcp_only_tunnel_config_exists_without_a_hosts_file_when_module_absent(self):
+        config = _config(modules=())
+        route = _route(
+            "socks",
+            "socks.example.net",
+            protocol="tcp",
+            tcp_entrypoint="tcp0",
+        )
+        tunnel = roots.render_tunnel(
+            [route], config, tcp_publications={"tcp0": 20010}
+        )
+        self.assertIn('hostname: "socks.example.net"', tunnel)
+        self.assertEqual(roots.render_hosts([route], config), "")
 
     def test_renderers_do_not_rescan_slices_or_registry(self):
         config = _config()
