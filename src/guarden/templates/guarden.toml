@@ -65,10 +65,10 @@ scopes = [ "Access: Apps and Policies Write" ]
 # Host-level edge posture. Root-owned.
 #
 #   dashboard         "off": no route. "tunnel": the dashboard route exists
-#                     only on the TLS warpsecure entrypoint. traefik.<tunnel_domain>
-#                     is reserved: no service route may claim it and `roots sync`
-#                     refuses a collision. guarden does NOT verify Cloudflare-side
-#                     protection: the dashboard is
+#                     only on the TLS warpsecure entrypoint at
+#                     traefik.<tunnel_domain>, and that host is reserved: no service route may
+#                     claim it - `roots sync` refuses a collision. guarden does NOT verify
+#                     Cloudflare-side protection: the dashboard is
 #                     reachable by any WARP-enrolled client unless you configure
 #                     Access or a Gateway policy for traefik.<tunnel_domain>
 #                     yourself in the Cloudflare dashboard.
