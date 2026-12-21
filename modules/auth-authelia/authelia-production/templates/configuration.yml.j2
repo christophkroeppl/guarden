@@ -1,0 +1,32 @@
+theme: 'auto'
+
+server:
+  address: 'tcp://:9091/'
+
+log:
+  level: 'info'
+  format: 'text'
+
+ntp:
+  disable_startup_check: true
+
+session:
+  cookies:
+    - domain: '{{ domain }}'
+      authelia_url: 'https://authelia.{{ domain }}'
+
+authentication_backend:
+  file:
+    path: '/data/users.yml'
+
+access_control:
+  default_policy: 'one_factor'
+
+storage:
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: '/data/notification.txt'

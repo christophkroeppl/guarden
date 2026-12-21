@@ -2143,6 +2143,7 @@ def _install_module(module: modules.Module, config) -> int:
         )
         sys.stdout.write(f"{entry.name} uid {outcome.uid}\n")
         units.report(units.install(source, entry.name))
+        _edge_units(entry.name)
         if module.name == GATE_MODULE:
             acme_dir = paths.service_tree(entry.name) / "volume" / "acme"
             acme_dir.mkdir(parents=True, exist_ok=True)

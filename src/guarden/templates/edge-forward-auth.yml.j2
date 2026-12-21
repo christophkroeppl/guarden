@@ -6,22 +6,25 @@
   rendered before, and the provider merges this directory into one
   configuration, so the definition needs to exist exactly once.
 
-  The address is `<name>:<publication>` — the provider's own service name and
-  the publication its container is already listening on, the same form every
-  route target uses (spec 7.3). The edge resolves it through the `AddHost=`
-  entry loom wrote, and a loopback address here would be the host's, which a
-  container does not share.
+  The address is `<name>:<publication>` plus Authelia's forward-auth endpoint —
+  the provider's own service name and the publication its container is already
+  listening on, in the same form every route target uses (spec 7.3). The edge
+  resolves it through the `AddHost=` entry loom wrote, and a loopback address
+  here would be the host's, which a container does not share.
 
-  `trustForwardHeader` and `authResponseHeaders` are what turn the provider's
-  "yes" into something traefik acts on, and the header carrying the decision is
-  the provider's own answer rather than anything the client sent.
+  `trustForwardHeader` passes the original method, host, scheme and URI as
+  `X-Forwarded-*` headers; `authResponseHeaders` copies the user identity
+  headers Authelia's forward-auth answer carries onto the upstream request.
 #}
 # Written by roots. Do not edit: the next sync overwrites this file.
 http:
   middlewares:
     {{ middleware }}:
       forwardAuth:
-        address: "http://{{ address }}"
+        address: "http://{{ address }}/api/authz/forward-auth"
         trustForwardHeader: true
         authResponseHeaders:
-          - X-Guarden-Authenticated-User
+          - Remote-User
+          - Remote-Groups
+          - Remote-Email
+          - Remote-Name
