@@ -153,7 +153,7 @@ assert_no_passwd denied-staging
 
 stage_service dash 5e6f7081 'traefik.${domain}'
 run weedr service ingest dash-staging --from poke dash@5e6f7081
-assert_exit 2
+assert_exit 1
 assert_one_diagnostic "error:"
 assert_stderr_has "dash-staging"
 assert_stderr_has "traefik.test.guarden"
