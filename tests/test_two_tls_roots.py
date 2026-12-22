@@ -93,12 +93,12 @@ class RenderTunnelTest(unittest.TestCase):
 
 
 class RenderHostsTest(unittest.TestCase):
-    def test_hosts_carry_localhost_dashboard_and_every_http_host(self):
+    def test_hosts_carry_dashboard_and_every_http_host_without_localhost(self):
         config = _config(edge=SimpleNamespace(dashboard="tunnel", origin_allowlist="off"))
         routes = [_route("web", "web.tunnel.example.net", cloudflare="private")]
         body = roots.render_hosts(routes, config, dashboard_host="traefik.tunnel.example.net")
-        self.assertIn("127.0.0.1 localhost", body)
-        self.assertIn("::1 localhost", body)
+        self.assertNotIn("127.0.0.1 localhost", body)
+        self.assertNotIn("::1 localhost", body)
         host_lines = [line for line in body.splitlines() if line.startswith("10.0.2.2 ")]
         self.assertEqual(
             host_lines,
@@ -171,8 +171,10 @@ class RenderHostsTest(unittest.TestCase):
         )
         with_module = _config(modules=("cloudflared",))
         self.assertNotEqual(roots.render_tunnel([], with_module), "")
-        self.assertNotEqual(
-            roots.render_hosts([], with_module, dashboard_host=dashboard), ""
+        self.assertEqual(roots.render_hosts([], with_module), "")
+        self.assertIn(
+            "10.0.2.2 traefik.tunnel.example.net",
+            roots.render_hosts([], with_module, dashboard_host=dashboard),
         )
 
     def test_tcp_only_tunnel_config_exists_without_a_hosts_file_when_module_absent(self):
@@ -203,8 +205,8 @@ class RenderHostsTest(unittest.TestCase):
                 tunnel = roots.render_tunnel(routes, config, tunnel_id="tunnel-id")
                 hosts = roots.render_hosts(routes, config)
         self.assertIn('hostname: "preview.web"', tunnel)
-        self.assertIn("127.0.0.1 localhost", hosts)
         self.assertIn("10.0.2.2 preview.web", hosts)
+        self.assertNotIn("localhost", hosts)
 
 
 class RecordedTest(unittest.TestCase):

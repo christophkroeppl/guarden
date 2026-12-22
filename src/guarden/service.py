@@ -1970,6 +1970,8 @@ def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
     granted = overrides_mod.load(name).mounts
     if any(mount not in granted for mount in units.host_mounts(shipped)):
         return True
+    if any(mount in units.RETIRED_MOUNTS.get(name, ()) for mount in granted):
+        return True
     return record.source_hash != units.module_source_hash(shipped)
 
 

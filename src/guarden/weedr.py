@@ -14,6 +14,7 @@ import json
 import os
 import pwd
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
@@ -33,6 +34,7 @@ from guarden import (
     firewall,
     firewallrules,
     gate,
+    hostfence,
     lineage,
     modules,
     names,
@@ -180,7 +182,7 @@ PROJECT = (
 )
 
 HOSTS = (
-    ("retire", "remove the retired weedr/cloudflared /etc/hosts fence with a backup"),
+    ("sync", "write the fenced /etc/hosts resolution block from the generated tunnel hosts list"),
 )
 
 GROUPS = (
@@ -192,7 +194,7 @@ GROUPS = (
     ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
     ("share", "the time-bounded grants that reach a tunnel route", SHARE),
     ("module", "the shipped bundles of services and shared programs", MODULE),
-    ("hosts", "retire the old managed host /etc/hosts block", HOSTS),
+    ("hosts", "the root-managed fenced host /etc/hosts resolution block", HOSTS),
     ("firewall", "the firewall rules a service asks for", FIREWALL),
     ("expose", "the per-service exposure record: loopback, tunnel or public", EXPOSE),
     ("basicauth", "the per-service opt-out from the default basic-auth middleware",
@@ -620,8 +622,17 @@ def _create(args, allow_default: bool, verb: str) -> int:
         outcome.notes += lineage.seed_instance(resolved, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
-    _sync_routes()
+    cause = _sync_routes()
     _sync_dashboard()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause}); "
+                f"the service was written but the host is not reporting success"
+            )
+            + "\n"
+        )
+        return 1
     return _emit(outcome, "created" if not outcome.converged else "converged")
 
 
@@ -1110,8 +1121,16 @@ def _remove(args) -> int:
     for line in service.remove(resolved, config, _now()):
         sys.stdout.write(f"{line}\n")
     firewall.print_diff(firewall.install(config))
-    _sync_routes()
+    cause = _sync_routes()
     _sync_dashboard()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     return 0
 
 
@@ -1838,13 +1857,24 @@ def _tcp_open(args) -> int:
     rc = tcproute.open_route(args.name, args.label, args.entrypoint)
     if rc != 0:
         return rc
-    if not _sync_routes():
+    cause = _sync_routes()
+    if cause == ROUTE_SYNC_ROOTS_FAILED:
         tcproute.restore_route(args.name, args.label, previous)
         firewall.print_diff(firewall.install(config_mod.load()))
         sys.stderr.write(
             errors.warn(
                 f"roots sync failed, so the TCP claim for {args.name} {args.label} was "
                 f"rolled back rather than leaving a public DNAT with no matching router"
+            )
+            + "\n"
+        )
+        return 1
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        firewall.print_diff(firewall.install(config_mod.load()))
+        sys.stderr.write(
+            errors.warn(
+                f"hosts sync failed, so the TCP claim for {args.name} {args.label} is kept "
+                f"and the host /etc/hosts fence is stale"
             )
             + "\n"
         )
@@ -1857,7 +1887,15 @@ def _tcp_close(args) -> int:
     rc = tcproute.close_route(args.name, args.label)
     if rc == 0:
         firewall.print_diff(firewall.install(config_mod.load()))
-        if not _sync_routes():
+        cause = _sync_routes()
+        if cause != ROUTE_SYNC_OK:
+            sys.stderr.write(
+                errors.warn(
+                    f"{args.name} {args.label}: the TCP claim was released but the route and "
+                    f"/etc/hosts sync did not converge ({cause})"
+                )
+                + "\n"
+            )
             return 1
     return rc
 
@@ -1909,8 +1947,16 @@ def _fork(args) -> int:
         source = lineage.lineage_of(resolved)
     for line in lineage.fork(resolved, source, _now()):
         sys.stdout.write(f"{line}\n")
-    _sync_routes()
+    cause = _sync_routes()
     _sync_dashboard()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     return 0
 
 
@@ -1926,8 +1972,16 @@ def _rollback(args) -> int:
         )
     for line in lineage.rollback(resolved, when, _now()):
         sys.stdout.write(f"{line}\n")
-    _sync_routes()
+    cause = _sync_routes()
     _sync_dashboard()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     return 0
 
 
@@ -2170,8 +2224,17 @@ def _install_module(module: modules.Module, config) -> int:
     _dashboard_directory(module)
     _tunnel_directory(module)
     _converge_ingress()
-    _sync_routes()
+    cause = _sync_routes()
     _sync_dashboard()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"the module {module.name} is recorded but the route and /etc/hosts sync did "
+                f"not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     return 0
 
 
@@ -2341,40 +2404,247 @@ def _converge_ingress() -> None:
         )
 
 
-def _retire_managed_hosts() -> bool:
-    """Remove the old fenced cloudflared block, keeping one backup."""
-    import re
+ROUTE_SYNC_OK = "ok"
+ROUTE_SYNC_ROOTS_FAILED = "roots_failed"
+ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
+STUB_RESOLVER = "127.0.0.53"
+HOSTS_VERIFY_TIMEOUT = 6.0
+HOSTS_VERIFY_POLL = 0.25
 
-    begin = "# BEGIN guarden cloudflared (managed — do not edit)"
-    end = "# END guarden cloudflared"
-    hosts_path = Path("/etc/hosts")
+
+def _resolver_names_stub() -> bool:
     try:
-        text = hosts_path.read_text(encoding="utf-8")
+        text = paths.RESOLV_CONF.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    if begin not in text and end not in text:
-        return False
-    backup = paths.TUNNEL / "hosts.pre-retirement.bak"
-    if not backup.is_file():
-        try:
-            paths.TUNNEL.mkdir(parents=True, exist_ok=True)
-            backup.write_text(text, encoding="utf-8")
-            os.chmod(backup, 0o600)
-        except OSError:
-            return False
-    cleaned = re.sub(
-        re.escape(begin) + r".*?" + re.escape(end) + r"\n?",
-        "",
-        text,
-        flags=re.DOTALL,
-    )
-    if cleaned != text:
-        hosts_path.write_text(cleaned, encoding="utf-8")
-        return True
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        fields = line.split()
+        if len(fields) >= 2 and fields[0] == "nameserver" and fields[1] == STUB_RESOLVER:
+            return True
     return False
 
-def _sync_routes() -> bool:
-    """`roots sync`, as `guarden`: a route change the edge reads without a restart."""
+
+def _flush_resolver_cache() -> None:
+    if shutil.which("resolvectl") is None:
+        sys.stderr.write(
+            errors.warn(
+                "resolvectl is not available, so systemd-resolved's cache was not flushed; "
+                "systemd-resolved re-reads /etc/hosts within about 2 s"
+            )
+            + "\n"
+        )
+        return
+    result = tool.call(["resolvectl", "flush-caches"])
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        sys.stderr.write(
+            errors.warn(
+                f"resolvectl flush-caches exited {result.returncode}: {detail}; "
+                f"systemd-resolved re-reads /etc/hosts within about 2 s"
+            )
+            + "\n"
+        )
+
+
+def _read_hosts_file(path: Path) -> tuple[bool, bytes, int, tuple[int, int]]:
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return False, b"", 0o644, (0, 0)
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{path} could not be inspected: {exc.strerror or exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    if stat.S_ISLNK(info.st_mode):
+        raise errors.GuardenError(
+            f"{path} is a symlink, so the root-managed /etc/hosts fence will not write it",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if not stat.S_ISREG(info.st_mode):
+        raise errors.GuardenError(
+            f"{path} is not a regular file, so the root-managed /etc/hosts fence will not "
+            f"write it",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{path} could not be opened: {exc.strerror or exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    try:
+        with os.fdopen(fd, "rb") as stream:
+            data = stream.read()
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{path} could not be read: {exc.strerror or exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    return True, data, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)
+
+
+def _write_hosts_file(
+    path: Path, data: bytes, mode: int, owner: tuple[int, int]
+) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.chmod(temp, mode)
+        if os.geteuid() == 0:
+            os.chown(temp, owner[0], owner[1])
+        os.replace(temp, path)
+    except BaseException:
+        try:
+            temp.unlink()
+        except OSError:
+            pass
+        raise
+    directory = os.open(path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def _precondition_resolver(original: bytes, canonical_names: list[str], target: Path) -> str:
+    if not _resolver_names_stub():
+        raise errors.GuardenError(
+            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {STUB_RESOLVER}; "
+            f"{target} was left unchanged",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    outside = hostfence.outside_hostnames(original)
+    candidate = "localhost"
+    if candidate not in outside:
+        known = [name for name in canonical_names if name in outside]
+        if known:
+            candidate = known[0]
+        elif outside:
+            candidate = sorted(outside)[0]
+    try:
+        hostfence.probe_name(candidate, expected=None, server=STUB_RESOLVER)
+    except hostfence.HostsError as failure:
+        raise errors.GuardenError(
+            f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not answer raw DNS UDP and "
+            f"TCP for the hosts file name {candidate!r} ({failure.message}); "
+            f"{target} was left unchanged",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    return candidate
+
+
+def _verify_active_fence(
+    hostname: str, alias: str, target: Path
+) -> None:
+    deadline = time.monotonic() + HOSTS_VERIFY_TIMEOUT
+    last = ""
+    while True:
+        try:
+            hostfence.probe_name(hostname, expected=alias, server=STUB_RESOLVER)
+            return
+        except hostfence.HostsError as failure:
+            last = failure.message
+        if time.monotonic() >= deadline:
+            raise errors.GuardenError(
+                f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not return {alias!r} "
+                f"for the managed hostname {hostname!r} over raw UDP and TCP ({last}); the "
+                f"previous {target} was restored",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        time.sleep(HOSTS_VERIFY_POLL)
+
+
+def _sync_hosts() -> None:
+    with conf.lock("hosts"):
+        config = config_mod.load()
+        canonical = paths.TUNNEL_HOSTS
+        try:
+            canonical_bytes = canonical.read_bytes()
+        except FileNotFoundError:
+            entries: list[tuple[str, str]] = []
+        except OSError as exc:
+            raise errors.GuardenError(
+                f"{canonical} could not be read: {exc.strerror or exc}; "
+                f"{paths.HOSTS} was left unchanged",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        else:
+            try:
+                entries = hostfence.parse_canonical(canonical_bytes, config.alias)
+            except hostfence.HostsError as failure:
+                raise errors.GuardenError(
+                    f"{canonical}: {failure.message}; {paths.HOSTS} was left unchanged",
+                    errors.HOST_NOT_AS_ASSUMED,
+                ) from None
+        target = paths.HOSTS
+        existed, original, mode, owner = _read_hosts_file(target)
+        try:
+            desired = hostfence.merge_hosts(original, entries)
+        except hostfence.HostsError as failure:
+            raise errors.GuardenError(
+                f"{target}: {failure.message}; {target} was left unchanged",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        active = bool(entries)
+        if active:
+            _precondition_resolver(
+                original, [hostname for _, hostname in entries], target
+            )
+        changed = desired != original
+        if changed or not existed:
+            try:
+                _write_hosts_file(
+                    target,
+                    desired,
+                    mode if existed else 0o644,
+                    owner if existed else (0, 0),
+                )
+            except OSError as exc:
+                raise errors.GuardenError(
+                    f"{target} could not be written: {exc.strerror or exc}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                ) from None
+        if changed:
+            _flush_resolver_cache()
+        if active:
+            first_host = entries[0][1]
+            try:
+                _verify_active_fence(first_host, config.alias, target)
+            except errors.GuardenError:
+                try:
+                    if existed:
+                        _write_hosts_file(target, original, mode, owner)
+                    else:
+                        target.unlink(missing_ok=True)
+                    _flush_resolver_cache()
+                except OSError:
+                    pass
+                raise
+        outside = hostfence.outside_hostnames(original)
+        for _, hostname in entries:
+            if hostname in outside:
+                sys.stderr.write(
+                    errors.warn(
+                        f"operator entry outside the guarden /etc/hosts fence also maps "
+                        f"{hostname!r}; it is left untouched and systemd-resolved may return "
+                        f"both addresses"
+                    )
+                    + "\n"
+                )
+
+
+def _sync_routes() -> str:
+    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync."""
     result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "roots"), "sync"),
                        cwd="/tmp")
     if not result.ok:
@@ -2382,8 +2652,15 @@ def _sync_routes() -> bool:
         sys.stderr.write(
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
         )
-        return False
-    return True
+        return ROUTE_SYNC_ROOTS_FAILED
+    try:
+        _sync_hosts()
+    except errors.GuardenError as failure:
+        sys.stderr.write(
+            errors.warn(f"hosts sync failed after roots sync: {failure.message}") + "\n"
+        )
+        return ROUTE_SYNC_HOSTS_FAILED
+    return ROUTE_SYNC_OK
 
 
 def _sync_dashboard() -> None:
@@ -2483,11 +2760,20 @@ def _module_remove(args) -> int:
     firewall.print_diff(firewall.install(remaining))
     firewall.load_set()
     _converge_ingress()
-    _sync_routes()
+    cause = _sync_routes()
     if module.name == DASHBOARD_MODULE:
         _drop_dashboard()
     _sync_dashboard()
     _switches(module, remaining)
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"the module {module.name} is removed but the route and /etc/hosts sync did "
+                f"not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     sys.stdout.write(f"removed the module {module.name}\n")
     return 0
 
@@ -2593,7 +2879,7 @@ def _tcp_route_labels(record) -> set[str]:
     return {route.host for route in document.routes if route.protocol == "tcp"}
 
 
-def _write_exposure(config, record, track, value: str | None) -> None:
+def _write_exposure(config, record, track, value: str | None) -> str:
     """One record written, and every decision it makes re-resolved with it.
 
     The destinations and route hosts are re-resolved in the same act so the
@@ -2633,8 +2919,7 @@ def _write_exposure(config, record, track, value: str | None) -> None:
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
     firewall.print_diff(firewall.install(config))
     firewall.load_set()
-    if granted.tcp_routes:
-        _sync_routes()
+    return _sync_routes()
 
 
 def _expose_set(args) -> int:
@@ -2658,7 +2943,16 @@ def _expose_set(args) -> int:
             f"have nothing to carry it; `weedr module add {exposure.CF_MODULE}` first",
             errors.REJECTED_INPUT,
         )
-    _write_exposure(config, record, track, args.value)
+    cause = _write_exposure(config, record, track, args.value)
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
+                f"did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     sys.stdout.write(f"{record.service} exposure {args.value}\n")
     if args.value == exposure.TUNNEL and record.basicauth:
         sys.stdout.write(exposure.tunnel_credential_note(record.service) + "\n")
@@ -2671,7 +2965,16 @@ def _expose_unset(args) -> int:
     if record.exposure is None:
         sys.stdout.write(f"{record.service} is already at its default exposure\n")
         return 0
-    _write_exposure(config, record, track, None)
+    cause = _write_exposure(config, record, track, None)
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
+                f"did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     sys.stdout.write(f"{record.service} exposure default\n")
     return 0
 
@@ -2774,7 +3077,16 @@ def _basicauth_set(args, required: bool) -> int:
     if already:
         sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
         return 0
-    _sync_routes()
+    cause = _sync_routes()
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(
+            errors.warn(
+                f"{record.service}: basic-auth middleware setting is in {path}, but the route "
+                f"and /etc/hosts sync did not converge ({cause})"
+            )
+            + "\n"
+        )
+        return 1
     sys.stdout.write(
         f"{record.service} basic-auth middleware {posture}; the setting is in {path}, and the "
         f"edge has been asked to re-sync\n"
@@ -2900,12 +3212,10 @@ def _reprobe(args) -> int:
     return 0
 
 
-def _hosts_retire(args) -> int:
+def _hosts_sync(args) -> int:
     del args
-    if _retire_managed_hosts():
-        sys.stdout.write("retired the guarden cloudflared /etc/hosts fence\n")
-    else:
-        sys.stdout.write("no guarden cloudflared /etc/hosts fence to retire\n")
+    _sync_hosts()
+    sys.stdout.write("synchronized the guarden cloudflared /etc/hosts fence\n")
     return 0
 
 
@@ -2973,7 +3283,7 @@ HANDLERS = {
     "weedr share revoke": _share_revoke,
     "weedr share list": _share_list,
     "weedr share reconcile": _share_reconcile,
-    "weedr hosts retire": _hosts_retire,
+    "weedr hosts sync": _hosts_sync,
 }
 
 

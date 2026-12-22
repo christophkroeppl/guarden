@@ -87,7 +87,10 @@ run weedr service ingest routed-production --from poke routed@9f2c1ab
 assert_exit 0
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
+run weedr hosts sync
+assert_exit 0
 assert_file_has /var/lib/guarden/tunnel/hosts 'test.guarden'
+assert_file_has /etc/hosts '10.0.2.2 test.guarden'
 assert_file_has /var/lib/guarden/tunnel/config.yml 'test.guarden'
 assert_file_has /var/lib/guarden/edge/dynamic/routed-production.yml 'Host(`test.guarden`)'
 run soil firewall --apply
@@ -158,15 +161,14 @@ run timeout 3 runuser -u operator -- \
     https://test.guarden/
 [ "$GUARDEN_EXIT" != 0 ] || _fail "non-connector uid reached 127.0.0.1:443"
 
-# Real pasta-container dial as the connector uid: this test client maps the
-# private name to 10.0.2.2 with --add-host; the tunnel itself reaches the same
-# answer through its pod-local DNS sidecar.
+# Real pasta-container dial as the connector uid: no --add-host. The container
+# resolver reaches pasta DNS, the host systemd-resolved stub, and the fenced
+# /etc/hosts entry, resolving test.guarden to the alias.
 mkdir -p "/run/user/$tunnel_uid"
 chown "$tunnel_uid:$tunnel_uid" "/run/user/$tunnel_uid"
 chmod 700 "/run/user/$tunnel_uid"
 run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="/run/user/$tunnel_uid" \
     podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
-    --add-host test.guarden:10.0.2.2 \
     docker.io/curlimages/curl:8.12.1 \
     curl -sk -o /dev/null -w '%{http_code}' https://test.guarden/
 assert_exit 0

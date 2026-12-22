@@ -30,6 +30,7 @@ from guarden import (
     compose,
     conf,
     errors,
+    hostfence,
     names,
     paths,
     projects,
@@ -633,8 +634,57 @@ def _images_missing(resolved: names.Resolved, app: str) -> bool:
     return False
 
 
+HOSTS_FENCE_TIMEOUT = 10.0
+HOSTS_FENCE_POLL = 0.2
+
+
+def _expected_hosts_entries() -> list[tuple[str, str]]:
+    try:
+        data = paths.TUNNEL_HOSTS.read_bytes()
+    except FileNotFoundError:
+        return []
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{paths.TUNNEL_HOSTS} could not be read: {exc.strerror or exc}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    config = config_mod.load()
+    try:
+        return hostfence.parse_canonical(data, config.alias)
+    except hostfence.HostsError as failure:
+        raise errors.GuardenError(
+            f"{paths.TUNNEL_HOSTS}: {failure.message}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+
+
+def _await_hosts_fence(entries: list[tuple[str, str]]) -> None:
+    deadline = time.monotonic() + HOSTS_FENCE_TIMEOUT
+    while True:
+        try:
+            held = paths.HOSTS.read_bytes()
+        except FileNotFoundError:
+            held = b""
+        except OSError as exc:
+            raise errors.GuardenError(
+                f"{paths.HOSTS} could not be read while waiting for the hosts fence: "
+                f"{exc.strerror or exc}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        if hostfence.fence_matches(held, entries):
+            return
+        if time.monotonic() >= deadline:
+            raise errors.GuardenError(
+                f"the host /etc/hosts fence at {paths.HOSTS} did not converge to "
+                f"{paths.TUNNEL_HOSTS} within {HOSTS_FENCE_TIMEOUT:.0f}s; the root "
+                f"guarden-hosts.path watcher may not be running",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        time.sleep(HOSTS_FENCE_POLL)
+
+
 def _sync_roots() -> None:
-    """`roots sync` as the same guarden user, after a unit change.
+    """`roots sync` as the same guarden user, then wait for the root hosts watcher.
 
     The edge watches its dynamic directory, so this is what makes a new or
     removed router visible without an edge restart. The tunnel's
@@ -642,9 +692,10 @@ def _sync_roots() -> None:
     and a byte change writes the runtime marker the generated user path unit
     watches. That unit triggers the oneshot that restarts
     `cloudflared-production.service` in the tunnel's user manager, as the
-    `cloudflared-production` user. The sidecar re-reads
-    `/var/lib/guarden/tunnel/hosts` live, so a hosts-only change applies
-    without any restart.
+    `cloudflared-production` user. The canonical `/var/lib/guarden/tunnel/hosts`
+    list is consumed by the root `guarden-hosts.path` watcher; this deploy waits
+    a bounded time for the host `/etc/hosts` fence to match it and fails loudly
+    rather than reporting a deploy whose private names do not resolve.
     """
     roots = paths.BIN / "roots"
     if not roots.is_file():
@@ -652,9 +703,12 @@ def _sync_roots() -> None:
     result = tool.call([str(roots), "sync"], cwd="/tmp")
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        sys.stderr.write(
-            errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
+        raise errors.GuardenError(
+            f"roots sync exited {result.returncode}"
+            + (f": {detail}" if detail else ""),
+            errors.HOST_NOT_AS_ASSUMED,
         )
+    _await_hosts_fence(_expected_hosts_entries())
 
 
 def _render(entry: dict, resolved: names.Resolved, app: str) -> Path:

@@ -1,0 +1,6 @@
+[Unit]
+Description=converge the fenced /etc/hosts resolution block from the generated tunnel hosts list
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/guarden/bin/weedr hosts sync

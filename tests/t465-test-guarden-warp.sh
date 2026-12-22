@@ -3,9 +3,11 @@
 #
 # There is no Cloudflare tunnel and no WARP client in this VM, so the vendor hop
 # and remotely managed ingress cannot be proven here. What this suite proves is
-# the local half: `roots` writes every tunnel HTTP host to the hosts file, the
-# pod's DNS sidecar resolves them to the ingress alias, and the connector uid
-# reaches the app through pasta -> DNAT -> warpsecure -> the service.
+# the local half: `roots` writes every tunnel HTTP host to the canonical list,
+# root `weedr hosts sync` installs the fenced /etc/hosts block, a throwaway
+# container's default resolver resolves them through the host stub to the
+# ingress alias, and the connector uid reaches the app through pasta -> DNAT ->
+# warpsecure -> the service with no sidecar.
 #
 # machine: fresh
 
@@ -163,11 +165,25 @@ assert_no_passwd dash-staging
 
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
+run weedr hosts sync
+assert_exit 0
 
 hosts=/var/lib/guarden/tunnel/hosts
 tunnel=/var/lib/guarden/tunnel/config.yml
 assert_file_exists "$hosts"
 assert_file_exists "$tunnel"
+assert_file_lacks "$hosts" "localhost"
+assert_file_exists /etc/hosts
+assert_file_has /etc/hosts '# BEGIN guarden cloudflared (managed — do not edit)'
+assert_file_has /etc/hosts '# END guarden cloudflared'
+assert_file_has /etc/hosts '10.0.2.2 app.test.guarden'
+assert_file_has /etc/hosts '10.0.2.2 preview.app.test.guarden'
+assert_file_has /etc/hosts '10.0.2.2 traefik.test.guarden'
+assert_file_missing /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-dns.container
+assert_file_has /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container \
+    "Exec=tunnel --config /etc/cloudflared/config.yml run"
+assert_file_lacks /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container \
+    "--dns-resolver-addrs"
 
 run grep -qxF -- "10.0.2.2 app.test.guarden" "$hosts"
 assert_exit 0
@@ -295,39 +311,20 @@ podman_as() {
 podman_as pull docker.io/library/python:3.12.16-alpine3.23
 assert_exit 0
 
-secret='{"AccountTag":"00000000000000000000000000000000","TunnelSecret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","TunnelID":"11111111-1111-1111-1111-111111111111","Endpoint":""}'
-run weedr secret set cloudflared-production TUNNEL_CREDENTIAL <<<"$secret"
-assert_exit 0
-run systemctl --user --machine cloudflared-production@ daemon-reload
-assert_exit 0
-run systemctl --user --machine cloudflared-production@ start cloudflared-dns.service
-assert_exit 0
-sidecar_active=''
-for _ in $(seq 1 30); do
-    run systemctl --user --machine cloudflared-production@ is-active cloudflared-dns.service
-    sidecar_active=$(cat "$GUARDEN_STDOUT")
-    if [ "$sidecar_active" = active ]; then
-        break
-    fi
-    sleep 1
-done
-[ "$sidecar_active" = active ] \
-    || _fail "the cloudflared DNS sidecar is '${sidecar_active:-unreadable}', not active"
-
-podman_as pod ps --format '{{.Name}}'
-assert_exit 0
-podman_pod=$(sed -n '1p' "$GUARDEN_STDOUT")
-[ "$podman_pod" = "systemd-cloudflared" ] \
-    || _fail "the cloudflared pod is named ${podman_pod:-none}, not systemd-cloudflared"
-
 cp "$GUARDEN_ROOT/tests/tunnel_dns_probe.py" /tmp/tunnel_dns_probe.py
 chmod 0644 /tmp/tunnel_dns_probe.py
 
 probe() {
-    podman_as run --rm --pod "$podman_pod" \
+    podman_as run --rm \
+        --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
         -v /tmp/tunnel_dns_probe.py:/probe.py:ro \
         docker.io/library/python:3.12.16-alpine3.23 \
-        python3 /probe.py --server 127.0.0.1 --port 5353 "$@"
+        python3 /probe.py "$@"
+}
+
+probe_line() {
+    local name=$1 type=$2 transport=$3
+    grep -F -- "$name $type $transport " "$GUARDEN_STDOUT" | head -n 1
 }
 
 probe_ready=0
@@ -343,13 +340,65 @@ done
 if [ "$probe_ready" != 1 ]; then
     diag=$( { echo '--- probe stdout ---'; cat "$GUARDEN_STDOUT" 2>/dev/null || :; \
               echo '--- probe stderr ---'; cat "$GUARDEN_STDERR" 2>/dev/null || :; \
-              podman_as logs cloudflared-production-cloudflared-dns 2>&1 || :; \
+              echo '--- resolv.conf ---'; cat /etc/resolv.conf 2>&1 || :; \
+              echo '--- hosts fence ---'; sed -n '/# BEGIN guarden cloudflared/,/# END guarden cloudflared/p' /etc/hosts 2>&1 || :; \
               podman_as ps -a 2>&1 || :; } 2>&1 )
-    _fail "the tunnel DNS sidecar never resolved app.test.guarden to the alias: $diag"
+    _fail "the container resolver did not resolve app.test.guarden to the alias: $diag"
 fi
 
-line=$(grep -F -- "app.test.guarden A udp " "$GUARDEN_STDOUT" | head -n 1)
+probe \
+    --query "app.test.guarden:A:udp" \
+    --query "app.test.guarden:A:tcp" \
+    --query "app.test.guarden:AAAA:udp" \
+    --query "app.test.guarden:AAAA:tcp" \
+    --query "preview.app.test.guarden:A:udp" \
+    --query "example.com:A:udp" \
+    --query "example.com:A:tcp"
+assert_exit 0
+
+line=$(probe_line app.test.guarden A udp)
 assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+line=$(probe_line app.test.guarden A tcp)
+assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+line=$(probe_line app.test.guarden AAAA udp)
+printf 'MEASURE: container app.test.guarden AAAA udp: %s\n' "$line" >&2
+assert_string_contains "$line" "answers=0"
+case "$line" in
+    *"addresses="?*) _fail "the tunnel alias or another AAAA leaked for app.test.guarden: $line" ;;
+esac
+line=$(probe_line app.test.guarden AAAA tcp)
+printf 'MEASURE: container app.test.guarden AAAA tcp: %s\n' "$line" >&2
+assert_string_contains "$line" "answers=0"
+line=$(probe_line preview.app.test.guarden A udp)
+assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+
+forwarded=$(probe_line example.com A udp)
+[ -n "$forwarded" ] || _fail "the probe printed no line for example.com A udp"
+assert_string_contains "$forwarded" "status=NOERROR"
+case "$forwarded" in
+    *"addresses=10.0.2.2"*) _fail "example.com resolved to the tunnel alias: $forwarded" ;;
+esac
+addresses=${forwarded##*addresses=}
+[ -n "$addresses" ] || _fail "example.com A udp returned no address: $forwarded"
+
+forwarded=$(probe_line example.com A tcp)
+[ -n "$forwarded" ] || _fail "the probe printed no line for example.com A tcp"
+assert_string_contains "$forwarded" "status=NOERROR"
+case "$forwarded" in
+    *"addresses=10.0.2.2"*) _fail "example.com resolved to the tunnel alias over TCP: $forwarded" ;;
+esac
+addresses=${forwarded##*addresses=}
+[ -n "$addresses" ] || _fail "example.com A tcp returned no address: $forwarded"
+
+# Full path with no --resolve or --add-host: container resolver -> pasta DNS ->
+# host systemd-resolved stub -> fenced /etc/hosts -> 10.0.2.2 -> pasta mapping ->
+# 127.0.0.1:443 -> nat OUTPUT DNAT -> warpsecure -> Traefik -> app container.
+run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
+    podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \
+    docker.io/curlimages/curl:8.12.1 \
+    curl -sk -o /dev/null -w '%{http_code}' https://app.test.guarden/
+assert_exit 0
+assert_stdout_has "200"
 
 run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
     podman run --rm --network 'pasta:--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2' \

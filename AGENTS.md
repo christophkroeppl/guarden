@@ -195,18 +195,19 @@ the spec. The short version:
   `<name>:<publication>`. The names are service names, with no suffix and no alias. The alias is
   a normative key in the `[ingress]` table of `guarden.toml`: empty until `soil install` derives
   it from the pinned `-g` in `[network] pasta_options`, and the edge does not start
-  without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
-  `<ingress.alias> <name>` line for every HTTP host the tunnel carries — the dashboard when
-  enabled and every tunnel-destination route, previews included (TCP routes excluded) — and the
-  cloudflared pod's pinned Python DNS sidecar reads it from a directory mount on
-  `127.0.0.1:5353`; cloudflared runs with `--dns-resolver-addrs=127.0.0.1:5353`. The old `weedr`
-  fenced block is retired by owned convergence with a backup; it is resolution only. There is no
-  `hosts` lock; a service's name still goes into the consumer's own unit.
+  without it. `roots` writes `/var/lib/guarden/tunnel/hosts` with one `<ingress.alias> <name>`
+  line for every HTTP host the tunnel carries — the dashboard when enabled and every
+  tunnel-destination route, previews included (TCP routes excluded), no synthetic localhost
+  entries — and root `weedr hosts sync` converges exactly one fenced block in host `/etc/hosts`
+  from it under the `hosts` lock (last in `conf.LOCK_ORDER`); `guarden-hosts.path` watches
+  `/var/lib/guarden/tunnel/`. Managed entries require the `127.0.0.53` stub to answer raw UDP
+  and TCP probes before and after the write; the fence is resolution only. A service's name
+  still goes into the consumer's own unit.
 - **The alias is the container's default gateway, and every host-side rule matches `127.0.0.1`
   instead.** Pasta maps the gateway onto the host's loopback in userspace — "on the host such
   packets will appear to have both source and destination of `127.0.0.1`" — before the kernel's
   packet path, so a rule matching the alias matches nothing. The alias appears in `AddHost=` and
-  in the generated tunnel hosts file served by the sidecar, and in no firewall rule. It is
+  in the generated tunnel hosts file and fenced host `/etc/hosts` block, and in no firewall rule. It is
   **pinned, not derived**: the
   `[network] pasta_options` set fixes the container's gateway at `10.0.2.2` and `soil install`
   derives `ingress.alias` from it
@@ -471,9 +472,8 @@ Rules that hold for every test:
   time, no wheels
   checked in. A fetch from outside a distribution repository is deliberate and rare: each is a
   **pinned artefact** whose version and two SHA256s are recorded in this repository and verified
-  on install. Today the only pinned artefact is `podlet`; the tunnel's `cloudflared` and its
-  DNS sidecar are pinned container images (`cloudflare/cloudflared:2026.11.0`,
-  `library/python:3.12.16-alpine3.23`), not pinned binaries. No vendor repository, ever:
+  on install. Today the only pinned artefact is `podlet`; the tunnel's `cloudflared` is a pinned
+  container image (`cloudflare/cloudflared:2026.11.0`), not a pinned binary. No vendor repository, ever:
   a repository's contents move under the pin. This keeps the host installable on a distro we have
   not tried yet.
 - `jinja2` renders units. YAML is parsed with `pyyaml` using `safe_load` only, because a
@@ -553,10 +553,10 @@ When implementing a ticket:
   user manager, which cannot read the system host key. Decrypt once, root-side, in the
   credential materialiser; the renderer names the secret.
 - Do not let a manifest widen its own mounts: `[mounts] allow` is root-owned.
-- Do not add a `.internal` suffix or a second name map, and do not add a **new** `/etc/hosts`
-  write or a single-file `/etc/hosts` mount for private tunnel names: the one generated hosts
-  file is `/var/lib/guarden/tunnel/hosts`, read by the cloudflared pod's DNS sidecar from a
-  directory mount. Names are service names.
+- Do not add a `.internal` suffix or a second name map, and do not add any `/etc/hosts` writer
+  other than `weedr hosts sync` or any single-file `/etc/hosts` mount for private tunnel names:
+  the canonical list is `/var/lib/guarden/tunnel/hosts` and the active host resolution is its
+  fenced `/etc/hosts` block. Names are service names.
 - Do not write a root-owned file inside a service's home, and do not put a root-owned unit in a
   path systemd does not search. Admin units and drop-ins live in
   `/etc/containers/systemd/users/<uid>/`, which is podman's rootless search path and is

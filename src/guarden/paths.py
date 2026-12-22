@@ -27,6 +27,8 @@ from pathlib import Path
 PREFIX = Path(os.environ.get("GUARDEN_PREFIX") or "/")
 
 ETC = PREFIX / "etc"
+HOSTS = ETC / "hosts"
+RESOLV_CONF = ETC / "resolv.conf"
 ETC_GUARDEN = ETC / "guarden"
 GUARDEN_TOML = ETC_GUARDEN / "guarden.toml"
 CLOUDFLARE_IPS = ETC_GUARDEN / "cloudflare-ips.conf"
@@ -56,6 +58,7 @@ DASHBOARD = SHARED / "dashboard"
 
 TUNNEL = LIB / "tunnel"
 TUNNEL_CONFIG = TUNNEL / "config.yml"
+TUNNEL_HOSTS = TUNNEL / "hosts"
 TUNNEL_RESTART = PREFIX / "run" / "guarden" / "tunnel-restart"
 
 SHARE = LIB / "share"

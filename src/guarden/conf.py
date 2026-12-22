@@ -43,6 +43,7 @@ LOCK_ORDER = (
     "ssh",
     "snapshots",
     "swap-fstab",
+    "hosts",
 )
 
 _DEPLOY = 99

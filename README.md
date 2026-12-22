@@ -302,13 +302,13 @@ neither program writes the other's files.
 
 Tunnel routes are ordinary cloudflared ingress rows. `roots` generates
 `/var/lib/guarden/tunnel/hosts` with the dashboard hostname and every tunnel-destination HTTP
-route host (previews included), plus localhost entries; TCP tunnel routes are excluded. Under a
-remotely managed tunnel the ingress rows are inert and this file is the resolver source for
-private hostnames. The cloudflared pod's pinned Python DNS-responder
-sidecar reads that file from a directory mount on `127.0.0.1:5353` and cloudflared dials it with
-`--dns-resolver-addrs`; the old `weedr`-managed `/etc/hosts` fence is retired by owned
-convergence with a backup. The generated file is resolution only and adds no firewall rule or
-publication.
+route host (previews included), with no synthetic localhost entries; TCP tunnel routes are
+excluded. Under a remotely managed tunnel the ingress rows are inert and root `weedr hosts sync`
+writes them into exactly one fenced block in host `/etc/hosts`, which systemd-resolved serves to
+cloudflared's default resolver chain. The `guarden-hosts.path` watcher triggers that sync when
+the canonical list changes; managed entries require the `127.0.0.53` stub to answer raw UDP and
+TCP queries, and the fence is verified before success. The generated file is resolution only and
+adds no firewall rule or publication.
 
 **There is no masquerade, and the `DNAT` plus `route_localnet` is the whole mechanism.** An
 earlier draft of this document said otherwise and was wrong:

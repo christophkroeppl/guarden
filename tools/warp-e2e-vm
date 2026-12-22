@@ -135,10 +135,28 @@ TOML
     assert_file_has "$hosts" "10.0.2.2 alpha.$domain"
     assert_file_has "$hosts" "10.0.2.2 beta.$domain"
     assert_file_lacks "$hosts" "missing.$domain"
+    assert_file_lacks "$hosts" "127.0.0.1 localhost"
+    assert_file_lacks "$hosts" "::1 localhost"
     assert_file_lacks "$tunnel" "credentials-file:"
     assert_file_lacks "$tunnel" "tunnel:"
     assert_file_has "$unit" "Secret=TUNNEL_TOKEN,type=env"
     assert_file_lacks "$unit" "TUNNEL_CREDENTIAL"
+    assert_file_has "$unit" "Exec=tunnel --config /etc/cloudflared/config.yml run"
+    assert_file_lacks "$unit" "--dns-resolver-addrs"
+    assert_file_lacks "$unit" "cloudflared-dns.service"
+    assert_file_missing /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-dns.container
+    assert_file_missing /usr/lib/guarden/lib/guarden/tunnel_dns.py
+    run weedr hosts sync
+    assert_exit 0
+    assert_file_has /etc/hosts '# BEGIN guarden cloudflared (managed — do not edit)'
+    assert_file_has /etc/hosts "10.0.2.2 traefik.$domain"
+    assert_file_has /etc/hosts "10.0.2.2 app.$domain"
+    assert_file_has /etc/hosts "10.0.2.2 api.$domain"
+    assert_file_has /etc/hosts "10.0.2.2 alpha.$domain"
+    assert_file_has /etc/hosts "10.0.2.2 beta.$domain"
+    assert_file_lacks /etc/hosts "10.0.2.2 missing.$domain"
+    assert_enabled guarden-hosts.path
+    assert_active guarden-hosts.path
 
     pull_image() {
         local svc=$1 image=$2 uid home
@@ -197,10 +215,23 @@ CONF
     for _ in $(seq 1 60); do
         logs=$(cd /tmp && runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
             podman logs --tail 300 cloudflared-production-cloudflared-production 2>&1 || true)
+        if printf '%s\n' "$logs" | grep -q "Failed to initialize DNS local resolver"; then
+            printf '%s\n' "$logs" | grep -F "Failed to initialize DNS local resolver" >&2
+            exit 1
+        fi
         if printf '%s\n' "$logs" | grep -q "tunnelID=$tunnel_id" \
             && printf '%s\n' "$logs" | grep -q "Registered tunnel connection"; then
+            run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
+                podman exec cloudflared-production-cloudflared-production cat /etc/resolv.conf
+            assert_exit 0
+            assert_stdout_has "nameserver"
             printf '%s\n' "$logs" >/run/guarden-e2e-cloudflared-start.log
+            printf '%s\n' "--- container /etc/resolv.conf ---" >>/run/guarden-e2e-cloudflared-start.log
+            printf '%s\n' "$(cat "$GUARDEN_STDOUT")" >>/run/guarden-e2e-cloudflared-start.log
             chmod 0600 /run/guarden-e2e-cloudflared-start.log
+            run systemctl --user --machine cloudflared-production@ show cloudflared-production.service --property=ExecStart
+            assert_exit 0
+            assert_stdout_lacks "--dns-resolver-addrs"
             exit 0
         fi
         sleep 1

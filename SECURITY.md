@@ -288,11 +288,12 @@ Two things follow, and the second is the one that has been got wrong before:
 
 - The alias is a **name the consumer resolves** in `AddHost=`, and it is derived from the pinned
   option set rather than from the host's route. `soil install` records it as `ingress.alias`, and
-  the edge does not start without it. The old root-mutator `/etc/hosts` fence is retired; `roots`
-  generates `/var/lib/guarden/tunnel/hosts` and the cloudflared pod's pinned DNS sidecar reads it
-  from a directory mount and answers the tunnel's HTTP hostnames on `127.0.0.1:5353`,
-  with cloudflared started using `--dns-resolver-addrs=127.0.0.1:5353`. The generated file is
-  resolution only and adds no firewall accept and no publication.
+  the edge does not start without it. `roots` generates the canonical
+  `/var/lib/guarden/tunnel/hosts` list and root `weedr hosts sync` writes exactly one fenced
+  block in host `/etc/hosts` from it, preserving outside bytes and refusing malformed or
+  symlinked targets; cloudflared resolves the tunnel's HTTP hostnames through the host
+  systemd-resolved stub `127.0.0.53`, which sync probes over raw UDP and TCP when entries are
+  active. The fence is resolution only and adds no firewall accept and no publication.
 - **Every host-side rule matches `127.0.0.1`, not the alias.** The translation is done by pasta
   in userspace before the kernel's packet path, so no rule in any table could match the alias
   even in principle, and the only host control that sees this hop at all is the `owner` match in

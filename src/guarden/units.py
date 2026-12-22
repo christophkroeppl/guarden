@@ -160,18 +160,26 @@ def host_mounts(source: Path) -> list[str]:
     return sorted(out)
 
 
+RETIRED_MOUNTS = {
+    "cloudflared-production": ("/usr/lib/guarden/lib/guarden/tunnel_dns.py",),
+}
+
+
 def allow_mounts(source: Path, service: str) -> list[str]:
     """Record the source's own host paths in the service's root-owned allow list."""
     wanted = host_mounts(source)
-    if not wanted:
-        return []
-    granted = overrides_mod.load(service)
-    missing = [path for path in wanted if path not in granted.mounts]
-    if not missing:
+    retired = set(RETIRED_MOUNTS.get(service, ()))
+    if not wanted and not retired:
         return []
     with conf.lock("overrides"):
         granted = overrides_mod.load(service)
-        granted.mounts = sorted([*granted.mounts, *missing])
+        pruned = [path for path in granted.mounts if path not in retired]
+        missing = [
+            path for path in wanted if path not in pruned and path not in granted.mounts
+        ]
+        if not missing and pruned == granted.mounts:
+            return []
+        granted.mounts = sorted([*pruned, *missing])
         overrides_mod.save(service, granted, (0, users.group_id(GUARDEN_GROUP)))
     return missing
 
@@ -453,6 +461,11 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         )
     owner = owner_of(record)
     written: list[str] = []
+    rendered_container_names = {
+        path.name
+        for path in _files(out / "units")
+        if path.name.endswith(".container")
+    }
 
     for path in sorted(_files(out / "units")):
         relative = path.relative_to(out / "units")
@@ -499,6 +512,16 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
     drop_legacy_order(service, sorted(record.instances))
 
     _install_admin_dropins(out, service, escaped_ref, written)
+    if _module_source(source, service):
+        _sweep_stale_module_units(
+            source,
+            service,
+            escaped_ref,
+            record,
+            out,
+            rendered_container_names,
+            written,
+        )
 
     shared = out / "shared"
     if shared.is_dir():
@@ -523,6 +546,240 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         _record_module_source(service, source)
     reload_system()
     return written
+
+
+def _is_current_instance_mirror(stem: str, record) -> bool:
+    return any(_is_instance_entry(stem, ref) for ref in record.instances)
+
+
+def _systemctl_user(service: str, *argv: str):
+    return tool.call(["systemctl", "--user", "--machine", f"{service}@", *argv])
+
+
+def _stop_stale_unit(service: str, unit: str) -> bool:
+    result = _systemctl_user(service, "is-active", unit)
+    was_active = result.ok and result.stdout.strip() == "active"
+    stop = _systemctl_user(service, "stop", unit)
+    if stop.ok or stop.returncode == 5:
+        return was_active
+    stderr = stop.stderr.strip()
+    if stop.returncode == 1 and "Transport endpoint is not connected" in stderr:
+        return was_active
+    detail = errors.oneline(stderr or stop.stdout.strip())
+    raise errors.GuardenError(
+        f"{service}: systemctl stop of the stale unit {unit} exited {stop.returncode}"
+        + (f": {detail}" if detail else ""),
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
+def _stale_container_name(path: Path, service: str, stem: str) -> str:
+    try:
+        parsed = unitsource.parse(path)
+        named = parsed.one("Container", "ContainerName")
+    except errors.GuardenError:
+        named = ""
+    return named or f"{service}-{stem}"
+
+
+def _remove_guarden_dropin(directory: Path) -> None:
+    if directory.is_symlink() or not directory.is_dir():
+        return
+    keepid = directory / paths.KEEPID_DROPIN
+    if keepid.is_file() or keepid.is_symlink():
+        keepid.unlink()
+    try:
+        if not any(directory.iterdir()):
+            directory.rmdir()
+    except OSError:
+        pass
+
+
+def _sweep_stale_module_units(
+    source: Path,
+    service: str,
+    escaped_ref: str | None,
+    record,
+    out: Path,
+    rendered_container_names: set[str],
+    written: list[str],
+) -> None:
+    source_quadlet = source / ".guarden" / "quadlet"
+    current_source = (
+        {path.name for path in source_quadlet.glob("*.container")}
+        if source_quadlet.is_dir()
+        else set()
+    )
+    target_dir = unit_dir(service, escaped_ref)
+    service_dir = unit_dir(service)
+    stale_files: list[tuple[Path, str, bool]] = []
+    if target_dir.is_dir():
+        for path in sorted(target_dir.glob("*.container")):
+            if path.name in rendered_container_names or path.is_symlink() or not path.is_file():
+                continue
+            stem = path.name[: -len(".container")]
+            if escaped_ref is None and _is_current_instance_mirror(stem, record):
+                continue
+            if path.name in current_source:
+                continue
+            stale_files.append((path, stem, escaped_ref is None))
+    stale_stems = {stem for _, stem, _ in stale_files}
+    if escaped_ref and service_dir.is_dir():
+        for stem in list(stale_stems):
+            mirror_name = f"{entry_stem(stem, escaped_ref)}.container"
+            mirror = service_dir / mirror_name
+            if mirror.is_file() and not mirror.is_symlink():
+                stale_files.append((mirror, entry_stem(stem, escaped_ref), False))
+
+    stale_homes = [paths.service_home(service)]
+    if escaped_ref:
+        stale_homes.insert(0, paths.instance_home(service, escaped_ref))
+    stale_source_files: list[Path] = []
+    for home in stale_homes:
+        quadlet = home / ".guarden" / "quadlet"
+        if not quadlet.is_dir():
+            continue
+        for path in sorted(quadlet.glob("*.container")):
+            if path.is_file() and not path.is_symlink() and path.name not in current_source:
+                stale_source_files.append(path)
+    if not stale_files and not stale_source_files:
+        return
+
+    container_names: list[tuple[Path, str]] = []
+    stale_unit_names: list[str] = []
+    for path, stem, is_base in stale_files:
+        unit_stem = stem
+        stale_unit_names.append(unit_stem)
+        container_names.append(
+            (path, _stale_container_name(path, service, unit_stem))
+        )
+    for path in stale_source_files:
+        stem = path.name[: -len(".container")]
+        if stem in stale_stems:
+            continue
+        container_names.append(
+            (path, _stale_container_name(path, service, stem))
+        )
+
+    rendered_stems = [
+        name[: -len(".container")]
+        for name in sorted(rendered_container_names)
+    ]
+    active_units: list[str] = []
+    for stem in rendered_stems:
+        unit_name = f"{entry_stem(stem, escaped_ref)}.service"
+        state = _systemctl_user(service, "is-active", unit_name)
+        if state.ok and state.stdout.strip() == "active" and unit_name not in active_units:
+            active_units.append(unit_name)
+
+    stale_active = False
+    seen_stems: set[str] = set()
+    for unit_stem in stale_unit_names:
+        if unit_stem in seen_stems:
+            continue
+        seen_stems.add(unit_stem)
+        stale_active = _stop_stale_unit(service, f"{unit_stem}.service") or stale_active
+
+    for path in [*(item[0] for item in stale_files), *stale_source_files]:
+        if path.is_symlink() or path.exists():
+            path.unlink()
+            written.append(f"removed {path}")
+
+    wants_dirs = [user_unit_dir(service)]
+    if escaped_ref:
+        wants_dirs.append(user_unit_dir(service, escaped_ref))
+    for wants_dir in wants_dirs:
+        wants = wants_dir / "default.target.wants"
+        if not wants.is_dir():
+            continue
+        for stem in seen_stems:
+            for name in (f"{stem}.service", stem):
+                link = wants / name
+                if link.is_symlink() or link.is_file():
+                    link.unlink()
+                    written.append(f"removed {link}")
+
+    if record.uid:
+        for stem in seen_stems:
+            for directory in (
+                paths.admin_dropin_dir(record.uid, stem),
+                paths.admin_pod_dropin_dir(record.uid, stem),
+            ):
+                _remove_guarden_dropin(directory)
+    stale_dropin_names = {
+        f"{stem}{kind}"
+        for stem in seen_stems
+        for kind in (".container.d", ".pod.d")
+    }
+    for parent in (target_dir, service_dir):
+        if parent.is_dir():
+            for directory in sorted(parent.iterdir()):
+                if directory.name in stale_dropin_names:
+                    _remove_guarden_dropin(directory)
+
+    reload_result = _systemctl_user(service, "daemon-reload")
+    if not reload_result.ok:
+        detail = errors.oneline(reload_result.stderr.strip() or reload_result.stdout.strip())
+        raise errors.GuardenError(
+            f"{service}: systemctl --user --machine {service}@ daemon-reload failed after "
+            f"removing stale units: {detail or reload_result.returncode}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    for stem in seen_stems:
+        unit_name = f"{stem}.service"
+        state = _systemctl_user(
+            service, "show", unit_name, "--property=LoadState", "--value"
+        )
+        if not state.ok or state.stdout.strip() != "not-found":
+            detail = errors.oneline(state.stderr.strip() or state.stdout.strip())
+            raise errors.GuardenError(
+                f"{service}: the stale unit {unit_name} is still known to the user manager "
+                f"after daemon-reload: {detail or state.stdout.strip() or state.returncode}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+
+    for path, container_name in container_names:
+        ps = tool.call(
+            tool.runuser_as(service, "podman", "ps", "-a", "--format", "{{.Names}}"),
+            cwd=paths.service_home(service),
+        )
+        if not ps.ok:
+            if stale_active:
+                detail = errors.oneline(ps.stderr.strip() or ps.stdout.strip())
+                raise errors.GuardenError(
+                    f"{service}: podman could not verify that stale container {container_name} "
+                    f"is gone: {detail or ps.returncode}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            continue
+        names = {line.strip() for line in ps.stdout.splitlines() if line.strip()}
+        if container_name in names:
+            tool.call(
+                tool.runuser_as(service, "podman", "rm", "-f", container_name),
+                cwd=paths.service_home(service),
+            )
+            again = tool.call(
+                tool.runuser_as(service, "podman", "ps", "-a", "--format", "{{.Names}}"),
+                cwd=paths.service_home(service),
+            )
+            remaining = {line.strip() for line in again.stdout.splitlines() if line.strip()}
+            if not again.ok or container_name in remaining:
+                detail = errors.oneline(again.stderr.strip() or again.stdout.strip())
+                raise errors.GuardenError(
+                    f"{service}: stale container {container_name} is still present after "
+                    f"podman rm -f" + (f": {detail}" if detail else ""),
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+
+    for unit_name in active_units:
+        result = _systemctl_user(service, "restart", unit_name)
+        if not result.ok:
+            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+            raise errors.GuardenError(
+                f"{service}: restarting {unit_name} after removing the stale sidecar failed: "
+                f"{detail or result.returncode}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
 
 
 QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")

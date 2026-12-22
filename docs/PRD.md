@@ -109,10 +109,10 @@ decided by the track.
 another user's podman network, and a container's `127.0.0.1` is its own loopback — pasta
 exposes the host's loopback at exactly one alias. So there is one shared namespace, and the
 name a consumer resolves is written by the renderer as `AddHost=` into the consumer's own
-units. There is no name map between services and guarden no longer writes `/etc/hosts`: `roots`
-generates `/var/lib/guarden/tunnel/hosts` and the cloudflared pod's pinned DNS sidecar serves
-the tunnel's HTTP hostnames (the dashboard and every tunnel-destination route) from a directory
-mount on `127.0.0.1:5353`. That is
+units. There is no name map between services; `roots` generates the canonical
+`/var/lib/guarden/tunnel/hosts` list and root `weedr hosts sync` converges a fenced block in host
+`/etc/hosts` serving the tunnel's HTTP hostnames (the dashboard and every tunnel-destination
+route) through systemd-resolved's `127.0.0.53` stub. That is
 resolution and not reach. The isolation that exists is uid-matched firewall rules on declared
 edges, whose exact limits are stated in the spec rather than implied.
 

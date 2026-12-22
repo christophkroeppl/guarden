@@ -1915,8 +1915,74 @@ def _program_bytes(program: str) -> str:
     return f"{SHEBANG}\n{_with_bootstrap(body)}"
 
 
+RETIRED_INSTALLED = (
+    paths.LIBDIR / "guarden" / "tunnel_dns.py",
+    paths.MODULES / "cloudflared" / "cloudflared-production" / ".guarden" / "quadlet"
+    / "cloudflared-dns.container",
+)
+
+
+def _ignored_owned(relative: Path) -> bool:
+    return "__pycache__" in relative.parts or relative.suffix == ".pyc"
+
+
+def _owned_files(root: Path) -> dict[Path, Path]:
+    out: dict[Path, Path] = {}
+    if not root.is_dir():
+        return out
+    for current, directories, files in os.walk(root):
+        base = Path(current)
+        directories[:] = [name for name in directories if name != "__pycache__"]
+        for name in files:
+            path = base / name
+            relative = path.relative_to(root)
+            if _ignored_owned(relative):
+                continue
+            out[relative] = path
+    return out
+
+
+def _extras(source: Path, installed: Path) -> list[Path]:
+    source_files = _owned_files(source)
+    return sorted(
+        path
+        for relative, path in _owned_files(installed).items()
+        if relative not in source_files
+    )
+
+
+def _prune_empty_dirs(root: Path) -> None:
+    if not root.is_dir():
+        return
+    for current, directories, files in os.walk(root, topdown=False):
+        base = Path(current)
+        if base == root:
+            continue
+        if base.name == "__pycache__":
+            continue
+        try:
+            base.rmdir()
+        except OSError:
+            pass
+
+
+def _remove_extras(source: Path, installed: Path) -> None:
+    for path in _extras(source, installed):
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+    _prune_empty_dirs(installed)
+
+
+def _remove_retired() -> None:
+    for path in RETIRED_INSTALLED:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+        _prune_empty_dirs(path.parent)
+
+
 def _install_programs() -> None:
     source = _source_tree()
+    _remove_retired()
     binaries = paths.BIN
     for program in _PROGRAMS:
         h.write_file(binaries / program, _program_bytes(program), 0o755)
@@ -1929,8 +1995,12 @@ def _install_programs() -> None:
             continue
         h.run_or_die("install", "-m", "0644", "-o", "root", "-g", "root",
                      str(module), str(target))
+    if source.resolve() != paths.LIBDIR.resolve():
+        _remove_extras(source / "guarden", paths.LIBDIR / "guarden")
+    else:
+        _prune_empty_dirs(paths.LIBDIR / "guarden")
     templates = source / "guarden" / "templates"
-    if templates.is_dir():
+    if templates.is_dir() and templates.resolve() != paths.TEMPLATES.resolve():
         h.run_or_die("cp", "-r", "-T", str(templates), str(paths.TEMPLATES))
 
 
@@ -1940,8 +2010,10 @@ def _programs_installed() -> bool:
     Contents, not existence: a program or a module that kept its name and changed
     its bytes was never re-installed, so the host kept running the old code. A
     host with no checkout reads the installed tree back, and has nothing to
-    compare.
+    compare; retired installed files are still drift.
     """
+    if any(path.is_symlink() or path.exists() for path in RETIRED_INSTALLED):
+        return False
     source = _checkout()
     if source is None:
         return all((paths.BIN / program).is_file() for program in _PROGRAMS)
@@ -1957,6 +2029,8 @@ def _programs_installed() -> bool:
             return False
         if installed.read_bytes() != module.read_bytes():
             return False
+    if _extras(source / "guarden", paths.LIBDIR / "guarden"):
+        return False
     return True
 
 
@@ -2004,6 +2078,8 @@ def _templates_installed() -> bool:
     """
     installed = paths.TEMPLATES
     source = _source_tree() / "guarden" / "templates"
+    if not source.is_dir() or source.resolve() == installed.resolve():
+        return True
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         target = installed / relative
@@ -2013,6 +2089,8 @@ def _templates_installed() -> bool:
             continue
         if not target.is_file() or target.read_bytes() != path.read_bytes():
             return False
+    if source.resolve() != installed.resolve() and _extras(source, installed):
+        return False
     return True
 
 
@@ -2072,6 +2150,8 @@ def _install_templates() -> None:
         mode = "0755" if os.access(path, os.X_OK) else "0644"
         h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
                      str(path), str(target))
+    if source.is_dir() and source.resolve() != paths.TEMPLATES.resolve():
+        _remove_extras(source, paths.TEMPLATES)
 
 
 def _packagelist_source() -> Path:
@@ -2114,18 +2194,21 @@ def _packagelist_installed() -> bool:
 
 def _install_modules() -> None:
     source = _modules_source()
-    for module in sorted(path for path in source.iterdir() if path.is_dir()):
-        target = paths.MODULES / module.name
-        h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root", str(target))
-        for path in sorted(module.rglob("*")):
-            relative = path.relative_to(module)
-            if path.is_dir():
-                h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
-                             str(paths.MODULES / module.name / relative))
-                continue
-            mode = "0755" if os.access(path, os.X_OK) else "0644"
-            h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
-                         str(path), str(paths.MODULES / module.name / relative))
+    _remove_retired()
+    if source.resolve() != paths.MODULES.resolve():
+        for module in sorted(path for path in source.iterdir() if path.is_dir()):
+            target = paths.MODULES / module.name
+            h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root", str(target))
+            for path in sorted(module.rglob("*")):
+                relative = path.relative_to(module)
+                if path.is_dir():
+                    h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
+                                 str(paths.MODULES / module.name / relative))
+                    continue
+                mode = "0755" if os.access(path, os.X_OK) else "0644"
+                h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
+                             str(path), str(paths.MODULES / module.name / relative))
+        _remove_extras(source, paths.MODULES)
     h.run_or_die("chown", "-R", "root:root", str(paths.MODULES))
 
 
@@ -2147,8 +2230,10 @@ def _modules_installed() -> bool:
     Contents, not existence: an edited file kept its name and was never
     re-installed, so the host kept the old bytes.
     """
+    if any(path.is_symlink() or path.exists() for path in RETIRED_INSTALLED):
+        return False
     source = _modules_source()
-    if source == paths.MODULES:
+    if source.resolve() == paths.MODULES.resolve():
         return True
     for path in sorted(source.rglob("*")):
         if not path.is_file():
@@ -2158,6 +2243,8 @@ def _modules_installed() -> bool:
             return False
         if installed.read_bytes() != path.read_bytes():
             return False
+    if _extras(source, paths.MODULES):
+        return False
     return True
 
 
@@ -2488,6 +2575,31 @@ def install_items(
             lambda: h.run("systemctl", "is-enabled", "guarden-creds-boot.service").line
             == "enabled",
             lambda: h.run("systemctl", "enable", "guarden-creds-boot.service"),
+        ),
+        h.text_item(
+            "the hosts fence sync path unit is installed, and it watches "
+            "/var/lib/guarden/tunnel/",
+            hostpath(*SYSTEMD_DIR, "guarden-hosts.path"),
+            _template("guarden-hosts.path"),
+            0o644,
+        ),
+        h.text_item(
+            "the hosts fence sync oneshot is installed, and it writes the /etc/hosts fence",
+            hostpath(*SYSTEMD_DIR, "guarden-hosts.service"),
+            _template("guarden-hosts.service"),
+            0o644,
+        ),
+        Item(
+            "the hosts fence sync path unit is enabled, or a changed tunnel hosts list "
+            "waits for the next boot",
+            lambda: h.run("systemctl", "is-enabled", "guarden-hosts.path").line == "enabled",
+            lambda: h.run("systemctl", "enable", "guarden-hosts.path"),
+        ),
+        Item(
+            "the hosts fence sync path unit is running, or a changed tunnel hosts list is "
+            "not applied to /etc/hosts",
+            lambda: h.run("systemctl", "is-active", "guarden-hosts.path").line == "active",
+            lambda: h.run("systemctl", "start", "guarden-hosts.path"),
         ),
     ]
 

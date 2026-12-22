@@ -48,6 +48,14 @@ run soil packages --apply
 assert_not_rejected
 run soil install --apply
 assert_not_rejected
+assert_file_exists /etc/systemd/system/guarden-hosts.path
+assert_file_exists /etc/systemd/system/guarden-hosts.service
+assert_file_has /etc/systemd/system/guarden-hosts.path "PathChanged=/var/lib/guarden/tunnel/"
+assert_file_has /etc/systemd/system/guarden-hosts.service "Type=oneshot"
+assert_file_has /etc/systemd/system/guarden-hosts.service \
+    "ExecStart=/usr/lib/guarden/bin/weedr hosts sync"
+assert_enabled guarden-hosts.path
+assert_active guarden-hosts.path
 run soil storage --apply
 assert_file_exists /etc/systemd/system/guarden-snapper-cleanup.timer
 assert_file_exists /etc/systemd/system/guarden-snapper-cleanup.service

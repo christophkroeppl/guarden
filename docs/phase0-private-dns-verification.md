@@ -1,11 +1,14 @@
 # Phase 0: private-hostname resolver verification
 
 Date: 2026-12-19
-Status: historical. The private-route model this verified was removed on 2026-12-20
-(`2026-12-20-remove-cloudflare-api-reconciler.md`): hostnames and Access are the operator's, every
-tunnel route is an ingress row, and the DNS sidecar remains the resolver for the dashboard host
-and every tunnel-carried HTTP host (TCP tunnel routes are excluded). The VM
-evidence about `/etc/hosts` versus raw DNS queries still holds and is kept as history.
+Status: superseded and historical. The private-route model this verified was removed on 2026-12-20
+(`2026-12-20-remove-cloudflare-api-reconciler.md`): hostnames and Access are the operator's and
+every tunnel route is an ingress row. The later `2026-12-22-retire-tunnel-sidecar-plan.md` (v5)
+retired the pod-local DNS sidecar and `--dns-resolver-addrs` as well: cloudflared's default
+resolver path reaches host systemd-resolved, so root `weedr hosts sync` writes the fenced
+`/etc/hosts` block from `/var/lib/guarden/tunnel/hosts`. This document is kept only as historical
+VM evidence about `/etc/hosts` versus raw DNS queries (the later host fence carries every tunnel-carried HTTP host, TCP tunnel routes are excluded); its sidecar recommendation is
+superseded.
 
 ## Verdict
 

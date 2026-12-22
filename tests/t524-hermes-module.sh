@@ -130,3 +130,8 @@ assert_file_lacks "$slice" 'cloudflare ='
 assert_file_has "$slice" 'auth = false'
 assert_file_exists /var/lib/guarden/edge/dynamic/hermes-production.yml
 assert_file_has /var/lib/guarden/tunnel/hosts 'hermes.example.com'
+assert_file_lacks /var/lib/guarden/tunnel/hosts "localhost"
+run weedr hosts sync
+assert_exit 0
+assert_file_has /etc/hosts '10.0.2.2 hermes.example.com'
+assert_file_missing /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-dns.container

@@ -306,15 +306,16 @@ run systemctl --user --machine cloudflared-production@ stop cloudflared-producti
 assert_exit 0
 run systemctl --user --machine cloudflared-production@ is-active cloudflared-production-restart.path
 [ "$GUARDEN_EXIT" != 0 ] || _fail "cloudflared-production-restart.path did not stop"
-run weedr expose set pubadd-staging loopback
-assert_exit 0
 rm -rf /run/guarden/tunnel-restart
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+run weedr expose set pubadd-staging loopback
 assert_exit 0
 assert_one_diagnostic "warning:"
 assert_stderr_has "/run/guarden/tunnel-restart"
 assert_file_lacks "$tunnel_config" 'hostname: "staging.added.guarden"'
 assert_file_missing "$marker"
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_file_lacks "$tunnel_config" 'hostname: "staging.added.guarden"'
 sleep 2
 [ "$(start_ts)" = "$final_ts" ] \
     || _fail "a missing marker directory still restarted cloudflared-production.service"

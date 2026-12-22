@@ -29,6 +29,9 @@ export GUARDEN_PREFIX=/
 # both back.
 rm -f /etc/guarden/guarden.toml
 rm -rf /usr/lib/guarden
+systemctl disable --now guarden-hosts.path >/dev/null 2>&1 || :
+rm -f /etc/systemd/system/guarden-hosts.path /etc/systemd/system/guarden-hosts.service
+systemctl daemon-reload >/dev/null 2>&1 || :
 etcd_before=$(stat -c %y /etc/guarden)
 
 run soil install --check
@@ -148,6 +151,15 @@ assert_file_has /etc/systemd/system/guarden-creds-boot.service \
 assert_file_has /etc/systemd/system/guarden-creds-boot.service "WantedBy=multi-user.target"
 assert_file_has /etc/systemd/system/guarden-creds-boot.service "After=snapperd.service"
 assert_file_has /etc/systemd/system/guarden-creds.path "PathChanged=/etc/guarden/creds/"
+assert_file_exists /etc/systemd/system/guarden-hosts.path
+assert_file_exists /etc/systemd/system/guarden-hosts.service
+assert_file_has /etc/systemd/system/guarden-hosts.path "PathChanged=/var/lib/guarden/tunnel/"
+assert_file_has /etc/systemd/system/guarden-hosts.path "Unit=guarden-hosts.service"
+assert_file_has /etc/systemd/system/guarden-hosts.path "WantedBy=multi-user.target"
+assert_file_has /etc/systemd/system/guarden-hosts.service "Type=oneshot"
+assert_file_has /etc/systemd/system/guarden-hosts.service \
+    "ExecStart=/usr/lib/guarden/bin/weedr hosts sync"
+assert_file_lacks /etc/systemd/system/guarden-hosts.service "RemainAfterExit"
 
 # **Both of the pair are enabled, and the boot oneshot was not.** It carries
 # WantedBy=multi-user.target, so `enable` is the only thing that makes boot
@@ -158,6 +170,8 @@ assert_file_has /etc/systemd/system/guarden-creds.path "PathChanged=/etc/guarden
 # this is the converge that enables them.
 assert_enabled guarden-creds.path
 assert_enabled guarden-creds-boot.service
+assert_enabled guarden-hosts.path
+assert_active guarden-hosts.path
 
 # `soil install --apply` converges the firewall phase after the install items,
 # so the templates exist when the unit is written and the default rules load.

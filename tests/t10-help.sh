@@ -31,7 +31,7 @@ assert_subcommands weedr share issue revoke list reconcile
 assert_subcommands weedr expose set unset list
 assert_subcommands weedr basicauth off on list
 assert_subcommands weedr module list add remove
-assert_subcommands weedr hosts retire
+assert_subcommands weedr hosts sync
 assert_subcommands weedr project list add remove keys grant revoke
 assert_subcommands furrow preview drop
 assert_subcommands furrow queue list show

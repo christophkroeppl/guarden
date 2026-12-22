@@ -1,8 +1,0 @@
-[Unit]
-Description=the tunnel's pod-local DNS responder for private hostnames
-
-[Container]
-Image=docker.io/library/python:3.12.16-alpine3.23
-Volume=/usr/lib/guarden/lib/guarden/tunnel_dns.py:/tunnel_dns.py:ro
-Volume=/var/lib/guarden/tunnel:/var/lib/guarden/tunnel:ro
-Exec=/usr/local/bin/python3 /tunnel_dns.py --hosts /var/lib/guarden/tunnel/hosts --bind 127.0.0.1 --port 5353

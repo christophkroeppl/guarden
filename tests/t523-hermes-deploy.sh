@@ -124,9 +124,10 @@ sshd_before=$(sha256sum /etc/ssh/sshd_config | awk '{print $1}')
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
 
-# A tunnel route is an ordinary ingress row now; the generated hosts file
-# carries the dashboard and every tunnel HTTP host, so cloudflared resolves
-# hermes through its pod-local DNS sidecar by hostname.
+# A tunnel route is an ordinary ingress row now; the generated canonical hosts
+# list carries the dashboard and every tunnel HTTP host, and root hosts sync
+# installs its fence in /etc/hosts so cloudflared resolves hermes through the
+# default resolver chain.
 tunnel=/var/lib/guarden/tunnel/config.yml
 hosts_file=/var/lib/guarden/tunnel/hosts
 if [ ! -f "$tunnel" ]; then
@@ -141,6 +142,12 @@ fi
 assert_file_has "$tunnel" '- service: http_status:404'
 assert_file_exists "$hosts_file"
 assert_file_has "$hosts_file" 'hermes.example.com'
+assert_file_lacks "$hosts_file" "localhost"
+run weedr hosts sync
+assert_exit 0
+assert_file_has /etc/hosts '# BEGIN guarden cloudflared (managed — do not edit)'
+assert_file_has /etc/hosts '10.0.2.2 hermes.example.com'
+assert_file_missing /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-dns.container
 assert_file_has /var/lib/guarden/registry/hermes-production.toml \
     '"hermes.example.com" = "hermes.example.com"'
 assert_file_lacks /var/lib/guarden/registry/hermes-production.toml '${domain}'

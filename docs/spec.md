@@ -219,9 +219,21 @@ to it.
   stakes/<service>:<vol>@<num>  one file per pinned snapshot
   queue/<request>.json  deploy requests
   staging/<project>/<sha>/  a poke's unpacked source
+  tunnel/config.yml  tunnel ingress rows, written and swept by roots
+  tunnel/hosts  canonical `<ingress.alias> <host>` list of tunnel HTTP hosts,
+  written and swept by roots, with no synthetic localhost entries; read
+  only by root `weedr hosts sync`
 /var/lib/guarden/removed/<service>/<time>/<vol>/  volumes moved aside by a removal
 /run/guarden/locks/  one flock file per resource. tmpfs, gone on reboot.
 /run/guarden/tunnel-restart/  tunnel-config change marker written by roots. tmpfs, gone on reboot.
+/etc/hosts  host resolver file; root `weedr hosts sync` writes exactly one fenced
+  `# BEGIN guarden cloudflared (managed — do not edit)` / `# END guarden cloudflared`
+  block from `/var/lib/guarden/tunnel/hosts` under the `hosts` lock, preserving
+  every byte outside the fence; created `0644 root` when absent, symlinks and
+  non-regular targets refused, identical bytes a no-op
+/etc/resolv.conf  host resolver configuration; root `weedr hosts sync` requires
+  it to name the systemd-resolved stub `127.0.0.53` when managed entries are
+  active and probes that stub over raw UDP and TCP before and after writing
 /etc/snapper/configs/<service>-<vol>  written by soil, converged to a fixed value set
 ```
 
@@ -310,6 +322,7 @@ program writes into is `0770`; a directory it only reads is `0750`.
 | `/etc/guarden/creds/` | `0700` | `root` | |
 | `/etc/sudoers.d/guarden` | `0440` | `root:root` | `soil install`. **The capability split, as a file** — it grants the `hose` account the deploy verbs and nothing else (§5.1). The mode is part of the row: a grant the grantee can read is a grant the grantee can edit, and sudo refuses a world-writable sudoers file outright |
 | `/etc/ssh/authorized_keys.d/hose` | `0644` | `root` | |
+| `/etc/hosts` | `0644` when created; existing mode/owner preserved | `root:root` when created | root `weedr hosts sync`, under the `hosts` lock. Only the single fenced block changes; every byte outside it is preserved, symlinks and non-regular targets are refused, identical bytes are a no-op |
 | `/etc/containers/`, `/etc/containers/systemd/`, `/etc/containers/systemd/users/` | `0755` | `root:root` | `weedr service add`/`ingest`, creating the uid-scoped search path. **Traversable by every uid, because the generator walks it as the service user** — a `0750` would refuse the service its own units, and the umask's answer is not a mode (the same defect `/var/lib/guarden` had) |
 | `/etc/containers/systemd/users/<uid>/` | `0755` | `root:root` | `weedr service add`/`ingest`. The same traverse grant, one level down: the generator reads it as the service user |
 | `/etc/containers/systemd/users/<uid>/<pod>.pod.d/` | `0755` | `root:root` | the mutator, installing the keep-id drop-in. One directory per pod, and the admin's own file in it is never touched |
@@ -320,8 +333,8 @@ program writes into is `0770`; a directory it only reads is `0750`.
 
 `/run/guarden/locks/` is `2770 root:guarden` because `guarden` and root both take these locks
 — `queue` and `deploy-*` are taken by `furrow` as the `guarden` user, and the remaining names
-(`registry`, `firewall`, `snapshots`, `projects`, `overrides`, `modules`, `preview-cap`, `swap-fstab`) by
-root-only callers. The setgid bit makes a newly created lock file group `guarden` whatever the
+(`registry`, `firewall`, `ssh`, `snapshots`, `projects`, `overrides`, `modules`, `preview-cap`,
+`swap-fstab`, `hosts`) by root-only callers. The setgid bit makes a newly created lock file group `guarden` whatever the
 caller, and `conf.lock` states `0664` on creation because `open`'s mode is filtered by the
 caller's umask: without both, a root-created `deploy-<service>.lock` under the usual `022` is
 `0644 root:root` and the next `furrow deploy` of that service cannot open it for append. It is not
@@ -1030,19 +1043,21 @@ The lock names, and the composite operation each one covers:
 | `projects` | a project's allowlist edit. **Not** the dispatch decision: `projects.toml` is root-owned `0444` and only root writes it, so a reader of it has nothing to serialise — `hose` takes this lock never, and §3.5's rule that a reader takes no lock is what makes that true rather than accidental |
 | `overrides` | a read of every service's overrides, the change, and the write |
 | `firewall` | **the whole render, the diff, and the install of `50-services.conf` and every `services/<name>.conf`** — without it two concurrent grants each render and the stale one installs last, silently dropping the other's rule |
+| `ssh` | a container-only SSH exposure or authorized-key edit: read, change, write |
 | `snapshots` | the mark reconciler **and** the cleanup unit (§8.5) |
 | `swap-fstab` | the swapfile's fstab entry: read, replace or append, write (§8.7) |
+| `hosts` | the whole root-side `/etc/hosts` fence convergence: read `/var/lib/guarden/tunnel/hosts` and `/etc/hosts`, validate, compute the bytes, write, flush the resolver cache, and verify the first managed name through the raw DNS stub; never nested (§7.3) |
 | `queue` | enqueue, dequeue, and the state of an in-flight request |
 | `deploy-<service>` | one deploy of one **slot** service, end to end, so two deploys of the same service cannot overlap while different services proceed in parallel |
 | `deploy-<service>-<escaped-ref>` | the same, for one **instance**'s deploy. On a `kind = "instance"` track every instance of a service is deployed separately and is forked and rolled back separately, so one shared `deploy-<service>` lock would serialise an entire track's previews behind each other. The two names cannot collide: a `-` in a service name is a legal character, but the slot lock carries no ref and this one always does, and `<escaped-ref>` never contains a raw `/` |
 | `preview-cap` | counting instances and evicting, so two creates cannot both pass the cap |
 | `modules` | installing or removing a module's services, groups and grants |
 
-**Locks are taken in a fixed order, and the order is part of the contract.** Four of these
+**Locks are taken in a fixed order, and the order is part of the contract.** Several of these
 compose, and without an order two mutations can deadlock instead of serialising. The order is:
 
 ```
-modules  >  projects  >  overrides  >  registry  >  preview-cap  >  queue  >  firewall  >  snapshots  >  swap-fstab  >  deploy-*
+modules  >  projects  >  overrides  >  registry  >  preview-cap  >  queue  >  firewall  >  ssh  >  snapshots  >  swap-fstab  >  hosts  >  deploy-*
 ```
 
 Each program takes what it needs and releases before taking the next, and **never two at once**
@@ -1074,12 +1089,15 @@ takes the `modules` lock, goes through this protocol, and rewrites only the keys
 read-modify-write of `[modules] enabled` re-reads the file under the lock rather than trusting
 what it saw before it, so `soil install` seeding the list and `weedr module add` appending to it
 cannot lose one another. Two writers of one key is legal here because both take the lock; two
-writers of one key with neither taking it would not be. There is no `hosts` lock: a service's
-name goes into the consumer's own unit (§7.3), the tunnel's `/var/lib/guarden/tunnel/hosts` is
-written by `roots` and read by its pod-local DNS sidecar, and the old `weedr`-managed fenced
-`/etc/hosts` block is retired. The pin store is deliberately exempt from the protocol's
-locking: one file per snapshot, created and removed by name, never aggregated, so there is no
-read-modify-write to lose.
+writers of one key with neither taking it would not be. The `hosts` lock is the last named lock
+before `deploy-*`, and it covers the root-side read of `/var/lib/guarden/tunnel/hosts` and host
+`/etc/hosts`, the validation, the fence computation, the atomic byte-preserving write, the
+best-effort resolver cache flush, and the raw stub verification; never two locks nested (§7.3).
+A service's name still goes into the consumer's own unit (§7.3); the canonical
+`/var/lib/guarden/tunnel/hosts` list is written by `roots` and consumed by root
+`weedr hosts sync`, which owns the active fenced block in host `/etc/hosts`. The pin store is
+deliberately exempt from the protocol's locking: one file per snapshot, created and removed by
+name, never aggregated, so there is no read-modify-write to lose.
 
 ### 3.6 `/usr/lib/guarden/modules/<name>/module.toml`
 
@@ -2901,9 +2919,12 @@ environment and `podman inspect` to the service user/root, unlike the mount form
 written into the unit, rendered config, or logs. Operators plant the selected key with
 `weedr secret set cloudflared-production TUNNEL_TOKEN` or `TUNNEL_CREDENTIAL` as appropriate.
 
-`roots` writes `config.yml` and `hosts` atomically only when their rendered bytes differ: an
-identical sync changes neither file nor its mtime, and a hosts-only change leaves `config.yml`
-and the tunnel restart untouched. When `config.yml` changes, `roots` runs as `guarden` and also
+`roots` writes `config.yml` and the canonical `hosts` list atomically only when their rendered
+bytes differ: an identical sync changes neither file nor its mtime, and a hosts-only change
+leaves `config.yml` and the tunnel restart untouched. The active host `/etc/hosts` fence is
+converged separately by root `weedr hosts sync`, triggered by `guarden-hosts.path` watching
+`/var/lib/guarden/tunnel/`; `furrow._sync_roots` waits a bounded time for the canonical list and
+the host fence to match and fails the deploy loudly if the watcher did not converge. When `config.yml` changes, `roots` runs as `guarden` and also
 writes `/run/guarden/tunnel-restart/generation`. That directory is runtime state on tmpfs: it is
 gone at boot and recreated by tmpfiles, and a boot with no marker needs no catch-up because the
 connector starts with the current config. The `cloudflared` module ships
@@ -3494,7 +3515,7 @@ kernel's packet path and therefore before any firewall rule is consulted. guarde
 rule of any kind for this hop. The three consequences that shape the rest of this section:
 
 - **The alias is a name, never a firewall destination.** It appears in `AddHost=` and in the
-  generated tunnel hosts file served by the cloudflared pod's DNS sidecar (§7.3). At the point
+  generated tunnel hosts file and root-managed fenced host `/etc/hosts` block (§7.3). At the point
   the host's `OUTPUT` chain sees the connection it is already `127.0.0.1:<publication>`, so
   every rendered rule's destination is `127.0.0.1`. `ingress.alias` is a *name the consumer
   resolves*; it is never a firewall destination, and a rule that matches on it matches nothing.
@@ -3582,28 +3603,44 @@ no alias — to the host's loopback alias. The edge's route target is
 generated environment variable per edge carries `DB_HOST` and `DB_PORT`, and for a database
 edge the credential arrives as `/run/secrets/DB_PASSWORD`.
 
-**The tunnel's resolver is pod-local, not a mounted `/etc/hosts` file.**
-`roots` writes `/var/lib/guarden/tunnel/hosts` with localhost entries and one
-`<ingress.alias> <host>` line for every HTTP host the tunnel carries — the dashboard when
-enabled and every tunnel-destination route, previews included — lowercased and deduplicated
-with the first occurrence winning. The cloudflared service is a pod (`cloudflared.pod`) with
-two pinned containers:
-`cloudflared-production.container` (`cloudflared-production.service`) and
-`cloudflared-dns.container` (`cloudflared-dns.service`), a small Python stdlib DNS responder. The sidecar mounts
-`/var/lib/guarden/tunnel` as a **directory** read-only, reads `/var/lib/guarden/tunnel/hosts` by
-path (re-reading it when the path's inode or metadata changes, so `roots`' atomic temp+rename
-writes apply live), answers A queries for generated names with the alias, returns `NOERROR` with
-zero answers (NODATA) for AAAA, serves UDP and TCP on `127.0.0.1:5353`, forwards all other queries
-to the container's `/etc/resolv.conf` nameservers, and tolerates a missing or empty hosts file.
-cloudflared starts after the sidecar (`After=cloudflared-dns.service`,
-`Requires=cloudflared-dns.service`) and runs
-`tunnel --config /etc/cloudflared/config.yml run --dns-resolver-addrs=127.0.0.1:5353`, so its
-virtual DNS path dials the sidecar directly rather than consulting `/etc/hosts`. The obsolete
-single-file `/etc/hosts` mount is gone; `/var/lib/guarden/tunnel:/etc/cloudflared:ro` remains the
-configuration mount. The old `weedr`-managed fenced block in the host `/etc/hosts` is retired by
-owned convergence with a backup; that writer no longer runs.
+**The tunnel's private resolver is the root-managed fenced block in host `/etc/hosts`.**
+`roots` writes `/var/lib/guarden/tunnel/hosts` as the canonical generated list: a header and
+only one `<ingress.alias> <host>` line for every HTTP host the tunnel carries — the dashboard
+when enabled and every tunnel-destination route, previews included — lowercased and
+deduplicated with the first occurrence winning, with no synthetic localhost entries; no
+entries sweeps the file. cloudflared `2026.11.0` has no hosts-file option and its virtual DNS
+path dials only the configured resolver address, so the sidecar and
+`--dns-resolver-addrs=127.0.0.1:5353` are gone; `cloudflared-production.container` runs
+`tunnel --config /etc/cloudflared/config.yml run` and keeps
+`/var/lib/guarden/tunnel:/etc/cloudflared:ro` as its configuration mount. The cloudflared
+service is one pod (`cloudflared.pod`) with one pinned container
+(`cloudflared-production.container`, `cloudflared-production.service`).
 
-A remotely managed tunnel applies Cloudflare's ingress, not this file. `--config` and the ingress rows in `/var/lib/guarden/tunnel/config.yml` are read by a locally managed connector only; when the tunnel is remotely managed, cloudflared applies the ingress stored in Cloudflare, and resetting that configuration leaves the tunnel remotely managed. Private-hostname traffic does not use ingress at all: with a hostname route in place, cloudflared resolves the requested HTTP host through its virtual DNS, whose resolver is the pod's DNS sidecar reading `/var/lib/guarden/tunnel/hosts`. The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries - the dashboard and every tunnel-destination route, previews included - because a name missing from it is a name cloudflared forwards upstream and cannot reach. TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried: they are plaintext slot routes and need a locally managed tunnel. Ordinary ingress rows are inert while the tunnel is remotely managed; `roots` still renders them for a locally managed host (`tunnel_auth = "file"`). For a remotely managed tunnel using `tunnel_auth = "token"`, before starting install the token with `weedr secret set cloudflared-production TUNNEL_TOKEN`; the environment secret is injected into the connector, `tunnel_id` must be empty, and the config omits the credential-file and tunnel rows.
+Root `weedr hosts sync` reads the canonical list under the `hosts` lock, validates aliases and
+hostnames strictly (the alias must equal root-owned `[ingress] alias`; malformed input leaves
+the fence untouched), and merges exactly one fence
+`# BEGIN guarden cloudflared (managed — do not edit)` / `# END guarden cloudflared` into
+`/etc/hosts`. Every byte outside the fence is preserved (including trailing newlines and CRLF);
+malformed fence markers fail safely; a missing canonical file is zero entries and removes the
+fence; a missing `/etc/hosts` is created `0644 root`, symlinks and non-regular targets are
+refused, and identical bytes are a no-op. When managed entries are non-empty the sync first
+requires `/etc/resolv.conf` to name the systemd-resolved stub `127.0.0.53` and probes that
+stub over raw UDP and TCP for a known hosts-file name (`localhost`), failing with the fence
+unchanged if the stub listens but does not answer. It writes the fence, runs `resolvectl
+flush-caches` best-effort (a visible warning on failure; resolved re-checks `/etc/hosts` at most
+every ~2 s, so a changed entry can be stale for up to that window), and then verifies the first
+managed hostname over raw UDP and TCP against the stub returns the configured alias; on failure
+it restores the previous `/etc/hosts` bytes and exits non-zero. Empty or missing canonical input
+always removes the fence without the resolver precondition. Operator entries outside the fence
+with a managed name produce a warning and are not touched; if both exist, systemd-resolved can
+return multiple addresses rather than a first-match precedence. The generated
+`guarden-hosts.path` watches `/var/lib/guarden/tunnel/` and triggers the oneshot
+`guarden-hosts.service` (`ExecStart=/usr/lib/guarden/bin/weedr hosts sync`); both are installed,
+enabled and the path unit started by `soil install`'s install phase. There is no backup per
+sync; `/var/lib/guarden/tunnel/hosts.pre-retirement.bak` is historical only. The fence is
+resolution only: it adds no firewall rule and no publication.
+
+A remotely managed tunnel applies Cloudflare's ingress, not this file. `--config` and the ingress rows in `/var/lib/guarden/tunnel/config.yml` are read by a locally managed connector only; when the tunnel is remotely managed, cloudflared applies the ingress stored in Cloudflare, and resetting that configuration leaves the tunnel remotely managed. Private-hostname traffic does not use ingress at all: with a hostname route in place, cloudflared resolves the requested HTTP host through the container resolver chain to the host's systemd-resolved stub, which answers from the fenced `/etc/hosts` block generated from `/var/lib/guarden/tunnel/hosts`. The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries - the dashboard and every tunnel-destination route, previews included - because a name missing from it is a name cloudflared forwards upstream and cannot reach. TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried: they are plaintext slot routes and need a locally managed tunnel. Ordinary ingress rows are inert while the tunnel is remotely managed; `roots` still renders them for a locally managed host (`tunnel_auth = "file"`). For a remotely managed tunnel using `tunnel_auth = "token"`, before starting install the token with `weedr secret set cloudflared-production TUNNEL_TOKEN`; the environment secret is injected into the connector, `tunnel_id` must be empty, and the config omits the credential-file and tunnel rows.
 
 The connector reads `config.yml` only at start. The module therefore also ships the generated
 user path unit `cloudflared-production-restart.path` and oneshot
@@ -3616,13 +3653,15 @@ which runs as the `cloudflared-production` user and executes
 `/usr/bin/systemctl --user restart cloudflared-production.service`. The unit also names
 `/var/lib/guarden/tunnel/config.yml`, but that path is not a working service-user watch because
 `/var/lib/guarden` is `0751`; the runtime marker is the trigger. An identical sync writes no
-marker and starts no restart, and a hosts-only change needs no restart because the sidecar
-re-reads `hosts` live. Three limits are part of the resolver mechanism:
+marker and starts no restart; a hosts-only change needs no connector restart because the root
+`guarden-hosts.path` watcher converges host `/etc/hosts` from the canonical file (systemd-resolved
+re-reads it within about 2 s). Three limits are part of the resolver mechanism:
 
-- The generated file is **generated and swept by roots**: an operator's own entries live in a
-  different source, not in this file.
-- The address is **`ingress.alias`** read from `guarden.toml`, so the alias and the firewall
-  analysis use one pinned value.
+- The generated canonical file is **generated and swept by roots**: an operator's own entries
+  live in `/etc/hosts` outside the fence, not in this file or the fenced block.
+- The address is **`ingress.alias`** read from `guarden.toml` and checked against every
+  canonical line by `weedr hosts sync`, so the alias and the firewall analysis use one pinned
+  value.
 - It is **resolution, not reach**: it adds no firewall accept and no publication, and a
   container's service name still resolves through its pod's `AddHost=`.
 
@@ -3850,8 +3889,8 @@ hostname route or Access application and holds no Cloudflare API token for route
 cloudflared no longer validates an Access JWT at the origin. Private hostname protection is
 configured in the Cloudflare dashboard (WARP baseline, or Access/Gateway policies), and
 `weedr share` is a separate time-bounded-grant feature with its own `[share]` token.
-The old `weedr`-managed `/etc/hosts` block is retired only by the explicit root verb
-`weedr hosts retire`, which keeps a backup.
+The root-managed fenced `/etc/hosts` block is active private-name resolution, converged by
+root `weedr hosts sync` (and by every `roots sync` caller and the `guarden-hosts.path` watcher).
 
 ### 7.6 Isolation between services
 

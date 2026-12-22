@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Minimal DNS client for the tunnel sidecar VM suite.
+"""Minimal raw DNS client for VM resolver probes.
 
-usage: tunnel_dns_probe.py --server 127.0.0.1 --port 5353 \
+usage: tunnel_dns_probe.py [--server ADDR] [--port PORT] \
     --query NAME:TYPE:udp ...
+
+Without --server it uses the first nameserver in /etc/resolv.conf (port 53).
 
 Prints one line per query:
     NAME TYPE TRANSPORT status=STATUS answers=N addresses=ADDR,ADDR
@@ -127,15 +129,36 @@ def parse_query(value: str) -> tuple[str, str, str]:
     return name, qtype.upper(), transport.lower()
 
 
+def resolver_from_resolv_conf(path: str = "/etc/resolv.conf") -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            for raw in handle:
+                line = raw.split("#", 1)[0].strip()
+                parts = line.split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    address = parts[1]
+                    ipaddress.ip_address(address)
+                    return address
+    except (OSError, ValueError):
+        pass
+    raise ValueError("no nameserver in /etc/resolv.conf")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--server", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=5353)
+    parser.add_argument("--server", default=None)
+    parser.add_argument("--port", type=int, default=None)
     parser.add_argument("--query", action="append", default=[])
     args = parser.parse_args(argv)
     if not args.query:
         sys.stderr.write("error: no --query given\n")
         return 2
+    try:
+        server = args.server or resolver_from_resolv_conf()
+    except ValueError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 2
+    port = args.port if args.port is not None else 53
     failed = False
     for spec in args.query:
         name, qtype_name, transport = parse_query(spec)
@@ -143,9 +166,9 @@ def main(argv: list[str] | None = None) -> int:
         query = build_query(name, QTYPES[qtype_name], query_id)
         try:
             if transport == "udp":
-                response = exchange_udp(args.server, args.port, query)
+                response = exchange_udp(server, port, query)
             else:
-                response = exchange_tcp(args.server, args.port, query)
+                response = exchange_tcp(server, port, query)
             if response[:2] != query[:2]:
                 raise ValueError("response id mismatch")
             status, answers, addresses = parse_response(response)

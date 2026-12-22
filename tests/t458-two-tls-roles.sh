@@ -123,22 +123,21 @@ assert_file_has "$tunnel" 'httpHostHeader: "web"'
 assert_file_has "$tunnel" "- service: http_status:404"
 
 assert_file_exists "$hosts"
-assert_file_has "$hosts" "127.0.0.1 localhost"
-assert_file_has "$hosts" "::1 localhost"
 assert_file_has "$hosts" "10.0.2.2 web"
+assert_file_lacks "$hosts" "127.0.0.1 localhost"
+assert_file_lacks "$hosts" "::1 localhost"
 
 cloudflared_units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
 cloudflared_unit=$cloudflared_units/cloudflared-production.container
-cloudflared_dns_unit=$cloudflared_units/cloudflared-dns.container
 assert_file_exists "$cloudflared_unit"
 assert_file_has "$cloudflared_unit" "cloudflared:2026.11.0"
-assert_file_has "$cloudflared_unit" "run --dns-resolver-addrs=127.0.0.1:5353"
+assert_file_has "$cloudflared_unit" "Exec=tunnel --config /etc/cloudflared/config.yml run"
+assert_file_lacks "$cloudflared_unit" "--dns-resolver-addrs"
+assert_file_lacks "$cloudflared_unit" "cloudflared-dns.service"
 assert_file_has "$cloudflared_unit" "Volume=/var/lib/guarden/tunnel:/etc/cloudflared:ro"
 assert_file_lacks "$cloudflared_unit" "/var/lib/guarden/tunnel/hosts:/etc/hosts:ro"
-assert_file_exists "$cloudflared_dns_unit"
-assert_file_has "$cloudflared_dns_unit" "Image=docker.io/library/python:3.12.16-alpine3.23"
-assert_file_has "$cloudflared_dns_unit" "Volume=/var/lib/guarden/tunnel:/var/lib/guarden/tunnel:ro"
-assert_file_lacks "$cloudflared_dns_unit" "/var/lib/guarden/tunnel/hosts:"
+assert_file_missing "$cloudflared_units/cloudflared-dns.container"
+assert_file_missing /usr/lib/guarden/lib/guarden/tunnel_dns.py
 assert_file_exists "$cloudflared_units/cloudflared.pod"
 
 tunnel_uid=$(getent passwd cloudflared-production | cut -d: -f3)
@@ -185,15 +184,33 @@ assert_stdout_has "dport $warp_pub"
 assert_stdout_has "dport $web_pub"
 assert_stdout_has "dport $app_pub"
 
+run weedr hosts sync
+assert_exit 0
+assert_file_has /etc/hosts '# BEGIN guarden cloudflared (managed — do not edit)'
+assert_file_has /etc/hosts '# END guarden cloudflared'
+assert_file_has /etc/hosts '10.0.2.2 web'
+
 cp /etc/hosts /tmp/t458-hosts-before
-printf '\n# BEGIN guarden cloudflared (managed — do not edit)\n10.0.2.2 old.example\n# END guarden cloudflared\n' >> /etc/hosts
-run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+python3 - /etc/hosts <<'PY'
+import re
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+text = re.sub(
+    r"(?ms)^# BEGIN guarden cloudflared[^\n]*\n.*?^# END guarden cloudflared\r?\n?",
+    "",
+    path.read_text(encoding="utf-8"),
+)
+path.write_text(
+    text + "\n# BEGIN guarden cloudflared (managed — do not edit)\n"
+    "10.0.2.2 old.example\n# END guarden cloudflared\n",
+    encoding="utf-8",
+)
+PY
+run weedr hosts sync
 assert_exit 0
-assert_file_has /etc/hosts 'old.example'
-run weedr hosts retire
-assert_exit 0
-assert_stdout_has "retired the guarden cloudflared"
 assert_file_lacks /etc/hosts 'old.example'
-assert_file_has /var/lib/guarden/tunnel/hosts.pre-retirement.bak 'old.example'
+assert_file_has /etc/hosts '10.0.2.2 web'
 
 echo "ok t458-two-tls-roles.sh"
