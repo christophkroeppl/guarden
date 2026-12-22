@@ -901,11 +901,12 @@ def provider_publication(provider: str) -> int:
 def forward_auth(provider: str) -> str:
     """The middleware definition, aimed at the provider's own publication.
 
-    Forward-auth is one request to the provider, answered with a redirect to its
-    sign-in page or with 2xx carrying the header, so the address is
-    `<name>:<publication>` — the same form every route target uses (spec 7.3),
-    because the edge resolves the name through the `AddHost=` entry loom wrote
-    and a loopback address would be the host's, which a container does not share.
+    Forward-auth is one request to Authelia's `/api/authz/forward-auth`
+    endpoint, answered with a redirect to its sign-in page or with 2xx carrying
+    the identity headers; the service address is `<name>:<publication>` — the
+    same form every route target uses (spec 7.3), because the edge resolves the
+    name through the `AddHost=` entry loom wrote and a loopback address would
+    be the host's, which a container does not share.
     """
     return render.render_template(
         "edge-forward-auth.yml.j2",

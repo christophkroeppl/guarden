@@ -1,8 +1,20 @@
 # The authelia service, as a service: one user, one home, one unit directory.
 #
-# No volumes and no `state:`: a session or a key cache is not worth a snapshot,
-# and a forward-auth provider that owned its own key material would be a secret
-# outside the credential materialiser.
+# Authelia keeps its SQLite storage, notification output and the operator's
+# users file under `/data`, which is the snapshotted `authelia-data` state
+# volume. Sessions use Authelia's in-memory provider, so a container restart
+# ends sessions; the persisted state is the database and the users file.
+#
+# The configuration is a minimal generated template (domain-scoped cookie and
+# portal URL, one-factor default policy, filesystem notifier, local storage and
+# file authentication backend). The three secrets it needs are declared in the
+# schema and materialised as podman secrets, and the operator writes the users
+# file into the state volume before the first start.
+#
+# The upstream entrypoint runs `chown -R /config` before `su-exec`; the
+# read-only config bind and rootless context make that entrypoint unusable, so
+# the binary is the entrypoint and runs as container root mapped to the service
+# uid.
 #
 # The route is how sign-in is reached, and it is an ordinary `routes:` entry —
 # the edge still holds 80 and 443 and forwards them, and it dials this service's
@@ -11,15 +23,26 @@
 # **`auth: true` is declared here on purpose.** A provider behind itself cannot
 # answer its own sign-in page, and the fix for that is not "remember not to
 # declare it": `roots` withholds the middleware on the provider's own route
-# whatever the manifest says (roots.py:94-95) — the declaration stays true to
+# whatever the manifest says (roots.render_service) — the declaration stays true to
 # what the service is, and the route builder is where the rule lives. Shipping
 # the declaration is what keeps that rule honest — the one manifest in the tree
 # that asks for the middleware and must not get it.
 project: authelia
 units: .guarden/quadlet/
+schema: .guarden/.env.schema
+
+state:
+  - authelia-data
+
+entrypoint:
+  - /app/authelia
+
+config_files:
+  - source: templates/configuration.yml.j2
+    target: /config/configuration.yml
 
 routes:
   - container: authelia
-    port: 9000
+    port: 9091
     host: authelia.${domain}
     auth: true

@@ -227,6 +227,19 @@ class RenderServiceTest(unittest.TestCase):
         )
 
 
+class ForwardAuthTest(unittest.TestCase):
+    def test_forward_auth_targets_authelia_endpoint_and_identity_headers(self) -> None:
+        with mock.patch.object(roots, "provider_publication", return_value=20000):
+            body = roots.forward_auth("authelia-production")
+        self.assertIn(
+            'address: "http://authelia-production:20000/api/authz/forward-auth"', body
+        )
+        self.assertIn("trustForwardHeader: true", body)
+        for header in ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name"):
+            self.assertIn(f"- {header}", body)
+        self.assertNotIn("X-Guarden-Authenticated-User", body)
+
+
 class ControlSurfaceGrantsTest(unittest.TestCase):
     def records(self, control_surface: bool):
         return SimpleNamespace(

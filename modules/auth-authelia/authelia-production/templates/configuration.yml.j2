@@ -1,0 +1,46 @@
+{% set ns = namespace(portal='') %}
+{% for route in routes %}
+{% if route.container == 'authelia' and not ns.portal %}
+{% set ns.portal = route.host %}
+{% endif %}
+{% endfor %}
+{% set portal_host = ns.portal | lower %}
+{% set cookie_domain = domain | lower %}
+{% if domain and not portal_host %}
+{{ refuse("the authelia route has no allocated host, so authelia_url cannot be derived") }}
+{% endif %}
+{% if domain and '.' not in cookie_domain %}
+{{ refuse("Authelia requires a dotted session cookie domain, but [host] domain " ~ domain ~ " gives " ~ (cookie_domain or "<none>") ~ "; set a multi-label [host] domain") }}
+{% endif %}
+theme: 'auto'
+
+server:
+  address: 'tcp://:9091/'
+
+log:
+  level: 'info'
+  format: 'text'
+
+ntp:
+  disable_startup_check: true
+
+session:
+  cookies:
+    - domain: '{{ cookie_domain }}'
+      authelia_url: 'https://{{ portal_host }}'
+
+authentication_backend:
+  file:
+    path: '/data/users.yml'
+
+access_control:
+  default_policy: 'one_factor'
+
+storage:
+  local:
+    path: '/data/db.sqlite3'
+
+notifier:
+  disable_startup_check: true
+  filesystem:
+    filename: '/data/notification.txt'

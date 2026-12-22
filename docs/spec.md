@@ -2845,7 +2845,27 @@ that quietly lost its login.
 With the auth-authelia module installed, a route declaring `auth: true` gets the forward-auth rule aimed
 at the service named in `/etc/guarden/edge/auth-provider`, which must be the name of an
 existing service in a gated track; anything else is exit `1` and no configuration is written.
-The auth service's own routes never carry the rule. With the module **not** installed, `roots`
+The middleware is `guarden-forward-auth`, whose `forwardAuth` address is
+`http://<provider>:<publication>/api/authz/forward-auth` with `trustForwardHeader: true` and
+`authResponseHeaders` carrying `Remote-User`, `Remote-Groups`, `Remote-Email` and `Remote-Name`.
+The former `X-Guarden-Authenticated-User` response header is not emitted or forwarded.
+The `auth-authelia` module ships a real Authelia deployment:
+`docker.io/authelia/authelia:4.39.28@sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54`,
+listening on `9091`, with route host `authelia.${domain}`, a generated minimal configuration at
+`/config/configuration.yml` (session cookie domain and `authelia_url` derived from the host domain
+and the allocated portal route host, file authentication backend, SQLite local storage,
+filesystem notifier, one-factor default access policy), and a snapshotted `authelia-data` state
+volume mounted at `/data` holding the storage database and the operator-provided
+`/data/users.yml`. A single-label `[host] domain` is refused at render time with a named error,
+because Authelia rejects a dot-less session cookie domain. The edge's uid is accepted on the
+provider publication independently of the
+provider route's exposure. Its required credentials are `AUTHELIA_SESSION_SECRET`,
+`AUTHELIA_STORAGE_ENCRYPTION_KEY` and
+`AUTHELIA_IDENTITY_VALIDATION_RESET_PASSWORD_JWT_SECRET`, materialised as podman secrets and
+referenced through the `_FILE` environment variables. The service's own liveness endpoint is
+`/api/health`; sessions use Authelia's in-memory provider, so a restart resets sessions while the
+state volume persists the database and users file. The auth service's own routes never carry the
+forward-auth rule. With the module **not** installed, `roots`
 emits the route without a middleware and writes a single `warning:` line naming the service and
 the route, once, on every sync — so `auth: true` in a manifest is never silently ignored.
 

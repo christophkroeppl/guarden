@@ -635,6 +635,22 @@ def _checked(outcome: service.Outcome) -> int:
     return 1
 
 
+def _render_edge_units() -> None:
+    """Re-render every enabled edge module's units from the current registry."""
+    config = config_mod.load()
+    for module in config.modules:
+        try:
+            entry = modules.read(module).edge()
+        except errors.GuardenError:
+            continue
+        if entry is None:
+            continue
+        if registry.load(entry.name) is None:
+            continue
+        units.report(units.install(modules.source_of(module, entry.name), entry.name))
+        return
+
+
 def _edge_units(name: str) -> None:
     """Re-render the edge's own units when this service gave it something to name.
 
@@ -647,18 +663,7 @@ def _edge_units(name: str) -> None:
     record = registry.load(name)
     if record is None or not record.route_hosts:
         return
-    config = config_mod.load()
-    for module in config.modules:
-        try:
-            entry = modules.read(module).edge()
-        except errors.GuardenError:
-            continue
-        if entry is None:
-            continue
-        if registry.load(entry.name) is None:
-            return
-        units.report(units.install(modules.source_of(module, entry.name), entry.name))
-        return
+    _render_edge_units()
 
 
 def _filter_set(name: str) -> None:
@@ -2143,6 +2148,7 @@ def _install_module(module: modules.Module, config) -> int:
         )
         sys.stdout.write(f"{entry.name} uid {outcome.uid}\n")
         units.report(units.install(source, entry.name))
+        _edge_units(entry.name)
         if module.name == GATE_MODULE:
             acme_dir = paths.service_tree(entry.name) / "volume" / "acme"
             acme_dir.mkdir(parents=True, exist_ok=True)
@@ -2469,6 +2475,7 @@ def _module_remove(args) -> int:
             return failure.code
 
     _remove_module(config, module)
+    _render_edge_units()
     if module.name == GATE_MODULE:
         basicauth.drop_policy()
         sys.stdout.write(f"removed the basic auth policy from {basicauth.POLICY}\n")

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from guarden import (
     conf,
+    edgeconf,
     edges,
     errors,
     hosttool,
@@ -516,12 +517,23 @@ def _service_accept_map(
     with a human-readable reason for each uid's presence.
 
     Returns ``{service: {port: {uid: reason}}}``.  The reason is one of
-    ``own``, ``admin``, ``consumer:<name>``, ``edge:<name>`` or
-    ``tunnel:<name>``.
+    ``own``, ``admin``, ``consumer:<name>``, ``edge:<name>``,
+    ``auth-provider:<name>`` or ``tunnel:<name>``.
     """
     edge = edge_uids()
     connector = tunnel_connector_uids(config)
     tunnel_tls = _edge_tunnel_targets(config)
+    try:
+        auth_provider = edgeconf.read_marker()
+    except errors.GuardenError as failure:
+        sys.stderr.write(
+            errors.warn(
+                f"the auth provider marker could not be read: {failure.message}; the edge's "
+                f"accept on the provider is not rendered"
+            )
+            + "\n"
+        )
+        auth_provider = None
     everything = [
         record for record in (registry.load(n) for n in registry.names())
         if record is not None
@@ -543,6 +555,9 @@ def _service_accept_map(
         allowed: dict[int, dict[int, str]] = {}
         claimants = consumers.get(record.service, {})
         edge_names = routed.get(record.service, set())
+        provider_names = (
+            route_publications(record) if record.service == auth_provider else set()
+        )
         tunnel_names = tunnelled.get(record.service, set())
         tcp_names = tcp_route_containers(record)
 
@@ -559,10 +574,12 @@ def _service_accept_map(
                 for c_uid in sorted(claimants.get(port, set())):
                     c_name = uid_to_name.get(c_uid, str(c_uid))
                     _add(port, c_uid, f"consumer:{c_name}")
-                if record.uid in edge or name in edge_names:
+                provider_edge = name in provider_names
+                if record.uid in edge or name in edge_names or provider_edge:
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
-                        _add(port, e_uid, f"edge:{e_name}")
+                        reason = f"auth-provider:{e_name}" if provider_edge else f"edge:{e_name}"
+                        _add(port, e_uid, reason)
                 if name in tunnel_names and (name not in edge_names or name in tcp_names):
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
@@ -590,10 +607,12 @@ def _service_accept_map(
                 if registry.is_control_surface(record) and name == publications.API:
                     continue
                 _add(port, record.uid, "own")
-                if record.uid in edge or name in edge_names:
+                provider_edge = name in provider_names
+                if record.uid in edge or name in edge_names or provider_edge:
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))
-                        _add(port, e_uid, f"edge:{e_name}")
+                        reason = f"auth-provider:{e_name}" if provider_edge else f"edge:{e_name}"
+                        _add(port, e_uid, reason)
                 if name in tunnel_names and name not in edge_names:
                     for e_uid in sorted(edge):
                         e_name = uid_to_name.get(e_uid, str(e_uid))

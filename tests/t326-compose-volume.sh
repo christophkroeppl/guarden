@@ -135,8 +135,9 @@ assert_stderr_empty
 # **A service that provides no `db` kind is not refused, and this is the
 # counter-example that keeps the rule honest.** A stateless service has no
 # data to lose, and refusing it would be wrong rather than strict: the
-# modules' own services (traefik, homepage, authelia, cloudflared) declare no
-# volume at all and must keep rendering. So does a reachability provider: the
+# modules' own services (traefik, homepage, cloudflared) declare no volume at
+# all and must keep rendering, and authelia declares one only because it keeps
+# state. So does a reachability provider: the
 # operator's own bitcoind provides `bitcoin` and declares no volume, which is
 # correct for guarden — guarden writes nothing into it.
 #
