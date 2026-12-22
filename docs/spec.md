@@ -414,7 +414,13 @@ tunnel_domain = ""  # the public zone used for the tunnel's compatibility
   # (§3.4). Empty until the operator sets it, and `weedr` refuses to install
   # `cloudflared` without it
 tunnel_id = ""  # optional: the Cloudflare tunnel id written into the generated
-  # tunnel ingress as `tunnel:` when non-empty; empty when absent
+  # tunnel ingress as `tunnel:` when non-empty; empty when absent. Must be empty
+  # when tunnel_auth = "token" (the token supplies the tunnel identity)
+tunnel_auth = "file"  # credential form: "file" presents TUNNEL_CREDENTIAL as a
+  # mounted credential file and writes credentials-file: into the config (for a
+  # locally managed tunnel); "token" presents TUNNEL_TOKEN in the environment
+  # for a remotely managed tunnel and omits tunnel: and credentials-file: from
+  # the generated config
 publication_range = [20000, 32767]  # loopback ports guarden may allocate
 forwarded = [ "80/tcp", "443/tcp", "443/udp" ]  # what soil forwards to the edge
 
@@ -2881,6 +2887,20 @@ tunnel router attaches no edge `basicAuth` or forward-auth middleware; the `auth
 ignored for tunnel-only routes, preserving the rule. Explicit TCP tunnel routes remain the one
 plaintext exception, using `tcp://<ingress.alias>:<slot publication>` on a `tcp0..tcp3` slot.
 
+The cloudflared module has two mutually exclusive credential forms selected by root-owned
+`[ingress] tunnel_auth`. With the default `"file"`, the schema's `TUNNEL_CREDENTIAL` is presented
+as a podman mount secret at `/run/secrets/TUNNEL_CREDENTIAL` (`Secret=TUNNEL_CREDENTIAL,type=mount`)
+and appears as `credentials-file:` in the generated config; this is the locally managed form and
+retains the optional `tunnel:` row. With `"token"`, the schema's `TUNNEL_TOKEN` is presented as a
+podman environment secret (`Secret=TUNNEL_TOKEN,type=env`), consumed by cloudflared's native
+`TUNNEL_TOKEN` handling for a remotely managed tunnel, and the generated config omits both
+`tunnel:` and `credentials-file:`. The renderer emits exactly one of the two `Secret=` requests,
+the gate requires the selected one, and `tunnel_id` must be empty in token mode. Naming the
+environment form is a deliberate exposure trade-off: the token is visible in the container
+environment and `podman inspect` to the service user/root, unlike the mount form, and it is never
+written into the unit, rendered config, or logs. Operators plant the selected key with
+`weedr secret set cloudflared-production TUNNEL_TOKEN` or `TUNNEL_CREDENTIAL` as appropriate.
+
 `roots` writes `config.yml` and `hosts` atomically only when their rendered bytes differ: an
 identical sync changes neither file nor its mtime, and a hosts-only change leaves `config.yml`
 and the tunnel restart untouched. When `config.yml` changes, `roots` runs as `guarden` and also
@@ -3583,7 +3603,7 @@ single-file `/etc/hosts` mount is gone; `/var/lib/guarden/tunnel:/etc/cloudflare
 configuration mount. The old `weedr`-managed fenced block in the host `/etc/hosts` is retired by
 owned convergence with a backup; that writer no longer runs.
 
-A remotely managed tunnel applies Cloudflare's ingress, not this file. `--config` and the ingress rows in `/var/lib/guarden/tunnel/config.yml` are read by a locally managed connector only; when the tunnel is remotely managed, cloudflared applies the ingress stored in Cloudflare, and resetting that configuration leaves the tunnel remotely managed. Private-hostname traffic does not use ingress at all: with a hostname route in place, cloudflared resolves the requested HTTP host through its virtual DNS, whose resolver is the pod's DNS sidecar reading `/var/lib/guarden/tunnel/hosts`. The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries - the dashboard and every tunnel-destination route, previews included - because a name missing from it is a name cloudflared forwards upstream and cannot reach. TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried: they are plaintext slot routes and need a locally managed tunnel. Ordinary ingress rows are inert while the tunnel is remotely managed; `roots` still renders them for a locally managed host.
+A remotely managed tunnel applies Cloudflare's ingress, not this file. `--config` and the ingress rows in `/var/lib/guarden/tunnel/config.yml` are read by a locally managed connector only; when the tunnel is remotely managed, cloudflared applies the ingress stored in Cloudflare, and resetting that configuration leaves the tunnel remotely managed. Private-hostname traffic does not use ingress at all: with a hostname route in place, cloudflared resolves the requested HTTP host through its virtual DNS, whose resolver is the pod's DNS sidecar reading `/var/lib/guarden/tunnel/hosts`. The file therefore carries one `<ingress.alias> <host>` line for every HTTP host the tunnel carries - the dashboard and every tunnel-destination route, previews included - because a name missing from it is a name cloudflared forwards upstream and cannot reach. TCP tunnel rows (`tcp://<alias>:<slot>`) are not carried: they are plaintext slot routes and need a locally managed tunnel. Ordinary ingress rows are inert while the tunnel is remotely managed; `roots` still renders them for a locally managed host (`tunnel_auth = "file"`). For a remotely managed tunnel using `tunnel_auth = "token"`, before starting install the token with `weedr secret set cloudflared-production TUNNEL_TOKEN`; the environment secret is injected into the connector, `tunnel_id` must be empty, and the config omits the credential-file and tunnel rows.
 
 The connector reads `config.yml` only at start. The module therefore also ships the generated
 user path unit `cloudflared-production-restart.path` and oneshot

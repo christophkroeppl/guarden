@@ -28,8 +28,13 @@ forwarded = [ "80/tcp", "443/tcp", "443/udp" ]
 tunnel_domain = ""
 # Optional Cloudflare tunnel id, written into the generated tunnel ingress as
 # `tunnel:` when non-empty. Empty when absent (a locally managed tunnel may
-# state it in the ingress instead).
+# state it in the ingress instead). Must be empty when tunnel_auth = "token".
 tunnel_id = ""
+# Tunnel credential form. "file" presents TUNNEL_CREDENTIAL as a mounted file
+# and keeps credentials-file: in the generated config (locally managed).
+# "token" presents TUNNEL_TOKEN in the environment for a remotely managed
+# tunnel and omits both tunnel: and credentials-file: from the config.
+tunnel_auth = "file"
 
 [network]
 backend = "pasta"

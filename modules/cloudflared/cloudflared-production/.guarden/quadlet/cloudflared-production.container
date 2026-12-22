@@ -12,4 +12,6 @@ Image=docker.io/cloudflare/cloudflared:2026.11.0
 # service's own tree.
 Volume=/var/lib/guarden/tunnel:/etc/cloudflared:ro
 Exec=tunnel --config /etc/cloudflared/config.yml run --dns-resolver-addrs=127.0.0.1:5353
+# The renderer replaces this with the mode-selected secret:
+# TUNNEL_CREDENTIAL,type=mount (file) or TUNNEL_TOKEN,type=env (token).
 Secret=TUNNEL_CREDENTIAL,type=mount

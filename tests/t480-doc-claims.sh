@@ -361,7 +361,9 @@ assert_file_has "$SPEC" "in a locally managed tunnel; under a remotely managed"
 assert_file_has "$SPEC" "Under a remotely managed tunnel the ingress rows described here"
 assert_file_has "$SPEC" '`traefik.<tunnel_domain>` is reserved: no service route may claim it'
 assert_file_has "$SPEC" 'tunnel_id = ""  # optional: the Cloudflare tunnel id'
+assert_file_has "$SPEC" 'tunnel_auth = "file"  # credential form:'
 assert_file_has "$GUARDEN_TEMPLATE" 'tunnel_id = ""'
+assert_file_has "$GUARDEN_TEMPLATE" 'tunnel_auth = "file"'
 assert_file_has "$GUARDEN_TEMPLATE" 'and that host is reserved: no service route may'
 assert_file_has "$DOC" 'The hosts file carries one'
 assert_file_has "$DOC" 'TCP tunnel routes (`protocol: tcp`) are excluded'

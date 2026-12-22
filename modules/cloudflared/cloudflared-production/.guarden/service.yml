@@ -17,7 +17,7 @@
 # worth a snapshot, so there is no `state:`.
 project: cloudflared
 units: .guarden/quadlet/
-schema: .env.schema
+schema: .guarden/.env.schema
 
 # Firewall: allow the tunnel to reach the edge's API (dashboard) on loopback.
 firewall:

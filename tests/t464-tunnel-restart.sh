@@ -24,7 +24,7 @@ admin_user = "operator"
 [ingress]
 alias = "10.0.2.2"
 tunnel_domain = "tunnel.example.net"
-tunnel_id = "11111111-1111-1111-1111-111111111111"
+tunnel_auth = "token"
 publication_range = [20000, 32767]
 
 [network]
@@ -90,9 +90,15 @@ assert_exit 0
 tunnel_config=/var/lib/guarden/tunnel/config.yml
 marker=/run/guarden/tunnel-restart/generation
 assert_file_has "$tunnel_config" 'hostname: "staging.web"'
+assert_file_lacks "$tunnel_config" "credentials-file:"
+assert_file_lacks "$tunnel_config" "tunnel:"
 assert_file_exists "$marker"
 
 home=/var/lib/guarden/services/cloudflared-production/home
+assert_file_has "$home/.config/containers/systemd/cloudflared-production.container" \
+    "Secret=TUNNEL_TOKEN,type=env"
+assert_file_lacks "$home/.config/containers/systemd/cloudflared-production.container" \
+    "Secret=TUNNEL_CREDENTIAL"
 user_units=$home/.config/systemd/user
 path_unit=$user_units/cloudflared-production-restart.path
 restart_unit=$user_units/cloudflared-production-restart.service
@@ -122,8 +128,8 @@ assert_file_missing "$user_units/stale.service"
 assert_file_exists "$path_unit"
 assert_file_exists "$restart_unit"
 
-secret='{"AccountTag":"00000000000000000000000000000000","TunnelSecret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","TunnelID":"11111111-1111-1111-1111-111111111111","Endpoint":""}'
-run weedr secret set cloudflared-production TUNNEL_CREDENTIAL <<<"$secret"
+secret='eyJhIjoiMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAiLCJ0IjoiMTExMTExMTEtMTExMS0xMTExLTExMTEtMTExMTExMTExMTExIiwicyI6IkFBRUNBd1FGQmdjSUNRb0xEQTBPRHhBUkVoTVVGUllYR0JrYUd4d2RIaDhnSVNJaiJ9'
+run weedr secret set cloudflared-production TUNNEL_TOKEN <<<"$secret"
 assert_exit 0
 run weedr service start cloudflared-production
 assert_exit 0

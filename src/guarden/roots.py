@@ -722,7 +722,11 @@ def render_tunnel(routes: list[dict], config,
     if not rows and not previews and "cloudflared" not in modules:
         return ""
     return render.render_template(
-        TUNNEL_TEMPLATE, rows=rows, previews=previews, tunnel_id=tunnel_id or ""
+        TUNNEL_TEMPLATE,
+        rows=rows,
+        previews=previews,
+        tunnel_id=tunnel_id or "",
+        tunnel_auth=getattr(config, "tunnel_auth", "file"),
     )
 
 def _signal_tunnel_config_change(body: str) -> None:

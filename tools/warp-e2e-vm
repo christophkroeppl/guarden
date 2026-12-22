@@ -1,0 +1,210 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+export GUARDEN_ROOT=${GUARDEN_ROOT:-/home/ubuntu/guarden}
+export GUARDEN_PREFIX=/
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export PYTHONPATH="$GUARDEN_ROOT/src"
+
+. "$GUARDEN_ROOT/tests/lib.sh"
+
+phase=${1:-}
+nonce=${2:-}
+tunnel_id=${3:-}
+
+[ -n "$phase" ] || { echo "usage: warp-e2e-vm {setup|start} NONCE [TUNNEL_ID]" >&2; exit 2; }
+[ -n "$nonce" ] || { echo "usage: warp-e2e-vm {setup|start} NONCE [TUNNEL_ID]" >&2; exit 2; }
+
+domain="e2e-${nonce}.test.guarden"
+
+stage_service() {
+    local project=$1 container=$2 marker=$3 host=$4
+    local service="${project}-production"
+    local tree="$GUARDEN_PREFIX/var/lib/guarden/staging/$project/1a2b3c4d"
+    mkdir -p "$tree/.guarden/quadlet" "$tree/templates"
+    cat >"$tree/.guarden/service.yml" <<YAML
+project: $project
+units: .guarden/quadlet/
+config_files:
+  - source: templates/default.conf.j2
+    target: /etc/nginx/conf.d/default.conf
+routes:
+  - container: $container
+    port: 80
+    host: $host
+YAML
+    cat >"$tree/templates/default.conf.j2" <<NGINX
+server {
+    listen 80;
+    location / {
+        default_type text/plain;
+        add_header X-Guarden-Marker "${marker}-${nonce}" always;
+        return 200 "${marker}-${nonce}";
+    }
+}
+NGINX
+    cat >"$tree/.guarden/quadlet/$container.container" <<UNIT
+[Unit]
+Description=$service $container
+
+[Container]
+Image=docker.io/library/nginx:1.27
+Volume=/var/lib/guarden/services/$service/home/etc/nginx/conf.d:/etc/nginx/conf.d:ro
+UNIT
+    run weedr service ingest "$service" --from poke "$project@1a2b3c4d"
+    assert_exit 0
+}
+
+if [ "$phase" = setup ]; then
+    id -u operator >/dev/null 2>&1 || {
+        getent group operator >/dev/null 2>&1 || groupadd --system operator
+        useradd --system --no-create-home --gid operator --shell /usr/sbin/nologin operator
+    }
+    ensure_accounts
+
+    cat >"$GUARDEN_PREFIX/etc/guarden/guarden.toml" <<TOML
+[host]
+domain = "$domain"
+interface = ""
+admin_user = "operator"
+
+[ingress]
+alias = "10.0.2.2"
+tunnel_domain = "$domain"
+tunnel_auth = "token"
+publication_range = [20000, 32767]
+
+[network]
+backend = "pasta"
+pasta_options = [ "--map-gw", "--ipv4-only", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2" ]
+
+[edge]
+dashboard = "tunnel"
+origin_allowlist = "off"
+
+[build]
+lanes = 1
+
+[modules]
+enabled = []
+
+[[environments]]
+name = "production"
+host_prefix = ""
+gated = true
+weight = 1000
+free_limit = 0.10
+keep_last = 7
+kind = "slot"
+fork_from = ""
+expose = "tunnel"
+TOML
+
+    if [ -f /etc/gai.conf ] && ! grep -q '^precedence ::ffff:0:0/96 100' /etc/gai.conf; then
+        printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
+    fi
+
+    stage_podlet_release
+    run soil packages --apply
+    assert_not_rejected
+    run soil install --apply
+    assert_not_rejected
+    run weedr module add cloudflared
+    assert_exit 0
+    run weedr module add gate-traefik
+    assert_exit 0
+
+    stage_service app app app 'app.${domain}'
+    stage_service api api api 'api.${domain}'
+    stage_service alpha alpha alpha 'alpha.${domain}'
+    stage_service beta beta beta 'beta.${domain}'
+
+    run soil firewall --apply
+    assert_not_rejected
+    run runuser -u guarden -- env -C /tmp /usr/lib/guarden/bin/roots sync
+    assert_exit 0
+
+    hosts=/var/lib/guarden/tunnel/hosts
+    tunnel=/var/lib/guarden/tunnel/config.yml
+    unit=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container
+    assert_file_exists "$hosts"
+    assert_file_exists "$tunnel"
+    assert_file_has "$hosts" "10.0.2.2 traefik.$domain"
+    assert_file_has "$hosts" "10.0.2.2 app.$domain"
+    assert_file_has "$hosts" "10.0.2.2 api.$domain"
+    assert_file_has "$hosts" "10.0.2.2 alpha.$domain"
+    assert_file_has "$hosts" "10.0.2.2 beta.$domain"
+    assert_file_lacks "$hosts" "missing.$domain"
+    assert_file_lacks "$tunnel" "credentials-file:"
+    assert_file_lacks "$tunnel" "tunnel:"
+    assert_file_has "$unit" "Secret=TUNNEL_TOKEN,type=env"
+    assert_file_lacks "$unit" "TUNNEL_CREDENTIAL"
+
+    pull_image() {
+        local svc=$1 image=$2 uid home
+        uid=$(getent passwd "$svc" | cut -d: -f3)
+        home=/var/lib/guarden/services/"$svc"/home
+        mkdir -p /run/user/"$uid"
+        chown "$uid:$uid" /run/user/"$uid"
+        chmod 700 /run/user/"$uid"
+        (cd /tmp && runuser -u "$svc" -- env HOME="$home" XDG_DATA_HOME="$home/.local/share" \
+            XDG_RUNTIME_DIR=/run/user/"$uid" podman pull "$image" >/dev/null 2>&1) &
+    }
+    for svc in app-production api-production alpha-production beta-production; do
+        pull_image "$svc" docker.io/library/nginx:1.27
+    done
+    pull_image cloudflared-production docker.io/cloudflare/cloudflared:2026.11.0
+    pull_image traefik-production docker.io/library/traefik:v3.8
+    wait
+
+    for svc in app-production api-production alpha-production beta-production traefik-production; do
+        run weedr service start "$svc"
+        assert_exit 0
+    done
+fi
+
+if [ "$phase" = start ]; then
+    [ -n "$tunnel_id" ] || { echo "start needs the test tunnel id" >&2; exit 2; }
+    uid=$(getent passwd cloudflared-production | cut -d: -f3)
+    runtime=/run/user/"$uid"
+    for _ in $(seq 1 30); do
+        [ -d "$runtime" ] && break
+        sleep 1
+    done
+    assert_dir_exists "$runtime"
+
+    dropin_dir=/etc/containers/systemd/users/"$uid"/cloudflared-production.container.d
+    mkdir -p "$dropin_dir"
+    cat >"$dropin_dir/90-warp-e2e-logging.conf" <<CONF
+[Container]
+Environment=TUNNEL_LOGLEVEL=debug
+LogDriver=k8s-file
+CONF
+    chmod 0644 "$dropin_dir/90-warp-e2e-logging.conf"
+    chown root:root "$dropin_dir/90-warp-e2e-logging.conf"
+
+    run weedr service reprobe cloudflared-production
+    assert_exit 0
+    unit=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container
+    assert_file_has "$unit" "Secret=TUNNEL_TOKEN,type=env"
+    assert_file_has "$unit" "Environment=TUNNEL_LOGLEVEL=debug"
+    assert_file_has "$unit" "LogDriver=k8s-file"
+    assert_file_lacks "$unit" "TUNNEL_CREDENTIAL"
+
+    run weedr service start cloudflared-production
+    assert_exit 0
+    sleep 1
+    for _ in $(seq 1 60); do
+        logs=$(cd /tmp && runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
+            podman logs --tail 300 cloudflared-production-cloudflared-production 2>&1 || true)
+        if printf '%s\n' "$logs" | grep -q "tunnelID=$tunnel_id" \
+            && printf '%s\n' "$logs" | grep -q "Registered tunnel connection"; then
+            printf '%s\n' "$logs" >/run/guarden-e2e-cloudflared-start.log
+            chmod 0600 /run/guarden-e2e-cloudflared-start.log
+            exit 0
+        fi
+        sleep 1
+    done
+    printf '%s\n' "$logs" | tail -60 >&2
+    exit 1
+fi

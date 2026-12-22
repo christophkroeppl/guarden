@@ -1298,11 +1298,41 @@ cmd_shell() {
     exec $LXC exec "$RUNNER" --cwd / -- bash
 }
 
-_teardown_runner() {
-    if _exists "$RUNNER"; then
-        $LXC stop "$RUNNER" --force >/dev/null 2>&1 || true
-        $LXC delete "$RUNNER" --force >/dev/null 2>&1 || true
+cmd_cut() {
+    local name=${1:-}
+    [ -n "$name" ] || die "cut needs a unique runner instance name"
+    case "$name" in
+        *[!A-Za-z0-9-]*|'') die "invalid runner instance name: $name" ;;
+    esac
+    if _exists "$name"; then
+        die "$name already exists; remove it or choose another name"
     fi
+    RUNNER="$name"
+    cmd_provision || exit 1
+    _reset || die "cannot cut a clean $RUNNER"
+    printf '%s\n' "$RUNNER"
+}
+
+cmd_remove() {
+    local name=${1:-}
+    [ -n "$name" ] || die "remove needs a runner instance name"
+    case "$name" in
+        *[!A-Za-z0-9-]*|'') die "invalid runner instance name: $name" ;;
+    esac
+    _teardown_named "$name"
+    printf 'removed %s\n' "$name"
+}
+
+_teardown_named() {
+    local name=$1
+    if _exists "$name"; then
+        $LXC stop "$name" --force >/dev/null 2>&1 || true
+        $LXC delete "$name" --force >/dev/null 2>&1 || true
+    fi
+}
+
+_teardown_runner() {
+    _teardown_named "$RUNNER"
 }
 
 cmd_clean() {
@@ -1337,10 +1367,12 @@ case "${1:-run}" in
     provision) shift; cmd_provision "$@" ;;
     run) shift; cmd_run "$@" ;;
     shell) shift; cmd_shell "$@" ;;
+    cut) shift; cmd_cut "$@" ;;
+    remove) shift; cmd_remove "$@" ;;
     destroy) shift; cmd_destroy "$@" ;;
     clean) shift; cmd_clean "$@" ;;
     *)
-        printf 'usage: %s {provision|run [pat] [--fresh|--shared|--reverse|--no-cache]|shell|destroy|clean}\n' \
+        printf 'usage: %s {provision|run [pat] [--fresh|--shared|--reverse|--no-cache]|shell|cut <name>|remove <name>|destroy|clean}\n' \
             "$0" >&2
         exit 2
         ;;

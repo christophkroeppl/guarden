@@ -94,6 +94,7 @@ FIREWALL_KEYS = {"admin_dropin"}
 EDGE_KEYS = {"dashboard", "origin_allowlist"}
 DASHBOARD_VALUES = {"tunnel", "off"}
 ALLOWLIST_VALUES = {"off", "cloudflare"}
+TUNNEL_AUTH_VALUES = {"file", "token"}
 FIREWALL_DEFAULTS = {
     "admin_dropin": True,
 }
@@ -170,6 +171,7 @@ class Config:
     edge: Edge = field(default_factory=Edge)
     backend: str = BACKEND
     pasta_options: tuple[str, ...] = PASTA_OPTIONS
+    tunnel_auth: str = "file"
     zram: zram.Zram | None = None
     providers: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -283,7 +285,14 @@ def load(path: Any = None) -> Config:
         (
             ingress,
             "ingress",
-            {"alias", "tunnel_domain", "tunnel_id", "publication_range", "forwarded"},
+            {
+                "alias",
+                "tunnel_domain",
+                "tunnel_id",
+                "tunnel_auth",
+                "publication_range",
+                "forwarded",
+            },
         ),
         (network, "network", NETWORK_KEYS),
         (share, "share", SHARE_KEYS),
@@ -315,6 +324,7 @@ def load(path: Any = None) -> Config:
     tracks = _tracks(document.get("environments", []), where_file)
     swap_max_gib_from(swap, where_file)
     share_value = _share(share, where_file)
+    tunnel_id = _str(ingress, "tunnel_id", f"{where_file} [ingress]")
     return Config(
         path=str(where_file),
         providers=_providers(document.get("providers", {}), where_file, tracks),
@@ -323,7 +333,8 @@ def load(path: Any = None) -> Config:
         admin_user=_str(host, "admin_user", f"{where_file} [host]"),
         alias=_str(ingress, "alias", f"{where_file} [ingress]"),
         tunnel_domain=_str(ingress, "tunnel_domain", f"{where_file} [ingress]"),
-        tunnel_id=_str(ingress, "tunnel_id", f"{where_file} [ingress]"),
+        tunnel_id=tunnel_id,
+        tunnel_auth=_tunnel_auth(ingress, tunnel_id, where_file),
         publication_range=(span[0], span[1]),
         modules=tuple(enabled),
         lanes=int_value(build, "lanes", f"{where_file} [build]"),
@@ -335,6 +346,26 @@ def load(path: Any = None) -> Config:
         pasta_options=_pasta_options(network, where_file),
         zram=zram.knob(document, str(where_file)),
     )
+
+
+def _tunnel_auth(ingress: dict, tunnel_id: str, where_file: Any) -> str:
+    where = f"{where_file} [ingress]"
+    value = ingress.get("tunnel_auth", "file")
+    if not isinstance(value, str):
+        raise _type_error(str(where_file), "ingress.tunnel_auth", "a string")
+    if value not in TUNNEL_AUTH_VALUES:
+        raise errors.GuardenError(
+            f"{where}: tunnel_auth is {value!r}; the values are "
+            f"{', '.join(sorted(TUNNEL_AUTH_VALUES))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if value == "token" and tunnel_id:
+        raise errors.GuardenError(
+            f"{where}: tunnel_id must be empty when tunnel_auth = 'token'; "
+            f"the tunnel token supplies the tunnel identity",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    return value
 
 
 def _edge(table: dict, where_file: Any) -> Edge:

@@ -1690,7 +1690,7 @@ def _container_unit(
     volume_keys = _volume_lines(document, source, container, context)
     if volume_keys:
         unit.put("Container", "Volume", volume_keys)
-    requests = _secret_requests(document, schema)
+    requests = _secret_requests(document, schema, context)
     if requests:
         unit.put("Container", "Secret", requests)
     container_keys.extend(_lines(unit, "Container", domain, only=GUARDEN_OWNED_ORDER))
@@ -1777,8 +1777,27 @@ def _volume_lines(
     return out
 
 
+TUNNEL_SECRET_MODES = {
+    "TUNNEL_CREDENTIAL": "file",
+    "TUNNEL_TOKEN": "token",
+}
+
+
+def _schema_requests(
+    schema: secretschema.Schema, context: "Context | None"
+) -> list[secretschema.Key]:
+    mode = getattr(context.config, "tunnel_auth", "file") if context is not None else "file"
+    return [
+        key
+        for key in schema.requests()
+        if TUNNEL_SECRET_MODES.get(key.name, mode) == mode
+    ]
+
+
 def _secret_requests(
-    document: manifest_mod.Manifest, schema: secretschema.Schema
+    document: manifest_mod.Manifest,
+    schema: secretschema.Schema,
+    context: "Context | None" = None,
 ) -> list[str]:
     """A credential *request* and never a value (spec 6.3).
 
@@ -1800,7 +1819,7 @@ def _secret_requests(
     only names it. A renderer that emitted the directive would produce a unit
     systemd cannot start, and the error would name quadlet rather than the cause.
     """
-    out: list[str] = [f"{key.name},type={key.injection}" for key in schema.requests()]
+    out: list[str] = [f"{key.name},type={key.injection}" for key in _schema_requests(schema, context)]
     out.extend(
         f"{edges.credential_key(edge.auth, edge)},type={secretschema.TYPE_MOUNT}"
         for edge in document.needs
@@ -2130,7 +2149,7 @@ def _schema_slice(schema: secretschema.Schema, context: Context | None) -> str:
                 "injection": key.injection,
                 "example": key.example or "",
             }
-            for key in schema.requests()
+            for key in _schema_requests(schema, context)
         ],
     )
 

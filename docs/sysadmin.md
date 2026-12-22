@@ -1229,6 +1229,34 @@ mount, with no single-file `/etc/hosts` mount. The old `weedr`-managed fenced bl
 `/etc/hosts` is retired by owned convergence with a backup. It is resolution only: it adds no
 firewall rule and no publication.
 
+The connector credential has two root-owned forms selected by `[ingress] tunnel_auth`:
+
+```toml
+[ingress]
+tunnel_auth = "file"   # default: TUNNEL_CREDENTIAL mounted at /run/secrets/TUNNEL_CREDENTIAL
+# tunnel_auth = "token"  # TUNNEL_TOKEN in the container environment (remote-managed tunnel)
+```
+
+With the default `"file"`, cloudflared's config carries `credentials-file:
+/run/secrets/TUNNEL_CREDENTIAL`; plant the Cloudflare tunnel credential JSON with:
+
+```sh
+sudo weedr secret set cloudflared-production TUNNEL_CREDENTIAL
+```
+
+For a remotely managed tunnel using `tunnel_auth = "token"`, keep `tunnel_id` empty and plant the
+tunnel token (from the Cloudflare dashboard or `cf tunnels token get <id>`) on stdin:
+
+```sh
+sudo weedr secret set cloudflared-production TUNNEL_TOKEN
+```
+
+The rendered unit then asks for `Secret=TUNNEL_TOKEN,type=env` and no credential file; the generated
+config omits `tunnel:` and `credentials-file:`. The gated track refuses to start until the selected
+secret exists; restart `cloudflared-production` after planting or rotating it. Environment
+injection exposes the token to the service user/root through the container environment and
+`podman inspect` (unlike the mount form); it is never written to the unit/config/rendered files.
+
 **A mapping that stops working has no host-side check.** The trade is stated plainly: with
 the alias derived from configuration, nothing on the host can tell a working mapping from a broken
 one — the first symptom is a 502 at the edge, or a refused connection inside a container, and
@@ -1388,6 +1416,12 @@ Chrome 142+ Local Network Access affects legacy or custom CGNAT ranges. `cloudfl
 at `2026.11.0` and the DNS sidecar at `docker.io/library/python:3.12.16-alpine3.23` in the
 shipped module; the responder script is shared guarden code installed at
 `/usr/lib/guarden/lib/guarden/tunnel_dns.py`.
+
+The repeatable live acceptance harness is `tools/warp-e2e` on the operator's laptop. It needs an
+authenticated `cf` CLI and a connected WARP client; it creates a temporary remotely-managed test
+tunnel and exact `e2e-<nonce>.test.guarden` hostname routes, cuts a throwaway VM, plants the test
+token via stdin, probes every row from WARP, and removes the VM, routes and tunnel on exit. It
+never changes the live tunnel or its routes.
 
 ### after a tunnel route change, the tunnel restarts itself
 

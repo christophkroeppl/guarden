@@ -225,3 +225,16 @@ grant_line=$(grep -nF "$grant" "$svc_conf" | head -n 1 | cut -d: -f1)
 deny_line=$(grep -nF 'daddr 127.0.0.0/8 jump DROP' "$services" | head -n 1 | cut -d: -f1)
 [ -n "$grant_line" ] && [ -n "$deny_line" ] && [ "$grant_line" -lt "$deny_line" ] \
     || _fail "the edge's accept is not above the deny (grant line $grant_line, deny line $deny_line)"
+
+# Token mode renders the environment secret and omits the credential file/tunnel
+# rows; the shipped source stays file mode and the renderer replaces Secret=.
+sed -i '/^tunnel_domain = /a tunnel_auth = "token"' "$GUARDEN_PREFIX/etc/guarden/guarden.toml"
+run weedr service reprobe cloudflared-production
+assert_exit 0
+token_unit=$GUARDEN_PREFIX/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container
+assert_file_has "$token_unit" "Secret=TUNNEL_TOKEN,type=env"
+assert_file_lacks "$token_unit" "Secret=TUNNEL_CREDENTIAL"
+run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
+assert_exit 0
+assert_file_lacks "$tunnel_config" "credentials-file:"
+assert_file_lacks "$tunnel_config" "tunnel:"

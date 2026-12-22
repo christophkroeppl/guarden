@@ -1,0 +1,552 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import base64
+import ipaddress
+import json
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+sys.stdout.reconfigure(line_buffering=True)
+REPO = Path(__file__).resolve().parent.parent
+LIVE_TUNNEL_ID = "51adddc6-c23d-45ec-805c-c55347e7174f"
+INITIAL_RANGE = ipaddress.ip_network("172.64.128.0/20")
+
+if os.environ.get("GUARDEN_LXC"):
+    LXC = os.environ["GUARDEN_LXC"]
+elif Path("/snap/lxd/current/bin/lxc").exists():
+    LXC = "/snap/lxd/current/bin/lxc"
+else:
+    LXC = "/snap/bin/lxc"
+
+
+def die(message: str) -> None:
+    raise SystemExit(f"error: {message}")
+
+
+def run(argv, *, input_bytes=None, check=False, quiet=False, env=None):
+    result = subprocess.run(
+        argv,
+        input=input_bytes,
+        capture_output=True,
+        text=True if input_bytes is None or isinstance(input_bytes, str) else False,
+        check=False,
+        env=env,
+    )
+    if check and result.returncode != 0:
+        raise RuntimeError(
+            f"{argv[0]} exited {result.returncode}: "
+            f"{(result.stderr or result.stdout).strip()[:2000]}"
+        )
+    if not quiet and result.returncode != 0:
+        sys.stderr.write(result.stderr)
+    return result
+
+
+def run_json(argv):
+    result = run(argv, check=True)
+    text = result.stdout.strip()
+    if not text:
+        raise RuntimeError(f"{' '.join(argv)} returned no JSON")
+    return json.loads(text)
+
+
+def cf_json(argv):
+    result = run(["cf", *argv], check=False)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"cf {' '.join(argv)} exited {result.returncode}: "
+            f"{(result.stderr or result.stdout).strip()[:2000]}"
+        )
+    text = result.stdout.strip()
+    if not text:
+        raise RuntimeError(f"cf {' '.join(argv)} returned no JSON")
+    return json.loads(text)
+
+
+def one_tunnel(data):
+    if isinstance(data, list):
+        if not data:
+            raise RuntimeError("empty tunnel response")
+        data = data[0]
+    if isinstance(data, dict) and "result" in data and isinstance(data["result"], (dict, list)):
+        data = data["result"]
+        if isinstance(data, list):
+            return data[0]
+    if not isinstance(data, dict):
+        raise RuntimeError(f"unexpected tunnel response type {type(data).__name__}")
+    return data
+
+
+def list_routes():
+    data = cf_json(["network", "routes", "hostname", "list", "--per-page", "1000"])
+    if isinstance(data, dict) and "result" in data:
+        return data["result"] or []
+    return data if isinstance(data, list) else []
+
+
+def cf_tunnel_token(tunnel_id: str) -> str:
+    data = cf_json(["tunnels", "token", "get", tunnel_id])
+    if isinstance(data, dict) and "result" in data:
+        data = data["result"]
+    if not isinstance(data, str):
+        raise RuntimeError("cf tunnels token get did not return a string")
+    token = data.strip()
+    try:
+        raw = base64.b64decode(token + "=" * (-len(token) % 4), validate=True)
+        decoded = json.loads(raw)
+    except Exception as exc:
+        raise RuntimeError("tunnel token is not valid base64 JSON") from exc
+    if set(("a", "t", "s")) - set(decoded):
+        raise RuntimeError("tunnel token is missing expected fields")
+    if decoded["t"] != tunnel_id:
+        raise RuntimeError("tunnel token embeds a different tunnel id")
+    if decoded["t"] == LIVE_TUNNEL_ID:
+        raise RuntimeError("test token embeds the live tunnel id")
+    return token
+
+
+def cf_tunnel_config(tunnel_id: str):
+    data = cf_json(["tunnels", "config", "get", tunnel_id])
+    if isinstance(data, dict) and "config" in data:
+        config = data["config"]
+    elif isinstance(data, dict) and "result" in data:
+        config = data["result"]
+    else:
+        config = data
+    return config if isinstance(config, dict) else {}
+
+
+def parse_lxc_names():
+    result = run([LXC, "list", "-f", "csv", "-c", "n"], quiet=True)
+    if result.returncode != 0:
+        return []
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def public_ipv4(hostname: str):
+    result = run(["dig", "@1.1.1.1", "+short", "+time=3", "+tries=1", hostname, "A"], quiet=True)
+    addresses = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        try:
+            addresses.append(ipaddress.ip_address(line))
+        except ValueError:
+            pass
+    return addresses
+
+
+def warp_ipv4(hostname: str):
+    result = run(["dig", "@127.0.2.2", "+short", "+time=3", "+tries=1", hostname, "A"], quiet=True)
+    addresses = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        try:
+            addresses.append(ipaddress.ip_address(line))
+        except ValueError:
+            pass
+    return addresses
+
+
+def warp_connected():
+    result = run(["warp-cli", "status"], quiet=True)
+    return result.returncode == 0 and "Connected" in result.stdout
+
+
+def curl(hostname: str, path: str = "/", *, expect_success=True):
+    with tempfile.TemporaryDirectory(dir="/tmp/opencode") as directory:
+        headers = Path(directory) / "headers"
+        body = Path(directory) / "body"
+        argv = [
+            "curl", "-k", "-sS", "--max-time", "20",
+            "-D", str(headers), "-o", str(body),
+            "-w", "%{http_code} %{remote_ip}",
+            f"https://{hostname}{path}",
+        ]
+        result = run(argv, quiet=True)
+        text = body.read_text(encoding="utf-8", errors="replace") if body.exists() else ""
+        header_text = headers.read_text(encoding="utf-8", errors="replace") if headers.exists() else ""
+        if result.returncode != 0:
+            if expect_success:
+                return None, None, text, header_text, result.stderr.strip()
+            return None, None, text, header_text, result.stderr.strip()
+        parts = result.stdout.strip().split()
+        code = parts[0] if parts else ""
+        remote = parts[1] if len(parts) > 1 else ""
+        return code, remote, text, header_text, result.stderr.strip()
+
+
+def lxc_exec(vm: str, command: str, *, input_bytes=None):
+    return run([LXC, "exec", "-T", vm, "--", "bash", "-lc", command], input_bytes=input_bytes)
+
+
+def expected_matrix(nonce: str):
+    domain = f"e2e-{nonce}.test.guarden"
+    rows = [
+        ("traefik-production/traefik", f"traefik.{domain}", "/", "302"),
+        ("app-production/app", f"app.{domain}", "/", "200"),
+        ("api-production/api", f"api.{domain}", "/", "200"),
+        ("alpha-production/alpha", f"alpha.{domain}", "/", "200"),
+        ("beta-production/beta", f"beta.{domain}", "/", "200"),
+    ]
+    markers = {
+        f"app.{domain}": f"app-{nonce}",
+        f"api.{domain}": f"api-{nonce}",
+        f"alpha.{domain}": f"alpha-{nonce}",
+        f"beta.{domain}": f"beta-{nonce}",
+    }
+    return domain, rows, markers
+
+
+class E2E:
+    def __init__(self):
+        self.vm = None
+        self.tunnel_id = None
+        self.routes = []
+        self.cleanup_errors = []
+        self.tunnel_created = False
+        self.vm_created = False
+        self.token = None
+
+    def cleanup(self):
+        if self.vm_created and self.vm:
+            env = os.environ.copy()
+            env["GUARDEN_LXC"] = LXC
+            result = run([str(REPO / "tests" / "lxc.sh"), "remove", self.vm], quiet=True, env=env)
+            if result.returncode != 0:
+                self.cleanup_errors.append(f"VM removal failed: {result.stderr.strip()}")
+        if self.routes:
+            for route_id in list(self.routes):
+                verified = False
+                try:
+                    current = cf_json(["network", "routes", "hostname", "get", route_id])
+                    if isinstance(current, dict) and "result" in current:
+                        current = current["result"]
+                    verified = isinstance(current, dict) and current.get("tunnel_id") == self.tunnel_id
+                except Exception as exc:
+                    self.cleanup_errors.append(f"route {route_id} verification failed: {exc}")
+                if not verified:
+                    self.cleanup_errors.append(
+                        f"route {route_id} was not verified to belong to {self.tunnel_id}; not deleting it"
+                    )
+                    continue
+                result = run(["cf", "network", "routes", "hostname", "delete", route_id, "-f"], quiet=True)
+                if result.returncode != 0:
+                    self.cleanup_errors.append(
+                        f"route {route_id} delete failed: {(result.stderr or result.stdout).strip()[:300]}"
+                    )
+            self.routes = []
+        if self.tunnel_created and self.tunnel_id:
+            for _ in range(30):
+                try:
+                    match = None
+                    for tunnel in cf_json(["tunnels", "list"]):
+                        if isinstance(tunnel, dict) and tunnel.get("id") == self.tunnel_id:
+                            match = tunnel
+                            break
+                    if match is None or not match.get("connections"):
+                        break
+                except Exception:
+                    break
+                time.sleep(1)
+            result = run(["cf", "tunnels", "delete", self.tunnel_id, "-f"], quiet=True)
+            if result.returncode != 0:
+                self.cleanup_errors.append(
+                    f"tunnel {self.tunnel_id} delete failed; token may still work. "
+                    f"Manual recovery: cf tunnels delete {self.tunnel_id} --force --"
+                    f" after checking cf tunnels get {self.tunnel_id}"
+                )
+            else:
+                try:
+                    tunnels = cf_json(["tunnels", "list"])
+                    if any(isinstance(t, dict) and t.get("id") == self.tunnel_id for t in tunnels):
+                        self.cleanup_errors.append(f"tunnel {self.tunnel_id} still listed after delete")
+                except Exception as exc:
+                    self.cleanup_errors.append(f"tunnel delete verification failed: {exc}")
+            self.tunnel_created = False
+        self.token = None
+
+
+def main():
+    if not warp_connected():
+        die("WARP is not connected; connect the laptop to WARP and retry")
+    if not shutil.which("cf"):
+        die("cf CLI is not installed")
+    if not shutil.which("dig") or not shutil.which("curl"):
+        die("dig and curl are required on the host")
+    who = cf_json(["auth", "whoami"])
+    if not who.get("authenticated") or not who.get("tokenValid"):
+        die("cf auth is not valid")
+    print(f"cf version: {run(['cf', '--version'], quiet=True).stdout.strip().splitlines()[0]}")
+    settings = cf_json(["zero-trust", "devices", "settings", "get"])
+    if isinstance(settings, dict) and "result" in settings:
+        settings = settings["result"]
+    if not settings.get("gateway_proxy_enabled") or not settings.get("gateway_udp_proxy_enabled"):
+        die("Gateway TCP/UDP proxy is not enabled for this account")
+
+    nonce = secrets.token_hex(4)
+    domain, rows, markers = expected_matrix(nonce)
+    hostnames = [host for _, host, _, _ in rows] + [f"missing.{domain}"]
+    print(f"domain: {domain}")
+
+    existing_tunnels = cf_json(["tunnels", "list"])
+    for tunnel in existing_tunnels:
+        if isinstance(tunnel, dict) and str(tunnel.get("name", "")).startswith("guarden-e2e-"):
+            die(f"stale e2e tunnel exists: {tunnel.get('name')} ({tunnel.get('id')})")
+    existing_routes = list_routes()
+    existing_names = {str(route.get("hostname", "")).lower() for route in existing_routes}
+    for host in hostnames:
+        if host.lower() in existing_names:
+            die(f"hostname already has a route: {host}")
+        if any(route.get("comment") for route in existing_routes if str(route.get("comment", "")).startswith("guarden-e2e-")):
+            die("stale e2e route comment exists; remove it before running")
+    stale_vms = [name for name in parse_lxc_names() if name.startswith("guarden-warp-")]
+    if stale_vms:
+        die(f"stale e2e VMs exist: {', '.join(stale_vms)}")
+    with open("/etc/hosts", encoding="utf-8") as handle:
+        if any(f".{domain}" in line for line in handle):
+            die("test hostname appears in /etc/hosts; remove it before probing WARP")
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        if os.environ.get(name):
+            die(f"{name} is set; WARP probes must not go through a proxy")
+
+    state = E2E()
+    rc = 1
+    try:
+        tunnel = one_tunnel(cf_json([
+            "tunnels", "create", "--config-source", "cloudflare",
+            "--name", f"guarden-e2e-{nonce}",
+        ]))
+        state.tunnel_id = tunnel.get("id")
+        state.tunnel_created = True
+        if not state.tunnel_id or state.tunnel_id == LIVE_TUNNEL_ID:
+            raise RuntimeError("created test tunnel has an invalid or live id")
+        listed = None
+        for item in cf_json(["tunnels", "list"]):
+            if isinstance(item, dict) and item.get("id") == state.tunnel_id:
+                listed = item
+                break
+        if listed is None:
+            raise RuntimeError("created tunnel not found in list")
+        if listed.get("config_src") != "cloudflare" or not listed.get("remote_config"):
+            raise RuntimeError("test tunnel is not remotely managed")
+        config = cf_tunnel_config(state.tunnel_id)
+        ingress = config.get("ingress") if isinstance(config, dict) else None
+        if not ingress:
+            body = json.dumps({
+                "config": {"ingress": [{"hostname": "", "service": "http_status:404"}]}
+            })
+            run(["cf", "tunnels", "config", "update", state.tunnel_id, "--body", body], check=True)
+            config = cf_tunnel_config(state.tunnel_id)
+            ingress = config.get("ingress")
+        if not ingress or ingress[-1].get("service") != "http_status:404":
+            raise RuntimeError("test tunnel remote ingress lacks http_status:404")
+        print(f"remote config: ingress=404 warp-routing={bool(config.get('warp-routing', {}).get('enabled'))}")
+        state.token = cf_tunnel_token(state.tunnel_id)
+
+        route_comment = f"guarden-e2e-{nonce}"
+        for host in hostnames:
+            body = json.dumps({
+                "hostname": host,
+                "tunnel_id": state.tunnel_id,
+                "match_type": "exact",
+                "comment": route_comment,
+            })
+            dry = run(["cf", "network", "routes", "hostname", "create", "--body", body, "--dry-run"], quiet=True)
+            if dry.returncode != 0:
+                raise RuntimeError(f"route dry-run failed for {host}: {dry.stderr.strip()[:1000]}")
+            created = cf_json(["network", "routes", "hostname", "create", "--body", body])
+            if isinstance(created, dict) and "result" in created:
+                created = created["result"]
+            if isinstance(created, list):
+                created = created[0] if created else {}
+            route_id = created.get("id")
+            if not route_id:
+                raise RuntimeError(f"route create returned no id for {host}")
+            state.routes.append(route_id)
+            readback = cf_json(["network", "routes", "hostname", "get", route_id])
+            if isinstance(readback, dict) and "result" in readback:
+                readback = readback["result"]
+            if readback.get("match_type") != "exact" or readback.get("hostname") != host \
+                    or readback.get("tunnel_id") != state.tunnel_id:
+                raise RuntimeError(
+                    f"route read-back mismatch for {host}: {readback.get('match_type')} "
+                    f"{readback.get('hostname')} {readback.get('tunnel_id')}"
+                )
+        print(f"test tunnel: {state.tunnel_id}, routes: {len(state.routes)}")
+
+        vm = f"guarden-warp-{nonce}"
+        env = os.environ.copy()
+        env["GUARDEN_LXC"] = LXC
+        cut = run([str(REPO / "tests" / "lxc.sh"), "cut", vm], quiet=True, env=env)
+        if cut.returncode != 0:
+            raise RuntimeError(f"VM cut failed: {(cut.stderr or cut.stdout)[-2000:]}")
+        state.vm = vm
+        state.vm_created = True
+        setup = lxc_exec(
+            vm,
+            f"cd /home/ubuntu/guarden && GUARDEN_ROOT=/home/ubuntu/guarden "
+            f"bash tools/warp-e2e-vm setup '{nonce}'",
+        )
+        if setup.returncode != 0:
+            raise RuntimeError(f"VM setup failed: {(setup.stderr or setup.stdout)[-3000:]}")
+        plant = lxc_exec(
+            vm,
+            "cd /home/ubuntu/guarden && GUARDEN_ROOT=/home/ubuntu/guarden "
+            "PYTHONPATH=/home/ubuntu/guarden/src python3 -m guarden.weedr secret set "
+            "cloudflared-production TUNNEL_TOKEN",
+            input_bytes=state.token,
+        )
+        if plant.returncode != 0:
+            raise RuntimeError(f"token plant failed: {(plant.stderr or plant.stdout)[-1000:]}")
+        start = lxc_exec(
+            vm,
+            f"cd /home/ubuntu/guarden && GUARDEN_ROOT=/home/ubuntu/guarden "
+            f"bash tools/warp-e2e-vm start '{nonce}' '{state.tunnel_id}'",
+        )
+        if start.returncode != 0:
+            dbg = lxc_exec(
+                vm,
+                "uid=$(getent passwd cloudflared-production | cut -d: -f3); "
+                "systemctl --user --machine cloudflared-production@ status cloudflared-production.service --no-pager 2>&1 || true; "
+                "cd /tmp && runuser -u cloudflared-production -- env XDG_RUNTIME_DIR=/run/user/$uid podman logs --tail 80 cloudflared-production-cloudflared-production 2>&1 || true; "
+                "cat /var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd/cloudflared-production.container 2>&1 || true",
+            )
+            raise RuntimeError(
+                f"VM connector start failed rc={start.returncode} "
+                f"stdout={start.stdout[-2000:]!r} stderr={start.stderr[-2000:]!r} "
+                f"debug={(dbg.stdout + dbg.stderr)[-4000:]!r}"
+            )
+
+        if not warp_connected():
+            raise RuntimeError("WARP disconnected before probes")
+        time.sleep(2)
+        resolved = {}
+        deadline = time.time() + 180
+        for host in hostnames[:-1]:
+            while time.time() < deadline:
+                addresses = warp_ipv4(host)
+                if addresses:
+                    resolved[host] = addresses[0]
+                    break
+                time.sleep(2)
+            if host not in resolved:
+                raise RuntimeError(f"WARP did not resolve {host} within 180s")
+            address = resolved[host]
+            if address.version != 4 or address not in INITIAL_RANGE:
+                raise RuntimeError(f"WARP resolved {host} to {address}, outside {INITIAL_RANGE}")
+            public = public_ipv4(host)
+            if any(ip in INITIAL_RANGE for ip in public):
+                raise RuntimeError(f"public DNS returned an initial-resolved IP for {host}: {public}")
+            print(f"dns ok: {host} -> {address}")
+
+        results = []
+        for container, host, path, expected in rows:
+            code, remote, body, header_text, err = curl(host, path)
+            if code != expected:
+                raise RuntimeError(f"{host}{path} returned {code or err}, expected {expected}")
+            if remote != str(resolved[host]):
+                raise RuntimeError(f"{host} reached {remote}, expected WARP DNS {resolved[host]}")
+            marker = markers.get(host)
+            if marker:
+                if marker not in body or f"X-Guarden-Marker: {marker}".lower() not in header_text.lower():
+                    raise RuntimeError(
+                        f"{host} did not return marker {marker}; body={body[:500]!r} headers={header_text[:500]!r}"
+                    )
+            elif expected == "302":
+                if "location: /dashboard/" not in header_text.lower() and "location: /dashboard" not in header_text.lower():
+                    raise RuntimeError(f"{host} did not redirect to the Traefik dashboard: {header_text[:500]}")
+            results.append((container, host, path, expected, code, remote, marker or "dashboard", "PASS"))
+            print(f"warp pass: {container} {host}{path} {code} marker={marker or 'dashboard'}")
+
+        missing_host = f"missing.{domain}"
+        if warp_ipv4(missing_host):
+            raise RuntimeError("hosts-gate negative resolved unexpectedly")
+        code, remote, body, header_text, err = curl(missing_host, "/", expect_success=False)
+        if code is not None:
+            raise RuntimeError(f"hosts-gate negative reached a response: {code}")
+
+        live_suffix = f"no-such-{nonce}.test.guarden"
+        if warp_ipv4(live_suffix):
+            raise RuntimeError("unrouted live-suffix negative resolved unexpectedly")
+        code, remote, body, header_text, err = curl(live_suffix, "/", expect_success=False)
+        if code is not None:
+            raise RuntimeError(f"unrouted live-suffix negative reached a response: {code}")
+
+        log_result = lxc_exec(
+            vm,
+            "uid=$(getent passwd cloudflared-production | cut -d: -f3); "
+            "cd /tmp && runuser -u cloudflared-production -- env XDG_RUNTIME_DIR=/run/user/$uid "
+            "podman logs --tail 4000 cloudflared-production-cloudflared-production 2>&1",
+        )
+        logs = log_result.stdout + log_result.stderr
+        if state.token and state.token in logs:
+            raise RuntimeError("token value appeared in cloudflared logs")
+        if f"tunnelID={state.tunnel_id}" not in logs:
+            raise RuntimeError("test connector log does not show the test tunnel id")
+        if "Registered tunnel connection" not in logs:
+            raise RuntimeError("test connector log does not show a registered connection")
+        flow_count = logs.count("originService=warp-routing")
+        if flow_count < len(rows):
+            raise RuntimeError(
+                f"test connector log shows only {flow_count} warp-routing flows for {len(rows)} requests; "
+                f"sample={logs[-3000:]!r}"
+            )
+        if LIVE_TUNNEL_ID in logs:
+            raise RuntimeError("live tunnel id appeared in test connector logs")
+        print(f"connector evidence: test tunnel registered, {flow_count} warp-routing log flows, no token")
+
+        stop = lxc_exec(vm, "systemctl --user --machine cloudflared-production@ stop cloudflared-production.service")
+        if stop.returncode != 0:
+            raise RuntimeError(f"test connector stop failed: {(stop.stderr or stop.stdout)[-1000:]}")
+        time.sleep(3)
+        code, remote, body, header_text, err = curl(f"app.{domain}", "/", expect_success=False)
+        if code in ("200", "301", "302"):
+            raise RuntimeError("WARP request still succeeded after the test connector stopped")
+        print("warp dependence: request fails after test connector stop")
+
+        print()
+        print("| container | internal hostname | expected | observed | marker | WARP DNS / remote_ip |")
+        print("|---|---|---|---|---|---|")
+        for container, host, path, expected, code, remote, marker, status in results:
+            print(f"| {container} | `{host}{path}` | {expected} | {status} ({code}) | {marker} | {resolved[host]} / {remote} |")
+        for label, host, expected in (
+            ("hosts-gate negative", missing_host, "no container response"),
+            ("live-suffix negative", live_suffix, "no route leak"),
+            ("WARP dependence", f"app.{domain}", "fails after connector stop"),
+        ):
+            print(f"| {label} | `{host}` | {expected} | PASS | - | - |")
+        rc = 0
+    except Exception as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        rc = 1
+    finally:
+        state.cleanup()
+        for error in state.cleanup_errors:
+            sys.stderr.write(f"cleanup error: {error}\n")
+        if state.cleanup_errors:
+            rc = 1
+    return rc
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        code = main()
+    except SystemExit as exc:
+        if isinstance(exc.code, str):
+            sys.stderr.write(exc.code + "\n")
+            code = 1
+        else:
+            code = exc.code or 0
+    else:
+        code = 0 if code is None else code
+    sys.exit(code)
