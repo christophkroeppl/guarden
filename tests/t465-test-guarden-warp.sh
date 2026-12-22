@@ -295,6 +295,9 @@ podman_as() {
 podman_as pull docker.io/library/python:3.12.16-alpine3.23
 assert_exit 0
 
+secret='{"AccountTag":"00000000000000000000000000000000","TunnelSecret":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=","TunnelID":"11111111-1111-1111-1111-111111111111","Endpoint":""}'
+run weedr secret set cloudflared-production TUNNEL_CREDENTIAL <<<"$secret"
+assert_exit 0
 run systemctl --user --machine cloudflared-production@ daemon-reload
 assert_exit 0
 run systemctl --user --machine cloudflared-production@ start cloudflared-dns.service
