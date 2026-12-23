@@ -2944,7 +2944,9 @@ start. The path unit watches `/run/guarden/tunnel-restart`; it also names
 needs read permission on every ancestor, so the config path is not a working trigger for the
 service user and the runtime marker is what activates the oneshot. The oneshot runs as the
 `cloudflared-production` **user** and executes
-`/usr/bin/systemctl --user restart cloudflared-production.service`. There is no root daemon and
+`BindsTo=cloudflared-pod.service`, and restarting the container unit alone stops the pod and
+fails the start; the oneshot therefore restarts `cloudflared-pod.service`, whose generated
+`Wants=cloudflared-production.service` starts the connector again. There is no root daemon and
 no hand-written host unit: the generated user units restart the real connector only after a
 config change, and the module install sweeps stale user `.path`/`.service` files it no longer
 ships.
@@ -3645,7 +3647,10 @@ managed hostname over raw UDP and TCP against the stub returns the configured al
 it restores the previous `/etc/hosts` bytes and exits non-zero. Empty or missing canonical input
 always removes the fence without the resolver precondition. Operator entries outside the fence
 with a managed name produce a warning and are not touched; if both exist, systemd-resolved can
-return multiple addresses rather than a first-match precedence. The generated
+return multiple addresses rather than a first-match precedence. When several managed names share
+the alias, systemd-resolved may answer a later name by synthesizing a CNAME to the first name for
+that address, so the raw response can carry two answers (a CNAME and one address record) for the
+one alias address. The generated
 `guarden-hosts.path` watches `/var/lib/guarden/tunnel/` and triggers the oneshot
 `guarden-hosts.service` (`ExecStart=/usr/lib/guarden/bin/weedr hosts sync`); both are installed,
 enabled and the path unit started by `soil install`'s install phase. There is no backup per
@@ -3662,7 +3667,10 @@ explicitly. On a real config byte change, `roots sync` writes the runtime marker
 `/run/guarden/tunnel-restart` (tmpfs, reset at boot); the path unit in the
 `cloudflared-production` user manager watches that marker directory and triggers the oneshot,
 which runs as the `cloudflared-production` user and executes
-`/usr/bin/systemctl --user restart cloudflared-production.service`. The unit also names
+`/usr/bin/systemctl --user restart cloudflared-pod.service`. The generated container unit
+`BindsTo=cloudflared-pod.service`, so restarting the container unit alone stops the pod and
+fails the start; restarting the pod starts the connector through the pod unit's generated
+`Wants=cloudflared-production.service`. The unit also names
 `/var/lib/guarden/tunnel/config.yml`, but that path is not a working service-user watch because
 `/var/lib/guarden` is `0751`; the runtime marker is the trigger. An identical sync writes no
 marker and starts no restart; a hosts-only change needs no connector restart because the root

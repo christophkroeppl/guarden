@@ -1249,7 +1249,9 @@ warning, but it alone does not refresh resolved's `/etc/hosts` snapshot, so allo
 for a changed name. If the canonical list is missing or empty the fence is always removed
 without requiring the stub. An operator entry outside the fence with the same name is warned
 about and left untouched; when both exist, systemd-resolved can return multiple addresses.
-Cloudflared resolves private names through its default resolver path: container
+When several managed names share the alias, systemd-resolved may answer a later name by
+synthesizing a CNAME to the first name for that address, so the raw response can carry two
+answers (a CNAME and one address record) for the one alias address. Cloudflared resolves private names through its default resolver path: container
 `/etc/resolv.conf` -> pasta DNS -> host systemd-resolved stub -> `/etc/hosts`. Before any deploy
 that relies on this, run the same raw UDP and TCP probe on the VPS: the historical
 `BACKLOG-server-dns-systemd-resolved.md` incident had the stub listening but not answering raw
@@ -1539,10 +1541,14 @@ trigger and the config path is not. The marker activates the oneshot, which runs
 **`cloudflared-production` user**:
 
 ```sh
-/usr/bin/systemctl --user restart cloudflared-production.service
+/usr/bin/systemctl --user restart cloudflared-pod.service
 ```
 
-No root daemon and no operator restart are involved. To inspect the watcher and connector, use
+The generated container unit `BindsTo=cloudflared-pod.service`, so restarting
+`cloudflared-production.service` alone stops the pod and fails the dependency; restarting the
+pod starts the connector through the pod unit's generated
+`Wants=cloudflared-production.service`. No root daemon and no operator restart are involved.
+To inspect the watcher and connector, use
 the same user manager:
 
 ```sh

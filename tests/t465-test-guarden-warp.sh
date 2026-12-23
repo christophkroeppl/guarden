@@ -357,9 +357,11 @@ probe \
 assert_exit 0
 
 line=$(probe_line app.test.guarden A udp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 line=$(probe_line app.test.guarden A tcp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 line=$(probe_line app.test.guarden AAAA udp)
 printf 'MEASURE: container app.test.guarden AAAA udp: %s\n' "$line" >&2
 assert_string_contains "$line" "answers=0"
@@ -370,7 +372,8 @@ line=$(probe_line app.test.guarden AAAA tcp)
 printf 'MEASURE: container app.test.guarden AAAA tcp: %s\n' "$line" >&2
 assert_string_contains "$line" "answers=0"
 line=$(probe_line preview.app.test.guarden A udp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 
 forwarded=$(probe_line example.com A udp)
 [ -n "$forwarded" ] || _fail "the probe printed no line for example.com A udp"

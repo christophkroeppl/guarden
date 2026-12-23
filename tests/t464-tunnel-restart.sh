@@ -111,7 +111,7 @@ assert_mode "$path_unit" 644
 assert_mode "$restart_unit" 644
 assert_file_has "$restart_unit" "Type=oneshot"
 assert_file_has "$restart_unit" \
-    "ExecStart=/usr/bin/systemctl --user restart cloudflared-production.service"
+    "ExecStart=/usr/bin/systemctl --user restart cloudflared-pod.service"
 assert_file_has "$home/.config/containers/systemd/cloudflared-production.container" \
     "Wants=cloudflared-production-restart.path"
 

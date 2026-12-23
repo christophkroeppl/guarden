@@ -126,6 +126,7 @@ assert_file_exists /etc/systemd/system/guarden-hosts.path
 assert_file_exists /etc/systemd/system/guarden-hosts.service
 assert_file_has /etc/systemd/system/guarden-hosts.path "PathChanged=/var/lib/guarden/tunnel/"
 assert_file_has /etc/systemd/system/guarden-hosts.service "ExecStart=/usr/lib/guarden/bin/weedr hosts sync"
+assert_file_has /etc/systemd/system/guarden-hosts.service "StartLimitIntervalSec=0"
 assert_enabled guarden-hosts.path
 assert_active guarden-hosts.path
 
@@ -150,9 +151,11 @@ run python3 "$GUARDEN_ROOT/tests/tunnel_dns_probe.py" --server 127.0.0.53 \
     --query "example.com:A:udp" --query "example.com:A:tcp"
 assert_exit 0
 line=$(grep -F -- "$dash A udp " "$GUARDEN_STDOUT" | head -n 1)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 line=$(grep -F -- "$dash A tcp " "$GUARDEN_STDOUT" | head -n 1)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 for transport in udp tcp; do
     line=$(grep -F -- "$dash AAAA $transport " "$GUARDEN_STDOUT" | head -n 1)
     is_in_expected_range "$line" "$dash" AAAA "$transport"
@@ -316,7 +319,8 @@ done
 [ "$added_ready" = 1 ] \
     || _fail "systemd-resolved did not expose an added /etc/hosts name within the bounded retry"
 line=$(probe_line staging.added.guarden A tcp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 
 probe \
     --query "$dash:A:udp" --query "$dash:A:tcp" \
@@ -324,9 +328,11 @@ probe \
     --query "example.com:A:udp" --query "example.com:A:tcp"
 assert_exit 0
 line=$(probe_line $dash A udp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 line=$(probe_line $dash A tcp)
-assert_string_contains "$line" "status=NOERROR answers=1 addresses=10.0.2.2"
+assert_string_contains "$line" "status=NOERROR"
+assert_string_contains "$line" "addresses=10.0.2.2"
 for transport in udp tcp; do
     line=$(probe_line $dash AAAA $transport)
     is_in_expected_range "$line" "$dash" AAAA "$transport"

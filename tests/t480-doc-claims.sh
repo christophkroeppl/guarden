@@ -323,8 +323,8 @@ assert_exit 0
 #
 # The docs name the real generated unit and the user-manager path/marker
 # mechanism, and never the retired pod service name.
-assert_file_lacks "$DOC" "cloudflared-pod.service"
-assert_file_lacks "$SPEC" "cloudflared-pod.service"
+assert_file_has "$DOC" "cloudflared-pod.service"
+assert_file_has "$SPEC" "cloudflared-pod.service"
 assert_file_has "$DOC" "cloudflared-production.service"
 assert_file_has "$SPEC" "cloudflared-production.service"
 assert_file_has "$DOC" "cloudflared-production-restart.path"
@@ -333,11 +333,14 @@ assert_file_has "$DOC" "cloudflared-production-restart.service"
 assert_file_has "$SPEC" "cloudflared-production-restart.service"
 assert_file_has "$DOC" "/run/guarden/tunnel-restart"
 assert_file_has "$SPEC" "/run/guarden/tunnel-restart"
-assert_file_has "$DOC" "systemctl --user restart cloudflared-production.service"
-assert_file_has "$SPEC" "systemctl --user restart cloudflared-production.service"
+assert_file_has "$DOC" "systemctl --user restart cloudflared-pod.service"
+assert_file_has "$SPEC" "systemctl --user restart cloudflared-pod.service"
+assert_file_lacks "$DOC" "systemctl --user restart cloudflared-production.service"
+assert_file_lacks "$SPEC" "systemctl --user restart cloudflared-production.service"
+assert_file_has "$DOC" "synthesizing a CNAME"
+assert_file_has "$SPEC" "synthesizing a CNAME"
 
 # --- Phase 4: docs align with the base-host and sidecar model ---------------
-assert_file_lacks "$DOC" "cloudflared-pod.service"
 assert_file_lacks "$README" "the tunnel's own zone"
 assert_file_lacks "$DOC" "Production is the bare label"
 assert_file_has "$README" "base host"

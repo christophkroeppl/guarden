@@ -1,5 +1,6 @@
 [Unit]
 Description=converge the fenced /etc/hosts resolution block from the generated tunnel hosts list
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
