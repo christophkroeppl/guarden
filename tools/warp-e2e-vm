@@ -221,8 +221,12 @@ CONF
         fi
         if printf '%s\n' "$logs" | grep -q "tunnelID=$tunnel_id" \
             && printf '%s\n' "$logs" | grep -q "Registered tunnel connection"; then
+            rm -f /tmp/guarden-e2e-cloudflared-resolv.conf
             run_in /tmp runuser -u cloudflared-production -- env XDG_RUNTIME_DIR="$runtime" \
-                podman exec cloudflared-production-cloudflared-production cat /etc/resolv.conf
+                podman cp cloudflared-production-cloudflared-production:/etc/resolv.conf \
+                /tmp/guarden-e2e-cloudflared-resolv.conf
+            assert_exit 0
+            run cat /tmp/guarden-e2e-cloudflared-resolv.conf
             assert_exit 0
             assert_stdout_has "nameserver"
             printf '%s\n' "$logs" >/run/guarden-e2e-cloudflared-start.log
