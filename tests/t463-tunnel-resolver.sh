@@ -604,9 +604,17 @@ dropin_dir=/etc/containers/systemd/users/"$tunnel_uid"/cloudflared-dns.container
 mkdir -p "$dropin_dir"
 printf 'UserNS=keep-id\n' >"$dropin_dir/50-guarden-keepid.conf"
 printf 'MemoryMax=64M\n' >"$dropin_dir/90-admin.conf"
+record=/var/lib/guarden/registry/cloudflared-production.toml
+cat >>"$record" <<'TOML'
+
+[owner_units.cloudflared-production]
+image = "docker.io/cloudflare/cloudflared:2026.11.0"
+uid = 65532
+gid = 65532
+TOML
 keepid=/etc/containers/systemd/users/"$tunnel_uid"/cloudflared.pod.d/50-guarden-keepid.conf
 mkdir -p "$(dirname "$keepid")"
-printf 'UserNS=keep-id:uid=1000,gid=1000\n' >"$keepid"
+printf 'UserNS=keep-id:uid=65532,gid=65532\n' >"$keepid"
 keepid_before=$(cat "$keepid")
 overrides=/etc/guarden/services/cloudflared-production/overrides.toml
 python3 - "$overrides" <<'PY'
