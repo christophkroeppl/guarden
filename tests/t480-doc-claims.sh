@@ -321,8 +321,8 @@ assert_exit 0
 
 # --- Phase 3b: tunnel config changes restart the generated connector unit ---
 #
-# The docs name the real generated unit and the user-manager path/marker
-# mechanism, and never the retired pod service name.
+# The docs name the generated pod unit the restart oneshot targets and the
+# user-manager path/marker mechanism.
 assert_file_has "$DOC" "cloudflared-pod.service"
 assert_file_has "$SPEC" "cloudflared-pod.service"
 assert_file_has "$DOC" "cloudflared-production.service"
@@ -339,6 +339,8 @@ assert_file_lacks "$DOC" "systemctl --user restart cloudflared-production.servic
 assert_file_lacks "$SPEC" "systemctl --user restart cloudflared-production.service"
 assert_file_has "$DOC" "synthesizing a CNAME"
 assert_file_has "$SPEC" "synthesizing a CNAME"
+assert_file_has "$DOC" "StartLimitIntervalSec=0"
+assert_file_has "$SPEC" "StartLimitIntervalSec=0"
 
 # --- Phase 4: docs align with the base-host and sidecar model ---------------
 assert_file_lacks "$README" "the tunnel's own zone"

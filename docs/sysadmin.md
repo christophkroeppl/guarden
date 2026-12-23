@@ -1223,7 +1223,9 @@ sed -n '/# BEGIN guarden cloudflared/,/# END guarden cloudflared/p' /etc/hosts
 
 `guarden-hosts.path` (installed, enabled and started by `soil install`) watches the directory
 with `PathChanged=/var/lib/guarden/tunnel/` and triggers `guarden-hosts.service`, whose
-`ExecStart=/usr/lib/guarden/bin/weedr hosts sync` is absolute. The sync runs as root under the `hosts` lock (last in
+`ExecStart=/usr/lib/guarden/bin/weedr hosts sync` is absolute and the unit sets
+`StartLimitIntervalSec=0` so rapid canonical writes do not disable the watcher with systemd's
+start limit. The sync runs as root under the `hosts` lock (last in
 `conf.LOCK_ORDER`), validates every canonical alias and hostname strictly, refuses host-local
 or reserved managed names (`localhost`, `*.localhost`, `localhost.localdomain`, `ip6-localhost`,
 `ip6-loopback`, or the host's own hostname and dotted short label) before writing anything,
@@ -1251,7 +1253,8 @@ without requiring the stub. An operator entry outside the fence with the same na
 about and left untouched; when both exist, systemd-resolved can return multiple addresses.
 When several managed names share the alias, systemd-resolved may answer a later name by
 synthesizing a CNAME to the first name for that address, so the raw response can carry two
-answers (a CNAME and one address record) for the one alias address. Cloudflared resolves private names through its default resolver path: container
+answers (a CNAME and one address record) for the one alias address. Cloudflared resolves private
+names through its default resolver path: container
 `/etc/resolv.conf` -> pasta DNS -> host systemd-resolved stub -> `/etc/hosts`. Before any deploy
 that relies on this, run the same raw UDP and TCP probe on the VPS: the historical
 `BACKLOG-server-dns-systemd-resolved.md` incident had the stub listening but not answering raw
@@ -1563,8 +1566,8 @@ sudo -u "#$user" env XDG_RUNTIME_DIR="/run/user/$user" \
 
 The module renders the pod file `cloudflared.pod` with one container unit:
 `cloudflared-production.container` (`cloudflared-production.service`). There is no sidecar unit
-and no `After=`/`Requires=` on a DNS service; `cloudflared-production.service` is restarted on an
-ingress change. A module upgrade sweeps stale module-rendered `.container` units (stopping the
+and no `After=`/`Requires=` on a DNS service; an ingress change restarts the connector by
+restarting `cloudflared-pod.service`. A module upgrade sweeps stale module-rendered `.container` units (stopping the
 stale user service, removing the unit, instance mirror, wants link, service-home source copy and
 only guarden-owned drop-ins/empty directories, never an operator file such as `90-admin.conf`),
 runs the service user manager's `daemon-reload`, and verifies the stale unit and container are

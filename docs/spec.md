@@ -2944,9 +2944,10 @@ start. The path unit watches `/run/guarden/tunnel-restart`; it also names
 needs read permission on every ancestor, so the config path is not a working trigger for the
 service user and the runtime marker is what activates the oneshot. The oneshot runs as the
 `cloudflared-production` **user** and executes
-`BindsTo=cloudflared-pod.service`, and restarting the container unit alone stops the pod and
-fails the start; the oneshot therefore restarts `cloudflared-pod.service`, whose generated
-`Wants=cloudflared-production.service` starts the connector again. There is no root daemon and
+`/usr/bin/systemctl --user restart cloudflared-pod.service`. The generated container unit
+`BindsTo=cloudflared-pod.service`, so restarting the container unit alone stops the pod and
+fails the start; restarting the pod starts the connector through the pod unit's generated
+`Wants=cloudflared-production.service`. There is no root daemon and
 no hand-written host unit: the generated user units restart the real connector only after a
 config change, and the module install sweeps stale user `.path`/`.service` files it no longer
 ships.
@@ -3653,7 +3654,9 @@ that address, so the raw response can carry two answers (a CNAME and one address
 one alias address. The generated
 `guarden-hosts.path` watches `/var/lib/guarden/tunnel/` and triggers the oneshot
 `guarden-hosts.service` (`ExecStart=/usr/lib/guarden/bin/weedr hosts sync`); both are installed,
-enabled and the path unit started by `soil install`'s install phase. There is no backup per
+enabled and the path unit started by `soil install`'s install phase. `guarden-hosts.service`
+sets `StartLimitIntervalSec=0`, so rapid canonical writes do not disable the watcher with
+systemd's start limit. There is no backup per
 sync; `/var/lib/guarden/tunnel/hosts.pre-retirement.bak` is historical only. The fence is
 resolution only: it adds no firewall rule and no publication.
 
