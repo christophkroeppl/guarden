@@ -1993,10 +1993,8 @@ def _write_installed_manifest() -> None:
             if path.is_file():
                 entries.add(f"templates/{path.relative_to(templates).as_posix()}")
     modules = _modules_source()
-    if modules.resolve() != paths.MODULES.resolve():
-        for path in sorted(modules.rglob("*")):
-            if path.is_file():
-                entries.add(f"modules/{path.relative_to(modules).as_posix()}")
+    for relative in sorted(_owned_files(modules)):
+        entries.add(f"modules/{relative.as_posix()}")
     package_list = _packagelist_source() / packagelist.LIST_NAME
     if package_list.is_file():
         entries.add(f"packages/{packagelist.LIST_NAME}")

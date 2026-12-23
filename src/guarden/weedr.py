@@ -212,7 +212,7 @@ Not on the guarden sudoers rule, and not reachable from a deploy:
 `weedr port open`, `weedr port close`, `weedr tcp open`, `weedr tcp close`,
 `weedr firewall open`,
 `weedr firewall close`, `weedr service purge`,
-`weedr service rollback`, `weedr service add`,
+`weedr hosts sync`, `weedr service rollback`, `weedr service add`,
 `weedr module add`, `weedr expose set`, `weedr expose unset`,
 `weedr basicauth off`, `weedr basicauth on`,
 `weedr ssh enable`, `weedr ssh disable`, `weedr ssh authorize`,
@@ -627,14 +627,11 @@ def _create(args, allow_default: bool, verb: str) -> int:
     _edge_units(resolved.name)
     cause = _sync_routes()
     _sync_dashboard()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause}); "
-                f"the service was written but the host is not reporting success"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause}); "
+        f"the service was written but the host is not reporting success",
+    ):
         return 1
     return _emit(outcome, "created" if not outcome.converged else "converged")
 
@@ -1128,13 +1125,10 @@ def _remove(args) -> int:
     firewall.print_diff(firewall.install(config))
     cause = _sync_routes()
     _sync_dashboard()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+    ):
         return 1
     return 0
 
@@ -1954,13 +1948,10 @@ def _fork(args) -> int:
         sys.stdout.write(f"{line}\n")
     cause = _sync_routes()
     _sync_dashboard()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+    ):
         return 1
     return 0
 
@@ -1979,13 +1970,10 @@ def _rollback(args) -> int:
         sys.stdout.write(f"{line}\n")
     cause = _sync_routes()
     _sync_dashboard()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+    ):
         return 1
     return 0
 
@@ -2231,14 +2219,11 @@ def _install_module(module: modules.Module, config) -> int:
     _converge_ingress()
     cause = _sync_routes()
     _sync_dashboard()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"the module {module.name} is recorded but the route and /etc/hosts sync did "
-                f"not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"the module {module.name} is recorded but the route and /etc/hosts sync did "
+        f"not converge ({cause})",
+    ):
         return 1
     return 0
 
@@ -2412,6 +2397,16 @@ def _converge_ingress() -> None:
 ROUTE_SYNC_OK = "ok"
 ROUTE_SYNC_ROOTS_FAILED = "roots_failed"
 ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
+
+
+def _route_sync_failed(cause: str, warning: str) -> bool:
+    if cause == ROUTE_SYNC_OK:
+        return False
+    if cause == ROUTE_SYNC_HOSTS_FAILED:
+        sys.stderr.write(errors.warn(warning) + "\n")
+    return True
+
+
 STUB_RESOLVER = "127.0.0.53"
 HOSTS_VERIFY_TIMEOUT = 6.0
 HOSTS_VERIFY_POLL = 0.25
@@ -2547,7 +2542,7 @@ def _known_hosts_candidates(original: bytes) -> list[str]:
 
 
 def _precondition_resolver(
-    original: bytes, canonical_names: list[str], target: Path, existed: bool = True
+    original: bytes, canonical_names: list[str], target: Path
 ) -> str | None:
     del canonical_names
     if not _resolver_names_stub():
@@ -2609,6 +2604,21 @@ def _sync_hosts() -> None:
         ) from None
 
 
+def _reject_reserved_managed_hostname(hostname: str, canonical: Path) -> None:
+    local = socket.gethostname().rstrip(".").lower()
+    reserved = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
+    if local:
+        reserved.add(local)
+        if "." in local:
+            reserved.add(local.split(".", 1)[0])
+    if hostname in reserved or hostname.endswith(".localhost"):
+        raise errors.GuardenError(
+            f"{canonical}: managed hostname {hostname!r} is host-local or reserved and cannot "
+            f"be written to {paths.HOSTS}; {paths.HOSTS} was left unchanged",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
 def _sync_hosts_locked() -> None:
     config = config_mod.load()
     canonical = paths.TUNNEL_HOSTS
@@ -2630,6 +2640,8 @@ def _sync_hosts_locked() -> None:
                 f"{canonical}: {failure.message}; {paths.HOSTS} was left unchanged",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from None
+        for _alias, hostname in entries:
+            _reject_reserved_managed_hostname(hostname, canonical)
     target = paths.HOSTS
     existed, original, mode, owner = _read_hosts_file(target)
     try:
@@ -2645,7 +2657,6 @@ def _sync_hosts_locked() -> None:
             original,
             [hostname for _, hostname in entries],
             target,
-            existed=existed,
         )
     changed = desired != original
     if changed or not existed:
@@ -2675,7 +2686,6 @@ def _sync_hosts_locked() -> None:
                         _write_hosts_file(target, original, mode, owner)
                     else:
                         target.unlink(missing_ok=True)
-                    _flush_resolver_cache()
                 except Exception as restore_failure:  # noqa: BLE001
                     detail = getattr(restore_failure, "strerror", None) or str(restore_failure)
                     raise errors.GuardenError(
@@ -2684,6 +2694,17 @@ def _sync_hosts_locked() -> None:
                         errors.HOST_NOT_AS_ASSUMED,
                     ) from None
                 restore_note = f"; restored the previous {target}"
+                try:
+                    _flush_resolver_cache()
+                except Exception as flush_failure:  # noqa: BLE001
+                    detail = getattr(flush_failure, "strerror", None) or str(flush_failure)
+                    sys.stderr.write(
+                        errors.warn(
+                            f"the previous {target} was restored, but flushing the resolver "
+                            f"cache failed: {detail}"
+                        )
+                        + "\n"
+                    )
             raise errors.GuardenError(
                 f"{failure.message}{restore_note}",
                 errors.HOST_NOT_AS_ASSUMED,
@@ -2711,6 +2732,8 @@ def _sync_routes() -> str:
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
         )
         return ROUTE_SYNC_ROOTS_FAILED
+    if result.stderr:
+        sys.stderr.write(result.stderr)
     try:
         _sync_hosts()
     except errors.GuardenError as failure:
@@ -2823,14 +2846,11 @@ def _module_remove(args) -> int:
         _drop_dashboard()
     _sync_dashboard()
     _switches(module, remaining)
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"the module {module.name} is removed but the route and /etc/hosts sync did "
-                f"not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"the module {module.name} is removed but the route and /etc/hosts sync did "
+        f"not converge ({cause})",
+    ):
         return 1
     sys.stdout.write(f"removed the module {module.name}\n")
     return 0
@@ -3002,14 +3022,11 @@ def _expose_set(args) -> int:
             errors.REJECTED_INPUT,
         )
     cause = _write_exposure(config, record, track, args.value)
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-                f"did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
+        f"did not converge ({cause})",
+    ):
         return 1
     sys.stdout.write(f"{record.service} exposure {args.value}\n")
     if args.value == exposure.TUNNEL and record.basicauth:
@@ -3024,14 +3041,11 @@ def _expose_unset(args) -> int:
         sys.stdout.write(f"{record.service} is already at its default exposure\n")
         return 0
     cause = _write_exposure(config, record, track, None)
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-                f"did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
+        f"did not converge ({cause})",
+    ):
         return 1
     sys.stdout.write(f"{record.service} exposure default\n")
     return 0
@@ -3136,14 +3150,11 @@ def _basicauth_set(args, required: bool) -> int:
         sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
         return 0
     cause = _sync_routes()
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(
-            errors.warn(
-                f"{record.service}: basic-auth middleware setting is in {path}, but the route "
-                f"and /etc/hosts sync did not converge ({cause})"
-            )
-            + "\n"
-        )
+    if _route_sync_failed(
+        cause,
+        f"{record.service}: basic-auth middleware setting is in {path}, but the route "
+        f"and /etc/hosts sync did not converge ({cause})",
+    ):
         return 1
     sys.stdout.write(
         f"{record.service} basic-auth middleware {posture}; the setting is in {path}, and the "

@@ -671,7 +671,14 @@ def _await_hosts_fence(entries: list[tuple[str, str]]) -> None:
                 f"{exc.strerror or exc}",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from None
-        if hostfence.fence_matches(held, entries):
+        try:
+            matched = hostfence.fence_matches(held, entries)
+        except hostfence.HostsError as failure:
+            raise errors.GuardenError(
+                f"{paths.HOSTS} has a malformed guarden cloudflared fence: {failure.message}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        if matched:
             return
         if time.monotonic() >= deadline:
             raise errors.GuardenError(

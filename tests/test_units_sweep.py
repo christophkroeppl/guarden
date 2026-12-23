@@ -202,6 +202,22 @@ class SweepHarness(unittest.TestCase):
             stem = name[: -len(".container")]
             self.assertFalse(any(f"{stem}.service" in call for call in stops))
 
+    def test_instance_render_suffix_collision_preserves_other_instance_mirror(self) -> None:
+        alpha_mirror = self._write_unit(self.unit_dir, "cloudflared-production-alpha")
+        other_mirror = self._write_unit(self.unit_dir, "cloudflared-production-x-alpha")
+        stale = self._write_unit(
+            self.unit_dir,
+            "cloudflared-dns-alpha",
+            "cloudflared-production-cloudflared-dns",
+        )
+        self._run_sweep(
+            ref="alpha",
+            instances={"alpha": object(), "x-alpha": object()},
+        )
+        self.assertTrue(alpha_mirror.exists())
+        self.assertTrue(other_mirror.exists())
+        self.assertFalse(stale.exists())
+
     def test_instance_render_translates_to_instance_unit_stems(self) -> None:
         ref = "alpha"
         instance_units = self.service_home / ref / ".config" / "containers" / "systemd"
@@ -286,7 +302,7 @@ class SweepHarness(unittest.TestCase):
             (self.service_home / ".guarden" / "quadlet" / "cloudflared-dns.container").exists()
         )
 
-    def test_active_rendered_connector_is_restarted_after_sweep(self) -> None:
+    def test_sweep_does_not_restart_active_rendered_connector(self) -> None:
         self._write_unit(
             self.unit_dir,
             "cloudflared-dns",
@@ -326,17 +342,7 @@ class SweepHarness(unittest.TestCase):
                 {"cloudflared-production.container"},
                 [],
             )
-        self.assertIn(
-            (
-                "systemctl",
-                "--user",
-                "--machine",
-                "cloudflared-production@",
-                "restart",
-                "cloudflared-production.service",
-            ),
-            calls,
-        )
+        self.assertFalse(any("systemctl" in call and "restart" in call for call in calls))
 
     def test_podman_ps_failure_fails_visibly(self) -> None:
         self._write_unit(
@@ -409,6 +415,18 @@ class InstalledManifestTest(unittest.TestCase):
         (self.templates / "extra.yml").unlink()
         self.assertTrue(hostprep._modules_installed())
         self.assertTrue(hostprep._templates_installed())
+
+    def test_manifest_includes_installed_modules_when_checkout_has_no_modules(self) -> None:
+        checkout = self.root / "checkout"
+        (checkout / "guarden").mkdir(parents=True)
+        (checkout / "guarden" / "kept.py").write_text("x = 1\n", encoding="utf-8")
+        with mock.patch.object(hostprep, "_checkout", return_value=checkout):
+            hostprep._write_installed_manifest()
+        entries = self.manifest.read_text(encoding="utf-8").splitlines()
+        self.assertIn("modules/kept.txt", entries)
+        self.assertIn("lib/guarden/kept.py", entries)
+        with mock.patch.object(hostprep, "_checkout", return_value=None):
+            self.assertTrue(hostprep._modules_installed())
 
     def test_no_checkout_without_manifest_does_not_claim_arbitrary_extra_detection(self) -> None:
         self.manifest.unlink()

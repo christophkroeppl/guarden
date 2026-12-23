@@ -43,6 +43,7 @@ run soil --help
 assert_exit 0
 run weedr --help
 assert_exit 0
+assert_stdout_has '`weedr hosts sync`'
 run loom --help
 assert_exit 0
 run roots --help

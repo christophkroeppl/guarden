@@ -175,6 +175,11 @@ class FenceMergeTest(unittest.TestCase):
                 with self.assertRaises(hostfence.HostsError):
                     hostfence.merge_hosts(data, self.ENTRIES)
 
+    def test_fence_matches_raises_on_malformed_fence(self) -> None:
+        malformed = BEGIN + b"\n10.0.2.2 web.example\n"
+        with self.assertRaises(hostfence.HostsError):
+            hostfence.fence_matches(malformed, self.ENTRIES)
+
     def test_operator_shadow_outside_fence_is_reported_not_rewritten(self) -> None:
         original = b"127.0.0.1 localhost\n10.0.2.2 web.example\n"
         self.assertEqual(hostfence.outside_hostnames(original), {"localhost", "web.example"})
@@ -289,6 +294,38 @@ class HostSyncTest(unittest.TestCase):
         self.assertIn("192.0.2.9", caught.exception.message)
         self.assertEqual(self.hosts.read_bytes(), b"outside\n")
 
+    def test_reserved_and_local_managed_hostnames_are_rejected_before_write(self) -> None:
+        self.resolv.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
+        original = b"127.0.0.1 localhost\noutside\n"
+        forbidden = [
+            "localhost",
+            "app.localhost",
+            "localhost.localdomain",
+            "ip6-localhost",
+            "ip6-loopback",
+            "mybox",
+            "mybox.example.net",
+        ]
+        for hostname in forbidden:
+            with self.subTest(hostname=hostname):
+                self.hosts.write_bytes(original)
+                self.canonical.write_bytes(f"10.0.2.2 {hostname}\n".encode())
+                with (
+                    mock.patch.object(
+                        weedr.socket, "gethostname", return_value="mybox.example.net"
+                    ),
+                    mock.patch.object(
+                        hostfence,
+                        "probe_name",
+                        side_effect=AssertionError("probed before local-name guard"),
+                    ),
+                ):
+                    with self.assertRaises(errors.GuardenError) as caught:
+                        weedr._sync_hosts()
+                self.assertIn(hostname, caught.exception.message)
+                self.assertIn("left unchanged", caught.exception.message)
+                self.assertEqual(self.hosts.read_bytes(), original)
+
     def test_precondition_missing_stub_and_unanswered_stub_leave_fence(self) -> None:
         self.hosts.write_bytes(b"127.0.0.1 localhost\noutside\n")
         self.canonical.write_bytes(b"10.0.2.2 web.example\n")
@@ -360,6 +397,36 @@ class HostSyncTest(unittest.TestCase):
         self.assertIn("restoring the previous", caught.exception.message)
         self.assertIn("disk full", caught.exception.message)
         self.assertNotIn("restored the previous", caught.exception.message)
+
+    def test_restore_success_with_flush_failure_reports_restored_not_restore_failed(self) -> None:
+        original = b"127.0.0.1 localhost\noutside\n"
+        self.hosts.write_bytes(original)
+        self.resolv.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
+        self.canonical.write_bytes(b"10.0.2.2 web.example\n")
+
+        def probe(name, expected=None, **_kwargs):
+            if expected is None:
+                return None
+            raise hostfence.HostsError("wrong answer")
+
+        stderr = []
+        with (
+            mock.patch.object(hostfence, "probe_name", side_effect=probe),
+            mock.patch.object(
+                weedr,
+                "_flush_resolver_cache",
+                side_effect=[None, OSError("flush failed")],
+            ),
+            mock.patch.object(weedr, "HOSTS_VERIFY_TIMEOUT", 0.0),
+            mock.patch("sys.stderr.write", side_effect=stderr.append),
+        ):
+            with self.assertRaises(errors.GuardenError) as caught:
+                weedr._sync_hosts()
+        message = caught.exception.message
+        self.assertIn("restored the previous", message)
+        self.assertNotIn("restoring the previous", message)
+        self.assertEqual(self.hosts.read_bytes(), original)
+        self.assertIn("flush failed", "".join(stderr))
 
     def test_lock_oserror_and_write_oserror_are_structured_guarden_errors(self) -> None:
         self.resolv.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
@@ -523,6 +590,32 @@ class SyncCauseTest(unittest.TestCase):
         ):
             self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_HOSTS_FAILED)
 
+    def test_sync_routes_forwards_success_stderr_and_keeps_ok_cause(self) -> None:
+        warning = "warning: could not write the tunnel restart marker under /run/test\n"
+        ok = SimpleNamespace(ok=True, returncode=0, stdout="routed 1 routes\n", stderr=warning)
+        stderr = []
+        with (
+            mock.patch.object(weedr.tool, "call", return_value=ok),
+            mock.patch.object(weedr.tool, "runuser_as", return_value=["runuser"]),
+            mock.patch.object(weedr, "_sync_hosts"),
+            mock.patch("sys.stderr.write", side_effect=stderr.append),
+        ):
+            self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
+        self.assertEqual("".join(stderr), warning)
+
+    def test_route_sync_failed_gates_roots_failure_without_duplicate_warning(self) -> None:
+        stderr = []
+        with mock.patch("sys.stderr.write", side_effect=stderr.append):
+            self.assertFalse(weedr._route_sync_failed(weedr.ROUTE_SYNC_OK, "warning: x"))
+            self.assertTrue(
+                weedr._route_sync_failed(weedr.ROUTE_SYNC_ROOTS_FAILED, "warning: duplicate")
+            )
+            self.assertEqual(stderr, [])
+            self.assertTrue(
+                weedr._route_sync_failed(weedr.ROUTE_SYNC_HOSTS_FAILED, "warning: hosts")
+            )
+        self.assertEqual("".join(stderr), "warning: warning: hosts\n")
+
     def test_tcp_open_rolls_back_only_on_roots_failure(self) -> None:
         args = SimpleNamespace(name="app-production", label="web", entrypoint="tcp0")
         with (
@@ -612,6 +705,15 @@ class FurrowRootsTest(unittest.TestCase):
 
         self._run(writer)
 
+    def test_sync_roots_surfaces_malformed_fence_immediately(self) -> None:
+        def malformed(canonical, hosts):
+            hosts.write_bytes(BEGIN + b"\n10.0.2.2 web.example\n")
+
+        with self.assertRaises(errors.GuardenError) as caught:
+            self._run(malformed)
+        self.assertIn("malformed", caught.exception.message)
+        self.assertNotIn("did not converge", caught.exception.message)
+
     def test_sync_roots_fails_loudly_when_fence_never_converges(self) -> None:
         with self.assertRaises(errors.GuardenError) as caught:
             self._run(None)
@@ -679,6 +781,29 @@ class ExposeSyncGateTest(unittest.TestCase):
         ):
             self.assertEqual(weedr._expose_unset(unset), 1)
         self.assertEqual(stdout, [])
+
+    def test_expose_set_and_unset_fail_on_roots_failure_without_success_line(self) -> None:
+        args = SimpleNamespace(name="app-production", value="loopback")
+        record = SimpleNamespace(service="app-production", exposure="tunnel", basicauth=False)
+        track = SimpleNamespace(name="production", gated=True)
+        config = SimpleNamespace(modules=("cloudflared",))
+        stdout = []
+        stderr = []
+        with (
+            mock.patch.object(weedr.config_mod, "load", return_value=config),
+            mock.patch.object(weedr, "_exposure_record", return_value=(record, track)),
+            mock.patch.object(weedr, "_write_exposure", return_value=weedr.ROUTE_SYNC_ROOTS_FAILED),
+            mock.patch("sys.stdout.write", side_effect=stdout.append),
+            mock.patch("sys.stderr.write", side_effect=stderr.append),
+        ):
+            self.assertEqual(weedr._expose_set(args), 1)
+            self.assertEqual(stdout, [])
+            self.assertEqual(stderr, [])
+            stdout.clear()
+            unset = SimpleNamespace(name="app-production")
+            self.assertEqual(weedr._expose_unset(unset), 1)
+            self.assertEqual(stdout, [])
+            self.assertEqual(stderr, [])
 
 
 if __name__ == "__main__":

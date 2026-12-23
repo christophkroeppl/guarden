@@ -224,10 +224,7 @@ def merge_hosts(data: bytes, entries: list[tuple[str, str]]) -> bytes:
 
 
 def fence_matches(data: bytes, entries: list[tuple[str, str]]) -> bool:
-    try:
-        held = parse_fence(data) or []
-    except HostsError:
-        return False
+    held = parse_fence(data) or []
     expected = [(_validate_alias(alias), _validate_hostname(host)) for alias, host in entries]
     return held == expected
 

@@ -778,6 +778,8 @@ PY
 
 run env PYTHONPATH="$old_checkout/src" python3 -m guarden.soil install --apply
 assert_exit 0
+run rm -f /usr/lib/guarden/installed-files
+assert_file_missing /usr/lib/guarden/installed-files
 run systemctl disable --now guarden-hosts.path guarden-hosts.service
 run rm -f /etc/systemd/system/guarden-hosts.path /etc/systemd/system/guarden-hosts.service
 run systemctl daemon-reload

@@ -548,10 +548,6 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
     return written
 
 
-def _is_current_instance_mirror(stem: str, record) -> bool:
-    return any(_is_instance_entry(stem, ref) for ref in record.instances)
-
-
 def _systemctl_user(service: str, *argv: str):
     return tool.call(["systemctl", "--user", "--machine", f"{service}@", *argv])
 
@@ -649,7 +645,11 @@ def _sweep_stale_module_units(
             stem = path.name[: -len(".container")]
             if not _is_instance_entry(stem, escaped_ref):
                 continue
-            if path.name in rendered_container_names or path.name in current_mirrors:
+            if (
+                path.name in rendered_container_names
+                or path.name in current_mirrors
+                or path.name in expected_mirrors
+            ):
                 continue
             stale_entries.append((path, stem))
 
@@ -682,17 +682,6 @@ def _sweep_stale_module_units(
             for path, systemd_stem in unique_paths.items()
         )
     )
-
-    rendered_stems = [
-        entry_stem(name[: -len(".container")], escaped_ref)
-        for name in sorted(rendered_container_names)
-    ]
-    active_units: list[str] = []
-    for unit_stem in rendered_stems:
-        unit_name = f"{unit_stem}.service"
-        state = _systemctl_user(service, "is-active", unit_name)
-        if state.ok and state.stdout.strip() == "active" and unit_name not in active_units:
-            active_units.append(unit_name)
 
     for unit_stem in stale_stems:
         _stop_stale_unit(service, f"{unit_stem}.service")
@@ -785,16 +774,6 @@ def _sweep_stale_module_units(
                     f"podman rm -f" + (f": {detail}" if detail else ""),
                     errors.HOST_NOT_AS_ASSUMED,
                 )
-
-    for unit_name in active_units:
-        result = _systemctl_user(service, "restart", unit_name)
-        if not result.ok:
-            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-            raise errors.GuardenError(
-                f"{service}: restarting {unit_name} after removing the stale sidecar failed: "
-                f"{detail or result.returncode}",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
 
 QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")
 

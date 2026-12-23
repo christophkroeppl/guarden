@@ -2330,6 +2330,9 @@ weedr module list [--json]
 weedr module add <name>
 weedr module remove <name>
 
+weedr hosts sync  # root-only: validate the canonical tunnel hosts list and converge the
+  # single fenced /etc/hosts block; not on any sudoers rule
+
 weedr project list [--json]
 weedr project add <name> --repository <url> [--environments <mapping>]
 weedr project remove <name>
@@ -3284,10 +3287,10 @@ each capability its own verb:
   subvolume operations.** An indirection there would be a liability, not a convenience.
 
 The verbs it may name are exactly the ones in the block. Never `weedr port open`, `weedr port
-close`, `weedr firewall open`, `weedr firewall close`, `weedr service purge`, `weedr service
-rollback`, `weedr module add`, `weedr project add`, `weedr project grant`, `weedr project
-revoke`. The rules name the long form of each verb, because a rule naming `weedr service rm`
-would not match it.
+close`, `weedr firewall open`, `weedr firewall close`, `weedr service purge`, `weedr hosts
+sync`, `weedr service rollback`, `weedr module add`, `weedr project add`, `weedr project
+grant`, `weedr project revoke`. The rules name the long form of each verb, because a rule
+naming `weedr service rm` would not match it.
 
 ### 6.7 `hose` — the gitops receiver
 
@@ -3620,8 +3623,10 @@ service is one pod (`cloudflared.pod`) with one pinned container
 (`cloudflared-production.container`, `cloudflared-production.service`).
 
 Root `weedr hosts sync` reads the canonical list under the `hosts` lock, validates aliases and
-hostnames strictly (the alias must equal root-owned `[ingress] alias`; malformed input leaves
-the fence untouched), and merges exactly one fence
+hostnames strictly (the alias must equal root-owned `[ingress] alias`; a managed hostname equal
+to `localhost`, any `*.localhost`, `localhost.localdomain`, `ip6-localhost`, `ip6-loopback`, or
+the host's own hostname or its short label when dotted is refused before any write, and
+malformed input leaves the fence untouched), and merges exactly one fence
 `# BEGIN guarden cloudflared (managed — do not edit)` / `# END guarden cloudflared` into
 `/etc/hosts`. Every byte outside the fence is preserved (including trailing newlines and CRLF);
 malformed fence markers fail safely; a missing canonical file is zero entries and removes the

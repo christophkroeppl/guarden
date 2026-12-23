@@ -261,8 +261,11 @@ actually exists in the host hosts file (host hostname, `localhost`, or another f
 skipped safely when none exists, with post-write verification still required), preserves every
 byte outside the fence, and verifies the first managed name resolves to the alias before reporting
 success; malformed input
-or an unanswered stub leaves the fence untouched. `guarden-hosts.path` watches
-`/var/lib/guarden/tunnel/` and triggers the oneshot. systemd-resolved re-reads `/etc/hosts` at
+or an unanswered stub leaves the fence untouched. Managed hostnames that are host-local or
+reserved (`localhost`, `*.localhost`, `localhost.localdomain`, `ip6-localhost`, `ip6-loopback`,
+or the host's own hostname and dotted short label) are refused before any write.
+`guarden-hosts.path` watches `/var/lib/guarden/tunnel/` and triggers the oneshot.
+systemd-resolved re-reads `/etc/hosts` at
 most every ~2 s, so a change can be stale for that bounded window. An operator entry outside the
 fence with the same name is warned about and left untouched; when both exist,
 systemd-resolved can return multiple addresses. `/var/lib/guarden/tunnel/hosts.pre-retirement.bak`

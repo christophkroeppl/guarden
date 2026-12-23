@@ -1224,10 +1224,13 @@ sed -n '/# BEGIN guarden cloudflared/,/# END guarden cloudflared/p' /etc/hosts
 `guarden-hosts.path` (installed, enabled and started by `soil install`) watches the directory
 with `PathChanged=/var/lib/guarden/tunnel/` and triggers `guarden-hosts.service`, whose
 `ExecStart=/usr/lib/guarden/bin/weedr hosts sync` is absolute. The sync runs as root under the `hosts` lock (last in
-`conf.LOCK_ORDER`), validates every canonical alias and hostname strictly, preserves every byte
-outside the fence exactly (including trailing newlines and CRLF), refuses malformed input or
-malformed fence markers without touching `/etc/hosts`, treats a missing canonical file as zero
-entries and removes the fence, creates a missing `/etc/hosts` as `0644 root`, refuses symlinks
+`conf.LOCK_ORDER`), validates every canonical alias and hostname strictly, refuses host-local
+or reserved managed names (`localhost`, `*.localhost`, `localhost.localdomain`, `ip6-localhost`,
+`ip6-loopback`, or the host's own hostname and dotted short label) before writing anything,
+preserves every byte outside the fence exactly (including trailing newlines and CRLF), refuses
+malformed input or malformed fence markers without touching `/etc/hosts`, treats a missing
+canonical file as zero entries and removes the fence, creates a missing `/etc/hosts` as
+`0644 root`, refuses symlinks
 and non-regular targets, and is a no-op when the bytes are already identical. There is no backup
 per sync; `/var/lib/guarden/tunnel/hosts.pre-retirement.bak` is historical and not a rollback
 source.
@@ -1303,6 +1306,7 @@ watcher; then remove the watcher and restore the sidecar module:
 ```sh
 git -C /usr/local/src/guarden checkout <prior-commit>
 sudo PYTHONPATH=/usr/local/src/guarden/src python3 -m guarden.soil install --apply
+sudo rm -f /usr/lib/guarden/installed-files
 sudo systemctl disable --now guarden-hosts.path guarden-hosts.service
 sudo rm -f /etc/systemd/system/guarden-hosts.path /etc/systemd/system/guarden-hosts.service
 sudo systemctl daemon-reload
