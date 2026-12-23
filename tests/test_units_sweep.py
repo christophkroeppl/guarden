@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -454,6 +455,65 @@ class InstalledManifestTest(unittest.TestCase):
             self.assertFalse(extra_module.exists())
             hostprep._install_templates()
             self.assertFalse(extra_template.exists())
+
+
+class AllowMountsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.source = self.root / "module"
+        quadlet = self.source / ".guarden" / "quadlet"
+        quadlet.mkdir(parents=True)
+        (quadlet / "cloudflared-production.container").write_text(
+            "[Container]\nVolume=/var/lib/guarden/tunnel:/etc/cloudflared:ro\n",
+            encoding="utf-8",
+        )
+        self.retired_volume = "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
+        self.retired_source = self.root / "retired"
+        (self.retired_source / ".guarden" / "quadlet").mkdir(parents=True)
+        (self.retired_source / ".guarden" / "quadlet" / "cloudflared-dns.container").write_text(
+            f"[Container]\nVolume={self.retired_volume}:/tunnel_dns.py:ro\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(self.temp.cleanup)
+
+    def _allow(self, source: Path, granted_mounts: list[str]):
+        granted = SimpleNamespace(mounts=list(granted_mounts))
+        saved = []
+
+        def save(service, value, owner):
+            saved.append((service, list(value.mounts), owner))
+
+        with (
+            mock.patch.object(units.conf, "lock", return_value=contextlib.nullcontext()),
+            mock.patch.object(units.overrides_mod, "load", return_value=granted),
+            mock.patch.object(units.overrides_mod, "save", side_effect=save),
+            mock.patch.object(units.users, "group_id", return_value=7),
+        ):
+            added = units.allow_mounts(source, "cloudflared-production")
+        return added, saved
+
+    def test_retired_mount_is_pruned_when_source_no_longer_wants_it(self) -> None:
+        tunnel = "/var/lib/guarden/tunnel"
+        added, saved = self._allow(
+            self.source,
+            ["/opt/operator-keep", self.retired_volume, tunnel],
+        )
+        self.assertEqual(added, [])
+        self.assertEqual(saved[0][1], sorted(["/opt/operator-keep", tunnel]))
+
+    def test_retired_mount_still_wanted_by_old_source_is_preserved(self) -> None:
+        added, saved = self._allow(
+            self.retired_source,
+            ["/opt/operator-keep", self.retired_volume],
+        )
+        self.assertEqual(added, [])
+        self.assertEqual(saved, [])
+
+    def test_retired_mount_is_added_when_old_source_needs_it_and_absent(self) -> None:
+        added, saved = self._allow(self.retired_source, ["/opt/operator-keep"])
+        self.assertEqual(added, [self.retired_volume])
+        self.assertEqual(saved[0][1], sorted([self.retired_volume, "/opt/operator-keep"]))
 
 
 if __name__ == "__main__":

@@ -173,13 +173,17 @@ def allow_mounts(source: Path, service: str) -> list[str]:
         return []
     with conf.lock("overrides"):
         granted = overrides_mod.load(service)
-        pruned = [path for path in granted.mounts if path not in retired]
-        missing = [
-            path for path in wanted if path not in pruned and path not in granted.mounts
+        wanted_set = set(wanted)
+        pruned = [
+            path for path in granted.mounts if path not in retired or path in wanted_set
         ]
-        if not missing and pruned == granted.mounts:
+        missing = [
+            path for path in wanted if path not in pruned
+        ]
+        next_mounts = sorted([*pruned, *missing])
+        if not missing and next_mounts == granted.mounts:
             return []
-        granted.mounts = sorted([*pruned, *missing])
+        granted.mounts = next_mounts
         overrides_mod.save(service, granted, (0, users.group_id(GUARDEN_GROUP)))
     return missing
 

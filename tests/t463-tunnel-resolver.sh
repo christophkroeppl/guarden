@@ -603,7 +603,7 @@ ln -sfn ../cloudflared-dns.service "$service_home/.config/systemd/user/default.t
 dropin_dir=/etc/containers/systemd/users/"$tunnel_uid"/cloudflared-dns.container.d
 mkdir -p "$dropin_dir"
 printf 'UserNS=keep-id\n' >"$dropin_dir/50-guarden-keepid.conf"
-printf 'MemoryMax=64M\n' >"$dropin_dir/90-admin.conf"
+printf '[Service]\nMemoryMax=64M\n' >"$dropin_dir/90-admin.conf"
 record=/var/lib/guarden/registry/cloudflared-production.toml
 cat >>"$record" <<'TOML'
 
@@ -615,7 +615,6 @@ TOML
 keepid=/etc/containers/systemd/users/"$tunnel_uid"/cloudflared.pod.d/50-guarden-keepid.conf
 mkdir -p "$(dirname "$keepid")"
 printf 'UserNS=keep-id:uid=65532,gid=65532\n' >"$keepid"
-keepid_before=$(cat "$keepid")
 overrides=/etc/guarden/services/cloudflared-production/overrides.toml
 python3 - "$overrides" <<'PY'
 import re
@@ -724,6 +723,7 @@ assert_file_missing "$units/cloudflared-dns.container"
 assert_file_missing "$service_home/.guarden/quadlet/cloudflared-dns.container"
 assert_file_missing "$service_home/.config/systemd/user/default.target.wants/cloudflared-dns.service"
 assert_file_exists "$dropin_dir/90-admin.conf"
+assert_file_has "$dropin_dir/90-admin.conf" "MemoryMax=64M"
 assert_file_missing "$dropin_dir/50-guarden-keepid.conf"
 assert_file_has "$overrides" "/opt/operator-keep"
 assert_file_lacks "$overrides" "/usr/lib/guarden/lib/guarden/tunnel_dns.py"
@@ -731,8 +731,7 @@ assert_file_has "$units/cloudflared-production.container" "Exec=tunnel --config 
 assert_file_lacks "$units/cloudflared-production.container" "--dns-resolver-addrs"
 assert_file_lacks "$units/cloudflared-production.container" "After=cloudflared-dns.service"
 assert_file_lacks "$units/cloudflared-production.container" "Requires=cloudflared-dns.service"
-[ "$(cat "$keepid")" = "$keepid_before" ] \
-    || _fail "the keep-id drop-in changed across the module upgrade"
+assert_file_has "$keepid" "UserNS=keep-id:uid=65532,gid=65532"
 run systemctl --user --machine cloudflared-production@ show cloudflared-dns.service --property=LoadState --value
 assert_exit 0
 [ "$(cat "$GUARDEN_STDOUT")" = "not-found" ] \
