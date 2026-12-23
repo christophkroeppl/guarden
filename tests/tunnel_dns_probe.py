@@ -89,7 +89,7 @@ def parse_response(data: bytes) -> tuple[str, int, list[str]]:
 def exchange_udp(server: str, port: int, payload: bytes) -> bytes:
     family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
     with socket.socket(family, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(4.0)
+        sock.settimeout(10.0)
         sock.sendto(payload, (server, port))
         response, _address = sock.recvfrom(65535)
         return response
@@ -98,7 +98,7 @@ def exchange_udp(server: str, port: int, payload: bytes) -> bytes:
 def exchange_tcp(server: str, port: int, payload: bytes) -> bytes:
     family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
     with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.settimeout(4.0)
+        sock.settimeout(10.0)
         sock.connect((server, port))
         sock.sendall(struct.pack("!H", len(payload)) + payload)
         header = b""
