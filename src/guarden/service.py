@@ -2870,7 +2870,7 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
             f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
-    for pub_name, port in pub_dict.items():
+    for _pub_name, port in pub_dict.items():
         uids = set(service_map.get(port, {}).keys())
         if not uids:
             uids = {uid}
@@ -2884,17 +2884,24 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
             main_text = ""
         if publications_list:
             try:
-                file_text = services_file.read_text(encoding="utf-8") if services_file.is_file() else ""
+                file_text = (
+                    services_file.read_text(encoding="utf-8")
+                    if services_file.is_file()
+                    else ""
+                )
             except OSError:
                 file_text = ""
             for pub in publications_list:
                 for expected_uid in sorted(pub_expected.get(pub, {uid})):
                     if not any(
-                        f"uid-owner {expected_uid}" in line and f"dport {pub}" in line and "ACCEPT" in line
+                        f"uid-owner {expected_uid}" in line
+                        and f"dport {pub}" in line
+                        and "ACCEPT" in line
                         for line in file_text.splitlines()
                     ):
                         missing.append(
-                            f"publication {pub} accept rule (uid-owner {expected_uid}) in {services_file}"
+                            f"publication {pub} accept rule (uid-owner {expected_uid}) "
+                            f"in {services_file}"
                         )
         if granted_ports:
             for port in granted_ports:
@@ -2931,14 +2938,19 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
                 for pub in publications_list:
                     for expected_uid in sorted(pub_expected.get(pub, {uid})):
                         if not any(
-                            f"--uid-owner {expected_uid}" in line and f"--dport {pub}" in line and "ACCEPT" in line
+                            f"--uid-owner {expected_uid}" in line
+                            and f"--dport {pub}" in line
+                            and "ACCEPT" in line
                             for line in text.splitlines()
                         ):
                             missing.append(
-                                f"publication {pub} accept rule (uid-owner {expected_uid}) in running {chain}"
+                                f"publication {pub} accept rule (uid-owner {expected_uid}) "
+                                f"in running {chain}"
                             )
         if granted_ports:
-            nat_output = hosttool_mod.run("iptables-legacy", "-t", "nat", "-S", "PREROUTING")
+            nat_output = hosttool_mod.run(
+                "iptables-legacy", "-t", "nat", "-S", "PREROUTING"
+            )
             if nat_output.code != 127:
                 if not nat_output.ok:
                     missing.append("PREROUTING chain not present in the running ruleset")
@@ -2977,8 +2989,13 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         if publications_list:
             main_chain_output = hosttool_mod.run("iptables-legacy", "-S", "guarden-svc")
             if main_chain_output.code != 127 and main_chain_output.ok:
-                if f"jump {chain}" not in main_chain_output.out and f"-j {chain}" not in main_chain_output.out:
-                    missing.append(f"{chain} is not jumped from guarden-svc in the running ruleset")
+                if (
+                    f"jump {chain}" not in main_chain_output.out
+                    and f"-j {chain}" not in main_chain_output.out
+                ):
+                    missing.append(
+                        f"{chain} is not jumped from guarden-svc in the running ruleset"
+                    )
         return missing
 
     try:

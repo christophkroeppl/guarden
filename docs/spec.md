@@ -135,6 +135,8 @@ to it.
   firewall renderer
   modules/<name>/module.toml  module definitions (§3.6)
   templates/  unit and configuration templates
+  installed-files  manifest of the files soil install owns under this tree,
+  used to detect stale extras when no checkout is available
 /usr/bin/  symlinks to bin/, one per program
 /etc/guarden/  configuration, root-owned
   guarden.toml  host configuration, including the environment table
@@ -221,8 +223,8 @@ to it.
   staging/<project>/<sha>/  a poke's unpacked source
   tunnel/config.yml  tunnel ingress rows, written and swept by roots
   tunnel/hosts  canonical `<ingress.alias> <host>` list of tunnel HTTP hosts,
-  written and swept by roots, with no synthetic localhost entries; read
-  only by root `weedr hosts sync`
+  written and swept by roots, with no synthetic localhost entries;
+  read by root `weedr hosts sync` and by furrow's bounded fence-convergence check
 /var/lib/guarden/removed/<service>/<time>/<vol>/  volumes moved aside by a removal
 /run/guarden/locks/  one flock file per resource. tmpfs, gone on reboot.
 /run/guarden/tunnel-restart/  tunnel-config change marker written by roots. tmpfs, gone on reboot.
@@ -3442,7 +3444,8 @@ is not a surprise in a monitoring script.
 
 | trigger | runs |
 |---|---|
-| end of `weedr service ingest` / `add` / `remove` / `fork` / `rollback` | `roots sync` and `twig sync`, as the `guarden` user |
+| end of `weedr service ingest` / `add` / `remove` / `fork` / `rollback` | `roots sync` and `twig sync`, as the `guarden` user, then root `weedr hosts sync` synchronously for the fenced `/etc/hosts` block |
+| `guarden-hosts.path` on `/var/lib/guarden/tunnel/`, and explicit root `weedr hosts sync` | `weedr hosts sync` under the `hosts` lock: validate the canonical hosts list, write the single fenced `/etc/hosts` block, flush caches, and verify the first managed hostname through the raw stub. `soil install` installs, enables and starts the `.path` unit; furrow waits a bounded time for the fence to match the canonical list after `roots sync` |
 | `guarden-pins.path` on `/var/lib/guarden/stakes/` and `/var/lib/guarden/registry/` | `weedr pin sync`, under the `snapshots` lock |
 | `guarden-pin-sync.timer`, hourly at `:45` | the same `weedr pin sync`: the path unit's safety net, so a missed change waits about an hour at most |
 | `guarden-snapshot.timer`, daily at 03:15 | `guarden-snapshot.service`: `weedr service snapshot --all`, then `weedr pin sync` |
@@ -3624,10 +3627,14 @@ the fence untouched), and merges exactly one fence
 malformed fence markers fail safely; a missing canonical file is zero entries and removes the
 fence; a missing `/etc/hosts` is created `0644 root`, symlinks and non-regular targets are
 refused, and identical bytes are a no-op. When managed entries are non-empty the sync first
-requires `/etc/resolv.conf` to name the systemd-resolved stub `127.0.0.53` and probes that
-stub over raw UDP and TCP for a known hosts-file name (`localhost`), failing with the fence
-unchanged if the stub listens but does not answer. It writes the fence, runs `resolvectl
-flush-caches` best-effort (a visible warning on failure; resolved re-checks `/etc/hosts` at most
+requires the first nameserver in `/etc/resolv.conf` to be the systemd-resolved stub
+`127.0.0.53` and probes that stub over raw UDP and TCP for a candidate that actually exists in
+the host `/etc/hosts` (the host hostname, `localhost`, or any hostname in the host file),
+failing with the fence unchanged if the stub listens but does not answer. When the host hosts
+file has no usable candidate the pre-probe is skipped safely, and the post-write verification of
+the first managed hostname still decides success or restores the previous `/etc/hosts` bytes.
+It writes the fence, runs `resolvectl flush-caches` best-effort (a visible warning on failure;
+resolved re-checks `/etc/hosts` at most
 every ~2 s, so a changed entry can be stale for up to that window), and then verifies the first
 managed hostname over raw UDP and TCP against the stub returns the configured alias; on failure
 it restores the previous `/etc/hosts` bytes and exits non-zero. Empty or missing canonical input

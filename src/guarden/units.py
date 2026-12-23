@@ -604,83 +604,100 @@ def _sweep_stale_module_units(
     rendered_container_names: set[str],
     written: list[str],
 ) -> None:
+    del out
     source_quadlet = source / ".guarden" / "quadlet"
     current_source = (
         {path.name for path in source_quadlet.glob("*.container")}
         if source_quadlet.is_dir()
         else set()
     )
+    current_source_stems = {name[: -len(".container")] for name in current_source}
     target_dir = unit_dir(service, escaped_ref)
     service_dir = unit_dir(service)
-    stale_files: list[tuple[Path, str, bool]] = []
+    expected_mirrors = {
+        f"{entry_stem(stem, ref)}.container"
+        for stem in current_source_stems
+        for ref in record.instances
+    }
+    stale_entries: list[tuple[Path, str]] = []
+
     if target_dir.is_dir():
         for path in sorted(target_dir.glob("*.container")):
             if path.name in rendered_container_names or path.is_symlink() or not path.is_file():
                 continue
+            local_stem = path.name[: -len(".container")]
+            if escaped_ref is None:
+                if path.name in expected_mirrors or path.name in current_source:
+                    continue
+                stale_entries.append((path, local_stem))
+            else:
+                if path.name in current_source:
+                    continue
+                systemd_stem = entry_stem(local_stem, escaped_ref)
+                stale_entries.append((path, systemd_stem))
+                mirror = service_dir / f"{systemd_stem}.container"
+                if mirror.is_file() and not mirror.is_symlink():
+                    stale_entries.append((mirror, systemd_stem))
+
+    if escaped_ref is not None and service_dir.is_dir():
+        current_mirrors = {
+            f"{entry_stem(stem, escaped_ref)}.container" for stem in current_source_stems
+        }
+        for path in sorted(service_dir.glob("*.container")):
+            if path.is_symlink() or not path.is_file():
+                continue
             stem = path.name[: -len(".container")]
-            if escaped_ref is None and _is_current_instance_mirror(stem, record):
+            if not _is_instance_entry(stem, escaped_ref):
                 continue
-            if path.name in current_source:
+            if path.name in rendered_container_names or path.name in current_mirrors:
                 continue
-            stale_files.append((path, stem, escaped_ref is None))
-    stale_stems = {stem for _, stem, _ in stale_files}
-    if escaped_ref and service_dir.is_dir():
-        for stem in list(stale_stems):
-            mirror_name = f"{entry_stem(stem, escaped_ref)}.container"
-            mirror = service_dir / mirror_name
-            if mirror.is_file() and not mirror.is_symlink():
-                stale_files.append((mirror, entry_stem(stem, escaped_ref), False))
+            stale_entries.append((path, stem))
 
     stale_homes = [paths.service_home(service)]
     if escaped_ref:
         stale_homes.insert(0, paths.instance_home(service, escaped_ref))
-    stale_source_files: list[Path] = []
     for home in stale_homes:
         quadlet = home / ".guarden" / "quadlet"
         if not quadlet.is_dir():
             continue
         for path in sorted(quadlet.glob("*.container")):
-            if path.is_file() and not path.is_symlink() and path.name not in current_source:
-                stale_source_files.append(path)
-    if not stale_files and not stale_source_files:
+            if not path.is_file() or path.is_symlink() or path.name in current_source:
+                continue
+            local_stem = path.name[: -len(".container")]
+            systemd_stem = (
+                entry_stem(local_stem, escaped_ref) if escaped_ref else local_stem
+            )
+            stale_entries.append((path, systemd_stem))
+
+    if not stale_entries:
         return
 
-    container_names: list[tuple[Path, str]] = []
-    stale_unit_names: list[str] = []
-    for path, stem, is_base in stale_files:
-        unit_stem = stem
-        stale_unit_names.append(unit_stem)
-        container_names.append(
-            (path, _stale_container_name(path, service, unit_stem))
+    unique_paths: dict[Path, str] = {}
+    for path, systemd_stem in stale_entries:
+        unique_paths.setdefault(path, systemd_stem)
+    stale_stems = list(dict.fromkeys(unique_paths.values()))
+    container_names = list(
+        dict.fromkeys(
+            _stale_container_name(path, service, systemd_stem)
+            for path, systemd_stem in unique_paths.items()
         )
-    for path in stale_source_files:
-        stem = path.name[: -len(".container")]
-        if stem in stale_stems:
-            continue
-        container_names.append(
-            (path, _stale_container_name(path, service, stem))
-        )
+    )
 
     rendered_stems = [
-        name[: -len(".container")]
+        entry_stem(name[: -len(".container")], escaped_ref)
         for name in sorted(rendered_container_names)
     ]
     active_units: list[str] = []
-    for stem in rendered_stems:
-        unit_name = f"{entry_stem(stem, escaped_ref)}.service"
+    for unit_stem in rendered_stems:
+        unit_name = f"{unit_stem}.service"
         state = _systemctl_user(service, "is-active", unit_name)
         if state.ok and state.stdout.strip() == "active" and unit_name not in active_units:
             active_units.append(unit_name)
 
-    stale_active = False
-    seen_stems: set[str] = set()
-    for unit_stem in stale_unit_names:
-        if unit_stem in seen_stems:
-            continue
-        seen_stems.add(unit_stem)
-        stale_active = _stop_stale_unit(service, f"{unit_stem}.service") or stale_active
+    for unit_stem in stale_stems:
+        _stop_stale_unit(service, f"{unit_stem}.service")
 
-    for path in [*(item[0] for item in stale_files), *stale_source_files]:
+    for path in unique_paths:
         if path.is_symlink() or path.exists():
             path.unlink()
             written.append(f"removed {path}")
@@ -692,7 +709,7 @@ def _sweep_stale_module_units(
         wants = wants_dir / "default.target.wants"
         if not wants.is_dir():
             continue
-        for stem in seen_stems:
+        for stem in stale_stems:
             for name in (f"{stem}.service", stem):
                 link = wants / name
                 if link.is_symlink() or link.is_file():
@@ -700,7 +717,7 @@ def _sweep_stale_module_units(
                     written.append(f"removed {link}")
 
     if record.uid:
-        for stem in seen_stems:
+        for stem in stale_stems:
             for directory in (
                 paths.admin_dropin_dir(record.uid, stem),
                 paths.admin_pod_dropin_dir(record.uid, stem),
@@ -708,7 +725,7 @@ def _sweep_stale_module_units(
                 _remove_guarden_dropin(directory)
     stale_dropin_names = {
         f"{stem}{kind}"
-        for stem in seen_stems
+        for stem in stale_stems
         for kind in (".container.d", ".pod.d")
     }
     for parent in (target_dir, service_dir):
@@ -725,7 +742,7 @@ def _sweep_stale_module_units(
             f"removing stale units: {detail or reload_result.returncode}",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    for stem in seen_stems:
+    for stem in stale_stems:
         unit_name = f"{stem}.service"
         state = _systemctl_user(
             service, "show", unit_name, "--property=LoadState", "--value"
@@ -738,20 +755,18 @@ def _sweep_stale_module_units(
                 errors.HOST_NOT_AS_ASSUMED,
             )
 
-    for path, container_name in container_names:
+    for container_name in container_names:
         ps = tool.call(
             tool.runuser_as(service, "podman", "ps", "-a", "--format", "{{.Names}}"),
             cwd=paths.service_home(service),
         )
         if not ps.ok:
-            if stale_active:
-                detail = errors.oneline(ps.stderr.strip() or ps.stdout.strip())
-                raise errors.GuardenError(
-                    f"{service}: podman could not verify that stale container {container_name} "
-                    f"is gone: {detail or ps.returncode}",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            continue
+            detail = errors.oneline(ps.stderr.strip() or ps.stdout.strip())
+            raise errors.GuardenError(
+                f"{service}: podman could not verify that stale container {container_name} "
+                f"is gone: {detail or ps.returncode}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         names = {line.strip() for line in ps.stdout.splitlines() if line.strip()}
         if container_name in names:
             tool.call(
@@ -780,7 +795,6 @@ def _sweep_stale_module_units(
                 f"{detail or result.returncode}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-
 
 QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")
 

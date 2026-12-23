@@ -1920,6 +1920,7 @@ RETIRED_INSTALLED = (
     paths.MODULES / "cloudflared" / "cloudflared-production" / ".guarden" / "quadlet"
     / "cloudflared-dns.container",
 )
+INSTALLED_MANIFEST = paths.USR_LIB_GUARDEN / "installed-files"
 
 
 def _ignored_owned(relative: Path) -> bool:
@@ -1951,10 +1952,68 @@ def _extras(source: Path, installed: Path) -> list[Path]:
     )
 
 
+def _manifest_entries() -> set[str] | None:
+    try:
+        text = INSTALLED_MANIFEST.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return {
+        line.strip()
+        for line in text.splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
+
+
+def _manifest_expected(prefix: str, manifest: set[str]) -> set[Path]:
+    marker = prefix.rstrip("/") + "/"
+    return {
+        Path(entry[len(marker):])
+        for entry in manifest
+        if entry.startswith(marker)
+    }
+
+
+def _manifest_for_tree(tree: str) -> set[Path] | None:
+    manifest = _manifest_entries()
+    if manifest is None:
+        return None
+    return _manifest_expected(tree, manifest)
+
+
+def _write_installed_manifest() -> None:
+    source = _checkout()
+    if source is None:
+        return
+    entries: set[str] = {f"bin/{program}" for program in _PROGRAMS}
+    for path in (source / "guarden").glob("*.py"):
+        entries.add(f"lib/guarden/{path.name}")
+    templates = source / "guarden" / "templates"
+    if templates.is_dir():
+        for path in sorted(templates.rglob("*")):
+            if path.is_file():
+                entries.add(f"templates/{path.relative_to(templates).as_posix()}")
+    modules = _modules_source()
+    if modules.resolve() != paths.MODULES.resolve():
+        for path in sorted(modules.rglob("*")):
+            if path.is_file():
+                entries.add(f"modules/{path.relative_to(modules).as_posix()}")
+    package_list = _packagelist_source() / packagelist.LIST_NAME
+    if package_list.is_file():
+        entries.add(f"packages/{packagelist.LIST_NAME}")
+    h.write_file(INSTALLED_MANIFEST, "\n".join(sorted(entries)) + "\n", 0o644)
+
+
+def _remove_extras_expected(installed: Path, expected: set[Path]) -> None:
+    for relative, path in _owned_files(installed).items():
+        if relative not in expected and (path.is_symlink() or path.is_file()):
+            path.unlink()
+    _prune_empty_dirs(installed)
+
+
 def _prune_empty_dirs(root: Path) -> None:
     if not root.is_dir():
         return
-    for current, directories, files in os.walk(root, topdown=False):
+    for current, _directories, _files in os.walk(root, topdown=False):
         base = Path(current)
         if base == root:
             continue
@@ -1998,10 +2057,15 @@ def _install_programs() -> None:
     if source.resolve() != paths.LIBDIR.resolve():
         _remove_extras(source / "guarden", paths.LIBDIR / "guarden")
     else:
-        _prune_empty_dirs(paths.LIBDIR / "guarden")
+        expected = _manifest_for_tree("lib/guarden")
+        if expected is not None:
+            _remove_extras_expected(paths.LIBDIR / "guarden", expected)
+        else:
+            _prune_empty_dirs(paths.LIBDIR / "guarden")
     templates = source / "guarden" / "templates"
     if templates.is_dir() and templates.resolve() != paths.TEMPLATES.resolve():
         h.run_or_die("cp", "-r", "-T", str(templates), str(paths.TEMPLATES))
+    _write_installed_manifest()
 
 
 def _programs_installed() -> bool:
@@ -2010,13 +2074,23 @@ def _programs_installed() -> bool:
     Contents, not existence: a program or a module that kept its name and changed
     its bytes was never re-installed, so the host kept running the old code. A
     host with no checkout reads the installed tree back, and has nothing to
-    compare; retired installed files are still drift.
+    compare; retired installed files are still drift, and when an installed-files
+    manifest exists its listed paths are the truth for extras in the no-checkout case.
     """
     if any(path.is_symlink() or path.exists() for path in RETIRED_INSTALLED):
         return False
     source = _checkout()
     if source is None:
-        return all((paths.BIN / program).is_file() for program in _PROGRAMS)
+        if not all((paths.BIN / program).is_file() for program in _PROGRAMS):
+            return False
+        expected = _manifest_for_tree("lib/guarden")
+        if expected is not None:
+            installed = _owned_files(paths.LIBDIR / "guarden")
+            if any(relative not in expected for relative in installed):
+                return False
+            if any(relative not in installed for relative in expected):
+                return False
+        return True
     for program in _PROGRAMS:
         installed = paths.BIN / program
         if not installed.is_file():
@@ -2079,6 +2153,13 @@ def _templates_installed() -> bool:
     installed = paths.TEMPLATES
     source = _source_tree() / "guarden" / "templates"
     if not source.is_dir() or source.resolve() == installed.resolve():
+        expected = _manifest_for_tree("templates")
+        if expected is not None:
+            held = _owned_files(installed)
+            if any(relative not in expected for relative in held):
+                return False
+            if any(relative not in held for relative in expected):
+                return False
         return True
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
@@ -2152,6 +2233,11 @@ def _install_templates() -> None:
                      str(path), str(target))
     if source.is_dir() and source.resolve() != paths.TEMPLATES.resolve():
         _remove_extras(source, paths.TEMPLATES)
+    else:
+        expected = _manifest_for_tree("templates")
+        if expected is not None:
+            _remove_extras_expected(paths.TEMPLATES, expected)
+    _write_installed_manifest()
 
 
 def _packagelist_source() -> Path:
@@ -2168,12 +2254,12 @@ def _packagelist_source() -> Path:
 def _install_packagelist() -> None:
     source = _packagelist_source() / packagelist.LIST_NAME
     target = paths.PACKAGES / packagelist.LIST_NAME
-    if source == target:
-        return
-    h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
-                 str(paths.PACKAGES))
-    h.run_or_die("install", "-m", "0644", "-o", "root", "-g", "root",
-                 str(source), str(target))
+    if source != target:
+        h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
+                     str(paths.PACKAGES))
+        h.run_or_die("install", "-m", "0644", "-o", "root", "-g", "root",
+                     str(source), str(target))
+    _write_installed_manifest()
 
 
 def _packagelist_installed() -> bool:
@@ -2209,7 +2295,12 @@ def _install_modules() -> None:
                 h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
                              str(path), str(paths.MODULES / module.name / relative))
         _remove_extras(source, paths.MODULES)
+    else:
+        expected = _manifest_for_tree("modules")
+        if expected is not None:
+            _remove_extras_expected(paths.MODULES, expected)
     h.run_or_die("chown", "-R", "root:root", str(paths.MODULES))
+    _write_installed_manifest()
 
 
 def _modules_source() -> Path:
@@ -2228,12 +2319,20 @@ def _modules_installed() -> bool:
     """Whether the installed modules are the checkout's, contents and all.
 
     Contents, not existence: an edited file kept its name and was never
-    re-installed, so the host kept the old bytes.
+    re-installed, so the host kept the old bytes. With no checkout the installed
+    manifest lists the owned files; without either, only the retired paths are checked.
     """
     if any(path.is_symlink() or path.exists() for path in RETIRED_INSTALLED):
         return False
     source = _modules_source()
     if source.resolve() == paths.MODULES.resolve():
+        expected = _manifest_for_tree("modules")
+        if expected is not None:
+            held = _owned_files(paths.MODULES)
+            if any(relative not in expected for relative in held):
+                return False
+            if any(relative not in held for relative in expected):
+                return False
         return True
     for path in sorted(source.rglob("*")):
         if not path.is_file():

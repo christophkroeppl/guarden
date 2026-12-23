@@ -959,8 +959,8 @@ def sync() -> int:
     ]
     if not edge_entrypoints:
         raise errors.GuardenError(
-            f"the edge declares no public serving entrypoint besides the tunnel entrypoint, "
-            f"so there is nothing for an edge route"
+            "the edge declares no public serving entrypoint besides the tunnel entrypoint, "
+            "so there is nothing for an edge route"
         )
     provider = provider_for(config)
     routes = {service: _recorded(service, entries)

@@ -62,6 +62,14 @@ def _validate_entry(alias: str, hostname: str) -> tuple[str, str]:
     return _validate_alias(alias), _validate_hostname(hostname)
 
 
+def valid_hostname(hostname: str) -> bool:
+    try:
+        _validate_hostname(hostname)
+    except HostsError:
+        return False
+    return True
+
+
 def _lines(data: bytes) -> list[tuple[int, int, bytes]]:
     out: list[tuple[int, int, bytes]] = []
     start = 0
@@ -73,35 +81,60 @@ def _lines(data: bytes) -> list[tuple[int, int, bytes]]:
     return out
 
 
+_UNICODE_SEPARATORS = frozenset({0x85, 0x2028, 0x2029})
+
+
+def _reject_separators(text: str, number: int) -> None:
+    for char in text:
+        code = ord(char)
+        if (
+            code < 0x20
+            or 0x7F <= code <= 0x9F
+            or code in _UNICODE_SEPARATORS
+        ):
+            raise HostsError(
+                f"line {number} contains the control or separator character U+{code:04X}"
+            )
+
+
 def parse_canonical(data: bytes, expected_alias: str | None = None) -> list[tuple[str, str]]:
-    try:
-        text = data.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise HostsError(f"the canonical hosts file is not UTF-8: {exc}") from None
-    if expected_alias is not None:
-        _validate_alias(expected_alias)
     entries: list[tuple[str, str]] = []
     seen: set[str] = set()
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
+    alias_checked = False
+    parts = data.split(b"\n")
+    for index, raw in enumerate(parts):
+        number = index + 1
+        terminated = index < len(parts) - 1
+        if terminated and raw.endswith(b"\r"):
+            raw = raw[:-1]
+        try:
+            line = raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise HostsError(f"line {number} is not valid UTF-8: {exc}") from None
+        _reject_separators(line, number)
+        line = line.strip(" ")
         if not line:
             continue
         if line.startswith("#"):
             continue
-        if any(ord(char) < 0x20 or ord(char) == 0x7F for char in line):
-            raise HostsError(f"line {number} contains a control character")
-        fields = line.split()
+        if any(ord(char) < 0x20 or ord(char) > 0x7E for char in line):
+            raise HostsError(f"line {number} contains a non-ASCII or control character")
+        fields = [field for field in line.split(" ") if field]
         if len(fields) != 2:
             raise HostsError(
                 f"line {number} is not `<alias> <hostname>`: {line!r}"
             )
         alias, hostname = fields
         alias = _validate_alias(alias)
-        if expected_alias is not None and alias != expected_alias:
-            raise HostsError(
-                f"line {number} maps {hostname!r} to {alias!r}, which is not the configured "
-                f"[ingress] alias {expected_alias!r}"
-            )
+        if expected_alias is not None:
+            if not alias_checked:
+                _validate_alias(expected_alias)
+                alias_checked = True
+            if alias != expected_alias:
+                raise HostsError(
+                    f"line {number} maps {hostname!r} to {alias!r}, which is not the configured "
+                    f"[ingress] alias {expected_alias!r}"
+                )
         hostname = _validate_hostname(hostname)
         if hostname in seen:
             continue
@@ -135,7 +168,7 @@ def _find_fence(data: bytes):
     if end_start < begin_start:
         raise HostsError("the END guarden cloudflared marker appears before the BEGIN marker")
     entries: list[tuple[str, str]] = []
-    for start, end, raw in _lines(data[begin_end:end_start]):
+    for _start, _end, raw in _lines(data[begin_end:end_start]):
         content = _clean_line(raw).decode("utf-8", errors="replace").strip()
         if not content or content.startswith("#"):
             raise HostsError("the guarden cloudflared fence contains a line that is not an entry")
@@ -168,7 +201,7 @@ def _newline_style(data: bytes) -> bytes:
 def _block(entries: list[tuple[str, str]], newline: bytes) -> bytes:
     parts = [BEGIN_BYTES, newline]
     for alias, hostname in entries:
-        parts.append(f"{alias} {hostname}\n".encode("utf-8").replace(b"\n", newline))
+        parts.append(f"{alias} {hostname}\n".encode().replace(b"\n", newline))
     parts.append(END_BYTES)
     parts.append(newline)
     return b"".join(parts)

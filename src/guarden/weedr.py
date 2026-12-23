@@ -14,6 +14,7 @@ import json
 import os
 import pwd
 import shutil
+import socket
 import stat
 import sys
 import time
@@ -522,7 +523,9 @@ def build_parser() -> argparse.ArgumentParser:
     ssh_list = top["ssh"]["verbs"]["list"]
     for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke, ssh_list):
         verb_parser.add_argument("--name", metavar="NAME", help="the service")
-        verb_parser.add_argument("--scope", metavar="SCOPE", default="tui", help="the ssh scope (tui or exec)")
+        verb_parser.add_argument(
+            "--scope", metavar="SCOPE", default="tui", help="the ssh scope (tui or exec)"
+        )
     for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke):
         verb_parser.add_argument("--container", metavar="CONTAINER", help="the container")
         verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
@@ -1014,7 +1017,9 @@ def _create_guided_root(args) -> int:
             )
     validation_manifest = manifest_path
     if not manifest_path.is_file():
-        _envs = list(tree.rglob(".guarden/service.*.yml")) + list(tree.rglob(".guarden/*.service.yml"))
+        _envs = list(tree.rglob(".guarden/service.*.yml")) + list(
+            tree.rglob(".guarden/*.service.yml")
+        )
         if _envs:
             validation_manifest = _envs[0]
     config = config_mod.load()
@@ -2412,19 +2417,24 @@ HOSTS_VERIFY_TIMEOUT = 6.0
 HOSTS_VERIFY_POLL = 0.25
 
 
-def _resolver_names_stub() -> bool:
+def _first_nameserver() -> str | None:
     try:
         text = paths.RESOLV_CONF.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return False
+        return None
     for raw in text.splitlines():
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
         fields = line.split()
-        if len(fields) >= 2 and fields[0] == "nameserver" and fields[1] == STUB_RESOLVER:
-            return True
-    return False
+        if not fields or fields[0] != "nameserver":
+            continue
+        return fields[1] if len(fields) >= 2 else ""
+    return None
+
+
+def _resolver_names_stub() -> bool:
+    return _first_nameserver() == STUB_RESOLVER
 
 
 def _flush_resolver_cache() -> None:
@@ -2516,21 +2526,42 @@ def _write_hosts_file(
         os.close(directory)
 
 
-def _precondition_resolver(original: bytes, canonical_names: list[str], target: Path) -> str:
+def _known_hosts_candidates(original: bytes) -> list[str]:
+    names = hostfence.outside_hostnames(original)
+    try:
+        fence = hostfence.parse_fence(original) or []
+    except hostfence.HostsError:
+        fence = []
+    for _, host in fence:
+        names.add(host)
+    hostname = socket.gethostname().rstrip(".").lower()
+    candidates: list[str] = []
+    if hostname and hostname in names:
+        candidates.append(hostname)
+    if "localhost" in names:
+        candidates.append("localhost")
+    for name in sorted(names):
+        if name not in candidates:
+            candidates.append(name)
+    return [name for name in candidates if hostfence.valid_hostname(name)]
+
+
+def _precondition_resolver(
+    original: bytes, canonical_names: list[str], target: Path, existed: bool = True
+) -> str | None:
+    del canonical_names
     if not _resolver_names_stub():
+        first = _first_nameserver()
+        seen = f"the first nameserver is {first!r}" if first else "there is no nameserver"
         raise errors.GuardenError(
-            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {STUB_RESOLVER}; "
-            f"{target} was left unchanged",
+            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {STUB_RESOLVER} as "
+            f"its first nameserver ({seen}); {target} was left unchanged",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    outside = hostfence.outside_hostnames(original)
-    candidate = "localhost"
-    if candidate not in outside:
-        known = [name for name in canonical_names if name in outside]
-        if known:
-            candidate = known[0]
-        elif outside:
-            candidate = sorted(outside)[0]
+    candidates = _known_hosts_candidates(original)
+    if not candidates:
+        return None
+    candidate = candidates[0]
     try:
         hostfence.probe_name(candidate, expected=None, server=STUB_RESOLVER)
     except hostfence.HostsError as failure:
@@ -2546,6 +2577,7 @@ def _precondition_resolver(original: bytes, canonical_names: list[str], target: 
 def _verify_active_fence(
     hostname: str, alias: str, target: Path
 ) -> None:
+    del target
     deadline = time.monotonic() + HOSTS_VERIFY_TIMEOUT
     last = ""
     while True:
@@ -2557,90 +2589,116 @@ def _verify_active_fence(
         if time.monotonic() >= deadline:
             raise errors.GuardenError(
                 f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not return {alias!r} "
-                f"for the managed hostname {hostname!r} over raw UDP and TCP ({last}); the "
-                f"previous {target} was restored",
+                f"for the managed hostname {hostname!r} over raw UDP and TCP ({last})",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         time.sleep(HOSTS_VERIFY_POLL)
 
 
 def _sync_hosts() -> None:
-    with conf.lock("hosts"):
-        config = config_mod.load()
-        canonical = paths.TUNNEL_HOSTS
+    try:
+        with conf.lock("hosts"):
+            _sync_hosts_locked()
+    except errors.GuardenError:
+        raise
+    except OSError as exc:
+        detail = exc.strerror or str(exc)
+        raise errors.GuardenError(
+            f"the /etc/hosts fence sync failed: {detail}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+
+
+def _sync_hosts_locked() -> None:
+    config = config_mod.load()
+    canonical = paths.TUNNEL_HOSTS
+    try:
+        canonical_bytes = canonical.read_bytes()
+    except FileNotFoundError:
+        entries: list[tuple[str, str]] = []
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{canonical} could not be read: {exc.strerror or exc}; "
+            f"{paths.HOSTS} was left unchanged",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    else:
         try:
-            canonical_bytes = canonical.read_bytes()
-        except FileNotFoundError:
-            entries: list[tuple[str, str]] = []
-        except OSError as exc:
-            raise errors.GuardenError(
-                f"{canonical} could not be read: {exc.strerror or exc}; "
-                f"{paths.HOSTS} was left unchanged",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from None
-        else:
-            try:
-                entries = hostfence.parse_canonical(canonical_bytes, config.alias)
-            except hostfence.HostsError as failure:
-                raise errors.GuardenError(
-                    f"{canonical}: {failure.message}; {paths.HOSTS} was left unchanged",
-                    errors.HOST_NOT_AS_ASSUMED,
-                ) from None
-        target = paths.HOSTS
-        existed, original, mode, owner = _read_hosts_file(target)
-        try:
-            desired = hostfence.merge_hosts(original, entries)
+            entries = hostfence.parse_canonical(canonical_bytes, config.alias)
         except hostfence.HostsError as failure:
             raise errors.GuardenError(
-                f"{target}: {failure.message}; {target} was left unchanged",
+                f"{canonical}: {failure.message}; {paths.HOSTS} was left unchanged",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from None
-        active = bool(entries)
-        if active:
-            _precondition_resolver(
-                original, [hostname for _, hostname in entries], target
+    target = paths.HOSTS
+    existed, original, mode, owner = _read_hosts_file(target)
+    try:
+        desired = hostfence.merge_hosts(original, entries)
+    except hostfence.HostsError as failure:
+        raise errors.GuardenError(
+            f"{target}: {failure.message}; {target} was left unchanged",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    active = bool(entries)
+    if active:
+        _precondition_resolver(
+            original,
+            [hostname for _, hostname in entries],
+            target,
+            existed=existed,
+        )
+    changed = desired != original
+    if changed or not existed:
+        try:
+            _write_hosts_file(
+                target,
+                desired,
+                mode if existed else 0o644,
+                owner if existed else (0, 0),
             )
-        changed = desired != original
-        if changed or not existed:
-            try:
-                _write_hosts_file(
-                    target,
-                    desired,
-                    mode if existed else 0o644,
-                    owner if existed else (0, 0),
-                )
-            except OSError as exc:
-                raise errors.GuardenError(
-                    f"{target} could not be written: {exc.strerror or exc}",
-                    errors.HOST_NOT_AS_ASSUMED,
-                ) from None
-        if changed:
-            _flush_resolver_cache()
-        if active:
-            first_host = entries[0][1]
-            try:
-                _verify_active_fence(first_host, config.alias, target)
-            except errors.GuardenError:
+        except OSError as exc:
+            raise errors.GuardenError(
+                f"{target} could not be written: {exc.strerror or exc}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+    if changed:
+        _flush_resolver_cache()
+    if active:
+        first_host = entries[0][1]
+        try:
+            _verify_active_fence(first_host, config.alias, target)
+        except errors.GuardenError as failure:
+            restore_note = f"; {target} was left unchanged"
+            if changed or not existed:
                 try:
                     if existed:
                         _write_hosts_file(target, original, mode, owner)
                     else:
                         target.unlink(missing_ok=True)
                     _flush_resolver_cache()
-                except OSError:
-                    pass
-                raise
-        outside = hostfence.outside_hostnames(original)
-        for _, hostname in entries:
-            if hostname in outside:
-                sys.stderr.write(
-                    errors.warn(
-                        f"operator entry outside the guarden /etc/hosts fence also maps "
-                        f"{hostname!r}; it is left untouched and systemd-resolved may return "
-                        f"both addresses"
-                    )
-                    + "\n"
+                except Exception as restore_failure:  # noqa: BLE001
+                    detail = getattr(restore_failure, "strerror", None) or str(restore_failure)
+                    raise errors.GuardenError(
+                        f"{failure.message}; restoring the previous {target} failed: "
+                        f"{detail}",
+                        errors.HOST_NOT_AS_ASSUMED,
+                    ) from None
+                restore_note = f"; restored the previous {target}"
+            raise errors.GuardenError(
+                f"{failure.message}{restore_note}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+    outside = hostfence.outside_hostnames(original)
+    for _, hostname in entries:
+        if hostname in outside:
+            sys.stderr.write(
+                errors.warn(
+                    f"operator entry outside the guarden /etc/hosts fence also maps "
+                    f"{hostname!r}; it is left untouched and systemd-resolved may return "
+                    f"both addresses"
                 )
+                + "\n"
+            )
 
 
 def _sync_routes() -> str:
@@ -3191,7 +3249,8 @@ def _ssh_list(args) -> int:
     for row in rows:
         keys = row.get("authorized_keys", [])
         sys.stdout.write(
-            f"{row['service']} {row['container']} {row['user']} {row.get('scope', 'tui')} keys={len(keys)}\n"
+            f"{row['service']} {row['container']} {row['user']} "
+            f"{row.get('scope', 'tui')} keys={len(keys)}\n"
         )
     return 0
 

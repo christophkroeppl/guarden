@@ -255,9 +255,12 @@ first occurrence winning, and no synthetic localhost entries; TCP tunnel routes 
 and the root-managed fenced block (`# BEGIN guarden cloudflared (managed — do not edit)` /
 `# END guarden cloudflared`) that root `weedr hosts sync` writes into host `/etc/hosts` under the
 last lock in `conf.LOCK_ORDER`. The canonical file is not a service name map and grants no reach.
-When managed entries are active, sync requires `/etc/resolv.conf` to name the systemd-resolved
-stub `127.0.0.53`, probes it over raw UDP and TCP, preserves every byte outside the fence, and
-verifies the first managed name resolves to the alias before reporting success; malformed input
+When managed entries are active, sync requires the first nameserver in `/etc/resolv.conf` to be
+the systemd-resolved stub `127.0.0.53`, probes it over raw UDP and TCP for a candidate that
+actually exists in the host hosts file (host hostname, `localhost`, or another file entry;
+skipped safely when none exists, with post-write verification still required), preserves every
+byte outside the fence, and verifies the first managed name resolves to the alias before reporting
+success; malformed input
 or an unanswered stub leaves the fence untouched. `guarden-hosts.path` watches
 `/var/lib/guarden/tunnel/` and triggers the oneshot. systemd-resolved re-reads `/etc/hosts` at
 most every ~2 s, so a change can be stale for that bounded window. An operator entry outside the

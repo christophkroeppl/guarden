@@ -229,6 +229,11 @@ CONF
             printf '%s\n' "--- container /etc/resolv.conf ---" >>/run/guarden-e2e-cloudflared-start.log
             printf '%s\n' "$(cat "$GUARDEN_STDOUT")" >>/run/guarden-e2e-cloudflared-start.log
             chmod 0600 /run/guarden-e2e-cloudflared-start.log
+            resolver_log=/run/guarden-e2e-cloudflared-resolver.log
+            printf '%s\n' "$logs" | grep -Ei 'resolver|nameserver|127\.0\.0\.53|169\.254' > "$resolver_log" || :
+            printf '%s\n' "--- container /etc/resolv.conf ---" >> "$resolver_log"
+            printf '%s\n' "$(cat "$GUARDEN_STDOUT")" >> "$resolver_log"
+            chmod 0600 "$resolver_log"
             run systemctl --user --machine cloudflared-production@ show cloudflared-production.service --property=ExecStart
             assert_exit 0
             assert_stdout_lacks "--dns-resolver-addrs"

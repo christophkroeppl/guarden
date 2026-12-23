@@ -1233,10 +1233,13 @@ per sync; `/var/lib/guarden/tunnel/hosts.pre-retirement.bak` is historical and n
 source.
 
 **Resolver precondition.** When managed entries are non-empty, `weedr hosts sync` requires
-`/etc/resolv.conf` to name the systemd-resolved stub `127.0.0.53` and probes it over raw UDP and
-TCP for a known hosts-file name (`localhost`); a stub that listens but does not answer fails with
-the fence untouched. After writing the fence it verifies the first managed hostname over raw UDP
-and TCP against `127.0.0.53` returns the configured alias, with bounded retries for
+the first nameserver in `/etc/resolv.conf` to be the systemd-resolved stub `127.0.0.53` and
+probes it over raw UDP and TCP for a candidate that actually exists in the host `/etc/hosts`
+(the host hostname, `localhost`, or any hostname in the host file); a stub that listens but
+does not answer fails with the fence untouched. When the host hosts file has no usable
+candidate the pre-probe is skipped safely, and the post-write verification still decides the
+outcome. After writing the fence it verifies the first managed hostname over raw UDP and
+TCP against `127.0.0.53` returns the configured alias, with bounded retries for
 systemd-resolved's at-most-~2 s `/etc/hosts` recheck; on failure it restores the previous
 `/etc/hosts` bytes and exits non-zero. `resolvectl flush-caches` is best-effort with a visible
 warning, but it alone does not refresh resolved's `/etc/hosts` snapshot, so allow up to about 2 s
@@ -1305,7 +1308,7 @@ sudo rm -f /etc/systemd/system/guarden-hosts.path /etc/systemd/system/guarden-ho
 sudo systemctl daemon-reload
 sudo weedr module add cloudflared
 sudo weedr service restart cloudflared-production
-sudo weedr service start cloudflared-dns.service 2>/dev/null || :
+# the restored old unit's Requires= starts cloudflared-dns.service with the connector
 # optional: old weedr hosts retire
 ```
 

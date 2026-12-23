@@ -130,7 +130,7 @@ assert_file_lacks "$hosts" "::1 localhost"
 cloudflared_units=/var/lib/guarden/services/cloudflared-production/home/.config/containers/systemd
 cloudflared_unit=$cloudflared_units/cloudflared-production.container
 assert_file_exists "$cloudflared_unit"
-assert_file_has "$cloudflared_unit" "cloudflared:2026.11.0"
+assert_file_has "$cloudflared_unit" "Image=docker.io/cloudflare/cloudflared:2026.11.0"
 assert_file_has "$cloudflared_unit" "Exec=tunnel --config /etc/cloudflared/config.yml run"
 assert_file_lacks "$cloudflared_unit" "--dns-resolver-addrs"
 assert_file_lacks "$cloudflared_unit" "cloudflared-dns.service"
