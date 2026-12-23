@@ -1561,8 +1561,10 @@ and no `After=`/`Requires=` on a DNS service; `cloudflared-production.service` i
 ingress change. A module upgrade sweeps stale module-rendered `.container` units (stopping the
 stale user service, removing the unit, instance mirror, wants link, service-home source copy and
 only guarden-owned drop-ins/empty directories, never an operator file such as `90-admin.conf`),
-runs the service user manager's `daemon-reload`, verifies the stale unit and container are gone,
-and restarts active container units. Stopping or removing the service stops both the `.path`
+runs the service user manager's `daemon-reload`, and verifies the stale unit and container are
+gone. The sweep does not restart active rendered connectors; a running connector picks up a new
+argv only through the tunnel-config path and oneshot or an explicit `weedr service restart
+cloudflared-production`. Stopping or removing the service stops both the `.path`
 unit and its triggered `.service` oneshot before the connector units.
 
 Traefik does watch its own dynamic directory, so a route change that stays on an existing

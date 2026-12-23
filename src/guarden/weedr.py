@@ -2400,10 +2400,9 @@ ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
 
 
 def _route_sync_failed(cause: str, warning: str) -> bool:
-    if cause == ROUTE_SYNC_OK:
+    if cause != ROUTE_SYNC_HOSTS_FAILED:
         return False
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
-        sys.stderr.write(errors.warn(warning) + "\n")
+    sys.stderr.write(errors.warn(warning) + "\n")
     return True
 
 

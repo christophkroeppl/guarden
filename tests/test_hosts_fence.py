@@ -603,11 +603,11 @@ class SyncCauseTest(unittest.TestCase):
             self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
         self.assertEqual("".join(stderr), warning)
 
-    def test_route_sync_failed_gates_roots_failure_without_duplicate_warning(self) -> None:
+    def test_route_sync_failed_gates_hosts_failure_without_duplicate_roots_warning(self) -> None:
         stderr = []
         with mock.patch("sys.stderr.write", side_effect=stderr.append):
             self.assertFalse(weedr._route_sync_failed(weedr.ROUTE_SYNC_OK, "warning: x"))
-            self.assertTrue(
+            self.assertFalse(
                 weedr._route_sync_failed(weedr.ROUTE_SYNC_ROOTS_FAILED, "warning: duplicate")
             )
             self.assertEqual(stderr, [])
@@ -782,7 +782,7 @@ class ExposeSyncGateTest(unittest.TestCase):
             self.assertEqual(weedr._expose_unset(unset), 1)
         self.assertEqual(stdout, [])
 
-    def test_expose_set_and_unset_fail_on_roots_failure_without_success_line(self) -> None:
+    def test_expose_set_and_unset_keep_roots_failure_warning_only(self) -> None:
         args = SimpleNamespace(name="app-production", value="loopback")
         record = SimpleNamespace(service="app-production", exposure="tunnel", basicauth=False)
         track = SimpleNamespace(name="production", gated=True)
@@ -796,14 +796,21 @@ class ExposeSyncGateTest(unittest.TestCase):
             mock.patch("sys.stdout.write", side_effect=stdout.append),
             mock.patch("sys.stderr.write", side_effect=stderr.append),
         ):
-            self.assertEqual(weedr._expose_set(args), 1)
-            self.assertEqual(stdout, [])
-            self.assertEqual(stderr, [])
-            stdout.clear()
-            unset = SimpleNamespace(name="app-production")
-            self.assertEqual(weedr._expose_unset(unset), 1)
-            self.assertEqual(stdout, [])
-            self.assertEqual(stderr, [])
+            self.assertEqual(weedr._expose_set(args), 0)
+        self.assertEqual(stdout, ["app-production exposure loopback\n"])
+        self.assertEqual(stderr, [])
+        stdout.clear()
+        unset = SimpleNamespace(name="app-production")
+        with (
+            mock.patch.object(weedr.config_mod, "load", return_value=config),
+            mock.patch.object(weedr, "_exposure_record", return_value=(record, track)),
+            mock.patch.object(weedr, "_write_exposure", return_value=weedr.ROUTE_SYNC_ROOTS_FAILED),
+            mock.patch("sys.stdout.write", side_effect=stdout.append),
+            mock.patch("sys.stderr.write", side_effect=stderr.append),
+        ):
+            self.assertEqual(weedr._expose_unset(unset), 0)
+        self.assertEqual(stdout, ["app-production exposure default\n"])
+        self.assertEqual(stderr, [])
 
 
 if __name__ == "__main__":
