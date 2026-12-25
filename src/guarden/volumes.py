@@ -23,11 +23,9 @@ workload and volume names may both contain `-`.
 
 from __future__ import annotations
 
-import os
-import stat
 from dataclasses import dataclass
 
-from guarden import conf, errors, paths, snapper, tool
+from guarden import errors, paths, servicetree, snapper, tool
 
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
@@ -101,10 +99,7 @@ def create_subvolume(target, owner: tuple[int, int]) -> None:
     path that is already a subvolume answers "File exists" and exits 1. Ownership
     is still applied, so a re-ingest converges the owner too.
     """
-    target.parent.mkdir(parents=True, exist_ok=True)
-    if not target.exists():
-        tool.run(["btrfs", "subvolume", "create", str(target)])
-    own(target, owner)
+    servicetree.create_subvolume(target, owner)
 
 
 def create_state(
@@ -130,7 +125,14 @@ def create_state(
     config = paths.snapper_config(name, vol, escaped_ref)
     create_subvolume(target, owner)
     if not snapper.configuration_exists(config):
-        tool.run(["snapper", "--config", config, "create-config", str(target)])
+        with servicetree.directory(target) as held:
+            tool.run(["snapper", "--config", config, "create-config", str(target)])
+            if not (held / paths.SNAPSHOTS).is_dir():
+                raise errors.GuardenError(
+                    f"snapper made the configuration {config} somewhere other than {target}: "
+                    f"the volume was replaced while it ran",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
     for key, value in canonical_values(retention):
         tool.run(["snapper", "--config", config, "set-config", f"{key}={value}"])
     _payload(name, vol, owner, escaped_ref)
@@ -155,11 +157,9 @@ def _payload(
     not a payload is already there: a volume with a payload AND something at
     its root has its data in two places, and only the payload is mounted.
     """
-    subvolume = paths.volume(name, SUBVOLUME, vol, escaped_ref)
     payload = paths.mount_source(name, SUBVOLUME, vol, escaped_ref)
-    if subvolume.is_dir():
-        refuse_root_data(name, vol, escaped_ref)
-    payload.mkdir(parents=True, exist_ok=True)
+    refuse_root_data(name, vol, escaped_ref)
+    servicetree.make_directory(payload, owner)
     own(payload, owner)
 
 
@@ -189,10 +189,8 @@ def refuse_root_data(name: str, vol: str, escaped_ref: str | None = None) -> Non
     """
     subvolume = paths.volume(name, SUBVOLUME, vol, escaped_ref)
     payload = paths.mount_source(name, SUBVOLUME, vol, escaped_ref)
-    if not subvolume.is_dir():
-        return
-    for entry in sorted(subvolume.iterdir()):
-        if entry.name == paths.SNAPSHOTS or entry == payload:
+    for entry in servicetree.names(subvolume):
+        if entry in (paths.SNAPSHOTS, payload.name):
             continue
         raise errors.GuardenError(
             f"the state volume {vol} of {name} holds data at the root of "
@@ -220,11 +218,20 @@ def own(target, owner: tuple[int, int]) -> None:
     is not readable by any other unprivileged uid, which is why `stakes` cannot
     read a volume's size and asks `weedr service list --json` instead.
     """
-    conf.set_owner(target, owner)
-    os.chmod(target, 0o700)
+    servicetree.own(target, owner, paths.TREE_MODE)
 
 
-def own_tree(target, owner: tuple[int, int], *, base=None) -> list[str]:
+def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
+    """Refuse a link at or above any volume of a service.
+
+    Asked before the first of several volumes is destroyed or moved, and before
+    snapper, which finds a volume by its path and follows a link in it.
+    """
+    for volume in record.volume_list():
+        servicetree.is_directory(paths.volume(name, volume.kind, volume.name, escaped_ref))
+
+
+def own_tree(target, owner: tuple[int, int]) -> list[str]:
     """A volume's whole tree handed to one owner, and only when its root is not already.
 
     The grant decided is applied here: the admin names a uid, and the
@@ -238,44 +245,18 @@ def own_tree(target, owner: tuple[int, int], *, base=None) -> list[str]:
     the granted pair must cost a `stat` rather than a walk of its data. Only a
     granted volume reaches this: a volume with no grant is the create path's to
     own (`volumes.own` and the service tree's walk).
-
-    **A link is refused, not followed.** This walk chowns as root, and `<tree>/bulk`
-    is the SERVICE's own 0700 directory: the service user, or its container under
-    the keep-id pin, can free `<base>/<kind>/<vol>` and leave a symlink there.
-    `Path.is_dir()` follows and `rglob` scandirs a symlinked base (measured: it
-    lists `/bin`, `/boot`, `/etc` for a link to `/`), so following one would hand
-    every entry under the link's target to the granted uid -- measured on
-    `own_tree` before this check existed. `lstat` is what asks the volume itself,
-    and the resolved path is then held inside `base` for the case where a link
-    sits above the volume rather than at it.
     """
-    held = target.lstat()
-    if stat.S_ISLNK(held.st_mode):
+    if not servicetree.is_directory(target):
         raise errors.GuardenError(
-            f"the granted volume {target} is a symlink; a granted tree is chowned as "
-            f"root, and following this one would give everything it points at to "
-            f"uid {owner[0]} -- refusing rather than following it",
+            f"{target} is granted to {owner[0]}:{owner[1]} and there is no directory there "
+            f"to hand over",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    if not stat.S_ISDIR(held.st_mode):
+    with servicetree.directory(target) as held:
+        info = held.stat()
+    if (info.st_uid, info.st_gid) == owner:
         return []
-    if base is not None:
-        real = target.resolve()
-        root = base.resolve()
-        if real != root and root not in real.parents:
-            raise errors.GuardenError(
-                f"the granted volume {target} resolves to {real}, outside the "
-                f"service's own tree {root}; refusing to chown a tree the grant "
-                f"did not name",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-    if (held.st_uid, held.st_gid) == owner:
-        return []
-    for path in [target, *sorted(target.rglob("*"))]:
-        if path.is_symlink():
-            conf.set_owner(path, owner, follow=False)
-            continue
-        conf.set_owner(path, owner)
+    servicetree.own_tree(target, owner)
     return [f"handed {target} to {owner[0]}:{owner[1]}"]
 
 

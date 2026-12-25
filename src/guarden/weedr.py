@@ -18,6 +18,7 @@ import socket
 import stat
 import sys
 import time
+from contextlib import suppress
 from pathlib import Path
 
 from guarden import (
@@ -49,6 +50,7 @@ from guarden import (
     render,
     report,
     service,
+    servicetree,
     snapper,
     snapshotid,
     ssh,
@@ -1150,6 +1152,7 @@ def _purge(args) -> int:
     if resolved.track.gated:
         service._gated_refusal(resolved.name, resolved.track.name)
 
+    volumes.refuse_planted(resolved.name, record)
     sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1164,7 +1167,7 @@ def _purge(args) -> int:
             config = paths.snapper_config(resolved.name, volume.name)
             if snapper.configuration_exists(config):
                 tool.run(["snapper", "--config", config, "delete-config"])
-        service._drop(paths.volume(resolved.name, volume.kind, volume.name))
+        servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
     sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
     return 0
 
@@ -1285,33 +1288,12 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
-    uid, gid = users.passwd_entries()[resolved.name]
-    home = Path(pwd.getpwnam(resolved.name).pw_dir)
-    wants_dir = home / ".config" / "systemd" / "user" / "default.target.wants"
-    for component in (wants_dir, *wants_dir.parents):
-        if component == home:
-            break
-        if component.is_symlink():
-            raise errors.GuardenError(
-                f"{component} is a symlink inside {resolved.name}'s home, and the mutator "
-                f"will not create or chown through it",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-    wants_dir.mkdir(parents=True, exist_ok=True)
-    if not wants_dir.resolve().is_relative_to(home.resolve()):
-        raise errors.GuardenError(
-            f"{wants_dir} resolves outside {resolved.name}'s home, so it is refused",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    os.chown(wants_dir, uid, gid, follow_symlinks=False)
+    owner = users.passwd_entries()[resolved.name]
+    wants_dir = units.user_unit_dir(resolved.name) / "default.target.wants"
+    servicetree.make_directory(wants_dir, owner)
+    servicetree.own(wants_dir, owner)
     for unit_path in service.units_of(resolved.name, resolved.escaped_ref):
-        link = wants_dir / Path(unit_path).name
-        try:
-            link.unlink()
-        except FileNotFoundError:
-            pass
-        link.symlink_to(unit_path)
-        os.chown(link, uid, gid, follow_symlinks=False)
+        servicetree.link(wants_dir / Path(unit_path).name, unit_path, owner)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1588,19 +1570,21 @@ def _build_declared(
     from guarden import service as _service_mod
 
     scratch = home / f".build-context-{os.getpid()}"
-    if scratch.exists():
-        shutil.rmtree(scratch)
-    def ignore(directory: str, names: list[str]) -> set[str]:
-        if Path(directory) != tree:
-            return set()
-        return {name for name in names if name in (".build-context", ".local", ".config")}
 
-    shutil.copytree(tree, scratch, symlinks=True, ignore=ignore)
-    confined = scratch.resolve()
+    def host_owned(relative: Path) -> bool:
+        return len(relative.parts) == 1 and (
+            relative.name in (".local", ".config") or relative.name.startswith(".build-context")
+        )
+
+    def drop_scratch() -> None:
+        with suppress(errors.GuardenError):
+            servicetree.remove(scratch)
+
+    servicetree.remove(scratch)
     try:
-        account = pwd.getpwnam(service)
+        servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
+        confined = scratch.resolve()
         for root, directories, files in os.walk(scratch):
-            os.chown(root, account.pw_uid, account.pw_gid, follow_symlinks=False)
             for name in directories + files:
                 item = Path(root) / name
                 if item.is_symlink():
@@ -1616,14 +1600,8 @@ def _build_declared(
                             f"build {service}: the link {item} points outside the build context",
                             errors.HOST_NOT_AS_ASSUMED,
                         )
-                os.chown(
-                    item,
-                    account.pw_uid,
-                    account.pw_gid,
-                    follow_symlinks=False,
-                )
     except BaseException:
-        shutil.rmtree(scratch, ignore_errors=True)
+        drop_scratch()
         raise
     built: list[tuple[str, str]] = []
     try:
@@ -1648,7 +1626,8 @@ def _build_declared(
             for key, value in sorted(entry.args.items()):
                 argv += ["--build-arg", f"{key}={value}"]
             argv.append(".")
-            result = tool.call(tool.runuser_as(service, "podman", *argv), cwd=context)
+            with servicetree.directory(context) as held:
+                result = tool.call(tool.runuser_as(service, "podman", *argv), cwd=held)
             if not result.ok:
                 detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
                 raise errors.GuardenError(
@@ -1681,7 +1660,7 @@ def _build_declared(
                     tool.call(tool.runuser_as(service, "podman", "rmi", image), cwd=home)
             raise
     finally:
-        shutil.rmtree(scratch, ignore_errors=True)
+        drop_scratch()
     return [image for image, _ in built]
 
 
@@ -1710,7 +1689,8 @@ def _build_container(home: Path, app_dir: Path, service: str, container: str) ->
         str(context_file),
         ".",
     )
-    result = tool.call(podman, cwd=home)
+    with servicetree.directory(home) as held:
+        result = tool.call(podman, cwd=held)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -2198,10 +2178,9 @@ def _install_module(module: modules.Module, config) -> int:
         _edge_units(entry.name)
         if module.name == GATE_MODULE:
             acme_dir = paths.service_tree(entry.name) / "volume" / "acme"
-            acme_dir.mkdir(parents=True, exist_ok=True)
             _acme_owner = users.passwd_entries()[entry.name]
-            conf.set_owner(acme_dir, _acme_owner)
-            os.chmod(acme_dir, paths.TREE_MODE)
+            servicetree.make_directory(acme_dir, _acme_owner)
+            servicetree.own(acme_dir, _acme_owner, paths.TREE_MODE)
     _edge_group(module)
     provider = modules.write_auth_provider(module)
     if provider:

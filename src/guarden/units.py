@@ -16,10 +16,10 @@ import hashlib
 import os
 import shutil
 import sys
-from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 
-from guarden import conf, errors, paths, registry, tool, unitsource, users
+from guarden import conf, errors, paths, registry, servicetree, tool, unitsource, users
 from guarden import overrides as overrides_mod
 
 GUARDEN_USER = "guarden"
@@ -188,143 +188,6 @@ def allow_mounts(source: Path, service: str) -> list[str]:
     return missing
 
 
-def _converge(path: Path, owner: tuple[int, int], home: Path) -> bool:
-    """One directory inside a service's home, converged to the tree's rule.
-
-    The mode is `0700` and the owner is the service's own uid and gid. **The
-    comparison is read from the host and not assumed**, so a directory that
-    already holds the rule is not touched, and a repair can say what it
-    actually changed instead of what it walked.
-
-    **A LINK IS REFUSED, and neither the leaf nor anything above it is
-    followed.** The service owns its home, so the service can plant a link
-    there, and `conf.set_owner` and `os.chmod` both follow one by default: a
-    service that replaced `home/.config` with a link to `/etc` would otherwise
-    make this root-run call `chown` and `0700` `/etc/containers`, which is
-    root-owned `0755` and read by every uid's podman generator (spec 2.1).
-
-    **The test is the RESOLVED path against the home.** A leaf that is a link
-    resolves elsewhere, and so does a leaf whose ANCESTOR is one — and the
-    ancestor is the one that matters, because `home/.config` is where a
-    service would put it. A path that resolves inside the home has no link on
-    the way to it that leaves the tree.
-    """
-    if path.is_symlink():
-        return False
-    try:
-        resolved = path.resolve()
-        base = home.resolve()
-        info = path.stat()
-    except OSError:
-        return False
-    if resolved != base and base not in resolved.parents:
-        return False
-    if (info.st_uid, info.st_gid) == owner and (info.st_mode & 0o7777) == paths.TREE_MODE:
-        return False
-    try:
-        conf.set_owner(path, owner)
-        os.chmod(path, paths.TREE_MODE)
-    except OSError as exc:
-        raise errors.GuardenError(
-            f"{path} could not be brought to the tree's own mode and owner: "
-            f"{exc.strerror or exc}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from exc
-    return True
-
-
-def _chain_up(root: Path, home: Path) -> Iterator[Path]:
-    """A directory and every level above it, up to the home and not past it.
-
-    The chain is what the installer made: `conf.write_file`'s
-    `mkdir(parents=True)` creates the leaf AND the levels above it, and every
-    level it makes carries the mutator's umask and root's ownership. A repair
-    that owned the leaf and left the levels above it root-owned inside a `0700`
-    home would be the defect it exists to prevent, one level up.
-
-    **The chain is built from the RESOLVED leaf and not from its spelling.**
-    The leaf's name is a registry key, and a registry is a root-owned file an
-    operator can edit by hand: a key naming `..` would otherwise make this
-    walk step out of the home and `chown` `/var/lib/guarden` itself — which
-    holds `registry/` and `creds/`. So the leaf is resolved first, and a leaf
-    that does not resolve inside the home yields nothing at all.
-    """
-    try:
-        leaf = root.resolve()
-        base = home.resolve()
-    except OSError:
-        return
-    if leaf != base and base not in leaf.parents:
-        return
-    parts = leaf.relative_to(base).parts
-    for index in range(len(parts), 0, -1):
-        yield base.joinpath(*parts[:index])
-
-
-def own_directory(path: Path, owner: tuple[int, int], home: Path) -> None:
-    """A directory inside a service's home, owned by that service's user.
-
-    `conf.write_file` creates the parent with `mkdir(parents=True)` and
-    nothing else, so a directory it creates is root-owned with the mutator's
-    umask — and the mode depends on who invoked the mutator. That is wrong
-    for a directory inside a service's home: the spec says nothing root-owned
-    lives there, and the service cannot write its own quadlet tree without it.
-
-    **Only a directory this call creates is touched.** The quadlet directory
-    itself is made by `_make_tree` — `0700` to the service user, like the rest
-    of the tree — and re-moding it here would be a second statement of that
-    mode, and one that disagrees with the walk that owns it. What may be
-    created here is a **missing parent directory a rendered file needs**;
-    the call is also what refuses a parent reached through a link that
-    resolves outside the home.
-
-    The mode is `0700`, the tree's own mode, for a directory inside a
-    directory only the service can enter.
-
-    **Every directory this call creates is owned, and not only the leaf.** The
-    leaf's own parent may be missing too — `home/.config/containers` is
-    created by the same `mkdir` — and `mkdir(parents=True)` gives every level
-    it makes the mutator's umask and root's ownership. A helper that owned
-    the leaf and left the levels above it root-owned inside a `0700` home
-    would be the defect it exists to prevent, one level up. So the chain is
-    walked up to the first directory that already exists, and each level this
-    call makes is created, owned and moded in turn.
-
-    **A directory that already exists is left alone.** Not repaired and not
-    re-moded: the walk that owns a service's tree is `_make_tree`'s, and a
-    second statement of the same mode here would be two places to keep
-    agreeing. **The repair of a directory an older guarden made wrong is
-    `repair_unit_dirs`' and not this one** (ticket 334), and it is a separate
-    call on purpose: this one runs on every install, where a root-run `chown`
-    of a directory the SERVICE may have replaced with a link is an escalation
-    waiting to happen, and the repair is a converged create's job.
-    """
-    base = home.resolve()
-    probe = path
-    while not probe.exists() and probe != probe.parent:
-        probe = probe.parent
-    if probe.is_symlink() or not probe.resolve().is_relative_to(base):
-        raise errors.GuardenError(
-            f"{path} resolves outside {home}, so no directory on the way to it is "
-            f"created or owned",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    missing: list[Path] = []
-    probe = path
-    while not probe.exists():
-        missing.append(probe)
-        probe = probe.parent
-    for directory in reversed(missing):
-        directory.mkdir(parents=True, exist_ok=True)
-        if directory.is_symlink() or not directory.resolve().is_relative_to(base):
-            raise errors.GuardenError(
-                f"{directory} is a link or resolves outside {home}, so it is not owned",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        conf.set_owner(directory, owner)
-        os.chmod(directory, paths.TREE_MODE)
-
-
 def owner_of(record) -> tuple[int, int]:
     """The uid and gid a service's TREE carries.
 
@@ -362,21 +225,15 @@ def owner_of(record) -> tuple[int, int]:
     return (record.uid, entry[1])
 
 
-def _inside(candidate: Path, root: Path) -> bool:
-    """Whether a path is inside a root, by its resolved parts.
+def _unit_dirs(service: str, refs: list[str]) -> list[Path]:
+    """The unit directories of a service and its instances that are inside its home.
 
-    **The check is on the RESOLVED path and not on the spelling**, because the
-    spelling is what an attacker controls: a registry key is a root-owned
-    file's content, and a key naming `..` or an absolute path would resolve
-    outside the tree it is supposed to be in. A path that does not resolve is
-    answered "not inside" — the repair is a correction and never a guess.
+    An instance's directory name is a registry key, and a registry is a file an
+    operator can edit by hand, so a key can be an absolute path or climb with `..`.
     """
-    try:
-        resolved = candidate.resolve()
-        base = root.resolve()
-    except OSError:
-        return False
-    return resolved == base or base in resolved.parents
+    home = paths.service_home(service)
+    roots = [unit_dir(service), *(unit_dir(service, ref) for ref in refs)]
+    return [root for root in roots if home in root.parents and ".." not in root.parts]
 
 
 def repair_unit_dirs(
@@ -398,29 +255,27 @@ def repair_unit_dirs(
     the answer it has not yet been given. A repair that re-moded the files
     would settle that question by side effect, and this is not that ticket.
 
-    **Every path is checked to be inside the service's own home.** The
-    instance's directory name is a registry key, and a registry is a
-    root-owned file whose content an operator can edit by hand: a key naming
-    `..` would otherwise make this repair `chmod` and `chown` a directory
-    outside the tree it belongs to. The check is on the resolved path, so a
-    link is answered by where it lands and not by where it points.
+    **A path that climbs out of the tree is passed over, and a planted link is
+    refused** (`servicetree`).
 
     Returns the directories it changed, so a caller can say what it repaired.
     """
     home = paths.service_home(service)
-    roots = [unit_dir(service)]
-    roots += [unit_dir(service, ref) for ref in refs]
     changed: list[Path] = []
-    for root in roots:
-        if not root.is_dir() or not _inside(root, home):
+    for root in _unit_dirs(service, refs):
+        if not servicetree.is_directory(root):
             continue
-        for path in _chain_up(root, home):
-            if _inside(path, home) and _converge(path, owner, home):
+        chain = [root, *root.parents]
+        dropins = [
+            root / name
+            for name in servicetree.names(root)
+            if name.endswith((".container.d", ".pod.d"))
+        ]
+        for path in [*chain[: chain.index(home)], *dropins]:
+            if servicetree.is_directory(path) and servicetree.own(
+                path, owner, paths.TREE_MODE
+            ):
                 changed.append(path)
-        for pattern in ("*.container.d", "*.pod.d"):
-            for path in sorted(root.glob(pattern)):
-                if path.is_dir() and _inside(path, home) and _converge(path, owner, home):
-                    changed.append(path)
     return changed
 
 
@@ -429,24 +284,19 @@ def drop_legacy_order(service: str, refs: list[str]) -> list[Path]:
 
     They are inert guarden-owned files naming units nothing installs any
     more, and leaving them would keep claiming a dependency that never
-    resolved. A link the service planted is not followed out of its home.
-    The now-empty drop-in directories are left in place for
-    `repair_unit_dirs` to own.
+    resolved. A link the service planted is passed over, because a service's
+    removal comes through here. The now-empty drop-in directories are left in
+    place for `repair_unit_dirs` to own.
     """
-    home = paths.service_home(service)
-    roots = [unit_dir(service)]
-    roots += [unit_dir(service, ref) for ref in refs]
     removed: list[Path] = []
-    for root in roots:
-        if not root.is_dir() or not _inside(root, home):
-            continue
-        for directory in sorted(root.glob("*.container.d")):
-            if directory.is_symlink() or not _inside(directory, home):
-                continue
-            path = directory / LEGACY_ORDER_DROPIN
-            if path.is_file():
-                path.unlink(missing_ok=True)
-                removed.append(path)
+    for root in _unit_dirs(service, refs):
+        with suppress(servicetree.Refused):
+            for name in servicetree.names(root):
+                path = root / name / LEGACY_ORDER_DROPIN
+                if name.endswith(".container.d"):
+                    with suppress(servicetree.Refused):
+                        if servicetree.remove(path):
+                            removed.append(path)
     target = paths.PREFIX / "etc" / "systemd" / "system" / LEGACY_ORDER_TARGET
     if target.is_symlink() or target.exists():
         target.unlink(missing_ok=True)
@@ -475,14 +325,12 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         relative = path.relative_to(out / "units")
         body = path.read_text(encoding="utf-8")
         target = unit_dir(service, escaped_ref) / relative
-        own_directory(target.parent, owner, paths.service_home(service))
-        conf.write_file(target, body, paths.TREE_MODE, owner)
+        servicetree.write(target, body, paths.TREE_MODE, owner)
         written.append(str(target))
         entry = search_entry(relative, escaped_ref)
         if entry is not None:
             mirror = unit_dir(service) / entry
-            own_directory(mirror.parent, owner, paths.service_home(service))
-            conf.write_file(mirror, body, paths.TREE_MODE, owner)
+            servicetree.write(mirror, body, paths.TREE_MODE, owner)
             written.append(str(mirror))
 
     user_units = out / "systemd"
@@ -495,22 +343,11 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
     for relative in sorted(rendered_user_units):
         path = user_units / relative
         target = user_directory / relative
-        own_directory(target.parent, owner, paths.service_home(service))
-        conf.write_file(
-            target,
-            path.read_text(encoding="utf-8"),
-            USER_UNIT_MODE,
-            owner,
-        )
+        servicetree.write(target, path.read_text(encoding="utf-8"), USER_UNIT_MODE, owner)
         written.append(str(target))
-    if user_directory.is_dir():
-        for path in sorted(user_directory.iterdir()):
-            if (
-                path.is_file()
-                and path.suffix in (".path", ".service")
-                and path.relative_to(user_directory) not in rendered_user_units
-            ):
-                path.unlink()
+    for name in servicetree.names(user_directory):
+        if name.endswith((".path", ".service")) and Path(name) not in rendered_user_units:
+            servicetree.remove(user_directory / name)
 
     written += _config_files(out, service, owner)
     drop_legacy_order(service, sorted(record.instances))
@@ -583,16 +420,10 @@ def _stale_container_name(path: Path, service: str, stem: str) -> str:
 
 
 def _remove_guarden_dropin(directory: Path) -> None:
-    if directory.is_symlink() or not directory.is_dir():
-        return
-    keepid = directory / paths.KEEPID_DROPIN
-    if keepid.is_file() or keepid.is_symlink():
-        keepid.unlink()
-    try:
-        if not any(directory.iterdir()):
-            directory.rmdir()
-    except OSError:
-        pass
+    with suppress(servicetree.Refused):
+        servicetree.remove(directory / paths.KEEPID_DROPIN)
+        if servicetree.is_directory(directory) and not servicetree.names(directory):
+            servicetree.remove(directory)
 
 
 def _sweep_stale_module_units(
@@ -691,8 +522,7 @@ def _sweep_stale_module_units(
         _stop_stale_unit(service, f"{unit_stem}.service")
 
     for path in unique_paths:
-        if path.is_symlink() or path.exists():
-            path.unlink()
+        if servicetree.remove(path):
             written.append(f"removed {path}")
 
     wants_dirs = [user_unit_dir(service)]
@@ -705,8 +535,7 @@ def _sweep_stale_module_units(
         for stem in stale_stems:
             for name in (f"{stem}.service", stem):
                 link = wants / name
-                if link.is_symlink() or link.is_file():
-                    link.unlink()
+                if servicetree.remove(link):
                     written.append(f"removed {link}")
 
     if record.uid:
@@ -989,20 +818,12 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
     expressions are two things that can drift (review finding 5). The caller
     therefore runs this while the instance's directory still exists.
     """
-    own = unit_dir(service, escaped_ref)
-    directory = unit_dir(service)
-    if not own.is_dir() or not directory.is_dir():
-        return
-    for path in sorted(own.iterdir()):
+    for name in servicetree.names(unit_dir(service, escaped_ref)):
         for kind in QUADLET_KINDS:
-            if not path.name.endswith(kind):
+            if not name.endswith(kind):
                 continue
-            stem = entry_stem(path.name[: -len(kind)], escaped_ref)
-            target = directory / f"{stem}{kind}"
-            if target.is_dir():
-                shutil.rmtree(target)
-            elif target.exists():
-                target.unlink()
+            stem = entry_stem(name[: -len(kind)], escaped_ref)
+            servicetree.remove(unit_dir(service) / f"{stem}{kind}")
             break
     _drop_instance_admin_dropins(service, escaped_ref)
 
@@ -1069,29 +890,9 @@ def _config_files(out: Path, service: str, owner: tuple[int, int]) -> list[str]:
     written: list[str] = []
     for path in sorted(_files(source)):
         target = home / path.relative_to(source)
-        if not target.is_relative_to(home):
-            raise errors.GuardenError(
-                f"the rendered config file {target} is outside the service home {home}, "
-                f"so it is refused rather than written"
-            )
-        _config_dirs(target, home, owner)
-        conf.write_file(target, path.read_text(encoding="utf-8"), SYSTEM_UNIT_MODE, owner)
+        servicetree.write(target, path.read_text(encoding="utf-8"), SYSTEM_UNIT_MODE, owner)
         written.append(str(target))
     return written
-
-
-def _config_dirs(target: Path, home: Path, owner: tuple[int, int]) -> None:
-    """The directories a config file's target needs, as the service user's own."""
-    made: list[Path] = []
-    directory = target.parent
-    while directory != home and directory.is_relative_to(home):
-        if not directory.exists():
-            made.append(directory)
-        directory = directory.parent
-    for directory in made:
-        directory.mkdir(parents=True, exist_ok=True)
-        conf.set_owner(directory, owner)
-        os.chmod(directory, paths.TREE_MODE)
 
 
 def reload_system() -> None:
