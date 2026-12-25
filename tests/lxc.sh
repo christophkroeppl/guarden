@@ -1295,7 +1295,8 @@ cmd_run() {
 cmd_shell() {
     cmd_provision || exit 1
     _reset || die "cannot cut a clean $RUNNER"
-    exec $LXC exec "$RUNNER" --cwd / -- bash
+    trap '_teardown_runner' EXIT INT TERM
+    $LXC exec "$RUNNER" --cwd / -- bash
 }
 
 cmd_cut() {
@@ -1340,7 +1341,12 @@ cmd_clean() {
     # maintainer's own fixture and is never touched here; `probe-c1` is a
     # leftover from an earlier session whose snapshot holds a read-only /etc,
     # which needs root to remove.
+    local stale
     _teardown_runner
+    while IFS= read -r stale; do
+        [ -n "$stale" ] || continue
+        _teardown_named "$stale"
+    done < <($LXC list -f csv -c n 2>/dev/null | grep -E '^guarden-run-' || true)
     if _exists "$GOLDEN"; then
         $LXC stop "$GOLDEN" --force >/dev/null 2>&1 || true
         $LXC delete "$GOLDEN" --force >/dev/null 2>&1 \

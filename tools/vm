@@ -7,6 +7,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -46,9 +47,11 @@ def die(message: str) -> None:
 def lxc_bin() -> str:
     override = os.environ.get("GUARDEN_LXC")
     if override:
+        if not Path(override).is_file() or not os.access(override, os.X_OK):
+            die(f"GUARDEN_LXC is not executable: {override}")
         return override
     for candidate in ("/snap/lxd/current/bin/lxc", "/snap/bin/lxc", shutil.which("lxc") or ""):
-        if candidate and Path(candidate).is_file():
+        if candidate and Path(candidate).is_file() and os.access(candidate, os.X_OK):
             return candidate
     die("lxc not found")
     raise AssertionError
@@ -128,7 +131,7 @@ def git_exclude_path(root: Path) -> Path:
 def ensure_git_exclude(root: Path) -> None:
     path = git_exclude_path(root)
     lines = path.read_text().splitlines() if path.exists() else []
-    if ".vm/" in lines:
+    if any(line.strip() in {".vm", ".vm/"} for line in lines):
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as handle:
@@ -156,7 +159,11 @@ def read_instance(root: Path) -> str | None:
     if not path.exists():
         return None
     value = path.read_text().strip()
-    return value or None
+    if not value:
+        return None
+    if not value.startswith(VM_PREFIX) or value in PROTECTED:
+        die(f"invalid .vm/instance value: {value}")
+    return value
 
 
 def resolve_checkpoint(root: Path) -> str:
@@ -170,6 +177,8 @@ def resolve_checkpoint(root: Path) -> str:
     checkpoint = lines[0].strip() if lines else ""
     if not checkpoint:
         die("develop checkpoint file is empty; run tools/vm publish in develop")
+    if checkpoint != DEVELOP:
+        die(f"unexpected checkpoint name {checkpoint!r}; run tools/vm publish in develop")
     if not lxc_exists(checkpoint):
         die(f"checkpoint instance {checkpoint} does not exist; run tools/vm publish in develop")
     return checkpoint
@@ -225,6 +234,68 @@ def skip_path(relative: Path) -> bool:
     return False
 
 
+def add_symlink(archive: tarfile.TarFile, path: Path, relative: Path, root_real: Path) -> None:
+    raw = os.readlink(path)
+    if os.path.isabs(raw):
+        die(f"refusing absolute symlink: {relative}")
+    target = (path.parent / raw).resolve(strict=False)
+    try:
+        target.relative_to(root_real)
+    except ValueError:
+        die(f"refusing symlink escaping the worktree: {relative}")
+    info = tarfile.TarInfo(str(relative))
+    info.type = tarfile.SYMTYPE
+    info.linkname = raw
+    info.mode = 0o777
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    archive.addfile(info)
+
+
+def add_regular(archive: tarfile.TarFile, path: Path, relative: Path) -> None:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as error:
+        die(f"cannot read {relative}: {error}")
+    try:
+        info_stat = os.fstat(descriptor)
+        if not stat.S_ISREG(info_stat.st_mode):
+            die(f"refusing non-regular file: {relative}")
+        if info_stat.st_nlink > 1:
+            die(f"refusing hard-linked file: {relative}")
+        info = tarfile.TarInfo(str(relative))
+        info.type = tarfile.REGTYPE
+        info.size = info_stat.st_size
+        info.mode = stat.S_IMODE(info_stat.st_mode) & 0o777
+        info.mtime = info_stat.st_mtime
+        info.uid = 0
+        info.gid = 0
+        info.uname = ""
+        info.gname = ""
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            archive.addfile(info, handle)
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+
+
+def add_directory(archive: tarfile.TarFile, path: Path, relative: Path) -> None:
+    info_stat = path.lstat()
+    info = tarfile.TarInfo(str(relative))
+    info.type = tarfile.DIRTYPE
+    info.mode = stat.S_IMODE(info_stat.st_mode) & 0o777
+    info.mtime = info_stat.st_mtime
+    info.uid = 0
+    info.gid = 0
+    info.uname = ""
+    info.gname = ""
+    archive.addfile(info)
+
+
 def make_archive(root: Path) -> bytes:
     root_real = root.resolve()
     buffer = io.BytesIO()
@@ -233,24 +304,29 @@ def make_archive(root: Path) -> bytes:
     ) as archive:
         for dirpath, dirnames, filenames in os.walk(root_real):
             current = Path(dirpath)
-            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
+            kept_dirs: list[str] = []
+            for dirname in sorted(dirnames):
+                if dirname in SKIP_DIRS:
+                    continue
+                path = current / dirname
+                relative = path.relative_to(root_real)
+                if skip_path(relative):
+                    continue
+                if path.is_symlink():
+                    add_symlink(archive, path, relative, root_real)
+                else:
+                    add_directory(archive, path, relative)
+                    kept_dirs.append(dirname)
+            dirnames[:] = kept_dirs
             for filename in sorted(filenames):
                 path = current / filename
                 relative = path.relative_to(root_real)
                 if skip_path(relative):
                     continue
                 if path.is_symlink():
-                    target = path.resolve(strict=False)
-                    try:
-                        target.relative_to(root_real)
-                    except ValueError:
-                        die(f"refusing symlink escaping the worktree: {relative}")
-                info = archive.gettarinfo(str(path), arcname=str(relative))
-                if path.is_file() and not path.is_symlink():
-                    with path.open("rb") as handle:
-                        archive.addfile(info, handle)
+                    add_symlink(archive, path, relative, root_real)
                 else:
-                    archive.addfile(info)
+                    add_regular(archive, path, relative)
     return buffer.getvalue()
 
 
@@ -299,18 +375,26 @@ def owned_name(root: Path) -> str:
 
 
 def cmd_init(root: Path) -> int:
-    (root / ".vm").mkdir(exist_ok=True)
+    vm = root / ".vm"
+    if vm.exists() and not vm.is_dir():
+        die(".vm exists and is not a directory")
+    vm.mkdir(exist_ok=True)
     ensure_git_exclude(root)
     if current_branch(root) == DEFAULT_BRANCH:
         return 0
     develop = develop_root(root)
     if develop is None:
         die("develop worktree not found")
-    base = root / ".vm" / "base"
-    if base.exists() or base.is_symlink():
+    base = vm / "base"
+    desired = os.path.relpath(develop / ".vm" / "checkpoint", base.parent)
+    if base.is_symlink():
+        if os.readlink(base) != desired:
+            base.unlink()
+            os.symlink(desired, base)
         return 0
-    target = develop / ".vm" / "checkpoint"
-    os.symlink(os.path.relpath(target, base.parent), base)
+    if base.exists():
+        die(".vm/base exists and is not a symlink")
+    os.symlink(desired, base)
     return 0
 
 
@@ -347,13 +431,19 @@ def cmd_publish(root: Path) -> int:
         die("develop worktree is not clean; commit or clean it before publishing")
     if not (root / "tools" / "vm-deploy").is_file():
         die("tools/vm-deploy is missing")
+    ensure_git_exclude(root)
     new = f"{DEVELOP}-new"
     if lxc_exists(new):
-        die(f"{new} already exists; remove it before publishing")
+        die(
+            f"{new} already exists; remove it with: "
+            f"lxc config set {new} security.protection.delete false && lxc delete --force {new}"
+        )
     lxc("copy", f"{GOLDEN}/{GOLDEN_SNAPSHOT}", new)
     created_new = True
     promoted = False
     old_moved = False
+    old_unprotected = False
+    checkpoint_written = False
     old_aside = f"{DEVELOP}-old-{os.urandom(3).hex()}"
     try:
         configure_vm(new)
@@ -365,30 +455,58 @@ def cmd_publish(root: Path) -> int:
         verify_clean(new)
         lxc("stop", new, "--timeout", "60")
         if lxc_exists(DEVELOP):
+            if lxc_state(DEVELOP) == "RUNNING":
+                lxc("stop", DEVELOP, "--timeout", "60")
             lxc("config", "set", DEVELOP, "security.protection.delete", "false")
+            old_unprotected = True
             lxc("rename", DEVELOP, old_aside)
             old_moved = True
+            old_unprotected = False
         lxc("rename", new, DEVELOP)
         created_new = False
         promoted = True
         lxc("config", "set", DEVELOP, "security.protection.delete", "true")
         write_atomic(root / ".vm" / "checkpoint", f"{DEVELOP}\n")
+        checkpoint_written = True
         if old_moved and lxc_exists(old_aside):
             result = lxc("delete", "--force", old_aside, check=False)
             if result.returncode != 0:
                 print(f"warning: could not delete {old_aside}; remove it manually", file=sys.stderr)
     except Exception:
-        if old_moved and not promoted and lxc_exists(old_aside) and not lxc_exists(DEVELOP):
-            try:
-                lxc("rename", old_aside, DEVELOP)
-                lxc("config", "set", DEVELOP, "security.protection.delete", "true")
-            except VmError:
-                pass
-        if created_new and lxc_exists(new):
-            try:
-                lxc("delete", "--force", new)
-            except VmError:
-                pass
+        if promoted:
+            if not checkpoint_written and old_moved and lxc_exists(old_aside):
+                try:
+                    lxc("config", "set", DEVELOP, "security.protection.delete", "false")
+                    lxc("rename", DEVELOP, new)
+                    lxc("rename", old_aside, DEVELOP)
+                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                    lxc("delete", "--force", new, check=False)
+                except VmError:
+                    pass
+            else:
+                try:
+                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                except VmError:
+                    pass
+                if old_moved and lxc_exists(old_aside):
+                    lxc("delete", "--force", old_aside, check=False)
+        else:
+            if old_moved and lxc_exists(old_aside) and not lxc_exists(DEVELOP):
+                try:
+                    lxc("rename", old_aside, DEVELOP)
+                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                except VmError:
+                    pass
+            elif old_unprotected and lxc_exists(DEVELOP):
+                try:
+                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                except VmError:
+                    pass
+            if created_new and lxc_exists(new):
+                try:
+                    lxc("delete", "--force", new)
+                except VmError:
+                    pass
         raise
     print(f"published {DEVELOP}")
     return 0
@@ -397,6 +515,7 @@ def cmd_publish(root: Path) -> int:
 def cmd_deploy(root: Path) -> int:
     instance = read_instance(root)
     if instance:
+        ensure_git_exclude(root)
         if not lxc_exists(instance):
             die(f"{instance} from .vm/instance does not exist; run tools/vm destroy then redeploy")
         if lxc_state(instance) != "RUNNING":
@@ -406,6 +525,7 @@ def cmd_deploy(root: Path) -> int:
         run_deploy_script(instance)
         print(f"deployed into {instance}")
         return 0
+    cmd_init(root)
     checkpoint = resolve_checkpoint(root)
     name = owned_name(root)
     if lxc_exists(name):
@@ -421,6 +541,7 @@ def cmd_deploy(root: Path) -> int:
         write_atomic(root / ".vm" / "instance", f"{name}\n")
     except Exception:
         if lxc_exists(name):
+            lxc("config", "set", name, "security.protection.delete", "false", check=False)
             lxc("delete", "--force", name, check=False)
         raise
     print(f"created {name}")
@@ -470,19 +591,29 @@ def cmd_prune(root: Path, names: list[str]) -> int:
         else:
             print("no unreferenced guarden-vm instances")
         return 0
+    names = list(dict.fromkeys(names))
     for name in names:
-        if name not in unreferenced:
-            if name in references:
-                die(f"{name} is referenced by a live worktree")
-            die(f"{name} is not an unreferenced guarden-vm instance")
+        if name in references:
+            die(f"{name} is referenced by a live worktree")
+        if name in unreferenced:
+            continue
+        if name == f"{DEVELOP}-new":
+            continue
+        if name.startswith(f"{DEVELOP}-old-"):
+            if not lxc_exists(DEVELOP):
+                die(f"refusing to delete {name} while {DEVELOP} is missing")
+            continue
+        die(f"{name} is not an unreferenced guarden-vm instance or safe publish leftover")
     for name in names:
+        lxc("config", "set", name, "security.protection.delete", "false", check=False)
         lxc("delete", "--force", name)
         print(f"deleted {name}")
     return 0
 
 
 def cmd_invalidate(root: Path) -> int:
-    checkpoint = root / ".vm" / "checkpoint"
+    target = develop_root(root) or root
+    checkpoint = target / ".vm" / "checkpoint"
     if checkpoint.exists():
         checkpoint.unlink()
         print("invalidated develop checkpoint; run tools/vm publish in develop")
@@ -498,8 +629,8 @@ def main(argv: list[str]) -> int:
         )
         return 0 if len(argv) >= 2 else 2
     command = argv[1]
-    root = toplevel()
     try:
+        root = toplevel()
         if command == "init":
             return cmd_init(root)
         if command == "status":
