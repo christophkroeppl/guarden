@@ -1927,6 +1927,14 @@ def _ignored_owned(relative: Path) -> bool:
     return "__pycache__" in relative.parts or relative.suffix == ".pyc"
 
 
+def _root_owned(path: Path) -> bool:
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return False
+    return (info.st_uid, info.st_gid) == (0, 0)
+
+
 def _owned_files(root: Path) -> dict[Path, Path]:
     out: dict[Path, Path] = {}
     if not root.is_dir():
@@ -1986,6 +1994,8 @@ def _write_installed_manifest() -> None:
         return
     entries: set[str] = {f"bin/{program}" for program in _PROGRAMS}
     for path in (source / "guarden").glob("*.py"):
+        if paths.LIBDIR / "guarden" / path.name in RETIRED_INSTALLED:
+            continue
         entries.add(f"lib/guarden/{path.name}")
     templates = source / "guarden" / "templates"
     if templates.is_dir():
@@ -1994,6 +2004,8 @@ def _write_installed_manifest() -> None:
                 entries.add(f"templates/{path.relative_to(templates).as_posix()}")
     modules = _modules_source()
     for relative in sorted(_owned_files(modules)):
+        if paths.MODULES / relative in RETIRED_INSTALLED:
+            continue
         entries.add(f"modules/{relative.as_posix()}")
     package_list = _packagelist_source() / packagelist.LIST_NAME
     if package_list.is_file():
@@ -2048,7 +2060,7 @@ def _install_programs() -> None:
                  str(paths.LIBDIR / "guarden"))
     for module in sorted((source / "guarden").glob("*.py")):
         target = paths.LIBDIR / "guarden" / module.name
-        if target == module:
+        if target == module or target in RETIRED_INSTALLED:
             continue
         h.run_or_die("install", "-m", "0644", "-o", "root", "-g", "root",
                      str(module), str(target))
@@ -2095,11 +2107,17 @@ def _programs_installed() -> bool:
             return False
         if installed.read_text(encoding="utf-8") != _program_bytes(program):
             return False
+        if not _root_owned(installed):
+            return False
     for module in sorted((source / "guarden").glob("*.py")):
         installed = paths.LIBDIR / "guarden" / module.name
+        if installed in RETIRED_INSTALLED:
+            continue
         if not installed.is_file():
             return False
         if installed.read_bytes() != module.read_bytes():
+            return False
+        if not _root_owned(installed):
             return False
     if _extras(source / "guarden", paths.LIBDIR / "guarden"):
         return False
@@ -2285,6 +2303,8 @@ def _install_modules() -> None:
             h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root", str(target))
             for path in sorted(module.rglob("*")):
                 relative = path.relative_to(module)
+                if paths.MODULES / module.name / relative in RETIRED_INSTALLED:
+                    continue
                 if path.is_dir():
                     h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
                                  str(paths.MODULES / module.name / relative))
@@ -2336,9 +2356,13 @@ def _modules_installed() -> bool:
         if not path.is_file():
             continue
         installed = paths.MODULES / path.relative_to(source)
+        if installed in RETIRED_INSTALLED:
+            continue
         if not installed.is_file():
             return False
         if installed.read_bytes() != path.read_bytes():
+            return False
+        if not _root_owned(installed):
             return False
     if _extras(source, paths.MODULES):
         return False
