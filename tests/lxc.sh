@@ -1293,9 +1293,9 @@ cmd_run() {
 }
 
 cmd_shell() {
+    trap '_teardown_runner' EXIT INT TERM
     cmd_provision || exit 1
     _reset || die "cannot cut a clean $RUNNER"
-    trap '_teardown_runner' EXIT INT TERM
     $LXC exec "$RUNNER" --cwd / -- bash
 }
 
@@ -1346,7 +1346,7 @@ cmd_clean() {
     while IFS= read -r stale; do
         [ -n "$stale" ] || continue
         _teardown_named "$stale"
-    done < <($LXC list -f csv -c n 2>/dev/null | grep -E '^guarden-run-' || true)
+    done < <($LXC list -f csv -c n 2>/dev/null | grep -E '^guarden-run(-|$)' || true)
     if _exists "$GOLDEN"; then
         $LXC stop "$GOLDEN" --force >/dev/null 2>&1 || true
         $LXC delete "$GOLDEN" --force >/dev/null 2>&1 \

@@ -161,7 +161,12 @@ def read_instance(root: Path) -> str | None:
     value = path.read_text().strip()
     if not value:
         return None
-    if not value.startswith(VM_PREFIX) or value in PROTECTED:
+    if (
+        not value.startswith(VM_PREFIX)
+        or value in PROTECTED
+        or len(value) > 63
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]", value)
+    ):
         die(f"invalid .vm/instance value: {value}")
     return value
 
@@ -190,7 +195,12 @@ def lxc_exists(name: str) -> bool:
 
 def lxc_state(name: str) -> str:
     result = lxc("list", name, "-f", "csv", "-c", "s", check=False)
-    return result.stdout.strip() if result.returncode == 0 else ""
+    if result.returncode != 0:
+        return ""
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if lines and lines[0].upper() in {"STATUS", "STATE"}:
+        lines = lines[1:]
+    return lines[0] if lines else ""
 
 
 def wait_ready(name: str, timeout: int = 240) -> None:
@@ -255,6 +265,12 @@ def add_symlink(archive: tarfile.TarFile, path: Path, relative: Path, root_real:
 
 
 def add_regular(archive: tarfile.TarFile, path: Path, relative: Path) -> None:
+    try:
+        pre_stat = path.lstat()
+    except OSError as error:
+        die(f"cannot stat {relative}: {error}")
+    if not stat.S_ISREG(pre_stat.st_mode):
+        die(f"refusing non-regular file: {relative}")
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
         descriptor = os.open(path, flags)
@@ -503,6 +519,7 @@ def cmd_publish(root: Path) -> int:
                 except VmError:
                     pass
             if created_new and lxc_exists(new):
+                lxc("config", "set", new, "security.protection.delete", "false", check=False)
                 try:
                     lxc("delete", "--force", new)
                 except VmError:
@@ -605,6 +622,9 @@ def cmd_prune(root: Path, names: list[str]) -> int:
             continue
         die(f"{name} is not an unreferenced guarden-vm instance or safe publish leftover")
     for name in names:
+        if not lxc_exists(name):
+            print(f"skipped missing {name}")
+            continue
         lxc("config", "set", name, "security.protection.delete", "false", check=False)
         lxc("delete", "--force", name)
         print(f"deleted {name}")
@@ -614,7 +634,7 @@ def cmd_prune(root: Path, names: list[str]) -> int:
 def cmd_invalidate(root: Path) -> int:
     target = develop_root(root) or root
     checkpoint = target / ".vm" / "checkpoint"
-    if checkpoint.exists():
+    if checkpoint.exists() or checkpoint.is_symlink():
         checkpoint.unlink()
         print("invalidated develop checkpoint; run tools/vm publish in develop")
     return 0
