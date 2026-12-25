@@ -359,7 +359,6 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
             service,
             escaped_ref,
             record,
-            out,
             rendered_container_names,
             written,
         )
@@ -431,11 +430,9 @@ def _sweep_stale_module_units(
     service: str,
     escaped_ref: str | None,
     record,
-    out: Path,
     rendered_container_names: set[str],
     written: list[str],
 ) -> None:
-    del out
     source_quadlet = source / ".guarden" / "quadlet"
     current_source = (
         {path.name for path in source_quadlet.glob("*.container")}

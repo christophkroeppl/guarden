@@ -51,7 +51,7 @@ systemctl daemon-reload
 
 services=/etc/guarden/firewall/50-services.conf
 
-# The runbook's own install of the example set (docs/sysadmin.md): the set does
+# The runbook's own install of the example set: the set does
 # not ship, and a template-created service needs one to be created at all.
 #
 # **The templates live under `src/guarden/templates/services/`,** and the

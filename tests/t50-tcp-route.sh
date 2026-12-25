@@ -53,8 +53,11 @@ slot1_publication=$(sed -n 's/^tcp1 = \([0-9]*\)$/\1/p' "$edge_registry")
 edge_pod=$GUARDEN_PREFIX/var/lib/guarden/services/traefik-production/home/.config/containers/systemd/traefik.pod
 assert_file_has "$edge_pod" "PublishPort=127.0.0.1:$slot_publication:1080"
 
-# Nothing is public before the claim.
+# Nothing is public before the claim. The set itself exists — the module
+# add and the ingest rendered it — so assert its existence before its
+# contents: a missing file must not satisfy the absence below.
 conf=$GUARDEN_PREFIX/etc/guarden/firewall/50-services.conf
+assert_file_exists "$conf"
 assert_file_lacks "$conf" "proto tcp dport 1080 DNAT"
 
 # The claim is the admin's act, and it is recorded once in the root-owned file.
@@ -97,10 +100,12 @@ assert_file_has "$edge_file" 'HostSNI(`*`)'
 assert_file_has "$edge_file" "address: \"tcp-routed-staging:$admin_publication\""
 assert_file_lacks "$edge_file" 'Host(`'
 
-# Closing the claim removes the DNAT and the router on the next sync.
+# Closing the claim removes the DNAT and the router on the next sync. This
+# fixture's only route was the TCP one, so the sync deletes the service's
+# edge file outright — absence of the file is the claim, asserted as such.
 run weedr tcp close tcp-routed-staging admin
 assert_exit 0
 assert_file_lacks "$conf" "proto tcp dport 1081 DNAT"
 run runuser -u guarden -- /usr/lib/guarden/bin/roots sync
 assert_exit 0
-assert_file_lacks "$edge_file" 'tcp1'
+assert_file_missing "$edge_file"

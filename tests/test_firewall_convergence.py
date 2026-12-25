@@ -80,8 +80,14 @@ class FirewallConvergenceTest(unittest.TestCase):
                 "unit_installed",
                 return_value=values["unit_installed"],
             ),
-            mock.patch.object(service.firewall_mod, "SERVICES_DIR", service.paths.FIREWALL_SERVICES),
-            mock.patch.object(service.firewall_mod, "SERVICES_CONF", service.paths.FIREWALL / "50-services.conf"),
+            mock.patch.object(
+                service.firewall_mod, "SERVICES_DIR", service.paths.FIREWALL_SERVICES
+            ),
+            mock.patch.object(
+                service.firewall_mod,
+                "SERVICES_CONF",
+                service.paths.FIREWALL / "50-services.conf",
+            ),
             mock.patch.object(
                 service.hosttool_mod, "run",
                 return_value=SimpleNamespace(code=127, ok=False, out=""),

@@ -169,7 +169,7 @@ def admit(resolved, record, now: str) -> list[str]:
             escaped_ref=escaped(resolved),
             created=stamp(now, tuple(record.instances.values())),
         )
-        registry.save(record, _root_owner())
+        registry.save(record, users.root_owner())
     return printed
 
 
@@ -242,10 +242,6 @@ def instance_of(resolved, record):
             f"{resolved.name} has no instance {resolved.ref!r}", errors.HOST_NOT_AS_ASSUMED
         )
     return instance
-
-
-def _root_owner() -> tuple[int, int]:
-    return (0, users.group_id("guarden"))
 
 
 def _stop(name: str, key: str) -> None:

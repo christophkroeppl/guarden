@@ -24,6 +24,8 @@ trap 'rm -rf "$STAGE"' EXIT
 PKGROOT="$STAGE/guarden_${DEBVER}_all"
 mkdir -p "$PKGROOT/DEBIAN"
 
+[ -d modules ] || { echo "error: no modules directory in $ROOT, so the package would carry no modules" >&2; exit 1; }
+
 # Stage installed file tree.
 python3 "$ROOT/packaging/stage_deb.py" "$ROOT" "$PKGROOT" "$VERSION"
 
@@ -31,9 +33,7 @@ python3 "$ROOT/packaging/stage_deb.py" "$ROOT" "$PKGROOT" "$VERSION"
 cat > "$PKGROOT/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
-if command -v soil >/dev/null 2>&1; then
-    soil install >/dev/null 2>&1 || true
-fi
+echo "guarden installed; start with 'soil install --apply', then the other phases in the README"
 exit 0
 EOF
 cat > "$PKGROOT/DEBIAN/prerm" <<'EOF'

@@ -38,8 +38,8 @@ adjacent. A fenced code block is not prose: a sample's contents are not
 sentences, and the fence markers themselves are not either.
 
 **Measured on this repository's own documents.** Before the repair this found
-four fragments in `docs/spec.md` and none in `docs/sysadmin.md`,
-`CONTEXT.md`, `AGENTS.md`, `docs/PRD.md` or `SECURITY.md`. All four were
+four fragments in the spec and none in the runbook, `CONTEXT.md`, `AGENTS.md`,
+the PRD or `SECURITY.md`. All four were
 orphaned by the same commit (67740995, the spec folding), each by the same
 mechanism: the paragraph's opening was rewritten and its tail left behind. The
 detector finds those four and nothing else, and it finds none in the pre-fold

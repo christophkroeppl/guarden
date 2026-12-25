@@ -32,7 +32,9 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             prefix = Path(td)
             ok = SimpleNamespace(ok=True, stdout="", stderr="")
-            with mock.patch.object(ssh_mod.users, "passwd_entries", return_value={"hermes-exec": (993, 993)}), \
+            with mock.patch.object(
+                ssh_mod.users, "passwd_entries", return_value={"hermes-exec": (993, 993)}
+            ), \
                  mock.patch.object(ssh_mod, "_ensure_empty_home"), \
                  mock.patch.object(ssh_mod.paths, "PREFIX", prefix), \
                  mock.patch.object(ssh_mod.tool, "call", return_value=ok) as call:
@@ -130,7 +132,8 @@ class SshCommandFormsTest(unittest.TestCase):
         allow = ssh_mod._allow_command(helper, "exec")
         self.assertEqual(
             forced,
-            'restrict,command="sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch \\"$SSH_ORIGINAL_COMMAND\\""',
+            'restrict,command="sudo -n /usr/local/sbin/guarden-ssh-abc123-dispatch '
+            '\\"$SSH_ORIGINAL_COMMAND\\""',
         )
         self.assertEqual(
             allow,

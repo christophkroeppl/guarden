@@ -136,8 +136,7 @@ def _filter_set(name: str) -> None:
     import sys
 
     from guarden import config as config_mod
-    from guarden import firewall
-    from guarden import registry
+    from guarden import firewall, registry
 
     record = registry.load(name)
     if record is None:

@@ -78,6 +78,11 @@ rc=$(lacks "$DIRECTORY" "$NEEDLE")
 grep -qF -- "not a regular file" "$GUARDEN_FIXTURES/lacks-stderr" \
     || _fail "the refusal of a directory does not say it is not a regular file"
 
+rc=$(lacks "$GUARDEN_FIXTURES/no-such-file" "$NEEDLE")
+[ "$rc" -ne 0 ] || _fail "assert_file_lacks passed on a file that is not there"
+grep -qF -- "is not there, so it cannot be searched for $NEEDLE" "$GUARDEN_FIXTURES/lacks-stderr" \
+    || _fail "the refusal of a missing file does not name the needle"
+
 # A regular file whose read fails: /proc/self/mem is unmapped at offset 0.
 rc=$(lacks /proc/self/mem "$NEEDLE")
 [ "$rc" -ne 0 ] || _fail "assert_file_lacks passed on a file grep cannot read"
