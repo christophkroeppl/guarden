@@ -2301,6 +2301,9 @@ def _install_modules() -> None:
     _write_installed_manifest()
 
 
+_MODULES_FALLBACK_WARNED = False
+
+
 def _modules_source() -> Path:
     """The checkout's `modules/`, or the installed copy on a host that has one.
 
@@ -2309,8 +2312,23 @@ def _modules_source() -> Path:
     converge that read a stale installed copy would be a different program on a
     developer's box than on a host.
     """
+    global _MODULES_FALLBACK_WARNED
     beside = _source_tree().parent / "modules"
-    return beside if beside.is_dir() else paths.MODULES
+    if beside.is_dir():
+        return beside
+    if not _MODULES_FALLBACK_WARNED:
+        _MODULES_FALLBACK_WARNED = True
+        if beside.resolve() == paths.MODULES.resolve():
+            h.warn(
+                f"no modules directory at {beside}, so this installation "
+                "carries no module definitions"
+            )
+        else:
+            h.warn(
+                f"no modules directory beside the guarden source tree at {beside}; "
+                f"using the installed modules at {paths.MODULES}"
+            )
+    return paths.MODULES
 
 
 def _modules_installed() -> bool:

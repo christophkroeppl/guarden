@@ -26,6 +26,7 @@ mkdir -p "$STAGE/$PKG"
 # Selected source tree (no .git, .venv, tests cache).
 cp -a src "$STAGE/$PKG/"
 cp -a tools "$STAGE/$PKG/"
+cp -a modules "$STAGE/$PKG/"
 mkdir -p "$STAGE/$PKG/packages" "$STAGE/$PKG/docs"
 cp packages/packages.toml "$STAGE/$PKG/packages/"
 if [ -f docs/spec.md ]; then cp docs/spec.md "$STAGE/$PKG/docs/"; fi
