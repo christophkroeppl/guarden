@@ -216,8 +216,9 @@ assert_stderr_has "production"
 assert_file_missing /var/lib/guarden/staging/multi/9f2c1ab
 
 # Naming one is accepted, and it is the one the service is named from.
+# The project check then refuses the tree, as above.
 run hose --project multi poke release/1.0 9f2c1ab production <"$tree_tar"
-assert_exit 1
+assert_exit 2
 assert_stderr_has "multi-production"
 assert_stderr_lacks "multi-staging"
 
@@ -341,7 +342,7 @@ assert_file_missing "$manifest"
 # answer this suite can see: the deploy is refused after the unpack, and the
 # removal happens whatever the deploy returned.
 run hose --project myapp poke develop 9f2c1ab <"$tree_tar"
-assert_exit 1
+assert_exit 2
 assert_file_missing "$manifest"
 # The tree's 0755 is asserted above, on the path where the tree survives. The
 # 0644 on an unpacked file is asserted nowhere — 0064c9a records that in its own
