@@ -1134,7 +1134,7 @@ cmd_run() {
     # A run that is interrupted must not leave a running VM behind holding 8 GiB
     # of the host's memory until someone notices. The golden survives; the
     # runner does not.
-    trap '_teardown_runner' EXIT INT TERM
+    _arm_teardown
 
     local total=0 failures=0 cuts=0
 
@@ -1292,8 +1292,12 @@ cmd_run() {
     [ "$failures" -eq 0 ]
 }
 
-cmd_shell() {
+_arm_teardown() {
     trap '_teardown_runner' EXIT INT TERM
+}
+
+cmd_shell() {
+    _arm_teardown
     cmd_provision || exit 1
     _reset || die "cannot cut a clean $RUNNER"
     $LXC exec "$RUNNER" --cwd / -- bash

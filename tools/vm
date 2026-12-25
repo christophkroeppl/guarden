@@ -194,13 +194,14 @@ def lxc_exists(name: str) -> bool:
 
 
 def lxc_state(name: str) -> str:
-    result = lxc("list", name, "-f", "csv", "-c", "s", check=False)
+    result = lxc("info", name, check=False)
     if result.returncode != 0:
         return ""
-    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
-    if lines and lines[0].upper() in {"STATUS", "STATE"}:
-        lines = lines[1:]
-    return lines[0] if lines else ""
+    for line in result.stdout.splitlines():
+        stripped = line.strip()
+        if stripped.lower().startswith("status:"):
+            return stripped.split(":", 1)[1].strip().upper()
+    return ""
 
 
 def wait_ready(name: str, timeout: int = 240) -> None:
@@ -506,6 +507,16 @@ def cmd_publish(root: Path) -> int:
                     pass
                 if old_moved and lxc_exists(old_aside):
                     lxc("delete", "--force", old_aside, check=False)
+                elif not checkpoint_written and not old_moved and lxc_exists(DEVELOP):
+                    lxc(
+                        "config",
+                        "set",
+                        DEVELOP,
+                        "security.protection.delete",
+                        "false",
+                        check=False,
+                    )
+                    lxc("delete", "--force", DEVELOP, check=False)
         else:
             if old_moved and lxc_exists(old_aside) and not lxc_exists(DEVELOP):
                 try:
@@ -594,7 +605,11 @@ def cmd_destroy(root: Path) -> int:
 def cmd_prune(root: Path, names: list[str]) -> int:
     references: set[str] = set()
     for path, _branch in worktrees(root):
-        instance = read_instance(path)
+        try:
+            instance = read_instance(path)
+        except VmError as error:
+            print(f"warning: {error}", file=sys.stderr)
+            continue
         if instance:
             references.add(instance)
     listed = lxc("list", "-f", "csv", "-c", "n")
@@ -634,8 +649,11 @@ def cmd_prune(root: Path, names: list[str]) -> int:
 def cmd_invalidate(root: Path) -> int:
     target = develop_root(root) or root
     checkpoint = target / ".vm" / "checkpoint"
-    if checkpoint.exists() or checkpoint.is_symlink():
+    if checkpoint.is_symlink() or checkpoint.is_file():
         checkpoint.unlink()
+        print("invalidated develop checkpoint; run tools/vm publish in develop")
+    elif checkpoint.is_dir():
+        shutil.rmtree(checkpoint)
         print("invalidated develop checkpoint; run tools/vm publish in develop")
     return 0
 
