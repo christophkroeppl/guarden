@@ -143,15 +143,18 @@ assert_file_missing "$manifest"
 # the creation. So the deploy names `myapp-production`, and a track table this
 # program may not read does not change that.
 #
-# The deploy then fails, because no `furrow` is installed here, and that is
-# stated rather than worked around. What is under test is that the tree was
+# The deploy then fails at the mutator's project check: the tree's manifest
+# names `quadlet-app` while the poke names `myapp`, so the ingest is refused
+# before the service is created. What is under test is that the tree was
 # unpacked, that the right service on the right track was named, and that the
 # tree is gone afterwards whatever the deploy returned.
 run hose --project myapp poke main 9f2c1ab <"$tree_tar"
-assert_exit 1
+assert_exit 2
 assert_stdout_has "unpacked"
 assert_one_diagnostic "error:"
 assert_stderr_has "myapp-production"
+assert_stderr_has "would be recorded under project 'quadlet-app'"
+assert_stderr_has "poke names project 'myapp'"
 
 # The missing-`furrow` refusal is a real one and it is checked on its own
 # precondition, because it is the only diagnostic that CANNOT name the service:

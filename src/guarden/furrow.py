@@ -574,7 +574,9 @@ def _weedr(verb: str, target: str, doing: str, *extra: str) -> int:
         raise errors.GuardenError(
             f"{doing}: weedr service {verb} {target} exited {result.returncode}"
             + (f": {detail}" if detail else ""),
-            errors.HOST_NOT_AS_ASSUMED,
+            errors.REJECTED_INPUT
+            if verb != "gate" and result.returncode == 2
+            else errors.HOST_NOT_AS_ASSUMED,
         )
     return result.returncode
 
@@ -998,7 +1000,9 @@ def _would_change(entry: dict, target: str) -> bool:
     raise errors.GuardenError(
         f"asking whether {target} would change: weedr service ingest --check exited "
         f"{result.returncode}" + (f": {detail}" if detail else ""),
-        errors.HOST_NOT_AS_ASSUMED,
+        errors.REJECTED_INPUT
+        if result.returncode == 2
+        else errors.HOST_NOT_AS_ASSUMED,
     )
 
 
