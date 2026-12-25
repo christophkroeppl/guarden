@@ -371,7 +371,7 @@ class TunnelTlsTargets:
 
 def _enabled_module_names(config) -> tuple[str, ...]:
     if config is not None and hasattr(config, "modules"):
-        return tuple(str(name) for name in (getattr(config, "modules") or ()))
+        return tuple(str(name) for name in (config.modules or ()))
     try:
         loaded = config_mod.load()
     except errors.GuardenError:

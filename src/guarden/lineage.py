@@ -189,9 +189,9 @@ def parse_source(value: str) -> Source:
     different number in each configuration, and no single number names the whole
     set. A bare number is therefore rejected rather than resolved to seconds
     since the epoch, which would answer `1970-01-01T00:00:41Z` with a confident
-    and wrong set. (spec 8.4's own synopsis writes `@<number>`, and
-    docs/sysadmin.md repeats it; this is the step-1 reading and the §8.6 rule,
-    which agree with each other and not with the synopsis.)
+    and wrong set. (spec 8.4's own synopsis writes `@<number>`; this is the
+    step-1 reading and the §8.6 rule, which agree with each other and not with
+    the synopsis.)
     """
     service_name, at, part = value.partition("@")
     if not at:

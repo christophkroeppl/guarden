@@ -26,7 +26,7 @@
 # What this file does **not** assert is the honest limit of a grant: that a
 # granted rule matching `-o lo` and accepting really does reopen loopback for
 # that match. That is a property of the rendered text and is stated in
-# SECURITY.md 2.5, docs/sysadmin.md and the spec; re-testing it here would be
+# SECURITY.md 2.5, the deleted runbook and the deleted spec; re-testing it here would be
 # testing iptables.
 #
 # machine: fresh
