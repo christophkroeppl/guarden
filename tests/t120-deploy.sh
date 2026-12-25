@@ -130,13 +130,19 @@ stage_qapp() {
 }
 
 stage_qapp 9f2c1ab
-# A second commit whose unit source asks for an image to be built. `BuildContext`
-# is a build instruction in the unit source's own vocabulary, which is where the
-# question is decided: a deploy of a source that declares none makes no build
+# A second commit whose manifest asks for an image to be built, from a
+# Containerfile that cannot build: a `build:` entry is where the question
+# is decided, and a deploy of a source that declares none makes no build
 # call and waits for no lane.
 stage_qapp 8a1d2f0
-printf '%s\n' 'BuildContext=.' >> \
+printf '%s\n' 'build:' '  - container: web' \
+    '    image: localhost/qapp-web:latest' \
+    '    context: .' '    dockerfile: Containerfile' >> \
+    /var/lib/guarden/staging/qapp/8a1d2f0/.guarden/service.yml
+sed -i 's|^Image=.*|Image=localhost/qapp-web:latest|' \
     /var/lib/guarden/staging/qapp/8a1d2f0/.guarden/quadlet/web.container
+seed "/var/lib/guarden/staging/qapp/8a1d2f0/Containerfile" \
+    "FROM scratch" "COPY not-here /not-here"
 
 # --- step zero: the poke creates the service, and the mutator is the verb -----
 
@@ -211,11 +217,10 @@ assert_json in_flight 0
 
 # --- a failing build exits non-zero and stops at the build -------------------
 
-# The `8a1d2f0` tree carries `BuildContext=`, so the build step is
-# `weedr service build <name>` — the mutator verb, with no `--from`, because a
-# build has exactly one tree it may build and it is the service's own. That verb
-# has no body yet and `t10-help.sh` asserts so, so it answers non-zero; what is
-# under test here is the branch, which is the one a broken Dockerfile takes.
+# The `8a1d2f0` tree declares a manifest `build:` entry whose Containerfile
+# copies a file that is not there, so the build step — `weedr service build`
+# over the poke tree — fails the way a broken Dockerfile does, and what is
+# under test here is the branch that failure takes.
 before=$(sha256sum "$registry/qapp-production.toml" | cut -d' ' -f1)
 run furrow deploy qapp-production --from poke qapp@8a1d2f0
 assert_exit 1

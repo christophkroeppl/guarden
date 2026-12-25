@@ -44,10 +44,11 @@ directory that is gone before this returns.
 from __future__ import annotations
 
 import os
+import posixpath
 import shutil
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from guarden import apps as apps_mod
 from guarden import (
@@ -98,20 +99,63 @@ OWNED_KEYS = (
     "UserNS",
 )
 
-REFUSED_DIRECTIVES = (
-    "PodmanArgs",
-    "BindPaths",
-    "BindReadOnlyPaths",
-    "Mount",
-    "Device",
-    "AddDevice",
-    "HostUsers",
-    "Rootfs",
-    "Userns",
-    "NoNewPrivileges",
-    "Privileged",
-    "Sysctl",
-)
+ALLOWED_QUADLET_KEYS: dict[str, tuple[str, ...]] = {
+    "Unit": (
+        "Description",
+        "Documentation",
+        "After",
+        "Before",
+        "Wants",
+        "Requires",
+        "Requisite",
+        "BindsTo",
+        "PartOf",
+        "Conflicts",
+        "StartLimitIntervalSec",
+        "StartLimitBurst",
+    ),
+    "Container": (
+        "Image",
+        "ContainerName",
+        "Entrypoint",
+        "Exec",
+        "Environment",
+        "EnvironmentFile",
+        "Label",
+        "User",
+        "Group",
+        "HostName",
+        "WorkingDir",
+        "Volume",
+        "PublishPort",
+        "ExposeHostPort",
+        "DNS",
+        "DNSSearch",
+        "Pull",
+        "RunInit",
+        "Network",
+        "AddHost",
+        "Secret",
+        "Pod",
+        "HealthCmd",
+        "HealthInterval",
+        "HealthTimeout",
+        "HealthRetries",
+        "HealthStartPeriod",
+        "HealthOnFailure",
+        "StopSignal",
+        "StopTimeout",
+        "ReadOnly",
+    ),
+    "Service": (
+        "Restart",
+        "RestartSec",
+        "TimeoutStartSec",
+        "TimeoutStopSec",
+        "CPUWeight",
+        "IOWeight",
+    ),
+}
 
 CONTAINER_CAPS = ("Memory", "PidsLimit", "Ulimit")
 
@@ -697,6 +741,7 @@ def _quadlet_mount(value: str, unit: Unit) -> Mount:
             f"started in; use a declared volume, an absolute path under the service's own "
             f"volumes, or one the admin allowed in [mounts] allow"
         )
+    source = _normalised_mount_source(source, unit, value)
     kind = "bind" if source.startswith("/") else "volume"
     return Mount(kind=kind, source=source, target=target, mode=mode)
 
@@ -731,15 +776,77 @@ def _quadlet_long_mount(value: str, unit: Unit) -> Mount:
             f"started in; use a declared volume, an absolute path under the service's own "
             f"volumes, or one the admin allowed in [mounts] allow"
         )
+    source = _normalised_mount_source(source, unit, value)
     kind = "bind" if source.startswith("/") else "volume"
     mode = fields.get("options", "")
     return Mount(kind=kind, source=source, target=fields.get("destination", ""), mode=mode)
 
 
+def _normalised_mount_source(source: str, unit: Unit, value: str) -> str:
+    if ".." in PurePosixPath(source).parts:
+        raise errors.GuardenError(
+            f"the unit source {unit.path}: the mount {value!r} names the host path "
+            f"{source!r} with a `..` component, and a mount source is refused rather "
+            f"than resolved: name the declared volume, a path under it, or one the "
+            f"admin allowed in [mounts] allow"
+        )
+    if source.startswith("/"):
+        return posixpath.normpath(source)
+    return source
+
+
+
+
+EDGE_MODULE = ("gate-traefik", "traefik-production")
+EDGE_ONLY_KEYS = ("GroupAdd", "Annotation")
+
+
+def _is_edge_module_origin(origin: Path) -> bool:
+    try:
+        relative = origin.resolve().relative_to(paths.MODULES.resolve())
+    except (OSError, ValueError):
+        return False
+    return relative.parts[:2] == EDGE_MODULE
+
+
+def _refuse_caps_and_network(unit: Unit, container: str) -> None:
+    for key in CONTAINER_CAPS:
+        for value in unit.get("Container", key):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} sets "
+                f"{key}={value!r}, and {compose.CAP_OWNER}"
+            )
+    for keys, why in (
+        (SERVICE_CAPS, compose.CAP_OWNER),
+        (SERVICE_WEIGHTS, compose.WEIGHT_OWNER),
+        (SERVICE_OOM, compose.OOM_OWNER),
+    ):
+        for key in keys:
+            for value in unit.get("Service", key):
+                raise errors.GuardenError(
+                    f"the unit source {unit.path}: the container {container!r} sets "
+                    f"{key}={value!r}, and {why}"
+                )
+    for value in unit.get("Container", "Network"):
+        if not value.startswith(BACKEND):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} asks for "
+                f"Network={value!r}, and the only backend the renderer writes is "
+                f"{BACKEND}, from the [network] table in {paths.GUARDEN_TOML}"
+            )
 
 
 def refuse_directives(source: Source) -> None:
-    """The refusal list, on a hand-written unit, named as it was written.
+    """The allowlist, on a hand-written unit, named as it was written.
+
+    **An allowlist, not a longer denylist.** What a repository may write in
+    each section is `ALLOWED_QUADLET_KEYS`, measured from the units this
+    repository ships and the suites drive; every other key or section is
+    refused in one line naming the file, the section and the key. The keys
+    guarden owns (`OWNED_KEYS`) stay in the tables because a source carrying
+    them renders with the host's values instead — they are dropped, never
+    carried — and the renderer's own lines are added after this runs, so
+    guarden's output is not subject to its own input rule.
 
     These are guardrails against accidents and not a boundary against a hostile
     repository: the repository's code runs as the service user, which can write
@@ -748,7 +855,8 @@ def refuse_directives(source: Source) -> None:
 
     **A resource cap or a weight is refused here as well as in the Compose
     vocabulary** (spec 4's one statement, ticket 350), which is why
-    `CONTAINER_CAPS` and `SERVICE_CAPS` are checked beside the directive list:
+    `CONTAINER_CAPS` and `SERVICE_CAPS` are checked before the allowlist, with
+    their owner's message, beside it:
     `[Container] Memory=` and `[Service] MemoryMax=` state the same thing as
     `mem_limit:` and `deploy.resources.limits.memory:`, and a rule that held
     only one vocabulary would be a rule the repository states in the other.
@@ -761,47 +869,48 @@ def refuse_directives(source: Source) -> None:
     own source and nothing else; a refusal that walked the drop-in too would
     take away the answer it points at.
 
-    **A translated Compose file is not refused here.** Its refusals are on the
-    repository's own declaration, in the vocabulary it was written in
-    (`compose.refuse`), because `network_mode: host` is *replaced* rather than
-    refused — the spec says so, and replacing it is as safe as refusing it. What
-    a converter emits for the fields guarden owns is removed by the opinionated
-    pass either way, so a converter that passed a capability through gets it
-    removed rather than installed.
+    **A translated Compose file is refused here too.** The converter's output
+    is untrusted input (spec 4): a newline in a Compose string that podlet
+    emits unescaped arrives as extra quadlet lines, and only this check
+    stands between that file and the generator. The owned keys are skipped
+    because the opinionated pass drops or replaces them anyway —
+    `network_mode: host` stays replaced, as the spec says — and everything
+    else outside the tables is refused naming the Compose file and the key.
+    The caps and the `Network=` backend keep their quadlet-only messages,
+    because a translated unit states neither in its own vocabulary.
+
+    **`GroupAdd=` and `Annotation=` are the shipped edge module's alone.**
+    The edge is the one unit that carries `GroupAdd=keep-groups`, because it
+    alone reads a directory its uid does not own. The exception is decided
+    by where the source came from — under the installed modules tree, in
+    the edge module's own directory — never by a service name a repository
+    could choose for itself.
     """
-    if source.kind != "quadlet":
-        return
     for container in source.containers():
         unit = source.units[container]
-        for key in (*REFUSED_DIRECTIVES, "UserNS"):
-            for value in unit.get("Container", key):
+        if source.kind == "quadlet":
+            _refuse_caps_and_network(unit, container)
+        for section in unit.order:
+            allowed = ALLOWED_QUADLET_KEYS.get(section)
+            if allowed is None:
+                keys = unit.keys(section)
+                named = f"{keys[0]}=" if keys else ""
                 raise errors.GuardenError(
                     f"the unit source {unit.path}: the container {container!r} sets "
-                    f"{key}={value!r}, and a guarden service does not get it"
+                    f"[{section}] {named}and a guarden service does not get a "
+                    f"[{section}] table in a unit source"
                 )
-        for key in CONTAINER_CAPS:
-            for value in unit.get("Container", key):
+            for key in unit.keys(section):
+                if key in allowed:
+                    continue
+                if key in EDGE_ONLY_KEYS and _is_edge_module_origin(source.origin):
+                    continue
+                if source.kind == "compose" and key in OWNED_KEYS:
+                    continue
+                value = unit.one(section, key) or ""
                 raise errors.GuardenError(
                     f"the unit source {unit.path}: the container {container!r} sets "
-                    f"{key}={value!r}, and {compose.CAP_OWNER}"
-                )
-        for keys, why in (
-            (SERVICE_CAPS, compose.CAP_OWNER),
-            (SERVICE_WEIGHTS, compose.WEIGHT_OWNER),
-            (SERVICE_OOM, compose.OOM_OWNER),
-        ):
-            for key in keys:
-                for value in unit.get("Service", key):
-                    raise errors.GuardenError(
-                        f"the unit source {unit.path}: the container {container!r} sets "
-                        f"{key}={value!r}, and {why}"
-                    )
-        for value in unit.get("Container", "Network"):
-            if not value.startswith(BACKEND):
-                raise errors.GuardenError(
-                    f"the unit source {unit.path}: the container {container!r} asks for "
-                    f"Network={value!r}, and the only backend the renderer writes is "
-                    f"{BACKEND}, from the [network] table in {paths.GUARDEN_TOML}"
+                    f"[{section}] {key}={value!r}, and a guarden service does not get it"
                 )
 
 
@@ -947,25 +1056,44 @@ def check_volumes(document: manifest_mod.Manifest, source: Source) -> list[Mount
     return [mount for container in source.containers() for mount in source.mounts[container]]
 
 
-def check_mount_paths(mounts: list[Mount], source: Source, context: Context | None) -> None:
-    """A host-path bind outside the service's own volumes, `/etc/guarden` and the
-    admin's `[mounts] allow` is refused, naming the path (spec 6.3).
+def check_mount_paths(
+    mounts: list[Mount],
+    source: Source,
+    context: Context | None,
+    document: manifest_mod.Manifest | None = None,
+) -> None:
+    """A host-path bind outside the declared binds is refused, naming the path.
+
+    The declared binds are a declared volume's own mount source (or below
+    it), a `config_files:` target's directory in the service home (or the
+    file itself), `/etc/guarden`, and the admin's `[mounts] allow`. The
+    service's whole tree and its home are not declared binds: a container
+    that could bind either could rewrite the units root later reads.
 
     A repository cannot widen its own mounts: `overrides.toml` is root-owned and
     outside the service's tree, and an entry in `[mounts] allow` is a grant in the
     same sense a port is.
+
+    `check` has no service, so it cannot narrow a bind to this service's
+    tree; it holds the same shapes against any service's tree, which is
+    what `render` then narrows (spec 6.3).
     """
-    allowed = context.granted.mounts if context else []
     where = paths.overrides(context.service) if context else "the root-owned overrides.toml"
     for mount in mounts:
         if not mount.is_path:
             continue
-        roots = [ALLOWED_ROOT, *allowed]
-        if context is not None:
-            roots.append(str(context.volume_root()))
-        elif _under(mount.source, str(paths.SERVICES)):
+        if _under(mount.source, ALLOWED_ROOT):
             continue
-        if any(_under(mount.source, root) for root in roots if root):
+        if context is not None:
+            roots = [
+                str(context.volume_path(kind, name))
+                for name, kind in _declared_volumes(document)
+            ]
+            roots += list(context.granted.mounts)
+            roots += _config_roots(document, context)
+            if any(_under(mount.source, root) for root in roots if root):
+                continue
+        elif document is not None and _declared_shape(mount.source, document):
             continue
         raise errors.GuardenError(
             f"the unit source {source.origin}: a container mounts the host path "
@@ -974,10 +1102,68 @@ def check_mount_paths(mounts: list[Mount], source: Source, context: Context | No
         )
 
 
+def _declared_volumes(document: manifest_mod.Manifest | None) -> list[tuple[str, str]]:
+    return document.volumes() if document is not None else []
+
+
+def _config_roots(document: manifest_mod.Manifest | None, context: Context) -> list[str]:
+    if document is None:
+        return []
+    home = (
+        paths.instance_home(context.service, context.instance)
+        if context.instance
+        else paths.service_home(context.service)
+    )
+    roots: list[str] = []
+    for entry in document.config_files:
+        target = PurePosixPath(posixpath.normpath(entry.target))
+        roots.append(str(home.joinpath(*target.parts[1:])))
+        parent = target.parent
+        if str(parent) != "/":
+            roots.append(str(home.joinpath(*parent.parts[1:])))
+    return roots
+
+
+def _declared_shape(source: str, document: manifest_mod.Manifest) -> bool:
+    normalised = posixpath.normpath(source)
+    try:
+        relative = Path(normalised).relative_to(paths.SERVICES)
+    except ValueError:
+        return False
+    parts = relative.parts
+    if len(parts) < 2:
+        return False
+    rest = parts[1:]
+    if rest[:1] == ("instances",) and len(rest) >= 3:
+        rest = rest[2:]
+    state = {name for name, kind in document.volumes() if kind == "state"}
+    bulk = {name for name, kind in document.volumes() if kind == "bulk"}
+    if len(rest) >= 3 and rest[0] == "state" and rest[1] in state and rest[2] == "data":
+        return True
+    if len(rest) >= 2 and rest[0] == "bulk" and rest[1] in bulk:
+        return True
+    if rest[:1] == ("home",):
+        home_rest = rest[1:]
+        shapes: list[tuple[str, ...]] = []
+        for entry in document.config_files:
+            target = PurePosixPath(posixpath.normpath(entry.target))
+            shapes.append(target.parts[1:])
+            if str(target.parent) != "/":
+                shapes.append(target.parent.parts[1:])
+        for shape in shapes:
+            if home_rest[: len(shape)] == shape:
+                return True
+            if len(home_rest) >= 2 and home_rest[1 : 1 + len(shape)] == shape:
+                return True
+    return False
+
+
 def _under(path: str, root: str) -> bool:
     if not root:
         return False
-    return path == root or path.startswith(root.rstrip("/") + "/")
+    normalised = posixpath.normpath(path)
+    base = posixpath.normpath(root)
+    return normalised == base or normalised.startswith(base.rstrip("/") + "/")
 
 
 
@@ -1327,7 +1513,14 @@ def build(
     for container, unit in source.units.items():
         check_exec(unit, f"{source.origin}: {container}")
     mounts = check_volumes(document, source)
-    check_mount_paths(mounts, source, context)
+    check_mount_paths(mounts, source, context, document)
+    if source.kind == "compose":
+        translated = [
+            mount
+            for unit in source.units.values()
+            for mount in _mounts_of_unit(unit)
+        ]
+        check_mount_paths(translated, source, context, document)
 
     edge_ports: list[tuple[str, str, int]] = []
     routed: list[str] = []
