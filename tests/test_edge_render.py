@@ -173,7 +173,7 @@ class RenderServiceTest(unittest.TestCase):
                 self.assertIn(kind, str(caught.exception))
 
     def test_a_tunnel_route_without_a_tunnel_entrypoint_is_refused(self) -> None:
-        with self.assertRaises(Exception):
+        with self.assertRaises(errors.GuardenError):
             self.render(
                 [_route("api", ["tunnel"])],
                 tunnel_only={"api"},

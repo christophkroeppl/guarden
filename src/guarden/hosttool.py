@@ -294,18 +294,6 @@ def write_bytes(target: Path, payload: bytes, mode: int = MODE_CONFIG) -> None:
         os.close(directory)
 
 
-def write_config(target: Path, table: str, key: str, value: str) -> None:
-    """Rewrite one key of one table, and nothing else in the file.
-
-    The host configuration is read with the standard library's read-only parser,
-    so a surgical edit is a text edit: spec 3.5 requires that a writer rewrites
-    only the keys it owns, and re-rendering the file from a parsed copy would
-    discard whatever else the operator put in it.
-    """
-    text = target.read_text(encoding="utf-8") if target.is_file() else ""
-    write_file(target, set_string_key(text, table, key, value), MODE_CONFIG)
-
-
 def set_string_key(text: str, table: str, key: str, value: str) -> str:
     return _edit_table(text, table, [(key, _string_value(value))])
 

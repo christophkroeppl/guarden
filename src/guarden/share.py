@@ -210,11 +210,9 @@ def load(issuance_id: str) -> Issuance | None:
 
 def _write(issuance: Issuance) -> None:
     paths.SHARE.mkdir(parents=True, exist_ok=True)
-    conf.write_toml(record_path(issuance.id), issuance.to_document(), RECORD_MODE, _owner())
-
-
-def _owner() -> tuple[int, int]:
-    return (0, users.group_id("guarden"))
+    conf.write_toml(
+        record_path(issuance.id), issuance.to_document(), RECORD_MODE, users.root_owner()
+    )
 
 
 def new_id() -> str:
@@ -448,7 +446,7 @@ def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
         )
 
     paths.SHARE.mkdir(parents=True, exist_ok=True)
-    conf.write_file(PROJECTION, body, PROJECTION_MODE, _owner())
+    conf.write_file(PROJECTION, body, PROJECTION_MODE, users.root_owner())
 
     live_hosts = {policy["hostname"] for policy in policies}
     gone = sorted(set(applied.get("hostnames", [])) - live_hosts)
@@ -462,6 +460,6 @@ def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
         json.dumps({"digest": digest, "hostnames": sorted(live_hosts)}, separators=(",", ":"))
         + "\n",
         PROJECTION_MODE,
-        _owner(),
+        users.root_owner(),
     )
     return 0, lines, []

@@ -33,7 +33,10 @@ class StickyAllocationTest(unittest.TestCase):
             "web": 20006,
             "websecure": 20007,
         }
-        wanted = ["api", "cloudflared", "tcp0", "tcp1", "tcp2", "tcp3", "warpsecure", "web", "websecure"]
+        wanted = [
+            "api", "cloudflared", "tcp0", "tcp1", "tcp2", "tcp3",
+            "warpsecure", "web", "websecure",
+        ]
         allocated = publications.allocate(
             wanted, current, set(), (20000, 21000), "traefik-production"
         )
