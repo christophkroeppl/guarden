@@ -1,0 +1,6 @@
+pre-start = "[ -x tools/vm ] && tools/vm init || true"
+pre-remove = "[ -x tools/vm ] && tools/vm destroy || true"
+post-merge = "[ -x tools/vm ] && tools/vm invalidate || true"
+
+[step.copy-ignored]
+exclude = [".vm/", ".env.local", ".env"]

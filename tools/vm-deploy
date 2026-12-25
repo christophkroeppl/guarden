@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+export DEBIAN_FRONTEND=noninteractive
+
+getent group guarden >/dev/null || groupadd --system guarden
+mkdir -p /etc/guarden
+install -D -m 0644 src/guarden/templates/podlet.release /etc/guarden/podlet.release
+install -m 0640 -o root -g guarden src/guarden/templates/guarden.toml /etc/guarden/guarden.toml
+
+swap_table='^[[:space:]]*(\[\[[[:space:]]*swap[[:space:]]*\]\]|\[[[:space:]]*swap[[:space:]]*\])[[:space:]]*(#.*)?$'
+if ! grep -qE "$swap_table" /etc/guarden/guarden.toml; then
+    printf '\n[swap]\nmax_gib = %s\n' "${GUARDEN_VM_SWAP_GIB:-1}" >> /etc/guarden/guarden.toml
+fi
+
+PYTHONPATH=src python3 -m guarden.soil packages --apply
+PYTHONPATH=src python3 -m guarden.soil install --apply
+PYTHONPATH=src python3 -m guarden.soil --check

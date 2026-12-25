@@ -14,7 +14,7 @@ __pycache__/
 *.dump
 uv.lock
 evidence/
-.lxc-state/
+.vm/
 
 
 # packaging artifacts

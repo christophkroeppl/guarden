@@ -62,14 +62,14 @@ set -uo pipefail
 
 LXC=${GUARDEN_LXC:-/snap/bin/lxc}
 GOLDEN=${GUARDEN_LXC_GOLDEN:-guarden-golden}
-RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run}
+REPO=${GUARDEN_LXC_REPO:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
+RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run-$(basename "$REPO" | tr -cd 'A-Za-z0-9')-$$}
 RUNNER_ROOT_SIZE=${GUARDEN_LXC_RUNNER_ROOT_SIZE:-20GiB}
 RUNNER_MEMORY=${GUARDEN_LXC_RUNNER_MEMORY:-6GiB}
 SNAPSHOT=${GUARDEN_LXC_SNAPSHOT:-base}
 IMAGE=${GUARDEN_LXC_IMAGE:-ubuntu:26.04}
 POOL=${GUARDEN_LXC_POOL:-guarden-btrfs}
 POOL_SOURCE=${GUARDEN_LXC_POOL_SOURCE:-/media/data/guarden-lxd}
-REPO=${GUARDEN_LXC_REPO:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
 VM_REPO=${GUARDEN_LXC_VM_REPO:-/home/ubuntu/guarden}
 CACHE_TOOL=${GUARDEN_LXC_CACHE_TOOL:-$REPO/tests/suitecache.py}
 

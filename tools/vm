@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from pathlib import Path
+
+DEFAULT_BRANCH = "develop"
+GOLDEN = "guarden-golden"
+GOLDEN_SNAPSHOT = "base"
+DEVELOP = "guarden-develop"
+GUEST_REPO = "/home/ubuntu/guarden"
+VM_PREFIX = "guarden-vm-"
+PROTECTED = {GOLDEN, DEVELOP}
+MEMORY = os.environ.get("GUARDEN_VM_MEMORY", "6GiB")
+ROOT_SIZE = os.environ.get("GUARDEN_VM_ROOT_SIZE", "20GiB")
+SKIP_DIRS = {
+    ".git",
+    ".vm",
+    ".venv",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+    ".mypy_cache",
+    "evidence",
+    ".archify",
+}
+
+
+class VmError(Exception):
+    pass
+
+
+def die(message: str) -> None:
+    raise VmError(message)
+
+
+def lxc_bin() -> str:
+    override = os.environ.get("GUARDEN_LXC")
+    if override:
+        return override
+    for candidate in ("/snap/lxd/current/bin/lxc", "/snap/bin/lxc", shutil.which("lxc") or ""):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    die("lxc not found")
+    raise AssertionError
+
+
+def run(argv: list[str], *, input_data=None, check: bool = True, text: bool = True):
+    result = subprocess.run(argv, input=input_data, capture_output=True, text=text)
+    if check and result.returncode != 0:
+        stderr = (
+            result.stderr.decode(errors="replace")
+            if isinstance(result.stderr, bytes)
+            else result.stderr
+        )
+        stdout = (
+            result.stdout.decode(errors="replace")
+            if isinstance(result.stdout, bytes)
+            else result.stdout
+        )
+        detail = (stderr or stdout or "").strip()
+        die(f"{' '.join(map(str, argv))} failed: {detail[:2000]}")
+    return result
+
+
+def lxc(*args: str, **kwargs):
+    return run([lxc_bin(), *args], **kwargs)
+
+
+def git(root: Path, *args: str, check: bool = True):
+    return run(["git", "-C", str(root), *args], check=check)
+
+
+def toplevel() -> Path:
+    result = git(Path.cwd(), "rev-parse", "--show-toplevel", check=False)
+    if result.returncode != 0:
+        die("not inside a git worktree")
+    return Path(os.path.realpath(result.stdout.strip()))
+
+
+def current_branch(root: Path) -> str:
+    result = git(root, "symbolic-ref", "--short", "-q", "HEAD", check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def worktrees(root: Path) -> list[tuple[Path, str]]:
+    result = git(root, "worktree", "list", "--porcelain")
+    entries: list[tuple[Path, str]] = []
+    path: Path | None = None
+    branch = ""
+    for line in result.stdout.splitlines() + [""]:
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):])
+            branch = ""
+        elif line.startswith("branch refs/heads/"):
+            branch = line[len("branch refs/heads/"):]
+        elif line == "" and path is not None:
+            entries.append((path, branch))
+            path = None
+            branch = ""
+    return entries
+
+
+def develop_root(root: Path) -> Path | None:
+    for path, branch in worktrees(root):
+        if branch == DEFAULT_BRANCH:
+            return path
+    return None
+
+
+def git_exclude_path(root: Path) -> Path:
+    result = git(root, "rev-parse", "--git-path", "info/exclude")
+    path = Path(result.stdout.strip())
+    if not path.is_absolute():
+        path = (root / path).resolve()
+    return path
+
+
+def ensure_git_exclude(root: Path) -> None:
+    path = git_exclude_path(root)
+    lines = path.read_text().splitlines() if path.exists() else []
+    if ".vm/" in lines:
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as handle:
+        if lines:
+            handle.write("\n")
+        handle.write(".vm/\n")
+
+
+def write_atomic(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f"{path.name}.tmp.{os.getpid()}")
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    finally:
+        if temporary.exists():
+            temporary.unlink()
+
+
+def read_instance(root: Path) -> str | None:
+    path = root / ".vm" / "instance"
+    if not path.exists():
+        return None
+    value = path.read_text().strip()
+    return value or None
+
+
+def resolve_checkpoint(root: Path) -> str:
+    base = root / ".vm" / "base"
+    if not base.exists() and not base.is_symlink():
+        die("no .vm/base; run tools/vm init")
+    target = Path(os.path.realpath(base))
+    if not target.is_file():
+        die("develop checkpoint is missing or invalidated; run tools/vm publish in develop")
+    lines = target.read_text().splitlines()
+    checkpoint = lines[0].strip() if lines else ""
+    if not checkpoint:
+        die("develop checkpoint file is empty; run tools/vm publish in develop")
+    if not lxc_exists(checkpoint):
+        die(f"checkpoint instance {checkpoint} does not exist; run tools/vm publish in develop")
+    return checkpoint
+
+
+def lxc_exists(name: str) -> bool:
+    return lxc("info", name, check=False).returncode == 0
+
+
+def lxc_state(name: str) -> str:
+    result = lxc("list", name, "-f", "csv", "-c", "s", check=False)
+    return result.stdout.strip() if result.returncode == 0 else ""
+
+
+def wait_ready(name: str, timeout: int = 240) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if lxc("exec", "-T", name, "--", "true", check=False).returncode == 0:
+            return
+        time.sleep(3)
+    die(f"{name} did not become ready within {timeout}s")
+
+
+def guest_sh(name: str, script: str, *, input_data=None, check: bool = True):
+    argv = [lxc_bin(), "exec", "-T", name, "--", "bash", "-lc", script]
+    text = input_data is None
+    return run(argv, input_data=input_data, check=check, text=text)
+
+
+def reset_identity(name: str, hostname: str) -> None:
+    quoted = shlex.quote(hostname)
+    script = " && ".join(
+        [
+            f"(hostnamectl set-hostname {quoted} 2>/dev/null || hostname {quoted})",
+            "rm -f /etc/machine-id",
+            "(systemd-machine-id-setup >/dev/null 2>&1 || true)",
+            "rm -f /etc/ssh/ssh_host_* /var/lib/systemd/credential.secret",
+            "rm -rf /var/lib/guarden/services/*/home/.local/share/containers/storage/secrets "
+            "/home/*/.local/share/containers/storage/secrets /var/lib/containers/storage/secrets",
+        ]
+    )
+    guest_sh(name, script)
+
+
+def skip_path(relative: Path) -> bool:
+    if any(part in SKIP_DIRS for part in relative.parts):
+        return True
+    name = relative.name
+    if name.startswith(".env") and name != ".env.schema":
+        return True
+    if "user-data" in name and (name.endswith(".yaml") or name.endswith(".yml")):
+        return True
+    return False
+
+
+def make_archive(root: Path) -> bytes:
+    root_real = root.resolve()
+    buffer = io.BytesIO()
+    with tarfile.open(
+        fileobj=buffer, mode="w", format=tarfile.GNU_FORMAT, dereference=False
+    ) as archive:
+        for dirpath, dirnames, filenames in os.walk(root_real):
+            current = Path(dirpath)
+            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIRS)
+            for filename in sorted(filenames):
+                path = current / filename
+                relative = path.relative_to(root_real)
+                if skip_path(relative):
+                    continue
+                if path.is_symlink():
+                    target = path.resolve(strict=False)
+                    try:
+                        target.relative_to(root_real)
+                    except ValueError:
+                        die(f"refusing symlink escaping the worktree: {relative}")
+                info = archive.gettarinfo(str(path), arcname=str(relative))
+                if path.is_file() and not path.is_symlink():
+                    with path.open("rb") as handle:
+                        archive.addfile(info, handle)
+                else:
+                    archive.addfile(info)
+    return buffer.getvalue()
+
+
+def push_checkout(root: Path, name: str) -> None:
+    archive = make_archive(root)
+    destination = shlex.quote(GUEST_REPO)
+    script = (
+        f"rm -rf {destination} && mkdir -p {destination} && "
+        f"tar -C {destination} -xf - && chown -R root:root {destination}"
+    )
+    guest_sh(name, script, input_data=archive)
+
+
+def run_deploy_script(name: str) -> None:
+    destination = shlex.quote(GUEST_REPO)
+    guest_sh(name, f"cd {destination} && bash tools/vm-deploy")
+
+
+def verify_clean(name: str) -> None:
+    destination = shlex.quote(GUEST_REPO)
+    checks = [
+        "find /etc/guarden/creds -mindepth 1 -print -quit 2>/dev/null || true",
+        "find /etc/ssh -maxdepth 1 -name 'ssh_host_*' -print -quit 2>/dev/null || true",
+        f"find {destination} -name '.env*' ! -name '.env.schema' -print -quit 2>/dev/null || true",
+        "find /var/lib/guarden /home -path '*/containers/storage/secrets/*' "
+        "-print -quit 2>/dev/null || true",
+    ]
+    parts = [f'test -z "$({check})"' for check in checks]
+    parts.insert(1, "test ! -e /var/lib/systemd/credential.secret")
+    parts.append(f"test ! -e {destination}/.vm")
+    guest_sh(name, "set -e; " + "; ".join(parts))
+
+
+def configure_vm(name: str) -> None:
+    lxc("config", "set", name, "security.protection.delete", "false")
+    lxc("config", "set", name, "limits.memory", MEMORY)
+    lxc("config", "device", "set", name, "root", f"size={ROOT_SIZE}")
+
+
+def owned_name(root: Path) -> str:
+    branch = current_branch(root) or root.name
+    slug = re.sub(r"[^A-Za-z0-9-]+", "-", branch).strip("-").lower()
+    slug = (slug[:30].strip("-") or "worktree")
+    digest = hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]
+    return f"{VM_PREFIX}{slug}-{digest}"
+
+
+def cmd_init(root: Path) -> int:
+    (root / ".vm").mkdir(exist_ok=True)
+    ensure_git_exclude(root)
+    if current_branch(root) == DEFAULT_BRANCH:
+        return 0
+    develop = develop_root(root)
+    if develop is None:
+        die("develop worktree not found")
+    base = root / ".vm" / "base"
+    if base.exists() or base.is_symlink():
+        return 0
+    target = develop / ".vm" / "checkpoint"
+    os.symlink(os.path.relpath(target, base.parent), base)
+    return 0
+
+
+def cmd_status(root: Path) -> int:
+    instance = read_instance(root)
+    print(f"worktree: {root}")
+    print(f"branch: {current_branch(root) or '(detached)'}")
+    if instance:
+        state = lxc_state(instance) if lxc_exists(instance) else "MISSING"
+        print(f"state: owned ({instance}, {state or 'UNKNOWN'})")
+    else:
+        base = root / ".vm" / "base"
+        if base.is_symlink():
+            target = Path(os.path.realpath(base))
+            print(f"state: aliased ({base} -> {target})")
+            if target.is_file():
+                lines = target.read_text().splitlines()
+                print(f"checkpoint: {lines[0].strip() if lines else '(empty)'}")
+            else:
+                print("checkpoint: missing or invalidated")
+        else:
+            print("state: no VM alias")
+    checkpoint = root / ".vm" / "checkpoint"
+    if current_branch(root) == DEFAULT_BRANCH:
+        print(f"checkpoint: {checkpoint} ({'present' if checkpoint.exists() else 'absent'})")
+    return 0
+
+
+def cmd_publish(root: Path) -> int:
+    if current_branch(root) != DEFAULT_BRANCH:
+        die("publish runs in the develop worktree")
+    status = git(root, "status", "--porcelain").stdout.strip()
+    if status:
+        die("develop worktree is not clean; commit or clean it before publishing")
+    if not (root / "tools" / "vm-deploy").is_file():
+        die("tools/vm-deploy is missing")
+    new = f"{DEVELOP}-new"
+    if lxc_exists(new):
+        die(f"{new} already exists; remove it before publishing")
+    lxc("copy", f"{GOLDEN}/{GOLDEN_SNAPSHOT}", new)
+    created_new = True
+    promoted = False
+    old_moved = False
+    old_aside = f"{DEVELOP}-old-{os.urandom(3).hex()}"
+    try:
+        configure_vm(new)
+        lxc("start", new)
+        wait_ready(new)
+        reset_identity(new, DEVELOP)
+        push_checkout(root, new)
+        run_deploy_script(new)
+        verify_clean(new)
+        lxc("stop", new, "--timeout", "60")
+        if lxc_exists(DEVELOP):
+            lxc("config", "set", DEVELOP, "security.protection.delete", "false")
+            lxc("rename", DEVELOP, old_aside)
+            old_moved = True
+        lxc("rename", new, DEVELOP)
+        created_new = False
+        promoted = True
+        lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+        write_atomic(root / ".vm" / "checkpoint", f"{DEVELOP}\n")
+        if old_moved and lxc_exists(old_aside):
+            result = lxc("delete", "--force", old_aside, check=False)
+            if result.returncode != 0:
+                print(f"warning: could not delete {old_aside}; remove it manually", file=sys.stderr)
+    except Exception:
+        if old_moved and not promoted and lxc_exists(old_aside) and not lxc_exists(DEVELOP):
+            try:
+                lxc("rename", old_aside, DEVELOP)
+                lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+            except VmError:
+                pass
+        if created_new and lxc_exists(new):
+            try:
+                lxc("delete", "--force", new)
+            except VmError:
+                pass
+        raise
+    print(f"published {DEVELOP}")
+    return 0
+
+
+def cmd_deploy(root: Path) -> int:
+    instance = read_instance(root)
+    if instance:
+        if not lxc_exists(instance):
+            die(f"{instance} from .vm/instance does not exist; run tools/vm destroy then redeploy")
+        if lxc_state(instance) != "RUNNING":
+            lxc("start", instance)
+        wait_ready(instance)
+        push_checkout(root, instance)
+        run_deploy_script(instance)
+        print(f"deployed into {instance}")
+        return 0
+    checkpoint = resolve_checkpoint(root)
+    name = owned_name(root)
+    if lxc_exists(name):
+        die(f"{name} already exists without .vm/instance; run tools/vm prune or remove it")
+    lxc("copy", checkpoint, name)
+    try:
+        configure_vm(name)
+        lxc("start", name)
+        wait_ready(name)
+        reset_identity(name, name)
+        push_checkout(root, name)
+        run_deploy_script(name)
+        write_atomic(root / ".vm" / "instance", f"{name}\n")
+    except Exception:
+        if lxc_exists(name):
+            lxc("delete", "--force", name, check=False)
+        raise
+    print(f"created {name}")
+    return 0
+
+
+def cmd_shell(root: Path) -> int:
+    instance = read_instance(root)
+    if not instance:
+        die("no private VM for this worktree; run tools/vm deploy first")
+    if not lxc_exists(instance):
+        die(f"{instance} from .vm/instance does not exist")
+    if lxc_state(instance) != "RUNNING":
+        lxc("start", instance)
+    wait_ready(instance)
+    return subprocess.call([lxc_bin(), "exec", instance, "--", "bash", "-l"])
+
+
+def cmd_destroy(root: Path) -> int:
+    instance = read_instance(root)
+    if not instance:
+        return 0
+    if not instance.startswith(VM_PREFIX) or instance in PROTECTED:
+        die(f"refusing to destroy {instance}")
+    if lxc_exists(instance):
+        lxc("delete", "--force", instance)
+    path = root / ".vm" / "instance"
+    if path.exists():
+        path.unlink()
+    return 0
+
+
+def cmd_prune(root: Path, names: list[str]) -> int:
+    references: set[str] = set()
+    for path, _branch in worktrees(root):
+        instance = read_instance(path)
+        if instance:
+            references.add(instance)
+    listed = lxc("list", "-f", "csv", "-c", "n")
+    owned = sorted(
+        line.strip() for line in listed.stdout.splitlines() if line.strip().startswith(VM_PREFIX)
+    )
+    unreferenced = [name for name in owned if name not in references]
+    if not names:
+        if unreferenced:
+            print("\n".join(unreferenced))
+        else:
+            print("no unreferenced guarden-vm instances")
+        return 0
+    for name in names:
+        if name not in unreferenced:
+            if name in references:
+                die(f"{name} is referenced by a live worktree")
+            die(f"{name} is not an unreferenced guarden-vm instance")
+    for name in names:
+        lxc("delete", "--force", name)
+        print(f"deleted {name}")
+    return 0
+
+
+def cmd_invalidate(root: Path) -> int:
+    checkpoint = root / ".vm" / "checkpoint"
+    if checkpoint.exists():
+        checkpoint.unlink()
+        print("invalidated develop checkpoint; run tools/vm publish in develop")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) < 2 or argv[1] in {"-h", "--help"}:
+        print(
+            "usage: tools/vm "
+            "{init|status|publish|deploy|shell|destroy|prune [names...]|invalidate}",
+            file=sys.stderr,
+        )
+        return 0 if len(argv) >= 2 else 2
+    command = argv[1]
+    root = toplevel()
+    try:
+        if command == "init":
+            return cmd_init(root)
+        if command == "status":
+            return cmd_status(root)
+        if command == "publish":
+            return cmd_publish(root)
+        if command == "deploy":
+            return cmd_deploy(root)
+        if command == "shell":
+            return cmd_shell(root)
+        if command == "destroy":
+            return cmd_destroy(root)
+        if command == "prune":
+            return cmd_prune(root, argv[2:])
+        if command == "invalidate":
+            return cmd_invalidate(root)
+        die(f"unknown command: {command}")
+    except VmError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv))
