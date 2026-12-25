@@ -88,11 +88,6 @@ def harness_table() -> dict[str, dict]:
     return dict(_document().get("harness", {}))
 
 
-def family_names() -> tuple[str, ...]:
-    """Every family the list carries, sorted, for a diagnostic that names them."""
-    return tuple(sorted(families()))
-
-
 def conditional_table() -> dict[str, dict]:
     """Every family's optional row, keyed by role."""
     return dict(_document().get("conditional", {}))

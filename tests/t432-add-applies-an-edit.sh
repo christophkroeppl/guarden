@@ -8,7 +8,7 @@
 # service exits `0`, says it converged, and changes nothing." What made an edit
 # visible to that check was `source_hash`, computed for `kind == "poke"` only,
 # so `add` answered `converged` after the tree it copies had been edited and
-# installed nothing — while docs/sysadmin.md said the reconcile note "holds for
+# installed nothing — while the deleted runbook said the reconcile note "holds for
 # this case exactly as it holds for a poke". The spec is the contract and the
 # code was the side that was wrong (AGENTS.md), so `add` hashes its source too.
 #

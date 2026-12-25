@@ -100,11 +100,6 @@ def lines(result: Result) -> list[str]:
     return [line for line in result.stdout.splitlines() if line.strip()]
 
 
-def path_argument(value: Path) -> str:
-    return str(value)
-
-
-
 SCRUB_REMOVE = (
     "XDG_CONFIG_HOME",
     "XDG_CACHE_HOME",

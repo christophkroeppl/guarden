@@ -680,8 +680,8 @@ ABSENT=$(reads_key t903-reads-absent.sh) \
 # makes it, so the seam is not asserted only on a copy.
 cache readset "$GUARDEN_ROOT/tests/t480-doc-claims.sh"
 assert_exit 0
-grep -qxF 'docs/sysadmin.md' "$GUARDEN_STDOUT" \
-    || _fail "t480 declares docs/sysadmin.md and the declaration is not in its read set"
+grep -qxF 'README.md' "$GUARDEN_STDOUT" \
+    || _fail "t480 declares README.md and the declaration is not in its read set"
 # A suite that declares nothing carries no document at all.
 cache readset "$SUITE"
 assert_exit 0

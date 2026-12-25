@@ -57,9 +57,6 @@ taken away again the moment the host has converged.
 The **branch is set once**: the repository's own default branch, or the one you name with
 `--branch`, and the same branch is used for the run after the first reboot.
 
-`docs/sysadmin.md` has the whole contract, including what the service leaves behind and what
-happens if the conversion does not progress.
-
 There are two paths to the same state, and they converge on the same host. The command line, the
 exit codes and the word `drift` do not change with the path taken.
 
@@ -702,12 +699,11 @@ stakes list
 furrow queue list
 ```
 
-The runbook is [`docs/sysadmin.md`](docs/sysadmin.md). It also says how to re-converge after
-editing a manifest — `weedr service ingest <name> --from poke <project>@<sha>`, which is idempotent and is the
-reconcile command — and how SSH access is guaranteed structurally. The structural guarantee
-means SSH is never locked out: `00-ssh.conf` is root-owned and seed-once, its accept is the
+Re-converge after editing a manifest with `weedr service ingest <name> --from poke <project>@<sha>`,
+which is idempotent and is the reconcile command. SSH access is guaranteed structurally:
+`00-ssh.conf` is root-owned and seed-once, its accept is the
 first rule of its own chain, and `soil firewall --apply` refuses to load a ruleset where that
-is not true.
+is not true — so SSH is never locked out by a deploy.
 
 ---
 
@@ -716,6 +712,5 @@ is not true.
 | file | what is in it |
 |---|---|
 | [`CONTEXT.md`](CONTEXT.md) | The vocabulary. Read it before changing anything. |
-| [`docs/spec.md`](docs/spec.md) | The contract: verbs, exit codes, file formats, algorithms. |
-| [`docs/sysadmin.md`](docs/sysadmin.md) | The 3am commands. |
-| [`AGENTS.md`](AGENTS.md) | How to work on the code. |
+| [`AGENTS.md`](AGENTS.md) | The binding decisions, and how to work on the code. |
+| [`SECURITY.md`](SECURITY.md) | The security model: what is protected, from what, and where it stops. |

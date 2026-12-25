@@ -4,7 +4,7 @@
 # (ticket 306)
 #
 # **This ticket was found by a review that read six documents and found two
-# incompatible stories.** `docs/spec.md` said admin units live in
+# incompatible stories.** The deleted spec said admin units live in
 # `/etc/guarden/services/<name>/units.d/` "until the mutator installs them into
 # `/etc/containers/systemd/users/<uid>/`", and no code had ever read or
 # written `units.d`. In the same breath the spec's mode table had no row for
@@ -41,16 +41,15 @@
 #
 # machine: fresh
 #
-# reads: docs/spec.md README.md docs/sysadmin.md
+# reads: README.md AGENTS.md
 
 . "$(dirname "$0")/lib.sh"
 
 export PATH="$GUARDEN_ROOT/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export GUARDEN_PREFIX=/
 
-SPEC=$GUARDEN_ROOT/docs/spec.md
 README=$GUARDEN_ROOT/README.md
-SYSADMIN=$GUARDEN_ROOT/docs/sysadmin.md
+AGENTS=$GUARDEN_ROOT/AGENTS.md
 
 stage_config guarden.toml
 stage_podlet_release
@@ -161,18 +160,9 @@ assert_file_lacks "$README" "nothing in guarden reads or rewrites"
 assert_file_has "$README" "guarden reads the drop-ins in it"
 assert_file_has "$README" "there is no staging copy of it anywhere on the host"
 
-# The spec says the admin path is the only path, and says where the
-# promised one went.
-assert_file_has "$SPEC" "no staging copy of an admin's units"
-assert_file_has "$SPEC" "/etc/containers/systemd/users/"
-# **The promised path is named as a refusal and not as a promise.** A
-# document that still said the units "live in" that path would be the old
-# story in a new file.
-assert_file_lacks "$SPEC" "they live in \`/etc/guarden/services/<name>/units.d/\`"
-
-# The runbook says it too, and says what happens to a file put in the old
-# path — which is the operator's actual question.
-assert_file_has "$SYSADMIN" "no staging copy of it anywhere"
-assert_file_has "$SYSADMIN" "is a file nothing reads"
+# AGENTS.md's binding decisions say the same thing: the admin path is the
+# only path, and the promised staging copy is named nowhere as a live path.
+assert_file_has "$AGENTS" "/etc/containers/systemd/users/<uid>/"
+assert_file_lacks "$AGENTS" "units.d"
 
 echo "t306-admin-units-path: ok"
