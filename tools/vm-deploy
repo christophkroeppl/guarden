@@ -15,6 +15,10 @@ if ! python3 -c "$swap_check" /etc/guarden/guarden.toml; then
     printf '\n[swap]\nmax_gib = %s\n' "${GUARDEN_VM_SWAP_GIB:-1}" >> /etc/guarden/guarden.toml
 fi
 
-PYTHONPATH=src python3 -m guarden.soil packages --apply
 PYTHONPATH=src python3 -m guarden.soil install --apply
+PYTHONPATH=src python3 -m guarden.soil packages --apply
+PYTHONPATH=src python3 -m guarden.soil storage --apply
+PYTHONPATH=src python3 -m guarden.soil sysctl --apply
+PYTHONPATH=src python3 -m guarden.soil firewall --apply
+PYTHONPATH=src python3 -m guarden.soil units --apply
 PYTHONPATH=src python3 -m guarden.soil --check
