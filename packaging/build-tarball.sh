@@ -26,6 +26,7 @@ mkdir -p "$STAGE/$PKG"
 # Selected source tree (no .git, .venv, tests cache).
 cp -a src "$STAGE/$PKG/"
 cp -a tools "$STAGE/$PKG/"
+cp -a modules "$STAGE/$PKG/"
 mkdir -p "$STAGE/$PKG/packages"
 cp packages/packages.toml "$STAGE/$PKG/packages/"
 cp pyproject.toml justfile "$STAGE/$PKG/" 2>/dev/null || true
