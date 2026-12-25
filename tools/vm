@@ -14,13 +14,10 @@ import tarfile
 import time
 from pathlib import Path
 
-DEFAULT_BRANCH = "develop"
 GOLDEN = "guarden-golden"
 GOLDEN_SNAPSHOT = "base"
-DEVELOP = "guarden-develop"
 GUEST_REPO = "/home/ubuntu/guarden"
 VM_PREFIX = "guarden-vm-"
-PROTECTED = {GOLDEN, DEVELOP}
 MEMORY = os.environ.get("GUARDEN_VM_MEMORY", "6GiB")
 ROOT_SIZE = os.environ.get("GUARDEN_VM_ROOT_SIZE", "20GiB")
 SKIP_DIRS = {
@@ -113,9 +110,56 @@ def worktrees(root: Path) -> list[tuple[Path, str]]:
     return entries
 
 
-def develop_root(root: Path) -> Path | None:
-    for path, branch in worktrees(root):
-        if branch == DEFAULT_BRANCH:
+def default_branch(root: Path) -> str:
+    result = git(root, "config", "--get", "worktrunk.default-branch", check=False)
+    if result.returncode == 0 and result.stdout.strip():
+        return result.stdout.strip()
+    result = git(root, "symbolic-ref", "--short", "refs/remotes/origin/HEAD", check=False)
+    if result.returncode == 0 and result.stdout.strip():
+        branch = result.stdout.strip()
+        return branch.split("/", 1)[1] if "/" in branch else branch
+    result = git(root, "rev-parse", "--git-common-dir", check=False)
+    if result.returncode == 0 and result.stdout.strip():
+        common = Path(result.stdout.strip())
+        if not common.is_absolute():
+            common = (root / common).resolve()
+        head = run(
+            ["git", "--git-dir", str(common), "symbolic-ref", "--short", "HEAD"],
+            check=False,
+        )
+        if head.returncode == 0 and head.stdout.strip():
+            return head.stdout.strip()
+    for candidate in ("develop", "main", "master"):
+        result = git(
+            root,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            f"refs/heads/{candidate}",
+            check=False,
+        )
+        if result.returncode == 0:
+            return candidate
+    die("cannot determine default branch; set worktrunk.default-branch")
+
+
+def checkpoint_name(root: Path) -> str:
+    branch = default_branch(root)
+    slug = re.sub(r"[^A-Za-z0-9-]+", "-", branch).strip("-").lower()
+    if len(slug) > 30:
+        digest = hashlib.sha256(branch.encode()).hexdigest()[:8]
+        slug = f"{slug[:21].strip('-')}-{digest}"
+    return f"guarden-{slug or 'base'}"
+
+
+def protected_names(root: Path) -> set[str]:
+    return {GOLDEN, checkpoint_name(root)}
+
+
+def default_root(root: Path) -> Path | None:
+    branch = default_branch(root)
+    for path, candidate in worktrees(root):
+        if candidate == branch:
             return path
     return None
 
@@ -163,7 +207,7 @@ def read_instance(root: Path) -> str | None:
         return None
     if (
         not value.startswith(VM_PREFIX)
-        or value in PROTECTED
+        or value in protected_names(root)
         or len(value) > 63
         or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*[A-Za-z0-9]", value)
     ):
@@ -177,15 +221,19 @@ def resolve_checkpoint(root: Path) -> str:
         die("no .vm/base; run tools/vm init")
     target = Path(os.path.realpath(base))
     if not target.is_file():
-        die("develop checkpoint is missing or invalidated; run tools/vm publish in develop")
+        die(
+            "checkpoint is missing or invalidated; "
+            "run tools/vm publish in the default branch worktree"
+        )
     lines = target.read_text().splitlines()
     checkpoint = lines[0].strip() if lines else ""
     if not checkpoint:
-        die("develop checkpoint file is empty; run tools/vm publish in develop")
-    if checkpoint != DEVELOP:
-        die(f"unexpected checkpoint name {checkpoint!r}; run tools/vm publish in develop")
+        die("checkpoint file is empty; run tools/vm publish in the default branch worktree")
+    expected = checkpoint_name(root)
+    if checkpoint != expected:
+        die(f"unexpected checkpoint name {checkpoint!r}; expected {expected!r}")
     if not lxc_exists(checkpoint):
-        die(f"checkpoint instance {checkpoint} does not exist; run tools/vm publish in develop")
+        die(f"checkpoint instance {checkpoint} does not exist; run tools/vm publish")
     return checkpoint
 
 
@@ -397,13 +445,13 @@ def cmd_init(root: Path) -> int:
         die(".vm exists and is not a directory")
     vm.mkdir(exist_ok=True)
     ensure_git_exclude(root)
-    if current_branch(root) == DEFAULT_BRANCH:
+    if current_branch(root) == default_branch(root):
         return 0
-    develop = develop_root(root)
-    if develop is None:
-        die("develop worktree not found")
+    base_worktree = default_root(root)
+    if base_worktree is None:
+        die(f"{default_branch(root)} worktree not found")
     base = vm / "base"
-    desired = os.path.relpath(develop / ".vm" / "checkpoint", base.parent)
+    desired = os.path.relpath(base_worktree / ".vm" / "checkpoint", base.parent)
     if base.is_symlink():
         if os.readlink(base) != desired:
             base.unlink()
@@ -435,21 +483,23 @@ def cmd_status(root: Path) -> int:
         else:
             print("state: no VM alias")
     checkpoint = root / ".vm" / "checkpoint"
-    if current_branch(root) == DEFAULT_BRANCH:
+    if current_branch(root) == default_branch(root):
         print(f"checkpoint: {checkpoint} ({'present' if checkpoint.exists() else 'absent'})")
     return 0
 
 
 def cmd_publish(root: Path) -> int:
-    if current_branch(root) != DEFAULT_BRANCH:
-        die("publish runs in the develop worktree")
+    default = default_branch(root)
+    if current_branch(root) != default:
+        die(f"publish runs in the {default} worktree")
     status = git(root, "status", "--porcelain").stdout.strip()
     if status:
-        die("develop worktree is not clean; commit or clean it before publishing")
+        die(f"{default} worktree is not clean; commit or clean it before publishing")
     if not (root / "tools" / "vm-deploy").is_file():
         die("tools/vm-deploy is missing")
     ensure_git_exclude(root)
-    new = f"{DEVELOP}-new"
+    base_instance = checkpoint_name(root)
+    new = f"{base_instance}-new"
     if lxc_exists(new):
         die(
             f"{new} already exists; remove it with: "
@@ -461,29 +511,29 @@ def cmd_publish(root: Path) -> int:
     old_moved = False
     old_unprotected = False
     checkpoint_written = False
-    old_aside = f"{DEVELOP}-old-{os.urandom(3).hex()}"
+    old_aside = f"{base_instance}-old-{os.urandom(3).hex()}"
     try:
         configure_vm(new)
         lxc("start", new)
         wait_ready(new)
-        reset_identity(new, DEVELOP)
+        reset_identity(new, base_instance)
         push_checkout(root, new)
         run_deploy_script(new)
         verify_clean(new)
         lxc("stop", new, "--timeout", "60")
-        if lxc_exists(DEVELOP):
-            if lxc_state(DEVELOP) == "RUNNING":
-                lxc("stop", DEVELOP, "--timeout", "60")
-            lxc("config", "set", DEVELOP, "security.protection.delete", "false")
+        if lxc_exists(base_instance):
+            if lxc_state(base_instance) == "RUNNING":
+                lxc("stop", base_instance, "--timeout", "60")
+            lxc("config", "set", base_instance, "security.protection.delete", "false")
             old_unprotected = True
-            lxc("rename", DEVELOP, old_aside)
+            lxc("rename", base_instance, old_aside)
             old_moved = True
             old_unprotected = False
-        lxc("rename", new, DEVELOP)
+        lxc("rename", new, base_instance)
         created_new = False
         promoted = True
-        lxc("config", "set", DEVELOP, "security.protection.delete", "true")
-        write_atomic(root / ".vm" / "checkpoint", f"{DEVELOP}\n")
+        lxc("config", "set", base_instance, "security.protection.delete", "true")
+        write_atomic(root / ".vm" / "checkpoint", f"{base_instance}\n")
         checkpoint_written = True
         if old_moved and lxc_exists(old_aside):
             result = lxc("delete", "--force", old_aside, check=False)
@@ -493,40 +543,40 @@ def cmd_publish(root: Path) -> int:
         if promoted:
             if not checkpoint_written and old_moved and lxc_exists(old_aside):
                 try:
-                    lxc("config", "set", DEVELOP, "security.protection.delete", "false")
-                    lxc("rename", DEVELOP, new)
-                    lxc("rename", old_aside, DEVELOP)
-                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                    lxc("config", "set", base_instance, "security.protection.delete", "false")
+                    lxc("rename", base_instance, new)
+                    lxc("rename", old_aside, base_instance)
+                    lxc("config", "set", base_instance, "security.protection.delete", "true")
                     lxc("delete", "--force", new, check=False)
                 except VmError:
                     pass
             else:
                 try:
-                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                    lxc("config", "set", base_instance, "security.protection.delete", "true")
                 except VmError:
                     pass
                 if old_moved and lxc_exists(old_aside):
                     lxc("delete", "--force", old_aside, check=False)
-                elif not checkpoint_written and not old_moved and lxc_exists(DEVELOP):
+                elif not checkpoint_written and not old_moved and lxc_exists(base_instance):
                     lxc(
                         "config",
                         "set",
-                        DEVELOP,
+                        base_instance,
                         "security.protection.delete",
                         "false",
                         check=False,
                     )
-                    lxc("delete", "--force", DEVELOP, check=False)
+                    lxc("delete", "--force", base_instance, check=False)
         else:
-            if old_moved and lxc_exists(old_aside) and not lxc_exists(DEVELOP):
+            if old_moved and lxc_exists(old_aside) and not lxc_exists(base_instance):
                 try:
-                    lxc("rename", old_aside, DEVELOP)
-                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                    lxc("rename", old_aside, base_instance)
+                    lxc("config", "set", base_instance, "security.protection.delete", "true")
                 except VmError:
                     pass
-            elif old_unprotected and lxc_exists(DEVELOP):
+            elif old_unprotected and lxc_exists(base_instance):
                 try:
-                    lxc("config", "set", DEVELOP, "security.protection.delete", "true")
+                    lxc("config", "set", base_instance, "security.protection.delete", "true")
                 except VmError:
                     pass
             if created_new and lxc_exists(new):
@@ -536,7 +586,7 @@ def cmd_publish(root: Path) -> int:
                 except VmError:
                     pass
         raise
-    print(f"published {DEVELOP}")
+    print(f"published {base_instance}")
     return 0
 
 
@@ -592,7 +642,7 @@ def cmd_destroy(root: Path) -> int:
     instance = read_instance(root)
     if not instance:
         return 0
-    if not instance.startswith(VM_PREFIX) or instance in PROTECTED:
+    if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
         die(f"refusing to destroy {instance}")
     if lxc_exists(instance):
         lxc("delete", "--force", instance)
@@ -624,16 +674,17 @@ def cmd_prune(root: Path, names: list[str]) -> int:
             print("no unreferenced guarden-vm instances")
         return 0
     names = list(dict.fromkeys(names))
+    base_instance = checkpoint_name(root)
     for name in names:
         if name in references:
             die(f"{name} is referenced by a live worktree")
         if name in unreferenced:
             continue
-        if name == f"{DEVELOP}-new":
+        if name == f"{base_instance}-new":
             continue
-        if name.startswith(f"{DEVELOP}-old-"):
-            if not lxc_exists(DEVELOP):
-                die(f"refusing to delete {name} while {DEVELOP} is missing")
+        if name.startswith(f"{base_instance}-old-"):
+            if not lxc_exists(base_instance):
+                die(f"refusing to delete {name} while {base_instance} is missing")
             continue
         die(f"{name} is not an unreferenced guarden-vm instance or safe publish leftover")
     for name in names:
@@ -647,14 +698,14 @@ def cmd_prune(root: Path, names: list[str]) -> int:
 
 
 def cmd_invalidate(root: Path) -> int:
-    target = develop_root(root) or root
+    target = default_root(root) or root
     checkpoint = target / ".vm" / "checkpoint"
     if checkpoint.is_symlink() or checkpoint.is_file():
         checkpoint.unlink()
-        print("invalidated develop checkpoint; run tools/vm publish in develop")
+        print("invalidated checkpoint; run tools/vm publish")
     elif checkpoint.is_dir():
         shutil.rmtree(checkpoint)
-        print("invalidated develop checkpoint; run tools/vm publish in develop")
+        print("invalidated checkpoint; run tools/vm publish")
     return 0
 
 
