@@ -139,11 +139,21 @@ class Instance:
 
     @classmethod
     def from_document(cls, escaped_ref: str, document: dict) -> Instance:
+        publication = document.get("publication", {})
+        if not isinstance(publication, dict) or not all(
+            isinstance(number, int) and not isinstance(number, bool)
+            for number in publication.values()
+        ):
+            raise errors.GuardenError(
+                f"registry: instance {escaped_ref!r} records publication {publication!r}, "
+                f"and a publication is a table of whole port numbers",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         return cls(
             ref=document.get("ref", escaped_ref),
             escaped_ref=escaped_ref,
             created=document.get("created", ""),
-            publication=dict(document.get("publication", {})),
+            publication=dict(publication),
             seed=_seeds(document.get("seed")),
             source_hash=document.get("source_hash"),
         )
@@ -488,6 +498,23 @@ class Registry:
 
     @classmethod
     def from_document(cls, document: dict) -> Registry:
+        service = document.get("service", "a service")
+        uid = document.get("uid", 0)
+        if isinstance(uid, bool) or not isinstance(uid, int):
+            raise errors.GuardenError(
+                f"registry: {service} records uid {uid!r}, and a uid is a whole number",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        publication = document.get("publication") or {}
+        if not isinstance(publication, dict) or not all(
+            isinstance(number, int) and not isinstance(number, bool)
+            for number in publication.values()
+        ):
+            raise errors.GuardenError(
+                f"registry: {service} records publication {publication!r}, and a "
+                f"publication is a table of whole port numbers",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         volumes: dict[str, Volume] = {}
         for kind in ("state", "bulk"):
             for name, entry in (document.get(kind) or {}).items():
@@ -516,7 +543,7 @@ class Registry:
             owner_gid=_owner_id(document, "owner_gid"),
             owner_image=document.get("owner_image"),
             owner_units=_owner_units(document),
-            publication=dict(document.get("publication") or {}),
+            publication=dict(publication),
             edges={name: dict(edge or {}) for name, edge in (document.get("edges") or {}).items()},
             provides=list(provides),
             route_hosts=dict(document.get("route_hosts") or {}),
@@ -601,6 +628,11 @@ def load(service: str) -> Registry | None:
     except KeyError as exc:
         raise errors.GuardenError(
             f"{path_for(service)} has no {exc.args[0]!r}", errors.HOST_NOT_AS_ASSUMED
+        ) from exc
+    except (TypeError, ValueError, AttributeError) as exc:
+        raise errors.GuardenError(
+            f"{path_for(service)} is not a valid registry record: {errors.oneline(str(exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
         ) from exc
 
 

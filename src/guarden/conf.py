@@ -118,6 +118,11 @@ def read_toml(path: Path) -> dict[str, Any]:
             return tomllib.load(handle)
     except FileNotFoundError:
         return {}
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(
+            f"{path} could not be read: {errors.oneline(str(exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
     except tomllib.TOMLDecodeError as exc:
         raise errors.GuardenError(
             f"{path} is not valid TOML: {exc}", errors.HOST_NOT_AS_ASSUMED

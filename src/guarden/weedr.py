@@ -699,8 +699,27 @@ def _filter_set(name: str) -> None:
     missing from: the deny and every accept are files, and whatever exists is
     what the first `soil firewall --apply` loads, so a uid absent from an
     existing file meets the deny from the moment it does (spec 7.6).
+
+    Publication allocation is persisted in the registry before this runs and
+    is independent of it: a firewall render failure must not undo or fail an
+    allocation that already succeeded. The render is therefore best-effort —
+    any failure is reported to stderr and the verb carries on;
+    `weedr firewall sync` can repair the ruleset afterwards.
     """
-    publications._filter_set(name)
+    record = registry.load(name)
+    if record is None:
+        return
+    if (
+        not (record.publication or record.edges)
+        and not firewall.unit_installed()
+        and not firewall.SERVICES_CONF.exists()
+    ):
+        return
+    try:
+        firewall.print_diff(firewall.install(config_mod.load()))
+        firewall.load_set()
+    except Exception as exc:
+        sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
 
 
 def _ingest(args) -> int:

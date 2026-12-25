@@ -1647,7 +1647,12 @@ def _read_manifest_text(path: Path) -> str:
             f"the manifest {path} could not be read: {exc.strerror}"
         ) from exc
     with os.fdopen(fd, encoding="utf-8") as stream:
-        return stream.read()
+        try:
+            return stream.read()
+        except UnicodeDecodeError as exc:
+            raise errors.GuardenError(
+                f"the manifest {path} is not UTF-8: {errors.oneline(str(exc))}"
+            ) from exc
 
 
 def _resolve_manifest_domain(path: Path, domain: str) -> None:
@@ -2916,7 +2921,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     try:
-        accept_map = firewall_mod._service_accept_map(config)
+        services = firewall_mod._load_services(warn=False)
+        accept_map = firewall_mod._service_accept_map(config, services)
     except Exception as exc:
         raise errors.GuardenError(
             f"{name}: firewall convergence could not derive the accept map: {exc}",
@@ -2924,7 +2930,7 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         ) from exc
     service_map: dict[int, dict[int, str]] = accept_map.get(record.service, {})
     try:
-        nat_rules = firewall_mod.tunnel_nat_rules(config, warn=True)
+        nat_rules = firewall_mod.tunnel_nat_rules(config, services=services)
     except Exception as exc:
         raise errors.GuardenError(
             f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",

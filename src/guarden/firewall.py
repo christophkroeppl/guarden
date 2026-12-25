@@ -18,6 +18,7 @@ import ipaddress
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from guarden import (
     conf,
@@ -67,6 +68,48 @@ class Grant:
         return f"{self.port}/{self.protocol}"
 
 
+@dataclass(frozen=True)
+class _Service:
+    record: Any
+    manifest: Any | None
+    overrides: Any
+    manifest_fault: bool = False
+
+
+def _load_services(manifests: bool = True, warn: bool = True) -> list[_Service]:
+    loaded: list[_Service] = []
+    for name in registry.names():
+        record = registry.load(name)
+        if record is None:
+            continue
+        manifest = None
+        manifest_fault = False
+        if manifests:
+            path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
+            # The service user owns this file; any fault in it costs only its route and grant rules.
+            try:
+                if path.is_file():
+                    manifest = manifest_mod.read(path)
+            except Exception as failure:
+                manifest_fault = True
+                if warn:
+                    sys.stderr.write(
+                        errors.warn(
+                            f"{name}: {errors.oneline(str(failure))}; "
+                            f"its route and grant rules are not rendered"
+                        )
+                        + "\n"
+                    )
+        loaded.append(
+            _Service(record, manifest, overrides_mod.load(name), manifest_fault)
+        )
+    return loaded
+
+
+def _by_name(services: list[_Service]) -> dict[str, Any]:
+    return {service.record.service: service.record for service in services}
+
+
 def owner() -> tuple[int, int]:
     return users.root_owner()
 
@@ -102,15 +145,14 @@ def parse_selector(value: str) -> tuple[int, str]:
     return int(number), protocol
 
 
-def requested_container(record, number: int) -> str:
-    path = paths.manifest_in_home(record.service, record.app)
-    if not path.is_file():
+def requested_container(record, number: int, manifest) -> str:
+    if manifest is None:
         raise errors.GuardenError(
-            f"{record.service} has no manifest in its home at {path}, so the container behind "
+            f"{record.service} has no manifest in its home, so the container behind "
             f"a requested port cannot be resolved",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    for entry in manifest_mod.read(path).ports:
+    for entry in manifest.ports:
         if entry.port == number:
             return entry.container
     raise errors.GuardenError(
@@ -120,8 +162,8 @@ def requested_container(record, number: int) -> str:
     )
 
 
-def resolve(record, number: int, protocol: str) -> Grant:
-    container = requested_container(record, number)
+def resolve(record, number: int, protocol: str, manifest) -> Grant:
+    container = requested_container(record, number, manifest)
     publication = record.publication.get(container)
     if publication is None:
         raise errors.GuardenError(
@@ -142,63 +184,45 @@ def holder(number: int, protocol: str, excluding: str) -> str | None:
     return None
 
 
-def is_tcp_container(record, container: str) -> bool:
+def is_tcp_container(record, container: str, manifest) -> bool:
     """Whether `container` carries a TCP route.
 
     The publication is per container, not per port, so a grant on any requested
     port of that container would DNAT to the same publication and bypass
     Traefik. This is the check the port number alone cannot make.
     """
-    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
-    if not path.is_file():
-        return False
-    try:
-        document = manifest_mod.read(path)
-    except errors.GuardenError:
+    if manifest is None:
         return False
     return any(
         route.protocol == "tcp" and route.container == container
-        for route in document.routes
+        for route in manifest.routes
     )
 
 
-def collect() -> list[Grant]:
+def collect(services, tcp_claims) -> list[Grant]:
     found: list[Grant] = []
     slot_ports: set[tuple[int, str]] | None = None
-    slot_ports_unreadable = False
-    for name in registry.names():
-        try:
-            record = registry.load(name)
-            if record is None:
-                continue
-            granted = overrides_mod.load(name).open
-        except errors.GuardenError:
+    for loaded in services:
+        if loaded.manifest_fault:
             continue
-        for entry in granted:
+        record = loaded.record
+        for entry in loaded.overrides.open:
             number, _, protocol = entry.partition("/")
             try:
-                grant = resolve(record, int(number), protocol or "tcp")
-            except (errors.GuardenError, ValueError):
-                # One service's unresolvable grant must not block every other
-                # service's accept rule from being rendered. Skip it -- the
-                # operator will see the missing DNAT rule at start time via
-                # ensure_firewall_convergence.
-                continue
-            if slot_ports is None and not slot_ports_unreadable:
-                try:
-                    slot_ports = {(slot.port, "tcp") for slot in tcpslots.slots()}
-                except errors.GuardenError:
-                    slot_ports = set()
-                    slot_ports_unreadable = True
-                    sys.stderr.write(
-                        errors.warn(
-                            "the edge's TCP slot pool could not be read, so no TCP grant is "
-                            "translated this render"
-                        )
-                        + "\n"
+                grant = resolve(
+                    record, int(number), protocol or "tcp", manifest=loaded.manifest
+                )
+            except (errors.GuardenError, ValueError) as failure:
+                detail = failure.message if isinstance(failure, errors.GuardenError) else failure
+                sys.stderr.write(
+                    errors.warn(
+                        f"{record.service}: the public grant {entry} was not rendered: {detail}"
                     )
-            if slot_ports_unreadable and grant.protocol == "tcp":
+                    + "\n"
+                )
                 continue
+            if slot_ports is None:
+                slot_ports = {(slot.port, "tcp") for slot in tcpslots.slots()}
             if (grant.port, grant.protocol) in slot_ports:
                 sys.stderr.write(
                     errors.warn(
@@ -210,7 +234,9 @@ def collect() -> list[Grant]:
                 )
                 continue
             if grant.protocol == "tcp" and is_tcp_container(
-                record, requested_container(record, grant.port)
+                record,
+                requested_container(record, grant.port, manifest=loaded.manifest),
+                manifest=loaded.manifest,
             ):
                 sys.stderr.write(
                     errors.warn(
@@ -229,13 +255,6 @@ def collect() -> list[Grant]:
     # a tunnel claim is carried by cloudflared and gets no DNAT and no INPUT
     # accept. The claim table is the one record, so a duplicate slot is refused
     # here rather than silently rendered twice.
-    try:
-        tcp_claims = tcpslots.claims()
-    except errors.GuardenError as failure:
-        sys.stderr.write(
-            errors.warn(f"TCP slot claims were not rendered: {failure.message}") + "\n"
-        )
-        tcp_claims = []
     for claim in tcp_claims:
         if claim.destination != "edge":
             continue
@@ -288,39 +307,29 @@ def admin_uid(config) -> int:
     return accounts[config.admin_user][0]
 
 
-def service_uids() -> set[int]:
-    """Every deployed service's uid, from the registry and nowhere else."""
-    uids: set[int] = set()
-    for name in registry.names():
-        record = registry.load(name)
-        if record is not None and record.uid:
-            uids.add(record.uid)
-    return uids
+def service_uids(services) -> set[int]:
+    """Every loaded service's uid, from the registry and nowhere else."""
+    return {loaded.record.uid for loaded in services if loaded.record.uid}
 
 
-def edge_uids() -> set[int]:
+def edge_uids(services) -> set[int]:
     """Every service an enabled module declares ingress for, by uid.
 
     Read from `[modules] enabled` and the module files, so what is "the edge"
     is what the configuration says rather than a name written in this program.
     """
-    try:
-        host = config_mod.load()
-    except errors.GuardenError:
-        return set()
+    records = _by_name(services)
+    host = config_mod.load()
     found: set[int] = set()
-    for module in host.modules:
-        try:
-            entry = modules_mod.read(module).edge()
-        except errors.GuardenError:
-            continue
-        record = registry.load(entry.name) if entry is not None else None
+    for module in modules_mod.enabled_modules(host.modules):
+        entry = module.edge()
+        record = records.get(entry.name) if entry is not None else None
         if record is not None:
             found.add(record.uid)
     return found
 
 
-def route_publications(record, destination: str | None = None) -> set[str]:
+def route_publications(loaded, destination: str | None = None) -> set[str]:
     """The publication names this service's own manifest gives a route.
 
     Read from the manifest in the service's home, which is `0700` to the
@@ -333,20 +342,14 @@ def route_publications(record, destination: str | None = None) -> set[str]:
     the box. A host the record says nothing about is an edge route — the same
     pre-293 reading `tunnel_publications` gives it.
     """
-    path = paths.manifest_in_home(record.service, record.app)
-    if not path.is_file():
+    record = loaded.record
+    if loaded.manifest is None:
         return set()
-    try:
-        manifest = manifest_mod.read(path)
-    except errors.GuardenError:
-        return set()
-    routes = manifest.routes
-    try:
-        claimed = set(overrides_mod.load(record.service).tcp_routes)
-    except errors.GuardenError:
-        claimed = set()
+    claimed = set(loaded.overrides.tcp_routes)
     routes = [
-        route for route in routes if route.protocol != "tcp" or route.host in claimed
+        route
+        for route in loaded.manifest.routes
+        if route.protocol != "tcp" or route.host in claimed
     ]
     if destination is not None:
         routes = [
@@ -372,14 +375,11 @@ class TunnelTlsTargets:
 def _enabled_module_names(config) -> tuple[str, ...]:
     if config is not None and hasattr(config, "modules"):
         return tuple(str(name) for name in (config.modules or ()))
-    try:
-        loaded = config_mod.load()
-    except errors.GuardenError:
-        return ()
+    loaded = config_mod.load()
     return tuple(str(name) for name in (getattr(loaded, "modules", ()) or ()))
 
 
-def tunnel_connector_uids(config=None) -> set[int]:
+def tunnel_connector_uids(config, services) -> set[int]:
     """The uids of services declared by the enabled `cloudflared` module.
 
     Only that module's services are tunnel connectors. Another module's
@@ -388,35 +388,27 @@ def tunnel_connector_uids(config=None) -> set[int]:
     """
     if TUNNEL_MODULE not in _enabled_module_names(config):
         return set()
-    try:
-        shipped = modules_mod.read(TUNNEL_MODULE)
-    except errors.GuardenError:
-        return set()
+    records = _by_name(services)
+    shipped = modules_mod.enabled_modules((TUNNEL_MODULE,))[0]
     found: set[int] = set()
     for entry in shipped.services:
-        try:
-            record = registry.load(entry.name)
-        except errors.GuardenError:
-            continue
+        record = records.get(entry.name)
         if record is not None:
             found.add(record.uid)
     return found
 
 
-def _edge_tunnel_targets(config, *, warn: bool = False) -> TunnelTlsTargets | None:
-    for module_name in _enabled_module_names(config):
-        try:
-            module = modules_mod.read(module_name)
-        except errors.GuardenError:
-            continue
+def _edge_tunnel_targets(
+    config, *, warn: bool = False, services
+) -> TunnelTlsTargets | None:
+    records = _by_name(services)
+    for module in modules_mod.enabled_modules(_enabled_module_names(config)):
+        module_name = module.name
         for entry in module.services:
             entrypoint = getattr(entry, "tunnel_tls_entrypoint", "") or ""
             if not entrypoint:
                 continue
-            try:
-                record = registry.load(entry.name)
-            except errors.GuardenError:
-                record = None
+            record = records.get(entry.name)
             warpsecure = None
             web = None
             if record is not None:
@@ -442,12 +434,16 @@ def _edge_tunnel_targets(config, *, warn: bool = False) -> TunnelTlsTargets | No
     return None
 
 
-def tunnel_nat_rules(config=None, *, warn: bool = False) -> list[tuple[int, int, int]]:
+def tunnel_nat_rules(
+    config=None, *, warn: bool = False, services=None
+) -> list[tuple[int, int, int]]:
     """`(uid, dport, target publication)` for the connector's nat OUTPUT pair."""
-    connector = tunnel_connector_uids(config)
+    if services is None:
+        services = _load_services()
+    connector = tunnel_connector_uids(config, services)
     if not connector:
         return []
-    targets = _edge_tunnel_targets(config, warn=warn)
+    targets = _edge_tunnel_targets(config, warn=warn, services=services)
     if targets is None or targets.warpsecure is None:
         return []
     rules: list[tuple[int, int, int]] = []
@@ -458,7 +454,7 @@ def tunnel_nat_rules(config=None, *, warn: bool = False) -> list[tuple[int, int,
     return rules
 
 
-def tunnel_publications(record) -> set[str]:
+def tunnel_publications(loaded) -> set[str]:
     """The publication names of this service's routes the tunnel carries.
 
     A route's destination is a track's `expose` and a service's root-owned
@@ -473,26 +469,19 @@ def tunnel_publications(record) -> set[str]:
     is keyed by that name, so one answer serves both publications. What
     distinguishes them is the port, and the port is the instance's own.
     """
-    path = paths.manifest_in_home(record.service, record.app)
-    if not path.is_file():
+    if loaded.manifest is None:
         return set()
-    try:
-        manifest = manifest_mod.read(path)
-    except errors.GuardenError:
-        return set()
-    try:
-        claimed = set(overrides_mod.load(record.service).tcp_routes)
-    except errors.GuardenError:
-        claimed = set()
+    claimed = set(loaded.overrides.tcp_routes)
+    record = loaded.record
     return {
         route.container
-        for route in manifest.routes
+        for route in loaded.manifest.routes
         if record.route_destinations.get(route.host) == "tunnel"
         and (route.protocol != "tcp" or route.host in claimed)
     }
 
 
-def tcp_route_containers(record) -> set[str]:
+def tcp_route_containers(loaded) -> set[str]:
     """Containers behind this service's TCP routes, from its manifest.
 
     Read here for the same reason `route_publications` reads it: the firewall
@@ -500,18 +489,15 @@ def tcp_route_containers(record) -> set[str]:
     accept is different from an HTTP route's -- cloudflared must reach Traefik,
     never the container.
     """
-    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
-    if not path.is_file():
+    if loaded.manifest is None:
         return set()
-    try:
-        document = manifest_mod.read(path)
-    except errors.GuardenError:
-        return set()
-    return {route.container for route in document.routes if route.protocol == "tcp"}
+    return {
+        route.container for route in loaded.manifest.routes if route.protocol == "tcp"
+    }
 
 
 def _service_accept_map(
-    config,
+    config, services=None
 ) -> dict[str, dict[int, dict[int, str]]]:
     """One accept per (service, publication, uid), grouped by service and port,
     with a human-readable reason for each uid's presence.
@@ -520,28 +506,19 @@ def _service_accept_map(
     ``own``, ``admin``, ``consumer:<name>``, ``edge:<name>``,
     ``auth-provider:<name>`` or ``tunnel:<name>``.
     """
-    edge = edge_uids()
-    connector = tunnel_connector_uids(config)
-    tunnel_tls = _edge_tunnel_targets(config)
-    try:
-        auth_provider = edgeconf.read_marker()
-    except errors.GuardenError as failure:
-        sys.stderr.write(
-            errors.warn(
-                f"the auth provider marker could not be read: {failure.message}; the edge's "
-                f"accept on the provider is not rendered"
-            )
-            + "\n"
-        )
-        auth_provider = None
-    everything = [
-        record for record in (registry.load(n) for n in registry.names())
-        if record is not None
-    ]
+    if services is None:
+        services = _load_services()
+    edge = edge_uids(services)
+    connector = tunnel_connector_uids(config, services)
+    tunnel_tls = _edge_tunnel_targets(config, services=services)
+    auth_provider = edgeconf.read_marker()
+    everything = [loaded.record for loaded in services]
     routed = {
-        record.service: route_publications(record, "edge") for record in everything
+        loaded.record.service: route_publications(loaded, "edge") for loaded in services
     }
-    tunnelled = {record.service: tunnel_publications(record) for record in everything}
+    tunnelled = {
+        loaded.record.service: tunnel_publications(loaded) for loaded in services
+    }
     consumers = consumer_uids(everything)
     admin: int | None = None
 
@@ -551,15 +528,16 @@ def _service_accept_map(
             uid_to_name[record.uid] = record.service
 
     result: dict[str, dict[int, dict[int, str]]] = {}
-    for record in everything:
+    for loaded in services:
+        record = loaded.record
         allowed: dict[int, dict[int, str]] = {}
         claimants = consumers.get(record.service, {})
         edge_names = routed.get(record.service, set())
         provider_names = (
-            route_publications(record) if record.service == auth_provider else set()
+            route_publications(loaded) if record.service == auth_provider else set()
         )
         tunnel_names = tunnelled.get(record.service, set())
-        tcp_names = tcp_route_containers(record)
+        tcp_names = tcp_route_containers(loaded)
 
         def _add(port: int, uid: int, reason: str, allowed=allowed) -> None:
             allowed.setdefault(port, {})[uid] = reason
@@ -673,7 +651,7 @@ def consumer_uids(everything) -> dict[str, dict[int, set[int]]]:
     return found
 
 
-def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
+def render(config, grants: list[Grant], services, tcp_claims) -> tuple[str, dict[str, str]]:
     """Render the firewall configuration.
 
     Returns ``(main_body, service_bodies)`` where ``main_body`` is the content
@@ -706,7 +684,7 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "}",
         "",
     ]
-    nat_rules = tunnel_nat_rules(config, warn=True)
+    nat_rules = tunnel_nat_rules(config, warn=True, services=services)
     if nat_rules:
         lines += [
             "table nat",
@@ -724,12 +702,9 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
     allowlist = getattr(getattr(config, "edge", None), "origin_allowlist", "off")
     if allowlist == "cloudflare":
         ranges = _cloudflare_ranges()
-        try:
-            slot_ports = {
-                claim.port for claim in tcpslots.claims() if claim.destination == "edge"
-            }
-        except errors.GuardenError:
-            slot_ports = set()
+        slot_ports = {
+            claim.port for claim in tcp_claims if claim.destination == "edge"
+        }
         policed_tcp = [443, *sorted(slot_ports - {443})]
         lines += [
             "# The origin allowlist: external traffic that dialled 443 or a public",
@@ -768,16 +743,10 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
     publications: set[tuple[str, str | int]] = {
         (g.protocol, g.publication) for g in grants
     }
-    try:
-        from guarden.hostprep import module_ingress
-        for _, protocol, publication in module_ingress():
-            try:
-                publication = int(publication)
-            except (TypeError, ValueError):
-                pass
-            publications.add((protocol, publication))
-    except (ImportError, AttributeError):
-        pass
+    for _, protocol, publication in modules_mod.module_ingress(
+        getattr(config, "modules", ()), _by_name(services).get
+    ):
+        publications.add((protocol, publication))
     if allowlist == "cloudflare":
         lines += [
             "    # Before the publication accepts: otherwise the generic edge accept",
@@ -811,23 +780,22 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
         "}",
         "",
         f"chain {OUTPUT_CHAIN} {{",
-        *bind_policing_lines(),
+        *bind_policing_lines(services),
         "    mod conntrack ctstate (ESTABLISHED RELATED) jump ACCEPT;",
         f"    mod owner uid-owner 0 daddr {LOOPBACK} proto tcp jump ACCEPT;",
-        *rules.resolver_lines(service_uids()),
+        *rules.resolver_lines(service_uids(services)),
         *(
-            f"    jump {service_chain_name(name)};"
-            for name in sorted(registry.names())
-            if registry.load(name) is not None
+            f"    jump {service_chain_name(loaded.record.service)};"
+            for loaded in services
         ),
-        *tunnel_slot_accept_lines(config),
-        *granted_rule_lines(),
+        *tunnel_slot_accept_lines(config, services, tcp_claims),
+        *granted_rule_lines(services),
         f"    daddr {LOOPBACK_NETWORK} jump DROP;",
         "}",
     ]
     main_body = "\n".join(lines) + "\n"
 
-    accept_map = _service_accept_map(config)
+    accept_map = _service_accept_map(config, services)
     service_bodies: dict[str, str] = {}
     for name in sorted(accept_map):
         service_lines = _service_file_lines(name, accept_map[name])
@@ -836,7 +804,7 @@ def render(config, grants: list[Grant]) -> tuple[str, dict[str, str]]:
     return main_body, service_bodies
 
 
-def bind_policing_lines() -> list[str]:
+def bind_policing_lines(services) -> list[str]:
     """Ferm lines that police binds on this host's publication ports (gap G3).
 
     A socket answering on a publication port must be owned by that
@@ -846,10 +814,8 @@ def bind_policing_lines() -> list[str]:
     """
     out: list[str] = []
     seen: set[int] = set()
-    for name in sorted(registry.names()):
-        record = registry.load(name)
-        if record is None:
-            continue
+    for loaded in services:
+        record = loaded.record
         ports: set[int] = set(record.publication.values())
         for instance in record.instances.values():
             ports.update(instance.publication.values())
@@ -869,7 +835,7 @@ def bind_policing_lines() -> list[str]:
             )
     return out
 
-def tunnel_slot_accept_lines(config=None) -> list[str]:
+def tunnel_slot_accept_lines(config, services, tcp_claims) -> list[str]:
     """OUTPUT accepts for the edge TCP slots a tunnel TCP route dials.
 
     Cloudflared reaches the edge's slot publication, never the container's. The
@@ -878,20 +844,16 @@ def tunnel_slot_accept_lines(config=None) -> list[str]:
     """
     out: list[str] = []
     seen: set[tuple[int, int]] = set()
-    tunnel = sorted(tunnel_connector_uids(config))
-    try:
-        tcp_claims = tcpslots.claims()
-    except errors.GuardenError as failure:
-        sys.stderr.write(
-            errors.warn(f"TCP slot claims were not rendered: {failure.message}") + "\n"
-        )
-        return out
+    tunnel = sorted(tunnel_connector_uids(config, services))
     for claim in tcp_claims:
         if claim.destination != "tunnel":
             continue
         try:
             publication = tcpslots.edge_publication(claim)
-        except errors.GuardenError:
+        except errors.GuardenError as failure:
+            sys.stderr.write(
+                errors.warn(f"{claim.service} {claim.label}: {failure.message}") + "\n"
+            )
             continue
         for uid in tunnel:
             if (uid, publication) in seen:
@@ -904,7 +866,7 @@ def tunnel_slot_accept_lines(config=None) -> list[str]:
     return out
 
 
-def granted_rule_lines() -> list[str]:
+def granted_rule_lines(services) -> list[str]:
     """One ferm line per GRANTED requested rule, deduplicated by content.
 
     Ungranted requests render nothing: a request installs no rule, and a rule
@@ -912,7 +874,7 @@ def granted_rule_lines() -> list[str]:
     word alone.
     """
     out: list[str] = []
-    for rule in granted_rules():
+    for rule in granted_rules(services):
         granted_by = ", ".join(f"{s} {n}" for s, n in sorted(rule.granted_names))
         out.append(f"# {rule.rule} — granted by {granted_by}")
         out.append(f"    {rules.parse(rule.rule, 'a granted rule').ferm_line()}")
@@ -924,6 +886,13 @@ def _cloudflare_ranges() -> list[str]:
     path = paths.CLOUDFLARE_IPS
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(
+            f"{path} cannot be read ({errors.oneline(str(exc))}), and [edge] "
+            f"origin_allowlist is cloudflare; write the ranges or set "
+            f"origin_allowlist back to off",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
     except OSError as exc:
         raise errors.GuardenError(
             f"{path} cannot be read, and [edge] origin_allowlist is cloudflare; "
@@ -1023,11 +992,15 @@ def load_set() -> None:
 
 def install(config) -> str:
     with conf.lock("firewall"):
-        main_body, service_bodies = render(config, collect())
+        services = _load_services()
+        tcp_claims = tcpslots.claims()
+        main_body, service_bodies = render(
+            config, collect(services, tcp_claims), services, tcp_claims
+        )
 
         SERVICES_DIR.mkdir(parents=True, exist_ok=True)
 
-        current_services = set(registry.names())
+        current_services = {loaded.record.service for loaded in services}
         for path in SERVICES_DIR.glob("*.conf"):
             if path.stem not in current_services:
                 path.unlink()
@@ -1091,15 +1064,13 @@ def _distinct(numbers: list[int]) -> list[int]:
 
 def listing() -> list[dict]:
     out: list[dict] = []
-    for name in registry.names():
-        record = registry.load(name)
-        if record is None:
-            continue
-        granted = _distinct(overrides_mod.load(name).granted_numbers())
+    for loaded in _load_services(manifests=False):
+        record = loaded.record
+        granted = _distinct(loaded.overrides.granted_numbers())
         requested = list(record.ports_requested)
         out.append(
             {
-                "name": name,
+                "name": record.service,
                 "requested": requested,
                 "granted": granted,
                 "pending": [port for port in requested if port not in granted],
@@ -1172,18 +1143,17 @@ class GrantedRule:
         }
 
 
-def collect_rules() -> list[GrantedRule]:
+def collect_rules(services) -> list[GrantedRule]:
     """Every requested rule on the box, keyed by its text, with every asker.
 
     `overrides.toml` is the authority; the registry's granted mirror is not
     consulted, so an admin's file and the rendered ruleset cannot disagree.
     """
     found: dict[tuple[str, str], GrantedRule] = {}
-    for service in registry.names():
-        record = registry.load(service)
-        if record is None:
-            continue
-        allowed = overrides_mod.load(service).firewall
+    for loaded in services:
+        record = loaded.record
+        service = record.service
+        allowed = loaded.overrides.firewall
         for entry in record.firewall_requested:
             rule = found.setdefault(
                 (entry.chain, entry.rule), GrantedRule(entry.chain, entry.rule)
@@ -1195,12 +1165,12 @@ def collect_rules() -> list[GrantedRule]:
     return [found[key] for key in sorted(found)]
 
 
-def granted_rules() -> list[GrantedRule]:
-    return [rule for rule in collect_rules() if rule.granted]
+def granted_rules(services) -> list[GrantedRule]:
+    return [rule for rule in collect_rules(services) if rule.granted]
 
 
 def rules_listing() -> list[dict]:
-    return [rule.object() for rule in collect_rules()]
+    return [rule.object() for rule in collect_rules(_load_services(manifests=False))]
 
 
 def rules_as_text(entries: list[dict]) -> str:

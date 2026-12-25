@@ -45,6 +45,7 @@ from guarden import (
     config,
     errors,
     exposure,
+    modules,
     overrides,
     packagelist,
     paths,
@@ -1471,40 +1472,16 @@ def _verify_ssh_accept_position() -> bool:
 
 
 def module_ingress() -> list[tuple[str, str, str]]:
-    """The enabled modules' declared ingress, each with the publication it lands on.
-
-    `(port, protocol, publication)`, in the order the modules declare it. The
-    publication is read from the service's registry rather than assumed,
-    because it is allocated from `ingress.publication_range` and no number in
-    this design is fixed; the registry key is the **entrypoint**, so `80/tcp`
-    and `443/tcp` land on two different entrypoints' publications and only
-    `443/udp` shares `443/tcp`'s.
-
-    A module whose service is not installed yet contributes nothing, which is
-    what "a fresh host has no ingress" means, and a module whose declared
-    entrypoint has no allocated publication yet is the same case: the edge is
-    being created and the nat rules arrive with the next converge.
-    """
     config = h.read_config(h.config_path()) or h.shipped_config()
-    found: list[tuple[str, str, str]] = []
-    for module in [str(name) for name in config.get("modules", {}).get("enabled", [])]:
-        where = paths.MODULES / module / "module.toml"
-        if not where.is_file():
-            continue
-        document = h.read_config(where)
-        for entry in document.get("services", []):
-            service = str(entry.get("service", ""))
-            record = h.read_config(hostpath(*REGISTRY_DIR, f"{service}.toml"))
-            publications = record.get("publication") or {}
-            if not isinstance(publications, dict):
-                continue
-            for value in entry.get("ingress", []):
-                endpoint, _, number = str(value).partition(":")
-                port, _, protocol = number.partition("/")
-                publication = publications.get(endpoint.strip())
-                if publication:
-                    found.append((port, protocol, str(publication)))
-    return found
+    enabled = [
+        str(name)
+        for name in config.get("modules", {}).get("enabled", [])
+        if (paths.MODULES / str(name) / "module.toml").is_file()
+    ]
+    return [
+        (str(port), protocol, str(publication))
+        for port, protocol, publication in modules.module_ingress(enabled, registry.load)
+    ]
 
 
 def _ingress_nat(interface: str, ingress: list[tuple[str, str, str]]) -> str:

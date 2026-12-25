@@ -82,6 +82,8 @@ def claims(config=None) -> list[Claim]:
     out: list[Claim] = []
     for name in registry.names():
         record = registry.load(name)
+        if record is None:
+            continue
         granted = overrides.load(name)
         if not granted.tcp_routes:
             continue
@@ -100,9 +102,7 @@ def claims(config=None) -> list[Claim]:
             protocol, slice_destination = facts.get(label, ("", None))
             if protocol != "tcp":
                 continue
-            destination = (
-                record.route_destinations.get(label) if record is not None else None
-            ) or slice_destination
+            destination = record.route_destinations.get(label) or slice_destination
             if destination not in ("edge", "tunnel"):
                 continue
             holder = held.get(entrypoint)
