@@ -68,7 +68,7 @@ class Grant:
 
 
 def owner() -> tuple[int, int]:
-    return (0, users.group_id("guarden"))
+    return users.root_owner()
 
 
 def config():

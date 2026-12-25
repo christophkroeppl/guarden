@@ -102,25 +102,9 @@ def _bulk(record) -> list[registry.Volume]:
     return [volume for volume in record.volume_list() if volume.kind == paths.BULK]
 
 
-def _owner(record) -> tuple[int, int]:
-    entry = users.passwd_entries().get(record.service)
-    if entry is None:
-        raise errors.GuardenError(
-            f"{record.service} has no passwd entry, so its volumes have nobody to own them",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return entry
-
-
-def _root_owner() -> tuple[int, int]:
-    return (0, users.group_id(service.GUARDEN_GROUP))
-
-
 def _save(record) -> None:
     with conf.lock("registry"):
-        registry.save(record, _root_owner())
-
-
+        registry.save(record, users.root_owner())
 
 
 def snapshot(record, now: str) -> list[str]:
@@ -390,7 +374,7 @@ def _swap(
     """
     _validate(plan, resolved.name)
     escaped = resolved.escaped_ref
-    owner = _owner(target)
+    owner = users.service_owner(target.service)
     stamp = _stamp(now)
 
     service.stop_units(resolved.name, escaped)
@@ -597,7 +581,7 @@ def seed_instance(resolved, now: str) -> list[str]:
         ]
     plan = _plan(target, source, state, _recorded_seed(target, resolved.escaped_ref), now)
     _validate(plan, resolved.name)
-    owner = _owner(target)
+    owner = users.service_owner(target.service)
     for volume in state:
         entry = next((item for item in plan if item.volume == volume.name), None)
         if entry is None or not entry.number:
