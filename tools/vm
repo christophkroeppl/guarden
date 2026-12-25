@@ -254,8 +254,21 @@ def lxc_state(name: str) -> str:
 
 def wait_ready(name: str, timeout: int = 240) -> None:
     deadline = time.monotonic() + timeout
+    probe = (
+        "test -S /run/dbus/system_bus_socket && "
+        "systemctl is-active --quiet systemd-logind && "
+        "systemctl is-system-running 2>/dev/null | grep -Eq '^(running|degraded)$'"
+    )
     while time.monotonic() < deadline:
-        if lxc("exec", "-T", name, "--", "true", check=False).returncode == 0:
+        if (
+            lxc("exec", "-T", name, "--", "true", check=False).returncode == 0
+            and guest_sh(name, probe, check=False).returncode == 0
+        ):
+            guest_sh(
+                name,
+                "timeout 120 cloud-init status --wait >/dev/null 2>&1 || true",
+                check=False,
+            )
             return
         time.sleep(3)
     die(f"{name} did not become ready within {timeout}s")
