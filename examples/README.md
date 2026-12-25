@@ -20,10 +20,7 @@ weedr service create postgres-staging --env staging --template postgres
 ```
 
 **And then check that it answers** — `weedr service start` returning
-`started` is the mutator's word for it, not the service's. The runbook's
-**verifying a service answers** section has the command per example, what a
-healthy answer looks like, and the client tooling each one needs:
-[`docs/sysadmin.md`](../docs/sysadmin.md).
+`started` is the mutator's word for it, not the service's.
 
 `soil install` copies the checkout's `src/guarden/templates/` over the installed
 tree and does not delete anything the checkout does not carry, and
@@ -49,7 +46,7 @@ A template is not a manifest, and it declares nothing guarden reads:
   names a key that has to be planted by hand before the first start.
 
 A manifest brings all of that, and the first `weedr service add` that copies one
-in creates the volumes. See `docs/sysadmin.md`, **Deploying a service by hand**.
+in creates the volumes.
 
 ## The set
 

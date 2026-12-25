@@ -9,8 +9,8 @@ it swept with
 `entry_stem` appends `-<escaped-ref>` whenever the ref is non-empty, so the
 two sides can never be equal when a ref IS present — every directory was
 skipped, and the instance's keep-id drop-in stayed behind after the instance
-was removed. The spec promises the opposite (docs/spec.md: "an instance that
-is removed takes its own directory with it").
+was removed. The spec promises the opposite ("an instance that is removed
+takes its own directory with it").
 
 The instance's admin drop-in directory is named after the ENTRY STEM, so it is
 `<unit>-<escaped-ref>.container.d`. The service's own is `<unit>.container.d`.

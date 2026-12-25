@@ -8,9 +8,7 @@ either leaves the running container running. It never touches podman.
 A request is a service, a ref and a sha and never a path. A lane claimed in the
 queue directory bounds BUILDS; `deploy-<service>`, held from the first step to
 the last, bounds DEPLOYS. They are different hazards with different mechanisms
-and `build.lanes` is the first and never the second. The reasoning, and the two
-gaps in the mutator this ticket found, are in
-docs/tickets/120-build-queue.md.
+and `build.lanes` is the first and never the second.
 """
 
 from __future__ import annotations

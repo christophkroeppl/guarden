@@ -6,8 +6,8 @@
 # automation the unit exists for does not engage on first use, and the
 # measurement in the ticket was "no podman secret exists at all".
 #
-# The runbook compensates by hand (docs/sysadmin.md, "Plant a credential before
-# you start": `systemctl start guarden-creds-boot.service`), and that manual
+# The runbook compensates by hand ("Plant a credential before you start":
+# `systemctl start guarden-creds-boot.service`), and that manual
 # step is the thing this ticket removes: a first `weedr secret set` on a
 # converged box must leave the value in the service's own podman store, with
 # no hand-run of the materialiser.

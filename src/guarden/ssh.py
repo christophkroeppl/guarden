@@ -22,7 +22,6 @@ from pathlib import Path
 from guarden import conf, errors, names, paths, registry, tool, users
 from guarden import manifest as manifest_mod
 
-
 SCOPES = {"tui", "exec"}
 
 
@@ -524,7 +523,10 @@ def enable(name=None, container=None, user=None, scope=None, escaped_ref=None, *
             _ensure_user(entry.user, service=name)
             helper = _helper_path(name, entry.user, entry.container, entry.scope)
             changed |= _write_if_changed(
-                helper, _helper_content(name, entry.container, entry.user, entry.scope), 0o755, (0, 0)
+                helper,
+                _helper_content(name, entry.container, entry.user, entry.scope),
+                0o755,
+                (0, 0),
             )
             changed |= _remove_legacy_tui_files(name, entry.user, entry.container)
             legacy_helper = _legacy_tui_helper_path(name, entry.user, entry.container)
@@ -579,7 +581,9 @@ def disable(name=None, container=None, user=None, scope=None, escaped_ref=None, 
             if sudoers.exists():
                 sudoers.unlink()
                 changed = True
-            changed |= _ssh_allow_command(entry.user, _allow_command(helper, entry.scope), remove=True)
+            changed |= _ssh_allow_command(
+                entry.user, _allow_command(helper, entry.scope), remove=True
+            )
             changed |= _remove_legacy_tui_files(name, entry.user, entry.container)
             legacy_helper = _legacy_tui_helper_path(name, entry.user, entry.container)
             changed |= _ssh_allow_command(entry.user, f"sudo -n {legacy_helper}", remove=True)
@@ -614,7 +618,9 @@ def disable(name=None, container=None, user=None, scope=None, escaped_ref=None, 
         return "disabled"
 
 
-def authorize(name=None, container=None, user=None, key=None, scope=None, escaped_ref=None, **kwargs):
+def authorize(
+    name=None, container=None, user=None, key=None, scope=None, escaped_ref=None, **kwargs
+):
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
@@ -636,7 +642,8 @@ def authorize(name=None, container=None, user=None, key=None, scope=None, escape
         candidates = [e for e in candidates if e.scope == scope]
         if not candidates:
             raise errors.GuardenError(
-                f"{name} has no ssh exposure for user={user!r} container={container!r} scope={scope!r}",
+                f"{name} has no ssh exposure for user={user!r} "
+                f"container={container!r} scope={scope!r}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         if container is None and len({(e.user, e.container) for e in candidates}) > 1:

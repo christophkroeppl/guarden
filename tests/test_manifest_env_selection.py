@@ -25,22 +25,33 @@ class ManifestEnvSelectionTest(unittest.TestCase):
 
     def test_env_suffix_form_selected_for_matching_env(self):
         d, root = self._tree(
-            {"service.yml": "project: myapp\n", "service.staging.yml": "project: myapp\nunits: compose.yaml\n"}
+            {
+                "service.yml": "project: myapp\n",
+                "service.staging.yml": "project: myapp\nunits: compose.yaml\n",
+            }
         )
         selected = service._manifest_in(root, "staging")
         self.assertEqual(selected, root / ".guarden" / "service.staging.yml")
-        self.assertEqual(service._manifest_in(root, "production"), root / ".guarden" / "service.yml")
+        self.assertEqual(
+            service._manifest_in(root, "production"), root / ".guarden" / "service.yml"
+        )
 
     def test_env_prefix_form_selected_for_matching_env(self):
         d, root = self._tree(
-            {"service.yml": "project: myapp\n", "staging.service.yml": "project: myapp\nunits: compose.yaml\n"}
+            {
+                "service.yml": "project: myapp\n",
+                "staging.service.yml": "project: myapp\nunits: compose.yaml\n",
+            }
         )
         selected = service._manifest_in(root, "staging")
         self.assertEqual(selected, root / ".guarden" / "staging.service.yml")
 
     def test_discover_prefers_env_specific_for_matching_env(self):
         d, root = self._tree(
-            {"service.yml": "project: myapp\n", "service.staging.yml": "project: myapp\nunits: compose.yaml\n"}
+            {
+                "service.yml": "project: myapp\n",
+                "service.staging.yml": "project: myapp\nunits: compose.yaml\n",
+            }
         )
         apps_found = apps.discover(d, "staging")
         self.assertEqual(len(apps_found), 1)
