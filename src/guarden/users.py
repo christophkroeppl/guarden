@@ -27,6 +27,8 @@ may need belong to the system and the distribution rather than to guarden.
 from __future__ import annotations
 
 import grp
+import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -178,7 +180,7 @@ def ensure(name: str, home: Path, home_mode: int = 0o700) -> Identity:
             errors.HOST_NOT_AS_ASSUMED,
         )
     uid, gid = existing[name]
-    _enable_linger(name)
+    _enable_linger(name, uid)
     return Identity(
         uid=uid,
         gid=gid,
@@ -205,8 +207,43 @@ def _create(name: str, home: Path, home_mode: int) -> None:
     tool.run(["usermod", "--add-subgids", span, name])
 
 
-def _enable_linger(name: str) -> None:
+def _runtime_dir(uid: int) -> Path:
+    return paths.PREFIX / "run" / "user" / str(uid)
+
+
+def _wait_for(test: Callable[[], bool], failure: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        if test():
+            return
+        if time.monotonic() >= deadline:
+            raise errors.GuardenError(failure, errors.HOST_NOT_AS_ASSUMED)
+        time.sleep(0.1)
+
+
+def _enable_linger(name: str, uid: int) -> None:
     tool.run(["loginctl", "enable-linger", name])
+    result = tool.call(["systemctl", "start", f"user@{uid}.service"])
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"{name}: systemctl start of user@{uid}.service exited {result.returncode}"
+            + (f": {detail}" if detail else ""),
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    bus = _runtime_dir(uid) / "bus"
+
+    def answering() -> bool:
+        if not bus.is_socket():
+            return False
+        active = tool.call(["systemctl", "is-active", f"user@{uid}.service"])
+        return active.stdout.strip() == "active"
+
+    _wait_for(
+        answering,
+        f"{name}: user@{uid}.service did not come up within 30 seconds "
+        f"({bus} never answered), so the service's units cannot be reached",
+    )
 
 
 def _require_range(name: str, path: Path) -> str:
@@ -266,7 +303,15 @@ def destroy(name: str, uid: int) -> None:
     by process <pid>` and exits 8. So the manager is stopped first, which is what
     takes the process away; `userdel` then does its work.
     """
+    tool.run(["loginctl", "disable-linger", name])
     tool.run(["systemctl", "stop", f"user@{uid}.service"])
+    runtime = _runtime_dir(uid)
+    _wait_for(
+        lambda: not runtime.exists(),
+        f"{name}: {runtime} did not go away within 60 seconds of user@{uid}.service "
+        f"stopping, so the account was not removed",
+        timeout=60.0,
+    )
     tool.run(["userdel", name])
 
 

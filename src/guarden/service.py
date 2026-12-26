@@ -64,6 +64,7 @@ from guarden import (
     volumes,
 )
 from guarden import config as config_mod
+from guarden import credentials as credentials_mod
 from guarden import firewall as firewall_mod
 from guarden import hosttool as hosttool_mod
 from guarden import manifest as manifest_mod
@@ -615,6 +616,7 @@ def _create(
 
     outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
     _save_urls(record, manifest, resolved.escaped_ref or "")
+    credentials_mod.materialise(resolved.name)
 
     def install() -> list[str]:
         with _render_source(directory, resolved.track.name) as staged:
@@ -849,6 +851,7 @@ def create_service(
 
         with conf.lock("registry"):
             registry.save(record, root_owner)
+        credentials_mod.materialise(resolved.name)
 
     return outcome
 
