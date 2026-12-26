@@ -79,11 +79,11 @@ assert_exit 0
 connects appbox-staging appbox-staging-web DATABASE_URL
 assert_file_has "$services/appbox-staging/home/.config/containers/systemd/guarden.env" "DB_PORT=$third"
 
-run weedr secret set appbox-staging DB_PASSWORD <<<"operator-typed-this"
+password="operator'typed\\this:@"
+run weedr secret set appbox-staging DB_PASSWORD <<<"$password"
 assert_exit 0
-password=operator-typed-this
 [ "$(decrypted appbox-staging DB_SHOP_URL)" \
-    = "postgres://appbox-staging:$password@pgbox-staging:$third/appbox-staging-shop" ] \
+    = "postgres://appbox-staging:operator%27typed%5Cthis%3A%40@pgbox-staging:$third/appbox-staging-shop" ] \
     || _fail "the URL was not composed from the operator's password"
 run weedr service restart appbox-staging
 assert_exit 0
