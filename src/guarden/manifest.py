@@ -14,7 +14,7 @@ impossible, so the top-level check is here even for the keys this ticket does no
 consume.
 
 What this ticket consumes is the whole of it: `project`, `units`, `state`, `bulk`,
-`provides`, `needs`, `ports`, `routes`, `widgets`, `firewall` and `schema`. The volumes are
+`provides`, `needs`, `ports`, `routes`, `widgets`, `firewall`, `schema` and `env`. The volumes are
 what the mutator creates and what the registry records, the project is one of two
 registry fields that may differ, and the remaining blocks are the renderer's
 input — the edges it validates against the registry, the containers it looks up
@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import errors, names, paths, rules
+from guarden import errors, images, names, paths, rules
 
 MANIFEST_REL = Path(".guarden") / "service.yml"
 
@@ -57,6 +57,7 @@ TOP_LEVEL_KEYS = {
     "entrypoint",
     "command",
     "ssh",
+    "env",
 }
 
 BLOCK_KEYS = {
@@ -123,6 +124,7 @@ REFUSED_KEYS = {
 }
 
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
@@ -424,6 +426,7 @@ class Manifest:
     ssh: list[SshExposure] = field(default_factory=list)
     firewall: list[RuleRequest] = field(default_factory=list)
     schema: str | None = None
+    env: list[str] = field(default_factory=list)
     scrub: Scrub = field(default_factory=Scrub)
     config_files: list[ConfigFile] = field(default_factory=list)
     entrypoint: list[str] = field(default_factory=list)
@@ -461,6 +464,91 @@ def _yaml():
     return yaml
 
 
+YAML_NODE_LIMIT = 100_000
+
+
+def _check_yaml_nodes(node, yaml, where: str) -> None:
+    memo: dict[int, int] = {}
+    active: set[int] = set()
+
+    def size(current) -> int:
+        if isinstance(current, yaml.SequenceNode):
+            children = list(current.value)
+        elif isinstance(current, yaml.MappingNode):
+            children = [part for pair in current.value for part in pair]
+        else:
+            return 1
+        marker = id(current)
+        if marker in active:
+            raise errors.GuardenError(
+                f"{where}: YAML aliases nest recursively", errors.REJECTED_INPUT
+            )
+        if marker in memo:
+            return memo[marker]
+        active.add(marker)
+        total = 1
+        for child in children:
+            total += size(child)
+            if total > YAML_NODE_LIMIT:
+                raise errors.GuardenError(
+                    f"{where}: YAML expands past {YAML_NODE_LIMIT} nodes",
+                    errors.REJECTED_INPUT,
+                )
+        active.discard(marker)
+        memo[marker] = total
+        return total
+
+    try:
+        size(node)
+    except RecursionError:
+        raise errors.GuardenError(
+            f"{where}: YAML is nested too deeply", errors.REJECTED_INPUT
+        ) from None
+
+
+def _checked_node(loader, yaml, where: str):
+    try:
+        node = loader.get_single_node()
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        raise errors.GuardenError(
+            f"{where} is not valid YAML: {errors.oneline(str(exc))}"
+        ) from exc
+    if node is not None:
+        _check_yaml_nodes(node, yaml, where)
+    return node
+
+
+def load_yaml(content, where: str):
+    """`safe_load` for a repository document, bounded against alias expansion.
+
+    Aliases are shared nodes, so a few hundred bytes can expand to gigabytes
+    once constructed (merge keys included); the expanded node count is taken
+    over the node graph before construction, with a memo keyed by identity,
+    which keeps the check linear in the unique nodes.
+    """
+    yaml = _yaml()
+    if isinstance(content, bytes):
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise errors.GuardenError(
+                f"{where} is not UTF-8: {errors.oneline(str(exc))}"
+            ) from exc
+    else:
+        text = content
+    loader = yaml.SafeLoader(text)
+    try:
+        node = _checked_node(loader, yaml, where)
+        try:
+            return loader.construct_document(node) if node is not None else None
+        except (yaml.YAMLError, ValueError, RecursionError, TypeError) as exc:
+            raise errors.GuardenError(
+                f"{where} is not valid YAML: {errors.oneline(str(exc))}"
+            ) from exc
+    finally:
+        loader.dispose()
+
+
 def read(path: Path, domain: str = "") -> Manifest:
     """Read one manifest. A repository that ships a broken one is rejected input.
 
@@ -480,21 +568,24 @@ def read(path: Path, domain: str = "") -> Manifest:
     staging postgres, the very service ticket 326 is about, is such an
     installed service.
     """
-    yaml = _yaml()
     try:
-        text = path.read_text()
+        raw = path.read_bytes()
     except FileNotFoundError:
         raise errors.GuardenError(f"the manifest {path} does not exist") from None
     except OSError as exc:
         raise errors.GuardenError(f"the manifest {path} could not be read: {exc.strerror}") from exc
 
+    document = load_yaml(raw, f"the manifest {path}")
+
     try:
-        document = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+        return _document(document, path, domain)
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as exc:
         raise errors.GuardenError(
-            f"the manifest {path} is not valid YAML: {errors.oneline(str(exc))}"
+            f"the manifest {path} is not a valid manifest document: {errors.oneline(str(exc))}"
         ) from exc
 
+
+def _document(document, path, domain):
     if document is None:
         document = {}
     if not isinstance(document, dict):
@@ -542,6 +633,7 @@ def read(path: Path, domain: str = "") -> Manifest:
         ssh=_ssh(document.get("ssh", []), path),
         firewall=_firewall(document.get("firewall", []), path),
         schema=_schema(document.get("schema"), path),
+        env=_env_list(document.get("env", []), path),
         scrub=_scrub(document.get("scrub"), path),
         config_files=_config_files(document.get("config_files", []), path),
         entrypoint=entrypoint,
@@ -749,6 +841,33 @@ def _volumes(value: Any, key: str, path: Path) -> list[str]:
                 f"the manifest {path}: {key} entry {item!r} must be a name matching "
                 f"{VOLUME_RE.pattern}"
             )
+        out.append(item)
+    return out
+
+
+def _env_list(value: Any, path: Path) -> list[str]:
+    """`env:` entries: the schema keys this application needs as variables.
+
+    A name, never a value: the manifest cannot state a credential, only which
+    of the schema's keys are presented as environment variables instead of
+    files. Whether a name is in the schema is the renderer's question, asked
+    where the two documents meet; the shape is this parser's.
+    """
+    if not isinstance(value, list):
+        raise errors.GuardenError(f"the manifest {path}: env is not a list")
+    out = []
+    seen: set[str] = set()
+    for number, item in enumerate(value, 1):
+        if not isinstance(item, str) or not ENV_KEY_RE.match(item):
+            raise errors.GuardenError(
+                f"the manifest {path}: an env entry {number} must be a key name "
+                f"matching {ENV_KEY_RE.pattern}"
+            )
+        if item in seen:
+            raise errors.GuardenError(
+                f"the manifest {path}: env lists {item!r} twice"
+            )
+        seen.add(item)
         out.append(item)
     return out
 
@@ -1142,7 +1261,9 @@ def _builds(value: Any, path: Path) -> list[Build]:
                 f"entries, and a candidate tag would collide"
             )
         seen_images.add(image.strip())
-        if not LOCAL_IMAGE_RE.match(image.strip()):
+        if not images.valid_reference(image.strip()) or not LOCAL_IMAGE_RE.match(
+            image.strip()
+        ):
             raise errors.GuardenError(
                 f"the manifest {path}: the build image {image.strip()!r} is not a local "
                 f"tagged reference (localhost/<name>:<tag>); a digest or a registry reference "
@@ -1174,12 +1295,11 @@ def _builds(value: Any, path: Path) -> list[Build]:
 
 def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
     yaml = _yaml()
+    loader = yaml.SafeLoader(text)
     try:
-        root = yaml.compose(text)
-    except yaml.YAMLError as exc:
-        raise errors.GuardenError(
-            f"the manifest {path} is not valid YAML: {errors.oneline(str(exc))}"
-        ) from exc
+        root = _checked_node(loader, yaml, f"the manifest {path}")
+    finally:
+        loader.dispose()
     if root is None:
         return text
 
@@ -1224,15 +1344,22 @@ def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
 
 def has_domain_placeholder(text: str, path: Path) -> bool:
     yaml = _yaml()
+    loader = yaml.SafeLoader(text)
     try:
-        root = yaml.compose(text)
-    except yaml.YAMLError:
+        root = _checked_node(loader, yaml, f"the manifest {path}")
+    except errors.GuardenError:
         return DOMAIN_PLACEHOLDER in text
+    finally:
+        loader.dispose()
     if root is None:
         return False
     stack = [root]
+    seen: set[int] = set()
     while stack:
         node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
         if isinstance(node, yaml.ScalarNode):
             if isinstance(node.value, str) and DOMAIN_PLACEHOLDER in node.value:
                 return True
@@ -1492,6 +1619,21 @@ def _config_files(value: Any, path: Path) -> list[ConfigFile]:
                 f"`target: {target!r}`, and it carries an empty, `.` or `..` component; "
                 f"the target is mirrored under the service home and must not escape it"
             )
+        target_parts = target.split("/")[1:]
+        if (
+            target_parts[0].startswith(".")
+            or ".guarden" in target_parts
+            or target_parts[-1] in ("compose.yaml", "compose.yml")
+        ):
+            raise errors.GuardenError(
+                f"the manifest {path}: the config_files entry for {source!r} has "
+                f"`target: {target!r}`, and it begins with a dot component, "
+                f"passes through .guarden, or names the unit source itself: "
+                f"the top of the home mirror is the service user's own "
+                f"configuration (.config, .ssh, .local, shell start-up "
+                f"files), where a container-written file becomes a unit, a "
+                f"key or a setting loom never rendered"
+            )
         if target in seen:
             raise errors.GuardenError(
                 f"the manifest {path}: two config_files entries both name the target "
@@ -1715,6 +1857,7 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
         widgets=[entry for doc in documents for entry in doc.widgets],
         ssh=[entry for doc in documents for entry in doc.ssh],
         firewall=[entry for doc in documents for entry in doc.firewall],
+        env=list(dict.fromkeys(name for doc in documents for name in doc.env)),
         schema=schema_path,
         scrub=Scrub(),
     )
@@ -1799,6 +1942,8 @@ def _dump(document: Manifest) -> str:
             {"name": entry.name, "chain": entry.chain, "rule": entry.rule}
             for entry in document.firewall
         ]
+    if document.env:
+        out["env"] = list(document.env)
     if document.schema:
         out["schema"] = document.schema
     return yaml.safe_dump(out, default_flow_style=False, sort_keys=False)

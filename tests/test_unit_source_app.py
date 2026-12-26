@@ -31,7 +31,7 @@ MANIFEST = ".guarden/service.yml"
 
 
 @contextlib.contextmanager
-def passthrough(directory):
+def passthrough(directory, environment):
     """Stand-in for `_render_source`: the tree is already readable here."""
     yield directory
 
@@ -40,6 +40,7 @@ class Record:
     def __init__(self, app: str = "", installed_by: str | None = None):
         self.app = app
         self.installed_by = installed_by
+        self.environment = "staging"
 
 
 class UnitSourceFindsTheAppTest(unittest.TestCase):

@@ -128,47 +128,49 @@ def check() -> int:
             for port in instance.publication.values():
                 port_owner[port] = record.uid
 
-    try:
-        result = tool.call(["ss", "-tlnpe"])
-    except errors.GuardenError:
-        result = None
+    result = tool.call(["ss", "-tlnpe"])
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"`ss -tlnpe` exited {result.returncode}" + (f": {detail}" if detail else ""),
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     found = False
-    if result is not None and result.ok:
-        for line in (result.stdout or "").splitlines():
-            fields = line.split()
-            if len(fields) < 4:
-                continue
-            local = fields[3]
-            if not local.startswith("127.0.0.1:"):
-                continue
-            try:
-                port = int(local.rsplit(":", 1)[1])
-            except ValueError:
-                continue
-            if port not in port_owner:
-                continue
-            uid_match = re.search(r"uid:(\d+)", line)
-            uid = int(uid_match.group(1)) if uid_match else None
-            if uid is None:
-                pid_match = re.search(r"pid=(\d+)", line)
-                if pid_match:
-                    try:
-                        with open(f"/proc/{pid_match.group(1)}/status") as handle:
-                            for row in handle:
-                                if row.startswith("Uid:"):
-                                    uid = int(row.split()[1])
-                                    break
-                    except OSError:
-                        uid = None
-            if uid is None:
-                continue
-            owner = port_owner[port]
-            if uid != owner:
-                sys.stdout.write(
-                    f"squatted publication: 127.0.0.1:{port} listener uid {uid} "
-                    f"!= owner {owner}\n"
-                )
-                found = True
+    for line in (result.stdout or "").splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        local = fields[3]
+        if not local.startswith("127.0.0.1:"):
+            continue
+        try:
+            port = int(local.rsplit(":", 1)[1])
+        except ValueError:
+            continue
+        if port not in port_owner:
+            continue
+        uid_match = re.search(r"uid:(\d+)", line)
+        uid = int(uid_match.group(1)) if uid_match else None
+        if uid is None:
+            pid_match = re.search(r"pid=(\d+)", line)
+            if pid_match:
+                try:
+                    with open(f"/proc/{pid_match.group(1)}/status") as handle:
+                        for row in handle:
+                            if row.startswith("Uid:"):
+                                uid = int(row.split()[1])
+                                break
+                except OSError:
+                    uid = None
+        if uid is None:
+            continue
+        owner = port_owner[port]
+        if uid != owner:
+            sys.stdout.write(
+                f"squatted publication: 127.0.0.1:{port} listener uid {uid} "
+                f"!= owner {owner}\n"
+            )
+            found = True
     if not found:
         sys.stdout.write("no squatted publications\n")
     from guarden import config as config_mod

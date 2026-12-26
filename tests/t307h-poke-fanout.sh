@@ -241,8 +241,16 @@ before_web=$(sha256sum "$registry/shop-web-production.toml" | cut -d' ' -f1)
 before_api=$(sha256sum "$registry/shop-api-production.toml" | cut -d' ' -f1)
 before_worker=$(sha256sum "$registry/shop-worker-api-production.toml" | cut -d' ' -f1)
 failing=$(stage_tree "$staging/shop/000badd" "$fixtures/multi")
+seed "$failing/apps/api/.guarden/service.yml" \
+    "project: shop" "units: .guarden/quadlet/" "needs:" "  - app: web" \
+    "    as: web" "    port: 3000" "    auth: none" \
+    "provides:" "  - http" \
+    "ports:" "  - container: api" "    port: 4000" \
+    "build:" "  - container: api" "    image: localhost/shop-api:latest" \
+    "    context: ." "    dockerfile: Containerfile" \
+    "schema: .guarden/.env.schema"
 seed "$failing/apps/api/.guarden/quadlet/api.container" \
-    "[Container]" "Image=docker.io/library/alpine:3.20" "BuildFile=Containerfile"
+    "[Container]" "Image=localhost/shop-api:latest"
 seed "$failing/apps/api/Containerfile" \
     "FROM scratch" "COPY not-here /not-here"
 failed_tar=$(tar_tree "$failing")

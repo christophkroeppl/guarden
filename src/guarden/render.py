@@ -44,10 +44,12 @@ directory that is gone before this returns.
 from __future__ import annotations
 
 import os
+import posixpath
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from guarden import apps as apps_mod
 from guarden import (
@@ -98,20 +100,63 @@ OWNED_KEYS = (
     "UserNS",
 )
 
-REFUSED_DIRECTIVES = (
-    "PodmanArgs",
-    "BindPaths",
-    "BindReadOnlyPaths",
-    "Mount",
-    "Device",
-    "AddDevice",
-    "HostUsers",
-    "Rootfs",
-    "Userns",
-    "NoNewPrivileges",
-    "Privileged",
-    "Sysctl",
-)
+ALLOWED_QUADLET_KEYS: dict[str, tuple[str, ...]] = {
+    "Unit": (
+        "Description",
+        "Documentation",
+        "After",
+        "Before",
+        "Wants",
+        "Requires",
+        "Requisite",
+        "BindsTo",
+        "PartOf",
+        "Conflicts",
+        "StartLimitIntervalSec",
+        "StartLimitBurst",
+    ),
+    "Container": (
+        "Image",
+        "ContainerName",
+        "Entrypoint",
+        "Exec",
+        "Environment",
+        "EnvironmentFile",
+        "Label",
+        "User",
+        "Group",
+        "HostName",
+        "WorkingDir",
+        "Volume",
+        "PublishPort",
+        "ExposeHostPort",
+        "DNS",
+        "DNSSearch",
+        "Pull",
+        "RunInit",
+        "Network",
+        "AddHost",
+        "Secret",
+        "Pod",
+        "HealthCmd",
+        "HealthInterval",
+        "HealthTimeout",
+        "HealthRetries",
+        "HealthStartPeriod",
+        "HealthOnFailure",
+        "StopSignal",
+        "StopTimeout",
+        "ReadOnly",
+    ),
+    "Service": (
+        "Restart",
+        "RestartSec",
+        "TimeoutStartSec",
+        "TimeoutStopSec",
+        "CPUWeight",
+        "IOWeight",
+    ),
+}
 
 CONTAINER_CAPS = ("Memory", "PidsLimit", "Ulimit")
 
@@ -176,7 +221,6 @@ GUARDEN_OWNED_ORDER = (
     "AddHost",
     "EnvironmentFile",
     "Volume",
-    "Mount",
     "PublishPort",
     "Secret",
 )
@@ -595,6 +639,12 @@ def _quadlet_source(directory: Path, known: set[str] | None = None) -> Source:
     units: dict[str, Unit] = {}
     for path in files:
         unit = unitsource.parse(path)
+        if not CONTAINER_NAME_RE.match(unit.stem()):
+            raise errors.GuardenError(
+                f"the unit source {path}: the container name {unit.stem()!r} is "
+                f"not one alphanumerically-led word, and a name systemd would "
+                f"expand as a variable would shift the generated unit's words"
+            )
         units[unit.stem()] = unit
     mounts = {name: _mounts_of_unit(unit) for name, unit in units.items()}
     compose.check_siblings(
@@ -670,16 +720,10 @@ def _assignments(line: str) -> list[str]:
 
 
 def _mounts_of_unit(unit: Unit) -> list[Mount]:
-    out: list[Mount] = []
-    for key in ("Volume", "Mount"):
-        for value in unit.get("Container", key):
-            out.append(_quadlet_mount(value, unit))
-    return out
+    return [_quadlet_mount(value, unit) for value in unit.get("Container", "Volume")]
 
 
 def _quadlet_mount(value: str, unit: Unit) -> Mount:
-    if "=" in value and ":" not in value:
-        return _quadlet_long_mount(value, unit)
     parts = value.split(":")
     if len(parts) == 1:
         raise errors.GuardenError(
@@ -697,49 +741,104 @@ def _quadlet_mount(value: str, unit: Unit) -> Mount:
             f"started in; use a declared volume, an absolute path under the service's own "
             f"volumes, or one the admin allowed in [mounts] allow"
         )
+    source = _normalised_mount_source(source, unit, value)
+    _refuse_mount_specifier(target, unit, value)
+    _refuse_mount_specifier(mode, unit, value)
+    _refuse_mount_options(
+        [option for field in parts[2:] for option in field.split(",")], unit, value
+    )
     kind = "bind" if source.startswith("/") else "volume"
     return Mount(kind=kind, source=source, target=target, mode=mode)
 
 
-def _quadlet_long_mount(value: str, unit: Unit) -> Mount:
-    """`Mount=type=bind,source=<path>,destination=<path>[,opt...]`.
-
-    Quadlet's long form, and the only one that can express a bind with mount
-    options. The keys are read rather than the string being split on `:`, because
-    there are no colons in it and a source path is the `source=` value verbatim.
-    """
-    fields: dict[str, str] = {}
-    for part in value.split(","):
-        key, _, item = part.partition("=")
-        fields[key.strip().lower()] = item.strip()
-    source = fields.get("source", "")
-    if not source:
+def _refuse_mount_options(options: list[str], unit: Unit, shown: str) -> None:
+    bad = compose.mount_option_refusal(options)
+    if bad is not None:
         raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} has no source=, so it names no "
-            f"volume and no host path"
+            f"the unit source {unit.path}: the mount {shown!r} carries the mount "
+            f"option {bad!r}, and a guarden service gets only ro, rw, z, Z, "
+            f"noexec, nosuid, nodev"
         )
-    if source.endswith(".volume") or source.endswith(".image") or source.endswith(".network"):
-        raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} names {source!r}, and quadlet "
-            f"resolves that suffix to a podman object rather than a host path; a guarden "
-            f"volume is a btrfs subvolume and is mounted by its own path"
-        )
-    if source.startswith(("./", "../", "~")):
-        raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} names the relative host path "
-            f"{source!r}, and a relative path resolves against whatever directory podman is "
-            f"started in; use a declared volume, an absolute path under the service's own "
-            f"volumes, or one the admin allowed in [mounts] allow"
-        )
-    kind = "bind" if source.startswith("/") else "volume"
-    mode = fields.get("options", "")
-    return Mount(kind=kind, source=source, target=fields.get("destination", ""), mode=mode)
 
 
+def _refuse_mount_specifier(value: str, unit: Unit, shown: str) -> None:
+    if "%" in value or "$" in value:
+        raise errors.GuardenError(
+            f"the unit source {unit.path}: the mount {shown!r} carries a systemd "
+            f"specifier or a variable in {value!r}, and a mount source, target "
+            f"and options are checked as written: what systemd expands them to "
+            f"is a host path this check never saw"
+        )
+
+
+def _normalised_mount_source(source: str, unit: Unit, value: str) -> str:
+    _refuse_mount_specifier(source, unit, value)
+    if ".." in PurePosixPath(source).parts:
+        raise errors.GuardenError(
+            f"the unit source {unit.path}: the mount {value!r} names the host path "
+            f"{source!r} with a `..` component, and a mount source is refused rather "
+            f"than resolved: name the declared volume, a path under it, or one the "
+            f"admin allowed in [mounts] allow"
+        )
+    if source.startswith("/"):
+        return posixpath.normpath(source)
+    return source
+
+
+
+
+CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+
+EDGE_MODULE = ("gate-traefik", "traefik-production")
+EDGE_ONLY_KEYS = ("GroupAdd", "Annotation")
+
+
+def _is_edge_module_origin(origin: Path) -> bool:
+    try:
+        relative = origin.resolve().relative_to(paths.MODULES.resolve())
+    except (OSError, ValueError):
+        return False
+    return relative.parts[:2] == EDGE_MODULE
+
+
+def _refuse_caps_and_network(unit: Unit, container: str) -> None:
+    for key in CONTAINER_CAPS:
+        for value in unit.get("Container", key):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} sets "
+                f"{key}={value!r}, and {compose.CAP_OWNER}"
+            )
+    for keys, why in (
+        (SERVICE_CAPS, compose.CAP_OWNER),
+        (SERVICE_WEIGHTS, compose.WEIGHT_OWNER),
+        (SERVICE_OOM, compose.OOM_OWNER),
+    ):
+        for key in keys:
+            for value in unit.get("Service", key):
+                raise errors.GuardenError(
+                    f"the unit source {unit.path}: the container {container!r} sets "
+                    f"{key}={value!r}, and {why}"
+                )
+    for value in unit.get("Container", "Network"):
+        if not value.startswith(BACKEND):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} asks for "
+                f"Network={value!r}, and the only backend the renderer writes is "
+                f"{BACKEND}, from the [network] table in {paths.GUARDEN_TOML}"
+            )
 
 
 def refuse_directives(source: Source) -> None:
-    """The refusal list, on a hand-written unit, named as it was written.
+    """The allowlist, on a hand-written unit, named as it was written.
+
+    **An allowlist, not a longer denylist.** What a repository may write in
+    each section is `ALLOWED_QUADLET_KEYS`, measured from the units this
+    repository ships and the suites drive; every other key or section is
+    refused in one line naming the file, the section and the key. The keys
+    guarden owns (`OWNED_KEYS`) stay in the tables because a source carrying
+    them renders with the host's values instead — they are dropped, never
+    carried — and the renderer's own lines are added after this runs, so
+    guarden's output is not subject to its own input rule.
 
     These are guardrails against accidents and not a boundary against a hostile
     repository: the repository's code runs as the service user, which can write
@@ -748,7 +847,8 @@ def refuse_directives(source: Source) -> None:
 
     **A resource cap or a weight is refused here as well as in the Compose
     vocabulary** (spec 4's one statement, ticket 350), which is why
-    `CONTAINER_CAPS` and `SERVICE_CAPS` are checked beside the directive list:
+    `CONTAINER_CAPS` and `SERVICE_CAPS` are checked before the allowlist, with
+    their owner's message, beside it:
     `[Container] Memory=` and `[Service] MemoryMax=` state the same thing as
     `mem_limit:` and `deploy.resources.limits.memory:`, and a rule that held
     only one vocabulary would be a rule the repository states in the other.
@@ -761,47 +861,55 @@ def refuse_directives(source: Source) -> None:
     own source and nothing else; a refusal that walked the drop-in too would
     take away the answer it points at.
 
-    **A translated Compose file is not refused here.** Its refusals are on the
-    repository's own declaration, in the vocabulary it was written in
-    (`compose.refuse`), because `network_mode: host` is *replaced* rather than
-    refused — the spec says so, and replacing it is as safe as refusing it. What
-    a converter emits for the fields guarden owns is removed by the opinionated
-    pass either way, so a converter that passed a capability through gets it
-    removed rather than installed.
+    **A translated Compose file is refused here too.** The converter's output
+    is untrusted input (spec 4): a newline in a Compose string that podlet
+    emits unescaped arrives as extra quadlet lines, and only this check
+    stands between that file and the generator. The owned keys are skipped
+    because the opinionated pass drops or replaces them anyway —
+    `network_mode: host` stays replaced, as the spec says — and everything
+    else outside the tables is refused naming the Compose file and the key.
+    The caps and the `Network=` backend keep their quadlet-only messages,
+    because a translated unit states neither in its own vocabulary.
+
+    **`GroupAdd=` and `Annotation=` are the shipped edge module's alone.**
+    The edge is the one unit that carries `GroupAdd=keep-groups`, because it
+    alone reads a directory its uid does not own. The exception is decided
+    by where the source came from — under the installed modules tree, in
+    the edge module's own directory — never by a service name a repository
+    could choose for itself.
     """
-    if source.kind != "quadlet":
-        return
     for container in source.containers():
         unit = source.units[container]
-        for key in (*REFUSED_DIRECTIVES, "UserNS"):
-            for value in unit.get("Container", key):
+        if source.kind == "quadlet":
+            _refuse_caps_and_network(unit, container)
+        for value in unit.get("Container", "ContainerName"):
+            if not CONTAINER_NAME_RE.match(value.strip()):
                 raise errors.GuardenError(
                     f"the unit source {unit.path}: the container {container!r} sets "
-                    f"{key}={value!r}, and a guarden service does not get it"
+                    f"[Container] ContainerName={value!r}, and a container name is "
+                    f"one alphanumerically-led word"
                 )
-        for key in CONTAINER_CAPS:
-            for value in unit.get("Container", key):
+        for section in unit.order:
+            allowed = ALLOWED_QUADLET_KEYS.get(section)
+            if allowed is None:
+                keys = unit.keys(section)
+                named = f"{keys[0]}=" if keys else ""
                 raise errors.GuardenError(
                     f"the unit source {unit.path}: the container {container!r} sets "
-                    f"{key}={value!r}, and {compose.CAP_OWNER}"
+                    f"[{section}] {named}and a guarden service does not get a "
+                    f"[{section}] table in a unit source"
                 )
-        for keys, why in (
-            (SERVICE_CAPS, compose.CAP_OWNER),
-            (SERVICE_WEIGHTS, compose.WEIGHT_OWNER),
-            (SERVICE_OOM, compose.OOM_OWNER),
-        ):
-            for key in keys:
-                for value in unit.get("Service", key):
-                    raise errors.GuardenError(
-                        f"the unit source {unit.path}: the container {container!r} sets "
-                        f"{key}={value!r}, and {why}"
-                    )
-        for value in unit.get("Container", "Network"):
-            if not value.startswith(BACKEND):
+            for key in unit.keys(section):
+                if key in allowed:
+                    continue
+                if key in EDGE_ONLY_KEYS and _is_edge_module_origin(source.origin):
+                    continue
+                if source.kind == "compose" and key in OWNED_KEYS:
+                    continue
+                value = unit.one(section, key) or ""
                 raise errors.GuardenError(
-                    f"the unit source {unit.path}: the container {container!r} asks for "
-                    f"Network={value!r}, and the only backend the renderer writes is "
-                    f"{BACKEND}, from the [network] table in {paths.GUARDEN_TOML}"
+                    f"the unit source {unit.path}: the container {container!r} sets "
+                    f"[{section}] {key}={value!r}, and a guarden service does not get it"
                 )
 
 
@@ -947,25 +1055,50 @@ def check_volumes(document: manifest_mod.Manifest, source: Source) -> list[Mount
     return [mount for container in source.containers() for mount in source.mounts[container]]
 
 
-def check_mount_paths(mounts: list[Mount], source: Source, context: Context | None) -> None:
-    """A host-path bind outside the service's own volumes, `/etc/guarden` and the
-    admin's `[mounts] allow` is refused, naming the path (spec 6.3).
+def check_mount_paths(
+    mounts: list[Mount],
+    source: Source,
+    context: Context | None,
+    document: manifest_mod.Manifest | None = None,
+) -> None:
+    """A host-path bind outside the declared binds is refused, naming the path.
+
+    The declared binds are a declared volume's own mount source exactly —
+    a path below it may be a link the container made, and podman follows
+    it — a `config_files:` target's directory in the service home (or the
+    file itself), `/etc/guarden`, and the admin's `[mounts] allow`, whose
+    entries grant the path and what is below it. The service's whole tree
+    and its home are not declared binds: a container that could bind
+    either could rewrite the units root later reads.
 
     A repository cannot widen its own mounts: `overrides.toml` is root-owned and
     outside the service's tree, and an entry in `[mounts] allow` is a grant in the
     same sense a port is.
+
+    `check` has no service, so it cannot narrow a bind to this service's
+    tree; it holds the same shapes against any service's tree, which is
+    what `render` then narrows (spec 6.3).
     """
-    allowed = context.granted.mounts if context else []
     where = paths.overrides(context.service) if context else "the root-owned overrides.toml"
     for mount in mounts:
         if not mount.is_path:
             continue
-        roots = [ALLOWED_ROOT, *allowed]
-        if context is not None:
-            roots.append(str(context.volume_root()))
-        elif _under(mount.source, str(paths.SERVICES)):
+        if _under(mount.source, ALLOWED_ROOT):
             continue
-        if any(_under(mount.source, root) for root in roots if root):
+        if context is not None:
+            exact = [
+                str(context.volume_path(kind, name))
+                for name, kind in _declared_volumes(document)
+            ]
+            if any(
+                posixpath.normpath(mount.source) == posixpath.normpath(root)
+                for root in exact
+            ):
+                continue
+            roots = list(context.granted.mounts) + _config_roots(document, context)
+            if any(_under(mount.source, root) for root in roots if root):
+                continue
+        elif document is not None and _declared_shape(mount.source, document):
             continue
         raise errors.GuardenError(
             f"the unit source {source.origin}: a container mounts the host path "
@@ -974,10 +1107,91 @@ def check_mount_paths(mounts: list[Mount], source: Source, context: Context | No
         )
 
 
+def _declared_volumes(document: manifest_mod.Manifest | None) -> list[tuple[str, str]]:
+    return document.volumes() if document is not None else []
+
+
+def _config_roots(document: manifest_mod.Manifest | None, context: Context) -> list[str]:
+    if document is None:
+        return []
+    home = (
+        paths.instance_home(context.service, context.instance)
+        if context.instance
+        else paths.service_home(context.service)
+    )
+    roots: list[str] = []
+    for entry in document.config_files:
+        target = PurePosixPath(posixpath.normpath(entry.target))
+        roots.append(str(home.joinpath(*target.parts[1:])))
+        parent = target.parent
+        if str(parent) != "/":
+            roots.append(str(home.joinpath(*parent.parts[1:])))
+    return roots
+
+
+def _declared_shape(source: str, document: manifest_mod.Manifest) -> bool:
+    normalised = posixpath.normpath(source)
+    try:
+        relative = Path(normalised).relative_to(paths.SERVICES)
+    except ValueError:
+        return False
+    parts = relative.parts
+    if len(parts) < 2:
+        return False
+    rest = parts[1:]
+    if rest[:1] == ("instances",) and len(rest) >= 3:
+        rest = rest[2:]
+    state = {name for name, kind in document.volumes() if kind == "state"}
+    bulk = {name for name, kind in document.volumes() if kind == "bulk"}
+    if len(rest) == 3 and rest[0] == "state" and rest[1] in state and rest[2] == "data":
+        return True
+    if len(rest) == 2 and rest[0] == "bulk" and rest[1] in bulk:
+        return True
+    return _config_shape(normalised, document)
+
+
+def _config_shape(source: str, document: manifest_mod.Manifest) -> bool:
+    normalised = posixpath.normpath(source)
+    try:
+        relative = Path(normalised).relative_to(paths.SERVICES)
+    except ValueError:
+        return False
+    parts = relative.parts
+    if len(parts) < 3 or parts[1] != "home":
+        return False
+    home_rest = parts[2:]
+    shapes: list[tuple[str, ...]] = []
+    for entry in document.config_files:
+        target = PurePosixPath(posixpath.normpath(entry.target))
+        shapes.append(target.parts[1:])
+        if str(target.parent) != "/":
+            shapes.append(target.parent.parts[1:])
+    for shape in shapes:
+        if home_rest[: len(shape)] == shape:
+            return True
+        if len(home_rest) >= 2 and home_rest[1 : 1 + len(shape)] == shape:
+            return True
+    return False
+
+
+def _is_config_bind(
+    source: str, document: manifest_mod.Manifest, context: Context | None
+) -> bool:
+    if not document.config_files:
+        return False
+    if context is not None:
+        return any(
+            _under(source, root) for root in _config_roots(document, context)
+        )
+    return _config_shape(source, document)
+
+
 def _under(path: str, root: str) -> bool:
     if not root:
         return False
-    return path == root or path.startswith(root.rstrip("/") + "/")
+    normalised = posixpath.normpath(path)
+    base = posixpath.normpath(root)
+    return normalised == base or normalised.startswith(base.rstrip("/") + "/")
 
 
 
@@ -1327,7 +1541,14 @@ def build(
     for container, unit in source.units.items():
         check_exec(unit, f"{source.origin}: {container}")
     mounts = check_volumes(document, source)
-    check_mount_paths(mounts, source, context)
+    check_mount_paths(mounts, source, context, document)
+    if source.kind == "compose":
+        translated = [
+            mount
+            for unit in source.units.values()
+            for mount in _mounts_of_unit(unit)
+        ]
+        check_mount_paths(translated, source, context, document)
 
     edge_ports: list[tuple[str, str, int]] = []
     routed: list[str] = []
@@ -1342,6 +1563,7 @@ def build(
         sibling_ports = sibling_publications(document, context, source)
 
     schema = secretschema.read(directory / document.schema if document.schema else ABSENT)
+    check_env_keys(document, schema, context)
     plan.warnings.extend(_image_warnings(source, context))
     containers = source.containers()
     if not containers:
@@ -1414,7 +1636,7 @@ def build(
             ),
         )
     plan.add("shared/routes.toml", _routes(document, context, ports))
-    plan.add("shared/schema.toml", _schema_slice(schema, context))
+    plan.add("shared/schema.toml", _schema_slice(document, schema, context))
     plan.add("shared/widgets.toml", _widget_slice(document, source, context))
     for widget in document.widgets:
         plan.add(f"shared/widgets/{Path(widget.file).name}", _widget_file(directory, widget.file))
@@ -1698,6 +1920,18 @@ def _container_unit(
     if requests:
         unit.put("Container", "Secret", requests)
     container_keys.extend(_lines(unit, "Container", domain, only=GUARDEN_OWNED_ORDER))
+    for line in container_keys:
+        if line.startswith("Image=") and not images.valid_reference(
+            line[len("Image=") :].strip()
+        ):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} sets "
+                f"[Container] {line!r}, and quadlet places it bare in the "
+                f"podman run line, ahead of the container's command: a value "
+                f"that is not an image reference would be read as a podman "
+                f"option"
+            )
+    _refuse_shifting_lines(container_keys)
 
     return render_template(
         "quadlet-container.j2",
@@ -1709,6 +1943,193 @@ def _container_unit(
         service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"]
         + _service_keys(context, unit),
     )
+
+
+WORD_SPLIT_KEYS = ("Environment", "Label")
+
+
+def _c_unescape_at(text: str, index: int) -> tuple[str, int]:
+    """One systemd C-escape at `index`, ported from `cunescape_one`.
+
+    Unknown escapes, short or non-hex numbers and a trailing backslash are
+    rejected (`ValueError`): a reader that disagrees with systemd about
+    what a word is cannot be the reader that judges it.
+    """
+    if index + 1 >= len(text):
+        raise ValueError("trailing backslash")
+    nxt = text[index + 1]
+    simple = {
+        "a": "\a",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "s": " ",
+        "\\": "\\",
+        '"': '"',
+        "'": "'",
+    }
+    if nxt in simple:
+        return simple[nxt], 2
+    if nxt == "x":
+        digits = text[index + 2 : index + 4]
+        if len(digits) != 2 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+            raise ValueError("bad \\x escape")
+        return chr(int(digits, 16)), 4
+    if nxt in ("u", "U"):
+        width = 4 if nxt == "u" else 8
+        digits = text[index + 2 : index + 2 + width]
+        if len(digits) != width or any(
+            c not in "0123456789abcdefABCDEF" for c in digits
+        ):
+            raise ValueError("bad \\u escape")
+        codepoint = int(digits, 16)
+        if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            raise ValueError("codepoint out of range")
+        return chr(codepoint), 2 + width
+    if nxt in "01234567":
+        digits = nxt
+        consumed = 2
+        while (
+            consumed < 4
+            and index + consumed < len(text)
+            and text[index + consumed] in "01234567"
+        ):
+            digits += text[index + consumed]
+            consumed += 1
+        value = int(digits, 8)
+        if value > 0xFF:
+            raise ValueError("octal escape out of range")
+        return chr(value), consumed
+    raise ValueError(f"unknown escape \\{nxt}")
+
+
+def _quadlet_words(value: str) -> list[str]:
+    """One value split the way quadlet splits it: whitespace separates,
+    single and double quotes group, backslash C-unescapes."""
+    words: list[str] = []
+    current = ""
+    active = False
+    quote: str | None = None
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            elif char == "\\":
+                decoded, consumed = _c_unescape_at(value, index)
+                current += decoded
+                index += consumed - 1
+            else:
+                current += char
+        elif char in ("'", '"'):
+            quote = char
+            active = True
+        elif char == "\\":
+            decoded, consumed = _c_unescape_at(value, index)
+            current += decoded
+            active = True
+            index += consumed - 1
+        elif char in (" ", "\t"):
+            if active:
+                words.append(current)
+                current = ""
+                active = False
+        else:
+            current += char
+            active = True
+        index += 1
+    if active:
+        words.append(current)
+    return words
+
+
+def _after_specifiers(word: str) -> str:
+    rest = word
+    while (
+        len(rest) >= 2
+        and rest[0] == "%"
+        and (rest[1] == "%" or (rest[1].isascii() and rest[1].isalpha()))
+    ):
+        rest = rest[2:]
+    return rest
+
+
+def _shifts(word: str) -> bool:
+    rest = _after_specifiers(word)
+    return rest.startswith("$") and not rest.startswith(("${", "$$"))
+
+
+PLAIN_NUMBER_RE = re.compile(r"-?\d+(\.\d+)?")
+
+
+def _refuse_shifting_lines(lines: list[str]) -> None:
+    """A droppable word in a final `[Container]` line, after substitution.
+
+    Quadlet writes each value as words in the generated `podman run` line,
+    and systemd drops a word that is exactly `$NAME` (once any leading
+    `%`-specifiers have expanded, possibly to nothing) when the variable
+    is unset: the value after it slides into its place and is read as a
+    podman option. The check runs on the formatted line — after
+    `${domain}` substitution and `format_line` quoting — because those
+    are what the generator reads. `Exec=` is the container's own command
+    line and is exempt. `${…}` is substituted, never dropped; `$$` is a
+    literal dollar. Quadlet strips the `"` around a single value and
+    unescapes nothing in it, so it is judged as written. A `$` embedded in
+    the middle of a word is not expanded by systemd and stays accepted.
+    """
+    for line in lines:
+        key, separator, value = line.partition("=")
+        if not separator or key == "Exec":
+            continue
+        try:
+            if key in WORD_SPLIT_KEYS:
+                words = _quadlet_words(value)
+            else:
+                words = [value.strip().strip('"')]
+        except ValueError as exc:
+            raise errors.GuardenError(
+                f"the unit source: [Container] {line!r} carries an escape "
+                f"systemd rejects ({exc}), and a reader that disagrees with "
+                f"systemd about what a word is cannot judge it"
+            ) from None
+        for word in words:
+            if key in WORD_SPLIT_KEYS:
+                name = word.split("=", 1)[0]
+                if not name or not (
+                    name[0].isascii() and (name[0].isalnum() or name[0] == "_")
+                ):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries the "
+                        f"assignment {word!r}, whose name does not start with "
+                        f"a letter, digit or underscore"
+                    )
+                if _shifts(word):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a word "
+                        f"starting with $, and systemd drops such a word when "
+                        f"the variable is unset, sliding the next value into "
+                        f"a podman option's place"
+                    )
+            else:
+                rest = _after_specifiers(word)
+                if _shifts(word):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a word "
+                        f"starting with $, and systemd drops such a word when "
+                        f"the variable is unset, sliding the next value into "
+                        f"a podman option's place"
+                    )
+                if rest.startswith("-") and not PLAIN_NUMBER_RE.fullmatch(rest):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a value "
+                        f"starting with -, and a bare value quadlet places "
+                        f"after its flag may be read by podman as an option "
+                        f"of its own"
+                    )
 
 
 def _lines(unit: Unit, section: str, domain: str, drop: tuple[str, ...] = (),
@@ -1762,13 +2183,28 @@ def _volume_lines(
     """A declared volume becomes the subvolume's own path; an admin-allowed host
     path is passed through as it was written.
 
+    A bind of a `config_files:` file or its directory is forced read-only:
+    the renderer writes those files, root installs them on later deploys,
+    and a writable bind would let the container rewrite what root writes
+    next.
+
     The values carry no `Volume=` prefix: the key is the key, and a value that
     repeated it would render a line no parser could read.
     """
     declared = dict(document.volumes())
     out: list[str] = []
     for mount in source.mounts.get(container, []):
-        mode = f":{mount.mode}" if mount.mode else ""
+        mount_mode = mount.mode
+        if mount.is_path and _is_config_bind(mount.source, document, context):
+            options = [
+                option
+                for option in mount_mode.split(",")
+                if option and option != "rw"
+            ]
+            if "ro" not in options:
+                options.insert(0, "ro")
+            mount_mode = ",".join(options)
+        mode = f":{mount_mode}" if mount_mode else ""
         if mount.is_path:
             out.append(f"{mount.source}:{mount.target}{mode}")
         elif mount.source in declared:
@@ -1788,6 +2224,59 @@ TUNNEL_SECRET_MODES = {
 }
 
 
+def check_env_keys(
+    document: manifest_mod.Manifest,
+    schema: secretschema.Schema,
+    context: Context | None = None,
+) -> None:
+    """Every `env:` name is a key the schema declares and the render delivers.
+
+    Judged against the delivered list itself (`_schema_requests`), so a key
+    filtered out for this configuration — a tunnel key the selected mode does
+    not request — is refused here rather than dropped at the `Secret=` line.
+    """
+    supplied = _supplied_variables(document)
+    declared = {key.name for key in schema.keys}
+    delivered = {key.name for key in _schema_requests(schema, context)}
+    for name in document.env:
+        if name in supplied:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which "
+                f"{supplied[name]} already delivers; drop the name"
+            )
+        if name not in declared:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which is "
+                f"not a key in the schema {schema.path}"
+            )
+        if name not in delivered:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which the "
+                f"schema declares but this render never delivers (it is neither "
+                f"required nor sensitive, or the selected mode does not request "
+                f"it), so no credential is ever presented for it; make the key "
+                f"@required or @sensitive in {schema.path}, or drop the name"
+            )
+
+
+def _supplied_variables(document: manifest_mod.Manifest) -> dict[str, str]:
+    """The names an edge or a sibling presents to the container, and which one does."""
+    out: dict[str, str] = {}
+    for edge in document.needs:
+        names = [f"{edge.variable}_HOST", f"{edge.variable}_PORT"]
+        if edge.auth in (edges.AUTH_DATABASE, edges.AUTH_SECRET):
+            names.append(edges.credential_key(edge.auth, edge))
+        if edge.auth == edges.AUTH_DATABASE:
+            databases = [f"_{name.upper()}" for name in edge.databases] or [""]
+            names.append(f"{edge.variable}_USER")
+            names += [f"{edge.variable}{name}_DATABASE" for name in databases]
+        out.update(dict.fromkeys(names, f"the edge to {edge.declared}"))
+    for sibling in document.siblings:
+        names = [f"{sibling.variable}_HOST", f"{sibling.variable}_PORT"]
+        out.update(dict.fromkeys(names, f"the sibling {sibling.container!r}"))
+    return out
+
+
 def _schema_requests(
     schema: secretschema.Schema, context: Context | None
 ) -> list[secretschema.Key]:
@@ -1797,6 +2286,10 @@ def _schema_requests(
         for key in schema.requests()
         if TUNNEL_SECRET_MODES.get(key.name, mode) == mode
     ]
+
+
+def _injection(document: manifest_mod.Manifest, key: secretschema.Key) -> str:
+    return secretschema.TYPE_ENV if key.name in document.env else key.injection
 
 
 def _secret_requests(
@@ -1825,7 +2318,8 @@ def _secret_requests(
     systemd cannot start, and the error would name quadlet rather than the cause.
     """
     out: list[str] = [
-        f"{key.name},type={key.injection}" for key in _schema_requests(schema, context)
+        f"{key.name},type={_injection(document, key)}"
+        for key in _schema_requests(schema, context)
     ]
     out.extend(
         f"{edges.credential_key(edge.auth, edge)},type={secretschema.TYPE_MOUNT}"
@@ -2142,7 +2636,11 @@ def _routes(
     )
 
 
-def _schema_slice(schema: secretschema.Schema, context: Context | None) -> str:
+def _schema_slice(
+    document: manifest_mod.Manifest,
+    schema: secretschema.Schema,
+    context: Context | None,
+) -> str:
     """The shape of the credentials and never a value: names, whether each is
     required, whether it is sensitive, and how the container is given it."""
     return render_template(
@@ -2153,7 +2651,7 @@ def _schema_slice(schema: secretschema.Schema, context: Context | None) -> str:
                 "name": key.name,
                 "required": key.required,
                 "sensitive": key.sensitive,
-                "injection": key.injection,
+                "injection": _injection(document, key),
                 "example": key.example or "",
             }
             for key in _schema_requests(schema, context)

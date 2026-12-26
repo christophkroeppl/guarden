@@ -62,9 +62,9 @@ class AuthProviderAcceptTest(unittest.TestCase):
             mock.patch.object(
                 firewall,
                 "route_publications",
-                side_effect=lambda record, destination=None: (
+                side_effect=lambda loaded, destination=None, **_kw: (
                     {"authelia"}
-                    if record.service == "authelia-production" and destination is None
+                    if loaded.record.service == "authelia-production" and destination is None
                     else set()
                 ),
             ),

@@ -37,6 +37,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from guarden import apps as apps_mod
 from guarden import basicauth as basicauth_mod
 from guarden import (
@@ -53,6 +55,7 @@ from guarden import (
     publications,
     registry,
     render,
+    secretschema,
     servicetree,
     tool,
     units,
@@ -435,7 +438,7 @@ def create(
         shipped,
         manifest_path if not one_service else manifest.source,
     )
-    _check_config_sources(directory, manifest)
+    _check_config_sources(directory, manifest, tree)
     project = manifest.project or _project_from(source)
     refuse_foreign_project(
         resolved.name,
@@ -590,7 +593,7 @@ def create(
         registry.save(record, root_owner)
 
     if source.kind != "module":
-        with _render_source(directory) as staged:
+        with _render_source(directory, resolved.track.name) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
@@ -1157,7 +1160,9 @@ def _repair(record, resolved) -> list[str]:
     return lines
 
 
-def _check_config_sources(directory: Path, manifest: manifest_mod.Manifest) -> None:
+def _check_config_sources(
+    directory: Path, manifest: manifest_mod.Manifest, tree: Path | None = None
+) -> None:
     """A declared config template that is not in the tree is refused before identity.
 
     The same reason `edges.check` and `check_hosts` run where they do: a refusal
@@ -1165,8 +1170,28 @@ def _check_config_sources(directory: Path, manifest: manifest_mod.Manifest) -> N
     out. The renderer refuses the same file by name when it renders; this is the
     earlier and cheaper answer for a file that is not there at all, and it is the
     one that keeps a bad manifest from creating a service.
+
+    The exclusion is judged tree-relative, as the copy judges it: `directory`
+    is the app's own directory, so an app at `apps/web` whose source is
+    `.config/app.yml` is copied (it is not at the tree's top level) and is
+    accepted here; the same source at the tree root is dropped by the copy
+    and refused here.
     """
+    root = tree if tree is not None else directory
+    try:
+        app_relative = directory.relative_to(root)
+    except ValueError:
+        app_relative = Path(".")
     for entry in manifest.config_files:
+        tree_relative = app_relative / entry.source
+        if _excluded_from_source(tree_relative):
+            raise errors.GuardenError(
+                f"the manifest {manifest.source} declares the config file "
+                f"{entry.source!r}, and it is one the copy into the home drops "
+                f"(.config, .local, .ssh, .docker/config.json or a start-up "
+                f"file at the tree's top level), so it would never be rendered "
+                f"from the tree it was declared in"
+            )
         if not (directory / entry.source).is_file():
             raise errors.GuardenError(
                 f"the manifest {manifest.source} declares the config file {entry.source!r}, "
@@ -1386,7 +1411,23 @@ def _tree_paths(directory: Path, excluded=None):
         ]
         yield Path(root)
         for name in files:
+            entry = relative / name if relative.parts else Path(name)
+            if check(entry):
+                continue
             yield Path(root) / name
+
+
+_HOME_TOP_LEVEL = frozenset({".config", ".local", ".ssh"})
+_HOME_STARTUP_FILES = frozenset(
+    {
+        ".profile",
+        ".bash_profile",
+        ".bash_login",
+        ".bashrc",
+        ".bash_logout",
+        ".pam_environment",
+    }
+)
 
 
 def _excluded_from_source(relative: Path) -> bool:
@@ -1396,6 +1437,16 @@ def _excluded_from_source(relative: Path) -> bool:
     in cleartext, and the podman configuration directory holds the RENDERED
     units of the service the tree was read from. Neither is the source's, and
     a tree read from a service's own home carries both.
+
+    **At the home's top level only**, the user's own configuration trees and
+    start-up files are excluded too: `.config`, `.local` and `.ssh` hold
+    what the service user's manager, shell and tools load from the home,
+    and a repository that ships them there would have the host run its
+    files without loom ever seeing them. Of `.docker` only `config.json`
+    is excluded — a build without `--from` reads the home, and the rest of
+    that tree is build input. The exclusion is at copy time into the home;
+    the build context is a separate copy of the staged tree and keeps
+    whatever a Containerfile actually copies.
     """
     parts = relative.parts
     if paths.SNAPSHOTS in parts:
@@ -1403,6 +1454,12 @@ def _excluded_from_source(relative: Path) -> bool:
     if parts[: len(_PODMAN_STORE_PARTS)] == _PODMAN_STORE_PARTS:
         return True
     if parts[: len(_PODMAN_CONFIG_PARTS)] == _PODMAN_CONFIG_PARTS:
+        return True
+    if parts and parts[0] in _HOME_TOP_LEVEL:
+        return True
+    if parts[:2] == (".docker", "config.json"):
+        return True
+    if len(parts) == 1 and parts[0] in _HOME_STARTUP_FILES:
         return True
     return False
 
@@ -1603,7 +1660,12 @@ def _read_manifest_text(path: Path) -> str:
         raise errors.GuardenError(
             f"the manifest {path} is gone or not a regular file", errors.HOST_NOT_AS_ASSUMED
         )
-    return content.decode("utf-8")
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(
+            f"the manifest {path} is not UTF-8: {errors.oneline(str(exc))}"
+        ) from exc
 
 
 def _resolve_manifest_domain(path: Path, domain: str) -> None:
@@ -1691,7 +1753,7 @@ def _flatten_one_service(
 
 
 @contextmanager
-def _render_source(directory: Path) -> Iterator[Path]:
+def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1704,10 +1766,22 @@ def _render_source(directory: Path) -> Iterator[Path]:
     a second `ingest` whose staging tree has already been removed).
 
     So a source a renderer cannot enter is staged first, exactly as a poke's
-    staging tree has always been: the four inputs `_copy_source` copies,
+    staging tree has always been: the app's inputs, its schema and what that imports,
     root-owned and `0755`, where the renderer is only a reader. Only a source
     under `services/` is staged — a staging tree, a module's shipped source and
     a template are root-owned and readable already.
+
+    `environment` is the track being rendered and not the source's own: `add
+    <x>-staging --from <x>-production` renders the staging manifest, and it is
+    that manifest's schema which has to be here.
+
+    **The stage mirrors the home's layout, and yields the app's directory
+    inside it.** A schema `@import` resolves against the tree the schema sits
+    in, and an app in `apps/web/` importing the tree-root schema reaches
+    outside the app's own `.guarden/` — the one directory this staging used to
+    copy. Mirroring the home keeps every imported file at the relative path the
+    import names, so the confinement the parser applies at the staged path is
+    the confinement it applied in the home.
 
     **The tree belongs to the invocation that staged it and is gone when that
     invocation ends**, because nothing that reads it needs the path to be
@@ -1737,15 +1811,24 @@ def _render_source(directory: Path) -> Iterator[Path]:
         return
     relative = directory.relative_to(paths.SERVICES)
     parent = paths.RENDER_SOURCE / relative.parts[0]
+    home = paths.SERVICES / relative.parts[0] / "home"
+    try:
+        app_relative = directory.relative_to(home)
+    except ValueError:
+        home = directory
+        app_relative = Path(".")
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
     stage = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=parent))
     try:
+        (stage / app_relative).mkdir(parents=True, exist_ok=True)
         present = servicetree.names(directory)
         for relative_input in (".guarden", "compose.yaml", *map(str, BUILD_INPUTS)):
             if relative_input in present:
-                servicetree.copy(directory / relative_input, stage / relative_input, (0, 0))
+                servicetree.copy(
+                    directory / relative_input, stage / app_relative / relative_input, (0, 0)
+                )
         for path in [stage, *sorted(stage.rglob("*"))]:
             if path.is_symlink():
                 raise errors.GuardenError(
@@ -1754,10 +1837,35 @@ def _render_source(directory: Path) -> Iterator[Path]:
                     f"target",
                     errors.REJECTED_INPUT,
                 )
+        schema = _schema_in(directory, environment)
+        if schema is not None:
+            for source, text in secretschema.sources(schema, root=home).items():
+                target = stage / source.relative_to(home)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(text.encode())
+        for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
-        yield stage
+        yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _schema_in(directory: Path, environment: str | None) -> Path | None:
+    """The schema file the manifest of this render names, if it is there.
+
+    Only the one key is read: a route host may still carry the domain placeholder
+    that the whole parser refuses, and a manifest that is wrong is the renderer's
+    to refuse.
+    """
+    path = _manifest_in(directory, environment)
+    try:
+        document = yaml.safe_load(_read_manifest_text(path))
+    except (errors.GuardenError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    named = manifest_mod._schema(document.get("schema"), path)
+    return directory / named if named and (directory / named).is_file() else None
 
 
 def _ensure_admin_units(uid: int) -> None:
@@ -1865,7 +1973,7 @@ def ensure_volumes(
         root = paths.app_root(home, record.app)
         mp = _manifest_in(root)
         if mp.is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 manifest = manifest_mod.read(staged / mp.relative_to(root))
             break
     if manifest is None:
@@ -2593,7 +2701,7 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 yield staged
             return
     raise errors.GuardenError(
@@ -2864,7 +2972,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     try:
-        accept_map = firewall_mod._service_accept_map(config)
+        services = firewall_mod._load_services(warn=False)
+        accept_map = firewall_mod._service_accept_map(config, services)
     except Exception as exc:
         raise errors.GuardenError(
             f"{name}: firewall convergence could not derive the accept map: {exc}",
@@ -2872,7 +2981,7 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         ) from exc
     service_map: dict[int, dict[int, str]] = accept_map.get(record.service, {})
     try:
-        nat_rules = firewall_mod.tunnel_nat_rules(config, warn=True)
+        nat_rules = firewall_mod.tunnel_nat_rules(config, services=services)
     except Exception as exc:
         raise errors.GuardenError(
             f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",

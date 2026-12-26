@@ -35,7 +35,6 @@ from guarden import (
     registry,
     sudoers,
     tool,
-    unitsource,
 )
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
@@ -382,8 +381,8 @@ def _wants_build(source: Path, domain: str = "") -> bool:
     Read from the repository's own declaration rather than from a render,
     because the answer decides whether the request takes a build lane and that
     is settled at enqueue time, before anything is rendered. A Compose service
-    carrying a `build:` key and a quadlet unit carrying any `Build*` key in
-    `[Container]` are the two spellings.
+    carrying a `build:` key is the second spelling; a quadlet unit has none —
+    its build is the manifest's `build:` entry, read above.
     """
     guarden_dir = source / manifest_mod.MANIFEST_REL.parent
     candidates = sorted(guarden_dir.glob("service*.yml")) + sorted(
@@ -402,13 +401,7 @@ def _wants_build(source: Path, domain: str = "") -> bool:
         return any(
             "build" in body for body in compose.services(document, compose_file).values()
         )
-    quadlet = source / manifest_mod.MANIFEST_REL.parent / "quadlet"
-    if not quadlet.is_dir():
-        return False
-    return any(
-        any(key.startswith("Build") for key in unitsource.parse(path).keys("Container"))
-        for path in sorted(quadlet.glob("*.container"))
-    )
+    return False
 
 
 def _enqueue(args) -> list[dict]:

@@ -49,6 +49,15 @@ class ManifestProtocolTest(unittest.TestCase):
         dumped = manifest._dump(document)
         self.assertIn("protocol: tcp", dumped)
 
+    def test_a_combined_manifest_keeps_the_names_its_apps_ask_for(self) -> None:
+        documents = [
+            _manifest("units: compose.yaml\nenv: [SHARED, WEB]\n"),
+            _manifest("units: compose.yaml\nenv: [SHARED, API]\n"),
+        ]
+        combined = manifest.combine(documents, Path("/srv/app"))
+        self.assertEqual(combined.env, ["SHARED", "WEB", "API"])
+        self.assertIn("env:\n- SHARED\n- WEB\n- API", manifest._dump(combined))
+
     def test_unknown_protocol_is_refused(self) -> None:
         with self.assertRaises(Exception) as caught:
             _manifest(
@@ -250,36 +259,24 @@ class FirewallTcpTest(unittest.TestCase):
         )
 
     def test_only_an_edge_claim_becomes_a_public_grant(self) -> None:
-        with mock.patch.object(firewall.registry, "names", return_value=[]):
-            with mock.patch.object(
-                firewall.tcpslots, "claims", return_value=[self.claim("edge")]
-            ):
-                with mock.patch.object(
-                    firewall.tcpslots, "edge_publication", return_value=20010
-                ):
-                    grants = firewall.collect()
+        with mock.patch.object(
+            firewall.tcpslots, "edge_publication", return_value=20010
+        ):
+            grants = firewall.collect([], [self.claim("edge")])
         self.assertEqual(len(grants), 1)
         self.assertEqual(grants[0].port, 1080)
         self.assertEqual(grants[0].publication, 20010)
         self.assertEqual(grants[0].service, "traefik-production")
 
     def test_a_tunnel_claim_renders_no_public_grant(self) -> None:
-        with mock.patch.object(firewall.registry, "names", return_value=[]):
-            with mock.patch.object(
-                firewall.tcpslots, "claims", return_value=[self.claim("tunnel")]
-            ):
-                grants = firewall.collect()
-        self.assertEqual(grants, [])
+        self.assertEqual(firewall.collect([], [self.claim("tunnel")]), [])
 
     def test_a_tunnel_claim_gets_a_cloudflared_accept_on_the_slot(self) -> None:
         with mock.patch.object(
-            firewall.tcpslots, "claims", return_value=[self.claim("tunnel")]
+            firewall.tcpslots, "edge_publication", return_value=20010
         ):
-            with mock.patch.object(
-                firewall.tcpslots, "edge_publication", return_value=20010
-            ):
-                with mock.patch.object(firewall, "tunnel_connector_uids", return_value={1200}):
-                    lines = firewall.tunnel_slot_accept_lines()
+            with mock.patch.object(firewall, "tunnel_connector_uids", return_value={1200}):
+                lines = firewall.tunnel_slot_accept_lines(None, [], [self.claim("tunnel")])
         self.assertEqual(len(lines), 1)
         self.assertIn("uid-owner 1200", lines[0])
         self.assertIn("dport 20010", lines[0])

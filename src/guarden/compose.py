@@ -23,14 +23,16 @@ than render without it.
 from __future__ import annotations
 
 import os
+import posixpath
 import re
 import subprocess
 import tempfile
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from guarden import errors, paths
+from guarden import manifest as manifest_mod
 
 COMPOSE_REL = Path("compose.yaml")
 
@@ -48,9 +50,53 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "devices": "any value",
     "userns_mode": "any value",
     "privileged": "true",
-    "pid": "host",
+    "pid": "any value",
     "podman_args": "any value",
+    "security_opt": "any value",
+    "tmpfs": "any value",
+    "extends": "any value",
+    "group_add": "any value",
+    "annotations": "any value",
+    "ipc": "any value",
+    "uts": "any value",
+    "cgroup": "any value",
+    "device_cgroup_rules": "any value",
+    "volumes_from": "any value",
+    "use_api_socket": "any value",
+    "storage_opt": "any value",
 }
+
+SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+
+MOUNT_OPTIONS = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
+
+SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def mount_option_refusal(options: Any) -> str | None:
+    """The first mount option outside the allowlist, or `None`.
+
+    One helper for every spelling of a mount — quadlet short and long,
+    Compose short and long, and what the converter emitted: `ro`, `rw`,
+    `z`, `Z` are the whole vocabulary. Anything else (`O`, `U`, `idmap`,
+    `upperdir=…`, a propagation word, an upper-case variant) reaches podman
+    as an option the declaration never named, so it is refused rather
+    than passed through.
+    """
+    for option in options:
+        if option and option not in MOUNT_OPTIONS:
+            return option
+    return None
+
+EDGE_MODULE = ("gate-traefik", "traefik-production")
+
+
+def _is_edge_module_path(path: Path) -> bool:
+    try:
+        relative = path.resolve().relative_to(paths.MODULES.resolve())
+    except (OSError, ValueError):
+        return False
+    return relative.parts[:2] == EDGE_MODULE
 
 REFUSED_COMPOSE_HOST: dict[str, str] = {
     "zram": "a zram device is host configuration, in the root-owned "
@@ -139,40 +185,108 @@ class Translation:
     text: str
 
 
-def yaml_module():
-    try:
-        import yaml
-    except ImportError:  # pragma: no cover - the same diagnostic as the manifest's
-        raise errors.GuardenError(
-            "python3-yaml is not importable; it is the distribution's package, "
-            "installed by `soil packages`",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    return yaml
-
-
 def document(path: Path) -> dict[str, Any]:
-    """`safe_load` only. A repository is a stranger's document (spec 4)."""
-    yaml = yaml_module()
+    """A repository is a stranger's document (spec 4)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         raise errors.GuardenError(f"the unit source {path} does not exist") from None
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise errors.GuardenError(
             f"the unit source {path} could not be read: {getattr(exc, 'strerror', exc)}"
         ) from exc
-    try:
-        loaded = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise errors.GuardenError(
-            f"the unit source {path} is not valid YAML: {errors.oneline(str(exc))}"
-        ) from exc
+    loaded = manifest_mod.load_yaml(raw, f"the unit source {path}")
     if loaded is None:
         loaded = {}
     if not isinstance(loaded, dict):
         raise errors.GuardenError(f"the unit source {path} is not a mapping")
+    _refuse_controls(loaded, path, ())
+    yaml = manifest_mod._yaml()
+    _refuse_duplicates(yaml.compose(raw.decode("utf-8")), path, (), set())
     return loaded
+
+
+def _refuse_duplicates(node: Any, path: Path, where: tuple, seen_nodes: set[int]) -> None:
+    """A mapping key declared twice, refused before the converter runs.
+
+    The converter is given this file's own path, not the document parsed
+    above, so what it reads is the original text: a key `safe_load` kept
+    only the last of would still be there for it to read first. Two
+    parsers, two answers, one of them the host's — so a repeated key is
+    rejected input here, where the path can be named.
+    """
+    yaml = manifest_mod._yaml()
+    if id(node) in seen_nodes:
+        return
+    if isinstance(node, yaml.MappingNode):
+        seen_nodes.add(id(node))
+        declared: set[tuple[str, str]] = set()
+        for key_node, value_node in node.value:
+            if isinstance(key_node, yaml.ScalarNode):
+                identity = (key_node.tag, key_node.value)
+                if identity in declared:
+                    named = ".".join(
+                        str(part) for part in where + (key_node.value,)
+                    )
+                    raise errors.GuardenError(
+                        f"the unit source {path}: {named} is declared twice, and "
+                        f"a duplicate key is read differently by different parsers"
+                    )
+                declared.add(identity)
+                _refuse_duplicates(
+                    value_node, path, where + (key_node.value,), seen_nodes
+                )
+            else:
+                _refuse_duplicates(value_node, path, where, seen_nodes)
+    elif isinstance(node, yaml.SequenceNode):
+        seen_nodes.add(id(node))
+        for index, item in enumerate(node.value):
+            _refuse_duplicates(item, path, where + (index,), seen_nodes)
+
+
+def _newline_safe(where: tuple) -> bool:
+    return len(where) >= 3 and where[0] == "services" and (
+        where[2] in ("command", "entrypoint", "environment")
+        or (len(where) >= 4 and where[2:4] == ("healthcheck", "test"))
+    )
+
+
+def _refuse_controls(node: Any, path: Path, where: tuple) -> None:
+    """A control character in any key or scalar, before the converter runs.
+
+    Podlet emits most values quoted or escaped, so a newline there stays on
+    one unit line; the fields it emits unescaped (measured: `runtime:` as a
+    multi-line `GlobalArgs=`) would carry the rest of the string onto lines
+    of its own — a new directive, a new section, a host command. The four
+    fields with a legitimate multi-line spelling are exempted for `\n`
+    only, because podlet was measured to keep those on one line: command
+    and entrypoint arguments are re-quoted, environment and healthcheck
+    values are escaped. Every other control character, everywhere, and a
+    newline anywhere else, is refused naming the key path.
+    """
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if isinstance(key, str):
+                _check_control(key, path, where + (key,), allow_newline=False)
+            _refuse_controls(value, path, where + (key,))
+    elif isinstance(node, list):
+        for index, item in enumerate(node):
+            _refuse_controls(item, path, where + (index,))
+    elif isinstance(node, str):
+        _check_control(node, path, where, allow_newline=_newline_safe(where))
+
+
+def _check_control(value: str, path: Path, where: tuple, allow_newline: bool) -> None:
+    for char in value:
+        if char == "\n" and allow_newline:
+            continue
+        if ord(char) < 32 or ord(char) in (127, 133, 8232, 8233):
+            named = ".".join(str(part) for part in where) or "the document"
+            raise errors.GuardenError(
+                f"the unit source {path}: {named} carries a control character "
+                f"in {value!r}, and a string emitted unescaped would start "
+                f"a new line in the unit"
+            )
 
 
 def services(doc: dict[str, Any], path: Path) -> dict[str, dict]:
@@ -184,8 +298,12 @@ def services(doc: dict[str, Any], path: Path) -> dict[str, dict]:
         raise errors.GuardenError(f"the unit source {path}: `services:` is empty or not a mapping")
     out: dict[str, dict] = {}
     for name, body in table.items():
-        if not isinstance(name, str) or not name.strip():
-            raise errors.GuardenError(f"the unit source {path}: a service name is empty")
+        if not isinstance(name, str) or not SERVICE_NAME_RE.fullmatch(name):
+            raise errors.GuardenError(
+                f"the unit source {path}: the service name {name!r} is not one "
+                f"alphanumerically-led word, and a name systemd would expand "
+                f"as a variable would shift the generated unit's words"
+            )
         if body is None:
             body = {}
         if not isinstance(body, dict):
@@ -205,7 +323,45 @@ def refuse_document(doc: dict[str, Any], path: Path, pod_name: str) -> None:
     A document-level `networks:` table is accepted when its only key is the
     pod's name and it states no options. Every other name is refused
     by name, with the pod named in the diagnostic.
+
+    An `include:` pulls services from files this declaration does not state,
+    so the refusals above would be asked of a document the converter then
+    merges away; a file- or environment-backed `secrets:` entry and any
+    `configs:` entry name a host file, which is a bind by another spelling.
     """
+    if "include" in doc:
+        raise errors.GuardenError(
+            f"the unit source {path}: the document asks for include: "
+            f"{_shown(doc['include'])}, and a guarden service does not get it: the "
+            f"unit source is one file, read whole, and what it merges in is what "
+            f"comes through"
+        )
+    for table_name in ("secrets", "configs"):
+        table = doc.get(table_name)
+        if table is None:
+            continue
+        if not isinstance(table, dict):
+            raise errors.GuardenError(
+                f"the unit source {path}: the top-level `{table_name}:` is not a mapping"
+            )
+        for entry_name, entry in table.items():
+            if table_name == "configs":
+                raise errors.GuardenError(
+                    f"the unit source {path}: the top-level `configs:` entry "
+                    f"{entry_name!r} asks for {_shown(entry)}, and a guarden service "
+                    f"does not get it: a config file is a host path, and the only "
+                    f"host paths a unit may name are a declared volume, "
+                    f"/etc/guarden, and [mounts] allow"
+                )
+            if isinstance(entry, dict) and ("file" in entry or "environment" in entry):
+                backing = "file" if "file" in entry else "environment"
+                raise errors.GuardenError(
+                    f"the unit source {path}: the top-level `secrets:` entry "
+                    f"{entry_name!r} is backed by {backing}: {_shown(entry[backing])}, "
+                    f"and a guarden service does not get it: a secret the manifest "
+                    f"backs with a host file or a host variable is a second "
+                    f"credential channel beside the schema's"
+                )
     networks = doc.get("networks")
     if networks is None:
         return
@@ -241,10 +397,12 @@ def refuse(body: dict[str, Any], container: str, path: Path, pod_name: str) -> N
     for key, wanted in REFUSED_COMPOSE_KEYS.items():
         if key not in body:
             continue
+        if key in ("group_add", "annotations") and _is_edge_module_path(path):
+            continue
         value = body[key]
         if key == "privileged" and not value:
             continue
-        if key == "pid" and str(value) != "host":
+        if key == "pid" and not str(value).strip():
             continue
         raise errors.GuardenError(
             f"the unit source {path}: the service {container!r} asks for {key}: "
@@ -260,6 +418,7 @@ def refuse(body: dict[str, Any], container: str, path: Path, pod_name: str) -> N
     _refuse_caps(body, container, path)
     _check_networks(body, container, path, pod_name)
     _refuse_templated_ports(body, container, path)
+    _refuse_paths_outside_tree(body, container, path)
 
 
 def _refuse_caps(body: dict[str, Any], container: str, path: Path) -> None:
@@ -399,6 +558,84 @@ def _refuse_templated_ports(body: dict[str, Any], container: str, path: Path) ->
                 f"not ${{NAME}}, not $NAME, and not the $$ escape that becomes a "
                 f"literal one — because guarden allocates the loopback publication "
                 f"from the manifest's ingress"
+            )
+
+
+def _leaves_tree(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return True
+    parsed = PurePosixPath(value)
+    return (
+        parsed.is_absolute()
+        or ".." in parsed.parts
+        or value.startswith("~")
+        or "$" in value
+        or SCHEME_PREFIX.match(value) is not None
+    )
+
+
+def _refuse_paths_outside_tree(body: dict[str, Any], container: str, path: Path) -> None:
+    """An `env_file:` or a `build:` context naming a file outside this tree.
+
+    The converter is driven over the repository's own declaration, so a path
+    it resolves is resolved by an unprivileged program against the host
+    filesystem: an absolute or climbing `env_file:` is read and inlined, and
+    a build context outside the tree is a recipe the host builds from
+    somewhere the repository does not ship. A path inside the tree is the
+    repository's own file, already trusted as code is.
+    """
+    env_file = body.get("env_file")
+    if env_file is not None:
+        entries = env_file if isinstance(env_file, list) else [env_file]
+        for entry in entries:
+            named = entry.get("path") if isinstance(entry, dict) else entry
+            if _leaves_tree(named):
+                raise errors.GuardenError(
+                    f"the unit source {path}: the service {container!r} asks for "
+                    f"env_file: {_shown(named)}, and it leaves the tree: an env_file "
+                    f"is a file the converter reads, so it must be one the "
+                    f"repository ships"
+                )
+    build = body.get("build")
+    if build is None:
+        return
+    if isinstance(build, str):
+        contexts: list[tuple[str, Any]] = [("context", build)]
+    elif isinstance(build, dict):
+        contexts = [
+            ("context", build.get("context", ".")),
+            ("dockerfile", build.get("dockerfile", "Dockerfile")),
+        ]
+        extra = build.get("additional_contexts")
+        if isinstance(extra, dict):
+            contexts += [(f"additional_contexts.{name}", target) for name, target in extra.items()]
+        elif isinstance(extra, list):
+            for entry in extra:
+                if not isinstance(entry, str) or "=" not in entry:
+                    raise errors.GuardenError(
+                        f"the unit source {path}: the service {container!r} asks for build "
+                        f"additional_contexts: {entry!r}, and it is not a name=value entry"
+                    )
+                name, target = entry.split("=", 1)
+                contexts.append((f"additional_contexts.{name}", target))
+        elif extra is not None:
+            raise errors.GuardenError(
+                f"the unit source {path}: the service {container!r} asks for build "
+                f"additional_contexts: {extra!r}, and it is neither a mapping nor a "
+                f"list of name=value entries"
+            )
+    else:
+        raise errors.GuardenError(
+            f"the unit source {path}: the service {container!r} has a `build:` that "
+            f"is neither a path nor a mapping: {build!r}"
+        )
+    for where, named in contexts:
+        if _leaves_tree(named):
+            raise errors.GuardenError(
+                f"the unit source {path}: the service {container!r} asks for build "
+                f"{where}: {_shown(named)}, and it leaves the tree: a build context "
+                f"is inside the service's tree, and the manifest's `build:` entries "
+                f"state the recipe guarden builds"
             )
 
 
@@ -642,6 +879,31 @@ def _mount(source: str, target: str, mode: str, container: str, path: Path) -> M
             f"use a named volume, an absolute path under the service's own volumes, or one "
             f"the admin allowed in [mounts] allow"
         )
+    bad_option = mount_option_refusal(mode.split(","))
+    if bad_option is not None:
+        raise errors.GuardenError(
+            f"the unit source {path}: the service {container!r} mounts {source!r} at "
+            f"{target}, and the mount option {bad_option!r} is not one a guarden "
+            f"service gets (ro, rw, z, Z, noexec, nosuid, nodev)"
+        )
+    for named in (source, target, mode):
+        if "%" in named or "$" in named:
+            raise errors.GuardenError(
+                f"the unit source {path}: the service {container!r} mounts {source!r} "
+                f"at {target!r}, and {named!r} carries a systemd specifier or a "
+                f"variable: a mount source, target and options are checked as "
+                f"written, and what systemd expands them to is a host path this "
+                f"check never saw"
+            )
+    if ".." in PurePosixPath(source).parts:
+        raise errors.GuardenError(
+            f"the unit source {path}: the service {container!r} mounts {source!r} at "
+            f"{target}, and a mount source with a `..` component is refused rather "
+            f"than resolved: name the declared volume, a path under it, or one the "
+            f"admin allowed in [mounts] allow"
+        )
+    if kind == "bind":
+        source = posixpath.normpath(source)
     return Mount(kind=kind, source=source, target=target, mode=mode)
 
 
