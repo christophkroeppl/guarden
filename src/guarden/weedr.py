@@ -91,6 +91,7 @@ SERVICE = (
     ("gate", "evaluate the credential gate; change nothing else, and take no /<ref>"),
     ("start", "start a service or one instance; re-evaluates the gate"),
     ("stop", "stop a service or one instance"),
+    ("autostart", "remove a service's boot links without stopping it (off)"),
     ("restart", "restart a service or one instance"),
     ("list", "every service, its identity, its ports, its volumes and its instances"),
     ("status", "one service, its unit state, its publications and its snapshots"),
@@ -320,8 +321,12 @@ def build_parser() -> argparse.ArgumentParser:
         ("start", "the service, or one instance"),
         ("stop", "the service, or one instance"),
         ("restart", "the service, or one instance"),
+        ("autostart", "the service, or one instance"),
     ):
         _add_service_name(top["service"]["verbs"][verb], help_text)
+    top["service"]["verbs"]["autostart"].add_argument(
+        "state", choices=["off"], help="off: remove the service's autostart links"
+    )
 
     cli.add_json(top["service"]["verbs"]["list"])
 
@@ -1253,14 +1258,12 @@ def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
 
 
 def _gate(args) -> int:
-    """Evaluate and record (spec 6.6 step 3); a blocked verdict also unlinks.
+    """Evaluate and record, and change nothing else (spec 6.6 step 3).
 
     It is a mutator verb because the blobs and the store are inside `0700` trees
     only root can read, and it is on the `guarden` sudoers rule precisely because
     it is safe: a wrong verdict recorded here cannot start anything, because
-    `weedr service start` re-evaluates every time. Unlinking autostart on a
-    blocked verdict is the one change beyond the record: a reboot must not
-    start units no gate has passed, and the next start links them again.
+    `weedr service start` re-evaluates every time.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1279,7 +1282,6 @@ def _gate(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
-        service.autostart(resolved.name, None, [])
         raise errors.GuardenError(
             f"{resolved.name} is on the gated track {resolved.track.name!r} and cannot start: "
             f"{verdict.reason}{_plant_tail(resolved.name, verdict)}",
@@ -1318,6 +1320,7 @@ def _start(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1424,6 +1427,7 @@ def _restart(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1461,6 +1465,20 @@ def _stop(args) -> int:
     service.stop_units(resolved.name, resolved.escaped_ref)
     service.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
+    return 0
+
+
+def _autostart(args) -> int:
+    """Remove a service's boot links without stopping its units.
+
+    The deploy's blocked-gate branch calls this after installing: the units
+    are on disk and must not come up at a reboot while the gate is closed,
+    but nothing running is stopped for it.
+    """
+    config = config_mod.load()
+    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    service.autostart(resolved.name, resolved.escaped_ref, [])
+    sys.stdout.write(f"autostart off {resolved.name}\n")
     return 0
 
 
@@ -3376,6 +3394,7 @@ HANDLERS = {
     "weedr service gate": _gate,
     "weedr service start": _start,
     "weedr service stop": _stop,
+    "weedr service autostart": _autostart,
     "weedr service restart": _restart,
     "weedr service build": _build,
     "weedr service commit": _commit,

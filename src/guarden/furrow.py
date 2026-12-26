@@ -1018,6 +1018,10 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
 
     if state == "blocked":
         _install(entry, resolved, target, app)
+        _weedr(
+            "autostart", target,
+            f"the autostart links of {resolved.name} could not be removed", "off",
+        )
         message = (
             f"{label} deployed, waiting for the credential gate — reason: {reason}; "
             "autostart links removed"

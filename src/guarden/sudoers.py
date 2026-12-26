@@ -82,6 +82,7 @@ GUARDEN_MAY = frozenset(
         "weedr service gate",
         "weedr service start",
         "weedr service stop",
+        "weedr service autostart",
         "weedr service restart",
         "weedr service snapshot",
         "weedr service build",
