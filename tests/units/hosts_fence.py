@@ -92,7 +92,7 @@ class HostsFenceTest(unittest.TestCase):
             self.assertIn("shadow.example", hostfence.outside_hostnames(shadowed))
             self.assertEqual(hostfence.merge_hosts(shadowed, []), b"10.0.2.2 shadow.example\n")
 
-    def test_reserved_and_lock(self):
+    def test_reserved_hostnames(self):
         hosts = ("localhost", "foo.localhost", "a.b.localhost", "localhost.localdomain",
                  "ip6-localhost", "ip6-loopback")
         for host in hosts:

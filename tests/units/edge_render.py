@@ -243,7 +243,8 @@ class EdgeRenderTest(unittest.TestCase):
                 self.assertIn(dash, str(caught.exception))
 
     def render_firewall(self, services):
-        c = SimpleNamespace(interface="e0", modules=(), edge=SimpleNamespace(origin_allowlist="off"))
+        c = SimpleNamespace(interface="e0", modules=(),
+                            edge=SimpleNamespace(origin_allowlist="off"))
         with mock.patch("guarden.modules.module_ingress", return_value=[]), \
              mock.patch.object(firewall, "_service_accept_map", return_value={}):
             return firewall.render(c, [], services, [])[0]
@@ -343,8 +344,8 @@ class EdgeRenderTest(unittest.TestCase):
             merged.update(changes)
             modules._check_tunnel_entrypoint(module, "traefik-production", "tunnel_tls_entrypoint",
                                              endpoint, merged,
-                                             set(plain) if plain is not None else {"web", "websecure"},
-                                             {"tcp0"})
+                                             set(plain) if plain is not None
+                                             else {"web", "websecure"}, {"tcp0"})
 
         entry = edgeconf.Entrypoint
 

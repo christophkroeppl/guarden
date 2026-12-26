@@ -126,6 +126,11 @@ class CreatorTest(unittest.TestCase):
             self.assertTrue(check.ok)
             self.assertEqual(podman.call_args[0][0], "myapp")
             self.assertIn("ps", podman.call_args[0])
+        with self.subTest(protects="container check with empty podman stdout is not ok"):
+            with mock.patch.object(creator.service, "_podman") as podman:
+                podman.return_value = mock.Mock(ok=True, stdout="", stderr="", returncode=0)
+                check = creator.container_running("myapp", "myapp-web", mock.Mock(uid=994))
+            self.assertFalse(check.ok)
         with self.subTest(protects="container check without record is not ok"):
             check = creator.container_running("myapp", "myapp-web", None)
             self.assertFalse(check.ok)
