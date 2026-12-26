@@ -9,9 +9,11 @@ suites uses, so the allowlist is measured rather than remembered.
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from guarden import (
     compose,
@@ -1219,7 +1221,8 @@ class SourceCopyExclusionTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "tree"
-            home = root / "home"
+            home = root / "services" / "app-staging" / "home"
+            home.mkdir(parents=True)
             for relative, body in (
                 (".config/systemd/user/web.service.d/x.conf", "ExecStartPre=/bin/sh\n"),
                 (".config/containers/systemd/web.container", "x"),
@@ -1237,7 +1240,8 @@ class SourceCopyExclusionTest(unittest.TestCase):
                 path = source / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(body, encoding="utf-8")
-            service._copy_tree(source, home)
+            with mock.patch.object(paths, "SERVICES", root / "services"):
+                service._copy_source(source, "app-staging", (os.getuid(), os.getgid()))
             for relative in (
                 ".config",
                 ".local",
