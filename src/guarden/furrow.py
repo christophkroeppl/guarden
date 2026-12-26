@@ -661,9 +661,19 @@ def _services_with_ref(project: str, asked: names.Resolved, failed: dict[str, in
 
 
 def _weedr_drop(resolved: names.Resolved) -> None:
+    """A second drop, or the cap that makes room for another preview, may have taken the
+    instance since it was listed. The cap does not hold this lock, so the record is
+    read after a removal that failed and not before it."""
     target = f"{resolved.name}/{resolved.ref}"
     with conf.lock(_deploy_lock(resolved)):
-        _weedr("remove", target, f"dropping the preview instance {target}")
+        try:
+            _weedr("remove", target, f"dropping the preview instance {target}")
+        except errors.GuardenError:
+            record = registry.load(resolved.name)
+            if record is not None and resolved.escaped_ref in record.instances:
+                raise
+            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} was already gone\n")
+            return
     sys.stdout.write(f"dropped the instance {resolved.ref} of {resolved.name}\n")
 
 
