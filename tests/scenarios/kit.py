@@ -1,0 +1,231 @@
+import re
+import shlex
+from pathlib import Path
+
+from driver import local_run, tree
+
+K = {"uids": {}}
+SERVE = """#!/bin/sh
+[ -e /data/marker ] || cat /srv/version.txt > /data/marker
+[ -e /bulk/bulkmarker ] || printf 'bulk-%s\\n' "$(cat /srv/version.txt)" > /bulk/bulkmarker
+fp() { [ -f "/run/secrets/$1" ] && sha256sum "/run/secrets/$1" | cut -d' ' -f1 | sed "s/^/$2=/"; }
+while true; do
+{ printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n'
+printf 'version=%s\\nuid=%s\\nplain=%s\\nmarker=%s\\nbulk=%s\\n' "$(cat /srv/version.txt)" \\
+  "$(id -u)" "${PLAIN:-none}" "$(cat /data/marker)" "$(cat /bulk/bulkmarker)"
+[ -f /etc/app/app.conf ] && printf 'config=%s\\n' "$(head -n1 /etc/app/app.conf)"
+fp DB_PASSWORD dbfp; fp API_TOKEN tokfp
+} | nc -l -p 8080
+done
+"""
+CONTAINERFILE = """FROM docker.io/library/alpine:3.20
+RUN adduser -D -u 10001 appuser
+COPY src/version.txt /srv/version.txt
+COPY src/serve.sh /srv/serve.sh
+USER 10001
+CMD ["/bin/sh", "/srv/serve.sh"]
+"""
+SCHEMA_HEAD = "// @defaultSensitive=false\n// @defaultRequired=infer\n\n"
+SCHEMA_DB = SCHEMA_HEAD + "// DB_PASSWORD=EXAMPLE-not-real\n//   @required\n"
+SCHEMA_DB += "//   @sensitive\n//   @example changeme\n"
+SCHEMA_TOKEN = SCHEMA_HEAD + "// API_TOKEN=\n//   @sensitive\n//   @example example-token\n"
+
+
+def _env(name, prefix, gated, weight, keep, kind, fork, cap=None):
+    rows = [f'name = "{name}"', 'expose = "edge"', f'host_prefix = "{prefix}"',
+            f"gated = {str(gated).lower()}", f"weight = {weight}", "free_limit = 0.10",
+            f"keep_last = {keep}", f'kind = "{kind}"', f'fork_from = "{fork}"']
+    return "[[environments]]\n" + "\n".join(rows + ([f"cap = {cap}"] if cap else [])) + "\n"
+
+
+HOST_TOML = """[host]
+domain = "example.com"
+interface = ""
+admin_user = "operator"
+[ingress]
+alias = ""
+publication_range = [20000, 32767]
+[network]
+backend = "pasta"
+pasta_options = [ "--map-gw", "--ipv4-only", "-a", "10.0.2.100", "-n", "24", "-g", "10.0.2.2" ]
+[build]
+lanes = 1
+[modules]
+enabled = []
+""" + _env("production", "", True, 1000, 7, "slot", "") \
+    + _env("staging", "staging.", False, 100, 0, "slot", "production") \
+    + _env("preview", "preview.", False, 10, 0, "instance", "staging", cap=3)
+SETUP_HEAD = """set -e
+getent group guarden >/dev/null || groupadd --system guarden
+getent group operator >/dev/null || groupadd --system operator
+id -u operator >/dev/null 2>&1 || useradd --system --create-home --gid operator \\
+  --shell /bin/bash operator
+install -d -m 0755 /etc/guarden
+cat > /etc/guarden/guarden.toml <<'TOML'
+"""
+SETUP_TAIL = """TOML
+chown root:guarden /etc/guarden/guarden.toml
+chmod 0640 /etc/guarden/guarden.toml
+install -D -m 0644 /home/ubuntu/guarden/src/guarden/templates/podlet.release \\
+  /etc/guarden/podlet.release
+"""
+SSHD_OPERATOR = """set -e
+cat > /etc/ssh/sshd_config.d/60-guarden-poke.conf <<'EOF'
+Match User hose
+    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AllowTcpForwarding no
+    X11Forwarding no
+    PermitTTY no
+EOF
+cat > /usr/local/sbin/guarden-hose-shell <<'EOS'
+#!/bin/sh
+[ -n "$2" ] || exit 1
+printf '%s' "$2" | grep -Eq '^/usr/lib/guarden/bin/hose --project [a-z0-9-]+$' || exit 1
+exec /bin/sh -c "$2"
+EOS
+chmod 0755 /usr/local/sbin/guarden-hose-shell
+install -d -m 0755 /run/sshd
+sshd -t
+usermod --shell /usr/local/sbin/guarden-hose-shell hose
+rm -f /etc/systemd/system/ssh.socket.d/60-guarden-poke.conf
+systemctl unmask ssh.socket 2>/dev/null || true
+systemctl daemon-reload
+systemctl restart ssh.socket
+"""
+
+
+def ev(*parts):
+    return " | ".join(p.strip()[-700:] for p in parts if p and p.strip())
+
+
+def R(c, argv, name=None, want=0, input=None, timeout=180):
+    rc, out, err = c.vm.run(argv, input=input, timeout=timeout)
+    if name:
+        c.check(name, rc == want, f"rc={rc} {ev(out, err)}")
+    return rc, out, err
+
+
+def cat(c, path):
+    return c.vm.run(["cat", path], timeout=30)[1]
+
+
+def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worker=False,
+              project="shop", containerfile=None, serve=None, image="localhost/shop-web:latest",
+              broken_manifest=False):
+    home = f"/var/lib/guarden/services/{svc}/home"
+    web = ["[Unit]", "Description=shop web", "", "[Container]", f"Image={image}",
+           "Volume=data:/data", "Volume=chainstate:/bulk", f"Volume={home}/etc/app:/etc/app:ro"]
+    if plain is not None:
+        web.append(f"Environment=PLAIN={plain}")
+    man = ["project: " + project, "units: .guarden/quadlet/", "state:", "  - data",
+           "bulk:", "  - chainstate", "build:", "  - container: web",
+           f"    image: {image}", "    context: .",
+           "    dockerfile: Containerfile", "config_files:",
+           "  - source: .guarden/templates/app.conf.j2", "    target: /etc/app/app.conf",
+           "ports:", "  - container: web", "    port: 8080"]
+    if db or token:
+        man.append("schema: .guarden/.env.schema")
+    if broken_manifest:
+        man.append("boguskey: true")
+    files = {".guarden/service.yml": "\n".join(man) + "\n",
+             ".guarden/quadlet/web.container": "\n".join(web) + "\n",
+             "Containerfile": containerfile or CONTAINERFILE, "src/version.txt": version + "\n",
+             "src/serve.sh": serve or SERVE,
+             ".guarden/templates/app.conf.j2": f"mode={cfg} domain=" + "{{ domain }}\n"}
+    if worker:
+        files[".guarden/quadlet/worker.container"] = \
+            f"[Container]\nImage={image}\nExec=sleep infinity\n"
+    if db or token:
+        files[".guarden/.env.schema"] = (SCHEMA_DB if db else "") + (SCHEMA_TOKEN if token else "")
+    return files
+
+
+def poke(c, ref, files, sha):
+    return (*c.vm.poke(c.vm.workdir / "poke_key", ref, sha, tree(files)), sha)
+
+
+def reg(c, svc):
+    return cat(c, f"/var/lib/guarden/registry/{svc}.toml")
+
+
+def body(c, svc):
+    match = re.search(r"\[publication\]\nweb = (\d+)", reg(c, svc))
+    if not match:
+        return ""
+    url = f"http://127.0.0.1:{match.group(1)}/"
+    return c.vm.run(["curl", "-fsS", "-m", "5", url], timeout=30)[1]
+
+
+def wait_body(c, svc, needles, timeout=180):
+    def probe():
+        text = body(c, svc)
+        return text if all(n in text for n in needles) else None
+    return c.wait_for(probe, timeout=timeout) or body(c, svc)
+
+
+def fp_line(text, name):
+    match = re.search(rf"^{name}=([0-9a-f]+)", text, re.M)
+    return match.group(1) if match else ""
+
+
+def podman_as(c, svc, *args):
+    uid = c.vm.run(["id", "-u", svc], timeout=30)[1].strip()
+    home = f"/var/lib/guarden/services/{svc}/home"
+    shell = (f"cd {home} && runuser -u {svc} -- env HOME={home} "
+             f"XDG_RUNTIME_DIR=/run/user/{uid} podman {shlex.join(args)}")
+    return c.vm.run(shell, timeout=120)
+
+
+def info(c, svc, container="web"):
+    rc, out, err = podman_as(c, svc, "inspect", "--format",
+                             "{{.State.Pid}} {{.Id}} {{.Image}}", f"{svc}-{container}")
+    return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
+
+
+def ssh_hose(c, command, port="22"):
+    argv = c.vm.ssh_argv(c.vm.workdir / "poke_key", command, port)
+    return local_run(argv, timeout=60)
+
+
+def setup_host(c, project="shop", environments="main=staging,release=production",
+               repository="https://example.invalid/shop.git", toml=None):
+    rc, out, err = c.vm.run(SETUP_HEAD + (toml or HOST_TOML) + SETUP_TAIL, timeout=300)
+    c.must(rc == 0, f"host config setup rc={rc}: {ev(out, err)}")
+    for phase in ("packages", "install"):
+        rc, out, err = c.vm.run("cd /home/ubuntu/guarden && PYTHONPATH=src GUARDEN_PREFIX=/ "
+                                f"python3 -m guarden.soil {phase} --apply", timeout=1200)
+        c.check(f"soil {phase} --apply", rc == 0, ev(out, err))
+        c.must(rc == 0, f"soil {phase} rc={rc}: {ev(out, err)}")
+    rc, out, err = R(c, ["weedr", "module", "add", "gate-traefik"], timeout=300)
+    c.must(rc == 0 or "already" in out + err, f"module add gate-traefik rc={rc}: {ev(out, err)}")
+    rc, out, err = R(c, ["weedr", "project", "add", project, "--repository", repository,
+                         "--environments", environments], timeout=120)
+    c.must(rc == 0 or "already" in out + err, f"project add rc={rc}: {ev(out, err)}")
+    key = c.vm.workdir / "poke_key"
+    if not key.exists():
+        rc, out, err = local_run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
+                                  "-C", "shop-ci", "-f", str(key)])
+        c.must(rc == 0, f"ssh-keygen rc={rc}: {ev(out, err)}")
+    K["pubkey"] = Path(str(key) + ".pub").read_text().strip()
+    rc, out, err = R(c, ["weedr", "project", "grant", project, K["pubkey"]], timeout=120)
+    c.must(rc == 0 and ("granted" in out or "already" in out),
+           f"project grant rc={rc}: {ev(out, err)}")
+    rc, out, err = ssh_hose(c, "check", port="22")
+    c.check("ssh poke works out of the box (#18)", rc == 0, ev(out, err),
+            defect="#18: hose shell is nologin and sshd has no Match User hose block, so the "
+                   "forced command never runs; operator sshd config + hose shell below")
+    rc, out, err = c.vm.run(SSHD_OPERATOR, timeout=180)
+    c.must(rc == 0, f"operator sshd/hose config rc={rc}: {ev(out, err)}")
+    seen = []
+
+    def listen():
+        text = c.vm.run(["ss", "-ltn"], timeout=30)[1]
+        seen.append(text)
+        return text if ":22 " in text or text.rstrip().endswith(":22") else None
+    got = c.wait_for(listen, timeout=120)
+    c.must(got, f"sshd never listened on 22; last listeners: {ev(seen[-1] if seen else '')}")
+    rc, out, err = ssh_hose(c, "check")
+    c.must(rc == 0, f"ssh hose check rc={rc}: {ev(out, err)}")
+    return K["pubkey"]

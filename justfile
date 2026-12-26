@@ -11,8 +11,8 @@ test:
     tests/lxc.sh run
 
 # run one test file in the VM: just test-one t30-create
-test-one pattern:
-    tests/lxc.sh run {{pattern}}
+test-one pattern *args:
+    @case "{{pattern}}" in s[1-7]) python3 tests/scenarios/driver.py {{pattern}} {{args}} ;; *) tests/lxc.sh run {{pattern}} {{args}} ;; esac
 
 # cut a fresh machine per test file, whatever any suite declares
 test-fresh:
