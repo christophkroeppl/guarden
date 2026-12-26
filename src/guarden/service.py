@@ -26,7 +26,6 @@ from __future__ import annotations
 
 import json
 import os
-import posixpath
 import re
 import shutil
 import stat
@@ -511,19 +510,9 @@ def _create(
         )
         if source.kind == "poke" and source.sha and not resolved.escaped_ref:
             existing.deployed_sha = source.sha
-        credentials_mod.materialise(resolved.name)
         with conf.lock("registry"):
             registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
-
-        def install() -> list[str]:
-            with _render_source(directory, resolved.track.name) as staged:
-                if one_service:
-                    _flatten_one_service(
-                        staged, tree, shipped, resolved.track.name, domain=config.domain
-                    )
-                return units.install(staged, resolved.name, resolved.escaped_ref)
-
-        return outcome, install if source.kind != "module" else None
+        return outcome, None
 
     fresh = bool(resolved.escaped_ref) and (
         existing is None or resolved.escaped_ref not in existing.instances
@@ -573,8 +562,8 @@ def _create(
     if source.kind == "poke" and source.sha and not resolved.escaped_ref:
         record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
-    if source_hash and not resolved.escaped_ref:
-        record.source_hash = source_hash
+    if not resolved.escaped_ref:
+        record.source_hash = None
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
@@ -594,8 +583,8 @@ def _create(
 
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         previews.register(resolved, record, now)
-    if source_hash and resolved.escaped_ref:
-        record.instances[resolved.escaped_ref].source_hash = source_hash
+    if resolved.escaped_ref and resolved.escaped_ref in record.instances:
+        record.instances[resolved.escaped_ref].source_hash = None
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
@@ -630,12 +619,16 @@ def _create(
     _save_urls(record, manifest, resolved.escaped_ref or "")
 
     def install() -> list[str]:
-        with _render_source(directory, resolved.track.name) as staged:
+        with _render_source(
+            directory, resolved.track.name, [entry.source for entry in manifest.config_files]
+        ) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
                 )
-            return units.install(staged, resolved.name, resolved.escaped_ref)
+            return units.install(
+                staged, resolved.name, resolved.escaped_ref, source_hash or None
+            )
 
     return outcome, install if source.kind != "module" else None
 
@@ -1130,7 +1123,9 @@ def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
     schema: set[str] = set()
     variables: dict[str, set[str]] = {}
     for root, document in zip(roots, documents, strict=True):
-        with _render_source(root, environment) as staged:
+        with _render_source(
+            root, environment, [entry.source for entry in document.config_files]
+        ) as staged:
             inputs = [staged / ".guarden", staged / "compose.yaml"]
             inputs += [staged / document.schema] if document.schema else []
             for source in inputs:
@@ -1241,6 +1236,7 @@ def _converged(
             paths.volume(record.service, volumes.SUBVOLUME, volume, resolved.escaped_ref)
             / paths.SNAPSHOTS
         )
+        or volumes.snapshots_planted(record.service, volume, resolved.escaped_ref)
         for volume in manifest.state
     ):
         return False
@@ -1902,7 +1898,9 @@ def _refuse_links(paths_read: Iterable[Path]) -> None:
 
 
 @contextmanager
-def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
+def _render_source(
+    directory: Path, environment: str | None, config_files=()
+) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1955,17 +1953,34 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     which is what `_reap_staging` takes over — best effort, and on the terms
     its own docstring states.
     """
-    if paths.SERVICES not in directory.parents:
+    sources = [Path(source) for source in config_files]
+    if paths.SERVICES not in directory.parents and not sources:
         yield directory
         return
-    relative = directory.relative_to(paths.SERVICES)
-    parent = paths.RENDER_SOURCE / relative.parts[0]
-    home = paths.SERVICES / relative.parts[0] / "home"
-    try:
-        app_relative = directory.relative_to(home)
-    except ValueError:
+    if paths.SERVICES in directory.parents:
+        relative = directory.relative_to(paths.SERVICES)
+        parent = paths.RENDER_SOURCE / relative.parts[0]
+        home = paths.SERVICES / relative.parts[0] / "home"
+        try:
+            app_relative = directory.relative_to(home)
+        except ValueError:
+            home = directory
+            app_relative = Path(".")
+    else:
+        parent = paths.RENDER_SOURCE / "staged"
         home = directory
         app_relative = Path(".")
+    schema_texts: dict[Path, str] = {}
+    schema = _schema_in(directory, environment)
+    if schema is not None:
+        try:
+            schema_texts = {
+                source.relative_to(home): text
+                for source, text in secretschema.sources(schema, root=home).items()
+            }
+        except ValueError:
+            yield directory
+            return
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
@@ -1978,95 +1993,27 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)
                 )
-        staged_templates: list[Path] = []
-        for source in _config_file_sources(directory, environment):
-            if servicetree.read(directory / source) is not None:
-                servicetree.copy(
-                    directory / source, stage / app_relative / source, (0, 0)
-                )
-                staged_templates.append(source)
-        _stage_template_includes(directory, stage / app_relative, staged_templates)
+        staged_dirs: set[Path] = set()
+        for source in sources:
+            if source.parent in staged_dirs:
+                continue
+            staged_dirs.add(source.parent)
+            for name in servicetree.names(directory / source.parent):
+                candidate = source.parent / name
+                if servicetree.is_regular(directory / candidate):
+                    servicetree.copy(
+                        directory / candidate, stage / app_relative / candidate, (0, 0)
+                    )
         _refuse_links([stage, *sorted(stage.rglob("*"))])
-        schema = _schema_in(directory, environment)
-        if schema is not None:
-            for source, text in secretschema.sources(schema, root=home).items():
-                target = stage / source.relative_to(home)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(text.encode())
+        for relative_source, text in schema_texts.items():
+            target = stage / relative_source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode())
         for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
-
-
-def _included_template(rel: Path, referenced: str) -> Path | None:
-    if referenced.startswith(("./", "../")) or referenced in (".", ".."):
-        joined = posixpath.normpath(posixpath.join(rel.parent.as_posix(), referenced))
-    else:
-        joined = posixpath.normpath(referenced)
-    if joined.startswith("/") or joined == ".." or joined.startswith("../"):
-        return None
-    return Path(joined)
-
-
-def _stage_template_includes(
-    directory: Path, stage_app: Path, templates: list[Path]
-) -> None:
-    try:
-        import jinja2
-        import jinja2.meta
-    except ImportError:
-        return
-    seen = set(templates)
-    queue = list(templates)
-    while queue:
-        rel = queue.pop(0)
-        body = servicetree.read(directory / rel)
-        if body is None:
-            continue
-        try:
-            parsed = jinja2.Environment().parse(body.decode("utf-8"))
-        except (jinja2.TemplateSyntaxError, UnicodeDecodeError):
-            continue
-        for referenced in jinja2.meta.find_referenced_templates(parsed):
-            if referenced is None:
-                sys.stderr.write(
-                    errors.warn(
-                        f"{directory / rel}: a template is included dynamically, so "
-                        f"what it includes is not staged for the renderer"
-                    )
-                    + "\n"
-                )
-                continue
-            target = _included_template(rel, referenced)
-            if target is None:
-                sys.stderr.write(
-                    errors.warn(
-                        f"{directory / rel}: it includes {referenced!r}, which is "
-                        f"outside the tree, so it is not staged for the renderer"
-                    )
-                    + "\n"
-                )
-                continue
-            if target in seen:
-                continue
-            seen.add(target)
-            if servicetree.read(directory / target) is None:
-                continue
-            if servicetree.read(stage_app / target) is None:
-                servicetree.copy(directory / target, stage_app / target, (0, 0))
-            queue.append(target)
-
-
-def _config_file_sources(directory: Path, environment: str | None) -> list[Path]:
-    path = _manifest_in(directory, environment)
-    try:
-        document = yaml.safe_load(_read_manifest_text(path))
-        entries = manifest_mod._config_files(document.get("config_files", []), path)
-    except (errors.GuardenError, UnicodeDecodeError, yaml.YAMLError, AttributeError):
-        return []
-    return [Path(entry.source) for entry in entries]
 
 
 def _schema_in(directory: Path, environment: str | None) -> Path | None:
@@ -2920,7 +2867,16 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root, record.environment) as staged:
+            try:
+                entries = [
+                    entry.source
+                    for entry in manifest_mod.read(
+                        _manifest_in(root, record.environment)
+                    ).config_files
+                ]
+            except errors.GuardenError:
+                entries = []
+            with _render_source(root, record.environment, entries) as staged:
                 yield staged
             return
     raise errors.GuardenError(

@@ -50,7 +50,9 @@ stage_life() {
             "[Container]" "Image=localhost/life-web:latest" \
             "Exec=sleep infinity"
     fi
-    seed "$staged/templates/app.conf.j2" "mode=cfg1 domain={{ domain }}"
+    seed "$staged/templates/app.conf.j2" \
+        '{% include "templates/head.j2" %}mode=cfg1 domain={{ domain }}'
+    seed "$staged/templates/head.j2" "head=included"
     seed "$staged/.guarden/.env.schema" \
         "// @defaultSensitive=false" "// @defaultRequired=infer" "" \
         "// API_TOKEN=" "//   @sensitive" "//   @example example-token"
@@ -81,6 +83,7 @@ assert_exit 0
 assert_stdout_has "$svc-web"
 assert_stdout_has "$svc-worker"
 assert_file_has "$home/etc/app/app.conf" "mode=cfg1"
+assert_file_has "$home/etc/app/app.conf" "head=included"
 
 printf 'marker-v1\n' >"$volume/data/marker"
 run weedr service snapshot $svc
@@ -108,24 +111,57 @@ assert_exit 0
 assert_stdout_has "$svc-web"
 assert_stdout_lacks "$svc-worker"
 
-# A stale unit that is there — file and running container — is finished by
-# the next ingest of the same tree: stopped and removed from podman before
-# its file goes, web untouched.
+# A stale unit that is there — file and running container, under an explicit
+# name no derivation would give it — is finished by the next ingest: found by
+# its systemd unit label, stopped and removed before its file goes.
 seed "$quadlet/ghost.container" \
     "[Container]" "Image=localhost/life-web:latest" \
-    "ContainerName=$svc-ghost" "Exec=sleep infinity"
+    "ContainerName=ghostexplicit" "Exec=sleep infinity"
 run systemctl --user --machine ${svc}@ daemon-reload
 assert_exit 0
 run systemctl --user --machine ${svc}@ start ghost
 assert_exit 0
 podman_ps $svc
-assert_stdout_has "$svc-ghost"
-run weedr service ingest $svc --from poke life@bbbb002
+assert_stdout_has "ghostexplicit"
+stage_life bbbb003 0
+sed -i 's/cfg1/cfg9/g' /var/lib/guarden/staging/life/bbbb003/templates/app.conf.j2
+run weedr service ingest $svc --from poke life@bbbb003
 assert_exit 0
 assert_file_missing "$quadlet/ghost.container"
 podman_ps $svc
 assert_stdout_has "$svc-web"
-assert_stdout_lacks "$svc-ghost"
+assert_stdout_lacks "ghostexplicit"
+
+# A renamed pod: the old pod unit is stopped (its members with it, said in
+# one line), its file goes, and a plain ingest leaves the service to be
+# started again by hand.
+assert_file_exists "$quadlet/life.pod"
+stage_life bbbb004 0
+printf '%s\n' "pod:" "  name: life2" >>/var/lib/guarden/staging/life/bbbb004/.guarden/service.yml
+run weedr service ingest $svc --from poke life@bbbb004
+assert_exit 0
+assert_stderr_has "stale pod"
+assert_file_missing "$quadlet/life.pod"
+run weedr service start $svc
+assert_exit 0
+podman_ps $svc
+assert_stdout_has "$svc-web"
+
+# An install that fails after the record is saved leaves the deployed hash
+# empty, so the next ingest — even of the previous commit — repairs it.
+stage_life cccc999 0
+printf '%s\n' '{% if %}' >/var/lib/guarden/staging/life/cccc999/templates/app.conf.j2
+run weedr service ingest $svc --from poke life@cccc999
+assert_exit 1
+assert_stderr_has "is not a template"
+assert_file_exists "/var/lib/guarden/registry/$svc.toml"
+assert_file_lacks "/var/lib/guarden/registry/$svc.toml" "source_hash"
+run weedr service ingest $svc --from poke life@bbbb004
+assert_exit 0
+run weedr service start $svc
+assert_exit 0
+podman_ps $svc
+assert_stdout_has "$svc-web"
 
 # The removal sets the volume aside, snapshots and all, and stops the user
 # manager (#21, #23).

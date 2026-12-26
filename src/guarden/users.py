@@ -223,7 +223,9 @@ def _wait_for(test: Callable[[], bool], failure: str, timeout: float = 30.0) -> 
 
 def _enable_linger(name: str, uid: int) -> None:
     tool.run(["loginctl", "enable-linger", name])
-    result = tool.call(["systemctl", "start", f"user@{uid}.service"])
+    result = tool.call(
+        ["systemctl", "start", f"user@{uid}.service"], bounded=f"systemctl of {name}"
+    )
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -236,7 +238,10 @@ def _enable_linger(name: str, uid: int) -> None:
     def answering() -> bool:
         if not bus.is_socket():
             return False
-        active = tool.call(["systemctl", "is-active", f"user@{uid}.service"])
+        active = tool.call(
+            ["systemctl", "is-active", f"user@{uid}.service"],
+            bounded=f"systemctl of {name}",
+        )
         return active.stdout.strip() == "active"
 
     _wait_for(
@@ -304,7 +309,9 @@ def destroy(name: str, uid: int) -> None:
     takes the process away; `userdel` then does its work.
     """
     tool.run(["loginctl", "disable-linger", name])
-    stopped = tool.call(["systemctl", "stop", f"user@{uid}.service"])
+    stopped = tool.call(
+        ["systemctl", "stop", f"user@{uid}.service"], bounded=f"systemctl of {name}"
+    )
     if not stopped.ok and stopped.returncode != 5:
         detail = errors.oneline(stopped.stderr.strip() or stopped.stdout.strip())
         raise errors.GuardenError(

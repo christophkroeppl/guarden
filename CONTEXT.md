@@ -179,7 +179,10 @@ _Avoid_: DSN, connection string
 `.guarden/service.yml` at the root of an app, and an app is a directory in a project's tree. The
 only thing an app declares about itself: units, the pod, state, declared edges, requested ports,
 routes, widgets, the shape of its secrets, which of them arrive as environment variables
-(`env:`), and the rule for a cloned copy of its data (`scrub:`).
+(`env:`), and the rule for a cloned copy of its data (`scrub:`). A `config_files:` template may
+include only regular files in its own directory: that directory is staged whole, not recursively,
+for every render — at a deploy and at a later start alike — and root does not parse the template
+to learn what it includes.
 _Avoid_:  config, spec
 
 **state volume**:
