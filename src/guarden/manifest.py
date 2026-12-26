@@ -578,7 +578,11 @@ def read(path: Path, domain: str = "") -> Manifest:
         raise errors.GuardenError(f"the manifest {path} does not exist") from None
     except OSError as exc:
         raise errors.GuardenError(f"the manifest {path} could not be read: {exc.strerror}") from exc
+    return loads(raw, path, domain)
 
+
+def loads(raw: bytes, path: Path, domain: str = "") -> Manifest:
+    """The document `path` held, for a caller that opens the file itself."""
     document = load_yaml(raw, f"the manifest {path}")
 
     try:

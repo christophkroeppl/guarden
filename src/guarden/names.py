@@ -74,6 +74,19 @@ class Resolved:
     escaped_ref: str | None
     defaulted: bool
 
+    @property
+    def deploy_lock(self) -> str:
+        """`deploy-<service>`, or `deploy-<service>-<escaped-ref>` for one instance.
+
+        One deploy, fork or rollback holds this from its first step to its last. An
+        instance takes its own because a `kind = "instance"` track deploys every
+        instance separately, and one lock per service would serialise the whole
+        track's previews behind each other.
+        """
+        if self.escaped_ref:
+            return f"deploy-{self.name}-{self.escaped_ref}"
+        return f"deploy-{self.name}"
+
 
 def validate(name: str, what: str = "service name") -> str:
     """The three rules a whole name must satisfy, in the order they are reported."""

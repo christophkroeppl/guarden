@@ -2960,6 +2960,7 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         )
 
     volumes.refuse_planted(resolved.name, record)
+    asides = volumes.replaced(resolved.name, record)
     printed = [f"removed {resolved.name}"]
     stop_units(resolved.name)
 
@@ -2972,6 +2973,11 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         servicetree.move(source, target)
         printed.append(f"moved the {volume.kind} volume {volume.name} to {target}")
+    for aside in asides:
+        target = paths.removed(resolved.name, when, aside.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        servicetree.move(aside, target)
+        printed.append(f"moved the replaced volume {aside.name} to {target}")
 
     edges.release_urls(record, "")
     users.destroy(resolved.name, record.uid)

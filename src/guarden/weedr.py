@@ -1172,6 +1172,9 @@ def _purge_volumes(resolved) -> None:
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
         sys.stdout.write(f"  {volume.kind} {volume.name} {where}\n")
+    asides = volumes.replaced(resolved.name, record)
+    for aside in asides:
+        sys.stdout.write(f"  replaced earlier {aside}\n")
     if not sys.stdin.isatty():
         raise errors.GuardenError(
             "weedr service purge needs a terminal to confirm at, and stdin is not one",
@@ -1181,6 +1184,8 @@ def _purge_volumes(resolved) -> None:
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, volume.name, owner)
         servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
+    for aside in asides:
+        volumes.destroy(aside, owner)
 
 
 def _purge(args) -> int:
@@ -2072,7 +2077,6 @@ def _clone_remove(args) -> int:
 
 def _clone_dump(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
     source = None
     if args.source is not None:
         name, separator, container = args.source.partition(":")
@@ -2083,23 +2087,21 @@ def _clone_dump(args) -> int:
                 errors.REJECTED_INPUT,
             )
         source = (name.strip(), container.strip())
-    for line in clone.dump(service, args.database, args.out, source, list(config.tracks)):
+    for line in clone.dump(args.name, args.database, args.out, source, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 
 
 def _clone_transform(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
-    for line in clone.transform(service, args.source, args.out):
+    for line in clone.transform(args.name, args.source, args.out, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 
 
 def _clone_load(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
-    for line in clone.load(service, args.database, args.source):
+    for line in clone.load(args.name, args.database, args.source, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 
