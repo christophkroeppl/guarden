@@ -33,7 +33,8 @@ def instances(c):
     try:
         doc = tomllib.loads(reg(c, "shop-preview"))
     except Exception as exc:
-        return {"error": str(exc)}
+        c.must(False, f"registry shop-preview does not parse: {exc}: "
+                      f"{ev(reg(c, 'shop-preview'))}")
     return doc.get("instances", {})
 
 
@@ -57,6 +58,17 @@ def wait_inst(c, ref, needles, timeout=180):
         text = inst_body(c, ref)
         return text if all(n in text for n in needles) else None
     return c.wait_for(probe, timeout=timeout) or inst_body(c, ref)
+
+
+def routed(files):
+    files = dict(files)
+    files[".guarden/service.yml"] += ("routes:\n  - container: web\n    port: 8080\n"
+                                      "    host: shop.example.com\n")
+    return files
+
+
+def preview_edge_path(ref):
+    return f"/{ref}/"
 
 
 def inst_dir(c, escaped):
@@ -89,13 +101,55 @@ def staging(c):
 
 
 def preview_x(c):
-    rc, out, err, _ = next_sha(c, "feature/x", make_tree("shop-preview", "vx", config=False))
+    rc, out, err, _ = next_sha(c, "feature/x",
+                               routed(make_tree("shop-preview", "vx", config=False)))
     c.check("preview x poke rc", rc == 0, ev(out, err))
     text = wait_inst(c, "feature/x", ["version=vx", "marker=v1"])
     c.check("preview x serves vx on forked staging data (marker=v1)",
             "version=vx" in text and "marker=v1" in text, ev(text))
     refs = inst_refs(c)
     c.check("preview x registered alone", refs == ["feature/x"], str(refs))
+    R(c, ["soil", "sysctl", "--apply"], "sysctl apply (route_localnet for DNAT)",
+      timeout=300)
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
+      "roots sync for edge routes", timeout=300)
+    R(c, ["weedr", "service", "start", "traefik-production"], "edge starts", timeout=300)
+    blob = "/etc/guarden/creds/shop-preview/GUARDEN_BASICAUTH.cred"
+    rc, pw, err = c.vm.run(["systemd-creds", "decrypt", "--with-key=host", blob], timeout=60)
+    c.must(rc == 0 and pw.strip(), f"preview basicauth blob decrypt rc={rc}: {ev(err, pw)}")
+    pw = pw.strip()
+
+    seen_edge = {}
+
+    def edge(path, auth=False):
+        argv = ["curl", "-sk", "-o", "-", "-w", "\n%{http_code}", "-m", "12",
+                "--resolve", f"preview.shop.example.com:443:{c.vm.addr}",
+                f"https://preview.shop.example.com{path}"]
+        if auth:
+            argv.insert(2, f"shop-preview:{pw}")
+            argv.insert(2, "-u")
+        rc2, out2, err2 = local_run(argv, timeout=60)
+        body, _, code = out2.rpartition("\n")
+        seen_edge.update(rc=rc2, code=code.strip(), err=err2.strip())
+        return code.strip(), body, rc2
+
+    def no_login_401():
+        code, _body, _rc = edge(preview_edge_path("feature/x"))
+        return code == "401"
+
+    c.check("preview via edge: 401 without login",
+            bool(c.wait_for(no_login_401, timeout=120)), f"last={seen_edge}")
+
+    def vx_via_edge():
+        code, body, _rc = edge(preview_edge_path("feature/x"), auth=True)
+        return body if code == "200" and "version=vx" in body else None
+
+    seen = c.wait_for(vx_via_edge, timeout=120)
+    c.check("preview via edge with login serves vx", seen is not None,
+            f"last={seen_edge} {ev(seen or '')}")
+    code, body, _rc = edge("/feature/x2/", auth=True)
+    c.check("sibling path /feature/x2/ not captured by preview x route",
+            code == "404" and "version=vx" not in body, f"code={code} {ev(body)}")
 
 
 def preview_y(c):
@@ -151,7 +205,8 @@ def rollback(c):
     c.check("staging serves v1 after rollback", "version=v1" in text and "marker=v1" in text,
             ev(text))
     ctext = inst_body(c, "c")
-    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext))
+    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext),
+            defect=S.get("backslash_snapper"))
 
 
 def pin_cleanup(c):
@@ -167,12 +222,14 @@ def pin_cleanup(c):
     sid = f"shop-staging:data@{n1}"
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
-    R(c, ["weedr", "pin", "sync"], "pin sync marks snapshot", timeout=300)
+    rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
+    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}",
+            defect=S.get("backslash_snapper"))
     entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}")
+            f"n1={n1_entry}", defect=S.get("backslash_snapper"))
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -183,7 +240,8 @@ def pin_cleanup(c):
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
+            defect=S.get("backslash_snapper"))
     symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
                                   for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
@@ -195,24 +253,40 @@ def pin_cleanup(c):
 
 
 def cap(c):
-    for ref, ver in (("b", "vb"), ("c", "vc")):
-        rc, out, err, _ = next_sha(c, ref, make_tree("shop-preview", ver, config=False))
-        c.check(f"preview {ref} poke rc", rc == 0, ev(out, err))
+    rc, out, err, _ = next_sha(c, "b", make_tree("shop-preview", "vb", config=False))
+    c.check("preview b poke rc", rc == 0, ev(out, err))
+    rc, out, err, _ = next_sha(c, "c", make_tree("shop-preview", "vc", config=False))
+    symptom_cap = rc != 0 and "Unknown config" in out + err
+    S["backslash_snapper"] = (
+        "#new: snapper cannot address instance configs whose names contain a "
+        "backslash (paths.py:205 naming; volumes.py:295 delete-config Unknown "
+        "config), so cap eviction of feature/x fails and preview c is never created"
+        if symptom_cap else None)
+    c.check("preview c poke rc", rc == 0, ev(out, err), defect=S["backslash_snapper"])
     refs = inst_refs(c)
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
-            str(refs))
+            str(refs), defect=S["backslash_snapper"])
     xdir = inst_dir(c, "feature\\x2fx")
-    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}")
+    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}",
+            defect=S["backslash_snapper"])
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
-        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text))
+        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text),
+                defect=S["backslash_snapper"] if ref == "c" else None)
 
 
 def drop(c):
+    rc, out, err = c.vm.run(["weedr", "service", "remove", "shop-preview"], timeout=300)
+    refs_now = inst_refs(c)
+    c.check("remove service with live instances refused naming them, instances intact",
+            rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
+            f"rc={rc} refs={refs_now} {ev(out, err)}",
+            defect=S.get("backslash_snapper"))
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
-    c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs))
+    c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs),
+            defect=S.get("backslash_snapper"))
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
@@ -228,7 +302,8 @@ def drop(c):
     ydir = inst_dir(c, "feature\\x2fy")
     c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}", defect=drop_defect)
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
-    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text))
+    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
+            defect=S.get("backslash_snapper"))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging untouched by preview churn", "version=v1" in text and "marker=v1" in text,
             ev(text))
