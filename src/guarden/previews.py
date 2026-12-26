@@ -206,6 +206,9 @@ def forget(resolved, record) -> list[str]:
     volumes.refuse_planted(resolved.name, record, key)
     owner = units.owner_of(record)
     _stop(resolved.name, key)
+    from guarden import service
+
+    service.autostart(resolved.name, key, [])
     for vol, volume in sorted(record.volumes.items()):
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, vol, owner, key)

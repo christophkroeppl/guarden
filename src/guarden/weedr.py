@@ -1248,12 +1248,14 @@ def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
 
 
 def _gate(args) -> int:
-    """Evaluate and record, and change nothing else (spec 6.6 step 3).
+    """Evaluate and record (spec 6.6 step 3); a blocked verdict also unlinks.
 
     It is a mutator verb because the blobs and the store are inside `0700` trees
     only root can read, and it is on the `guarden` sudoers rule precisely because
     it is safe: a wrong verdict recorded here cannot start anything, because
-    `weedr service start` re-evaluates every time.
+    `weedr service start` re-evaluates every time. Unlinking autostart on a
+    blocked verdict is the one change beyond the record: a reboot must not
+    start units no gate has passed, and the next start links them again.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1272,6 +1274,7 @@ def _gate(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, None, [])
         raise errors.GuardenError(
             f"{resolved.name} is on the gated track {resolved.track.name!r} and cannot start: "
             f"{verdict.reason}{_plant_tail(resolved.name, verdict)}",
@@ -1338,27 +1341,6 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
-    owner = users.passwd_entries()[resolved.name]
-    wants_dir = units.user_unit_dir(resolved.name) / "default.target.wants"
-    servicetree.make_directory(wants_dir, owner)
-    servicetree.own(wants_dir, owner)
-    for stem in service.units_of(resolved.name, resolved.escaped_ref):
-        unit = units.entry_stem(stem, resolved.escaped_ref)
-        servicetree.link(
-            wants_dir / f"{unit}.service",
-            f"/run/user/{owner[0]}/systemd/generator/{unit}.service",
-            owner,
-        )
-    for stem in service.pods_of(resolved.name, resolved.escaped_ref):
-        unit = units.entry_stem(stem, resolved.escaped_ref)
-        servicetree.link(
-            wants_dir / f"{unit}.service",
-            f"/run/user/{owner[0]}/systemd/generator/{unit}.service",
-            owner,
-        )
-    path_dir = units.user_unit_dir(resolved.name, resolved.escaped_ref)
-    for path_unit in sorted(path_dir.glob("*.path")) if path_dir.is_dir() else []:
-        servicetree.link(wants_dir / path_unit.name, str(path_unit), owner)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1472,6 +1454,7 @@ def _stop(args) -> int:
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
     service.stop_units(resolved.name, resolved.escaped_ref)
+    service.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 

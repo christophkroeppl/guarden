@@ -465,6 +465,7 @@ def _create(
         str(source.project) if source.kind == "poke" else "",
         project,
     )
+    _refuse_named_volume_switch(resolved, existing, manifest)
     outcome = Outcome(resolved=resolved, app=app)
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
@@ -2854,6 +2855,116 @@ def stop_units(name: str, escaped_ref: str | None = None) -> None:
         _unit(name, "stop", f"{units.entry_stem(pod, escaped_ref)}-pod")
 
 
+def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
+    """A newly declared volume must not silently replace a podman named volume.
+
+    A service made before its volumes were declared (from a template, by
+    hand) keeps its data in podman's named volume of the volume's name.
+    Declaring the volume now would mount a new empty subvolume there on the
+    next converge and orphan that data without a word. Refuse before anything
+    is changed, naming the old volume, the new path and the copy first.
+    """
+    if existing is None:
+        return
+    declared = [(vol, "state") for vol in manifest.state]
+    declared += [(vol, "bulk") for vol in manifest.bulk]
+    for vol, kind in declared:
+        if vol in existing.volumes:
+            continue
+        result = tool.call(
+            tool.runuser_as(resolved.name, "podman", "volume", "exists", vol),
+            cwd=paths.service_home(resolved.name),
+        )
+        if result.returncode == 0:
+            new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
+            raise errors.GuardenError(
+                f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
+                f"already holds a named volume {vol} with this service's data there; copy "
+                f"the data into {new_path} first, then declare the volume",
+                errors.REJECTED_INPUT,
+            )
+        if result.returncode != 1:
+            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+            raise errors.GuardenError(
+                f"{resolved.name}: whether podman holds a named volume {vol} could not be "
+                f"told: {detail}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+
+
+def _autostart_known_names(name: str, escaped_ref: str | None) -> set[str]:
+    known: set[str] = set()
+    quadlet = units_dir(name, escaped_ref)
+    for entry in servicetree.names(quadlet):
+        for suffix in (".container", ".pod"):
+            if entry.endswith(suffix):
+                stem = entry[: -len(suffix)]
+                entered = units.entry_stem(stem, escaped_ref)
+                known |= {
+                    stem,
+                    f"{stem}.service",
+                    entered,
+                    f"{entered}.service",
+                    f"{entered}-pod.service",
+                }
+    known.update(
+        entry
+        for entry in servicetree.names(units.user_unit_dir(name, escaped_ref))
+        if entry.endswith(".path")
+    )
+    return known
+
+
+def _managed_link(entry: Path, wants_dir: Path, generator: str, known: set[str]) -> bool:
+    if not entry.is_symlink():
+        return False
+    raw = os.readlink(entry)
+    resolved = raw if os.path.isabs(raw) else os.path.normpath(os.path.join(str(wants_dir), raw))
+    if resolved == str(entry):
+        return True
+    if resolved.startswith(generator + "/"):
+        return True
+    return entry.name in known
+
+
+def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None:
+    """Make the guarden-managed boot links equal `wanted`, and no others.
+
+    A unit is linked for boot exactly while guarden wants it to run: `start`
+    links what it started, `stop` links nothing, and a deploy whose gate is
+    closed unlinks what it installed. Containers pull their pod in
+    (`BindsTo=` in the generated unit), so pods are never linked themselves.
+
+    Generated units refuse `systemctl enable` ("transient or generated") and
+    the generator makes no wants links, so the link is made by hand: named by
+    unit, pointing at the generator's output for `.service` units (recreated
+    at every manager start) and at the unit file for `.path` units. Links
+    guarden did not make — an operator's own, pointing anywhere else — are
+    left alone. The old suffix-less self-links (`web -> web`) are guarden's
+    own broken form and are removed like any other managed link.
+    """
+    owner = users.service_owner(name)
+    wants_dir = units.user_unit_dir(name) / "default.target.wants"
+    servicetree.make_directory(wants_dir, owner)
+    servicetree.own(wants_dir, owner)
+    generator = f"/run/user/{owner[0]}/systemd/generator"
+    links: dict[str, str] = {}
+    for unit in wanted:
+        if unit.endswith(".path"):
+            links[unit] = str(units.user_unit_dir(name, escaped_ref) / unit)
+        else:
+            links[unit] = f"{generator}/{unit}"
+    known = _autostart_known_names(name, escaped_ref)
+    for entry_name in servicetree.names(wants_dir):
+        if entry_name in links:
+            continue
+        entry = wants_dir / entry_name
+        if _managed_link(entry, wants_dir, generator, known):
+            servicetree.remove(entry)
+    for unit, target in links.items():
+        servicetree.link(wants_dir / unit, target, owner)
+
+
 def start_units(name: str, escaped_ref: str | None = None) -> None:
     """The other half of `stop_units`, and in the same user's manager.
 
@@ -2865,10 +2976,15 @@ def start_units(name: str, escaped_ref: str | None = None) -> None:
     start, and `weedr service start` is the only one.
     """
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
+    started: list[str] = []
     for path_unit in _user_units(name, ".path", escaped_ref):
         _unit(name, "start", path_unit)
+        started.append(path_unit)
     for unit in units_of(name, escaped_ref):
-        _unit(name, "start", units.entry_stem(unit, escaped_ref))
+        entered = units.entry_stem(unit, escaped_ref)
+        _unit(name, "start", entered)
+        started.append(f"{entered}.service")
+    autostart(name, escaped_ref, started)
 
 
 def _unit(name: str, verb: str, unit: str) -> None:

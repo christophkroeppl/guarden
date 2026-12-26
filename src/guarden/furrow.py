@@ -949,7 +949,8 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     if state == "blocked":
         _install(entry, resolved, target, app)
         message = (
-            f"{label} deployed, waiting for the credential gate — reason: {reason}"
+            f"{label} deployed, waiting for the credential gate — reason: {reason}; "
+            "autostart links removed"
         )
         sys.stderr.write(errors.warn(message) + "\n")
         entry["outcome"] = 0
