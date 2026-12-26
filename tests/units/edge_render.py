@@ -1,0 +1,312 @@
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from guarden import config as config_mod
+from guarden import (
+    edgeconf,
+    errors,
+    firewall,
+    manifest,
+    modules,
+    overrides,
+    publications,
+    registry,
+    roots,
+    service,
+)
+from guarden.registry import RuleEntry
+
+
+def route(label, destinations, **extra):
+    row = {"label": label, "host": label, "target": "10.0.2.2:20006", "destinations": destinations}
+    row.update(extra)
+    return row
+
+
+def loaded(name, uid, publication, requested=(), allowed=()):
+    rec = SimpleNamespace(
+        service=name, uid=uid, publication=publication, instances={}, route_destinations={},
+        control_surface=False, installed_by=None, edges={}, firewall_requested=list(requested),
+        route_hosts={}, app="")
+    over = SimpleNamespace(open=[], firewall=list(allowed))
+    return SimpleNamespace(record=rec, manifest=None, overrides=over, manifest_fault=False)
+
+
+class EdgeRenderTest(unittest.TestCase):
+    def render(self, rows, **kwargs):
+        kwargs.setdefault("provider", None)
+        kwargs.setdefault("tunnel_entrypoints", ["warpsecure"])
+        return roots.render_service("app", rows, ["websecure"], **kwargs)
+
+    def test_edge_and_tunnel_roles(self):
+        with self.subTest(protects="tunnel-only: no public/ACME"):
+            body = self.render([route("api", ["tunnel"])])
+            self.assertIn("warpsecure", body)
+            self.assertNotIn("websecure", body)
+            self.assertNotIn("certResolver: le", body)
+        with self.subTest(protects="edge: public entrypoint with ACME"):
+            body = self.render([route("web", ["edge"])])
+            self.assertIn("- websecure", body)
+            self.assertIn("certResolver: le", body)
+        with self.subTest(protects="both destinations: two rows"):
+            body = self.render([route("web", ["tunnel", "edge"])])
+            self.assertEqual(body.count("entryPoints:"), 2)
+            self.assertIn("app-web-private", body)
+        with self.subTest(protects="auth only on public row"):
+            captured = {}
+
+            def fake(name, **kwargs):
+                captured.update(kwargs)
+                return "x"
+
+            with mock.patch.object(roots.render, "render_template", side_effect=fake):
+                roots.render_service("app", [route("web", ["tunnel", "edge"], auth=True)],
+                                     ["websecure"], provider="authelia", basicauthed=True,
+                                     tunnel_entrypoints=["warpsecure"])
+            rows = {row["router"]: row for row in captured["rows"]}
+            self.assertTrue(rows["app-web"]["middleware"])
+            self.assertEqual(rows["app-web"]["cert_resolver"], "le")
+            self.assertFalse(rows["app-web-private"]["middleware"])
+            self.assertFalse(rows["app-web-private"]["basicauth"])
+            self.assertEqual(rows["app-web-private"]["cert_resolver"], "")
+
+    def test_instance_and_forward_auth(self):
+        with self.subTest(protects="instance strips raw ref prefix"):
+            body = self.render([route("api", ["tunnel"], ref="feat/x")])
+            self.assertIn("stripPrefix", body)
+            self.assertIn('"/feat/x"', body)
+            self.assertNotIn("websecure", body)
+        for ref in ("feat`x",):
+            with self.subTest(protects="matcher char in ref refused", ref=ref):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    self.render([route("api", ["tunnel"], ref=ref)])
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def tunnel_config(self, **extra):
+        base = {"tunnel_domain": "tunnel.example.net", "alias": "10.0.2.2",
+                "modules": ("cloudflared",), "tunnel_id": "tunnel-id",
+                "edge": SimpleNamespace(dashboard="off", origin_allowlist="off")}
+        base.update(extra)
+        return SimpleNamespace(**base)
+
+    def test_tunnel_ingress_and_token_modes(self):
+        http = {"label": "web", "host": "web.tunnel.example.net", "destination": "tunnel",
+                "protocol": "http", "target": "app:web"}
+        tcp = {"label": "socks", "host": "socks.example.net", "destination": "tunnel",
+               "protocol": "tcp", "tcp_entrypoint": "tcp0", "target": "app:socks"}
+        with self.subTest(protects="HTTP tunnel dials warpsecure TLS"):
+            body = roots.render_tunnel([http], self.tunnel_config(), tunnel_id="tunnel-id")
+            self.assertIn('service: "https://10.0.2.2:443"', body)
+            self.assertIn("noTLSVerify: true", body)
+            self.assertIn("tunnel: tunnel-id", body.splitlines())
+        with self.subTest(protects="TCP tunnel plaintext to slot"):
+            body = roots.render_tunnel([tcp], self.tunnel_config(), tunnel_id="tunnel-id",
+                                       tcp_publications={"tcp0": 20010})
+            self.assertIn('service: "tcp://10.0.2.2:20010"', body)
+            self.assertNotIn("originRequest", body)
+        with self.subTest(protects="tunnel_auth file default, token accepted"):
+            self.assertEqual(config_mod._tunnel_auth({}, "", "guarden.toml"), "file")
+            got = config_mod._tunnel_auth({"tunnel_auth": "token"}, "", "guarden.toml")
+            self.assertEqual(got, "token")
+        with self.subTest(protects="token mode refuses tunnel id; unknown refused"):
+            with self.assertRaises(errors.GuardenError):
+                config_mod._tunnel_auth({"tunnel_auth": "token"}, "tid", "guarden.toml")
+            with self.assertRaises(errors.GuardenError):
+                config_mod._tunnel_auth({"tunnel_auth": "other"}, "", "guarden.toml")
+
+    def test_hosts_file(self):
+        def row(label, host, protocol="http"):
+            return {"label": label, "host": host, "destination": "tunnel",
+                    "protocol": protocol, "target": f"app:{label}"}
+
+        rows = [row("web", "Web.Tunnel.Example.NET"), row("api", "api.tunnel.example.net"),
+                row("api2", "api.tunnel.example.net"), row("socks", "socks.example.net", "tcp")]
+        with self.subTest(protects="hosts: dashboard+HTTP, deduped, no localhost"):
+            body = roots.render_hosts(rows, self.tunnel_config(), dashboard_host="dash.example.net")
+            lines = [line for line in body.splitlines() if line.startswith("10.0.2.2 ")]
+            self.assertEqual(lines, ["10.0.2.2 dash.example.net",
+                                     "10.0.2.2 web.tunnel.example.net",
+                                     "10.0.2.2 api.tunnel.example.net"])
+
+    def test_tcp_routes(self):
+        def manifest_of(text):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "service.yml"
+                path.write_text(text)
+                return manifest.read(path)
+
+        def route_manifest(body):
+            return manifest_of(f"units: compose.yaml\nroutes:\n{body}")
+
+        with self.subTest(protects="tcp parses/dumps, http default"):
+            text = "  - container: socks\n    port: 1080\n    host: socks\n    protocol: tcp\n"
+            self.assertEqual(route_manifest(text).routes[0].protocol, "tcp")
+        rows = [
+            ("unknown protocol", "    protocol: quic\n"),
+            ("auth on tcp", "    protocol: tcp\n    auth: true\n"),
+        ]
+        for protects, tail in rows:
+            with self.subTest(protects=protects):
+                body = f"  - container: socks\n    port: 1080\n    host: socks\n{tail}"
+                with self.assertRaises(errors.GuardenError):
+                    route_manifest(body)
+        with self.subTest(protects="duplicate host refused"):
+            body = ("  - container: web\n    port: 1080\n    host: socks\n    protocol: tcp\n"
+                    "  - container: api\n    port: 1081\n    host: socks\n    protocol: tcp\n")
+            with self.assertRaises(errors.GuardenError):
+                route_manifest(body)
+        tcp = route("socks", ["edge"], protocol="tcp")
+        with self.subTest(protects="claimed tcp: TCP router, no auth"):
+            body = roots.render_service("app", [tcp], ["websecure"], provider=None,
+                                         basicauthed=True, tcp_slots={"socks": "tcp0"})
+            self.assertIn("tcp:", body)
+            self.assertIn("tcp0", body)
+            self.assertNotIn("basicAuth", body)
+
+    def test_tunnel_domain(self):
+        cfg = SimpleNamespace(tunnel_domain="tunnel.example", edge=SimpleNamespace(dashboard="off"))
+        rows = [
+            ("child case-insensitive", "APP.TUNNEL.EXAMPLE", True),
+            ("lookalike no match", "nottunnel.example", False),
+        ]
+        for protects, host, wanted in rows:
+            with self.subTest(protects=protects):
+                self.assertEqual(publications.host_under_tunnel_domain(cfg, host), wanted)
+        track = SimpleNamespace(name="production", host_prefix="")
+        entry = manifest.Route(container="c0", port=3000, auth=False, protocol="http",
+                                 host="app.tunnel.example")
+        doc = manifest.Manifest(source=Path("s.yml"), project="app", units=None, routes=[entry])
+        host = "app.tunnel.example"
+        with mock.patch.object(service, "_others", return_value=[]):
+            with self.subTest(protects="edge under tunnel domain refused"):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    service.check_hosts("app-production", doc, track, cfg, {host: "edge"})
+                self.assertIn(host, str(caught.exception))
+            with self.subTest(protects="tunnel under tunnel domain allowed"):
+                got = service.check_hosts("app-production", doc, track, cfg, {host: "tunnel"})
+                self.assertEqual(got, {host: host})
+
+    def render_firewall(self, services):
+        cfg = SimpleNamespace(interface="e0", edge=SimpleNamespace(origin_allowlist="off"))
+        with mock.patch("guarden.modules.module_ingress", return_value=[]), \
+             mock.patch.object(firewall, "_service_accept_map", return_value={}):
+            return firewall.render(cfg, [], services, [])[0]
+
+    def test_firewall_order_and_dedupe(self):
+        entry = RuleEntry(name="peer", chain="guarden-svc", rule="-p udp --dport 51820 -j ACCEPT")
+        body = self.render_firewall([loaded("app-staging", 1001, {"web": 20001},
+                                             requested=[entry], allowed=["peer"])])
+        deny = "daddr 127.0.0.0/8 jump DROP;"
+        with self.subTest(protects="grant above deny, deny last"):
+            self.assertLess(body.index("proto udp dport 51820 jump ACCEPT"), body.index(deny))
+            self.assertEqual(body.rstrip().splitlines()[-2:], ["    " + deny, "}"])
+        with self.subTest(protects="resolver accepts above deny (svc+root)"):
+            self.assertLess(body.index("daddr 127.0.0.53 proto udp dport 53"), body.index(deny))
+            self.assertIn("mod owner uid-owner 1001 daddr 127.0.0.53", body)
+            self.assertIn("mod owner uid-owner 0 daddr 127.0.0.53", body)
+        with self.subTest(protects="no masquerade, no alias destination"):
+            self.assertNotIn("MASQUERADE", body)
+            self.assertNotIn("daddr 10.0.2.2", body)
+        with self.subTest(protects="ungranted rule renders nothing"):
+            pending = [loaded("app-staging", 1001, {"web": 20001}, requested=[entry])]
+            self.assertNotIn("51820", self.render_firewall(pending))
+        with self.subTest(protects="dedupe by content, count by name"):
+            other = RuleEntry(name="peer2", chain="guarden-svc", rule=entry.rule)
+            services = [loaded("a-staging", 1001, {}, requested=[entry], allowed=["peer"]),
+                        loaded("b-staging", 1002, {}, requested=[other], allowed=["peer2"])]
+            lines = firewall.granted_rule_lines(services)
+            ferm = [line for line in lines if line.startswith("    proto") and "51820" in line]
+            self.assertEqual(len(ferm), 1)
+            self.assertTrue(any("a-staging peer" in x and "b-staging peer2" in x for x in lines))
+        with self.subTest(protects="allowlist jump precedes generic accept"):
+            cfg = SimpleNamespace(interface="eth0", modules=())
+            cfg.edge = SimpleNamespace(origin_allowlist="cloudflare")
+            with mock.patch.object(firewall, "_cloudflare_ranges", return_value=["10.0.0.0/8"]), \
+                 mock.patch("guarden.modules.module_ingress", return_value=[(443, "tcp", 20007)]), \
+                 mock.patch.object(firewall, "_service_accept_map", return_value={}):
+                allowed_body, _ = firewall.render(cfg, [], [], [])
+            self.assertLess(allowed_body.index("jump guarden-edge-in"),
+                            allowed_body.index("dport 20007 jump ACCEPT"))
+            self.assertIn("ctorigdstport 443 saddr 10.0.0.0/8", allowed_body)
+
+    def test_edge_posture_ranges_entrypoints(self):
+        with self.subTest(protects="edge defaults off/off"):
+            edge = config_mod._edge({}, "guarden.toml")
+            self.assertEqual((edge.dashboard, edge.origin_allowlist), ("off", "off"))
+        for protects, table in [("unknown dashboard", {"dashboard": "websecure"})]:
+            with self.subTest(protects=protects):
+                with self.assertRaises(errors.GuardenError):
+                    config_mod._edge(table, "guarden.toml")
+
+        def ranges(text):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "cloudflare-ips.conf"
+                path.write_text(text)
+                with mock.patch.object(firewall.paths, "CLOUDFLARE_IPS", path):
+                    return firewall._cloudflare_ranges()
+
+        with self.subTest(protects="ranges IPv4 only, fails closed"):
+            self.assertEqual(ranges("\n173.245.48.0/20\n2606:4700::/32\n"), ["173.245.48.0/20"])
+            with self.assertRaises(errors.GuardenError):
+                ranges("not-a-cidr\n")
+        service_entry = modules.Service(name="traefik-production", api=True,
+                                        ingress=("web:80/tcp", "websecure:443/tcp"),
+                                        tunnel_tls_entrypoint="warpsecure",
+                                        tcp_ingress=("tcp0:1080/tcp",))
+        module = modules.Module(name="gate-traefik", directory=Path("/x"), requires=(),
+                                services=(service_entry,), switches=())
+        found = {"web": edgeconf.Entrypoint(name="web", port=80, redirect=True),
+                 "websecure": edgeconf.Entrypoint(name="websecure", port=443, tls=True),
+                 "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True)}
+
+        def check(changes):
+            merged = dict(found)
+            merged.update(changes)
+            modules._check_tunnel_entrypoint(module, "traefik-production", "tunnel_tls_entrypoint",
+                                             "warpsecure", merged, {"web", "websecure"}, {"tcp0"})
+
+        with self.subTest(protects="valid TLS tunnel entrypoint passes"):
+            check({})
+        entry = edgeconf.Entrypoint
+
+        def wp(**kw):
+            return entry(name="warpsecure", **kw)
+        rows = [
+            ("non-TLS refused", {"warpsecure": wp(port=8443, tls=False)}),
+            ("redirect refused", {"warpsecure": wp(port=8443, tls=True, redirect=True)}),
+            ("api entrypoint refused", {"warpsecure": wp(port=8443, tls=True, api=True)}),
+        ]
+        for protects, changes in rows:
+            with self.subTest(protects=protects):
+                with self.assertRaises(errors.GuardenError):
+                    check(changes)
+
+    def test_control_surface_and_expose_document(self):
+        def registry_record(**changes):
+            values = {"service": "example", "workload": "example", "project": "",
+                      "environment": "staging", "uid": 1000, "created": "2026-11-26T00:00:00Z"}
+            values.update(changes)
+            return registry.Registry(**values)
+
+        rows = [
+            ("flagged is control surface", registry_record(control_surface=True), True),
+            ("legacy module fails closed", registry_record(installed_by="no-such-module"), True),
+        ]
+        for protects, rec, wanted in rows:
+            with self.subTest(protects=protects):
+                self.assertEqual(registry.is_control_surface(rec), wanted)
+        with self.subTest(protects="flag strict bool, round-trips"):
+            with self.assertRaises(errors.GuardenError):
+                doc = {"service": "example", "uid": 1000, "control_surface": "yes"}
+                registry.Registry.from_document(doc)
+            got = registry_record(control_surface=True).to_document()
+            self.assertIs(got.get("control_surface"), True)
+        with self.subTest(protects="tunnel_only alone emits expose table"):
+            doc = overrides.Overrides(expose_tunnel_only=["b"]).to_document()
+            self.assertEqual(doc["expose"], {"tunnel_only": ["b"]})
+            self.assertNotIn("expose", overrides.Overrides().to_document())
+
+

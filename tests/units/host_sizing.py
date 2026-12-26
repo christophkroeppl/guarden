@@ -1,0 +1,141 @@
+import io
+import tempfile
+import unittest
+from contextlib import redirect_stderr
+from pathlib import Path
+from unittest import mock
+
+from guarden import cfranges, errors, hostprep, swap, zram
+from guarden import config as config_mod
+from guarden import hosttool as h
+
+
+class HostSizingTest(unittest.TestCase):
+    def test_swap_sizing_cap_and_memtotal(self):
+        rows = [
+            ("<=64GiB: double", 64, 128),
+            ("65-128GiB: 1:1", 128, 128),
+            (">128GiB: half up", 129, 65),
+            (">128GiB: half up", 201, 101),
+        ]
+        for protects, ram, wanted in rows:
+            with self.subTest(protects=protects, ram=ram):
+                self.assertEqual(swap.swap_size_gib(ram), wanted)
+        with self.subTest(protects="non-positive RAM refused"):
+            for ram in (0, -5):
+                with self.assertRaises(swap.SwapError):
+                    swap.swap_size_gib(ram)
+        with self.subTest(protects="absent/valid swap cap"):
+            self.assertIsNone(config_mod.swap_max_gib_from({}, "guarden.toml"))
+            self.assertEqual(config_mod.swap_max_gib_from({"max_gib": 2}, "guarden.toml"), 2)
+        bad = [
+            ("zero cap exit 2", {"max_gib": 0}, errors.REJECTED_INPUT),
+            ("negative cap exit 2", {"max_gib": -1}, errors.REJECTED_INPUT),
+            ("bool cap exit 1", {"max_gib": True}, errors.HOST_NOT_AS_ASSUMED),
+            ("float cap exit 1", {"max_gib": 1.5}, errors.HOST_NOT_AS_ASSUMED),
+            ("string cap exit 1", {"max_gib": "2"}, errors.HOST_NOT_AS_ASSUMED),
+            ("non-table swap exit 1", "x", errors.HOST_NOT_AS_ASSUMED),
+        ]
+        for protects, table, code in bad:
+            with self.subTest(protects=protects):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    config_mod.swap_max_gib_from(table, "guarden.toml")
+                self.assertEqual(caught.exception.code, code)
+        rows = [
+            ("MemTotal rounds up", "MemTotal:       33554432 kB\n", 32),
+        ]
+        for protects, text, wanted in rows:
+            with self.subTest(protects=protects):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "meminfo"
+                    path.write_text(text)
+                    self.assertEqual(swap.read_memtotal_gib(path), wanted)
+        for protects, text in [("no MemTotal refused", "SwapTotal: 0 kB\n"),
+                               ("bad MemTotal refused", "MemTotal: banana kB\n")]:
+            with self.subTest(protects=protects):
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "meminfo"
+                    path.write_text(text)
+                    with self.assertRaises(swap.SwapError):
+                        swap.read_memtotal_gib(path)
+
+    def test_zram_knob(self):
+        with self.subTest(protects="absent zram installs nothing"):
+            self.assertIsNone(zram.knob({}))
+        with self.subTest(protects="defaults zstd/6/percent"):
+            knob = zram.knob({"zram": {"size_percent": 50}})
+            self.assertEqual((knob.algorithm, knob.level, knob.size_percent), ("zstd", 6, 50))
+            self.assertEqual(knob.algorithm_value, "zstd(level=6)")
+            self.assertEqual(knob.size_expression, "ram * 50 / 100")
+        rows = [
+            ("bad algorithm exit 2", {"zram": {"algorithm": "nope", "size_percent": 50}}, 2),
+            ("percent >100 exit 2", {"zram": {"size_percent": 200}}, 2),
+            ("bool percent exit 1", {"zram": {"size_percent": True}}, 1),
+            ("unknown key exit 1", {"zram": {"unknown": 1, "size_percent": 50}}, 1),
+            ("non-table exit 1", {"zram": "x"}, 1),
+        ]
+        for protects, table, code in rows:
+            with self.subTest(protects=protects):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    zram.knob(table)
+                self.assertEqual(caught.exception.code, code)
+
+    def test_storage_layout(self):
+        def subvolumes(*names):
+            lines = [f"ID {256 + i} gen 1 top level 5 path {n}" for i, n in enumerate(names)]
+            return h.Result(("btrfs",), 0, "\n".join(lines) + "\n", "")
+
+        rows = [
+            ("three subvolumes hold", ("@", "@var", "@tmp"), True),
+            ("pre-@tmp does not hold", ("@", "@var"), False),
+        ]
+        for protects, names, wanted in rows:
+            with self.subTest(protects=protects):
+                with mock.patch.object(hostprep.h, "run", return_value=subvolumes(*names)):
+                    self.assertEqual(hostprep._btrfs_layout_holds(), wanted)
+        head = "Config | Subvolume\n-------+----------\n"
+        rows = [
+            ("only root: no tmp config", head + "root   | /\n", None),
+            ("/tmp subvolume named", head + "root   | /\nscratch | /tmp\n", "scratch"),
+            ("named tmp, other vol: none", head + "tmp    | /var/lib/other\n", None),
+        ]
+        for protects, listing, wanted in rows:
+            with self.subTest(protects=protects):
+                result = h.Result(("snapper",), 0, listing, "")
+                with mock.patch.object(hostprep.h, "run", return_value=result):
+                    self.assertEqual(hostprep._tmp_configuration(), wanted)
+
+    def test_cfranges(self):
+        def run_main(v4, v6=""):
+            bodies = {"ips-v4": v4, "ips-v6": v6}
+
+            def fake_urlopen(request, timeout=0):
+                self.assertEqual(request.get_header("User-agent"), cfranges.USER_AGENT)
+                return io.BytesIO(bodies[request.full_url.rsplit("/", 1)[-1]].encode())
+
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "cloudflare-ips.conf"
+                with mock.patch.object(cfranges.paths, "CLOUDFLARE_IPS", path), \
+                     mock.patch.object(cfranges.urllib.request, "urlopen",
+                                       side_effect=fake_urlopen):
+                    stderr = io.StringIO()
+                    with redirect_stderr(stderr):
+                        code = cfranges.main([])
+                    body = path.read_text() if path.exists() else None
+            return code, body, stderr.getvalue()
+
+        with self.subTest(protects="clean refresh writes both families"):
+            code, body, _err = run_main("173.245.48.0/20\n", "2606:4700::/32\n")
+            self.assertEqual(code, 0)
+            self.assertIn("173.245.48.0/20", body)
+            self.assertIn("2606:4700::/32", body)
+        with self.subTest(protects="no IPv4 writes nothing"):
+            code, body, stderr = run_main("2606:4700::/32\n")
+            self.assertEqual((code, body), (1, None))
+            self.assertIn("no IPv4 prefix", stderr)
+        with self.subTest(protects="malformed prefix writes nothing"):
+            code, body, stderr = run_main("not-a-cidr\n")
+            self.assertEqual((code, body), (1, None))
+            self.assertIn("not a CIDR prefix", stderr)
+
+

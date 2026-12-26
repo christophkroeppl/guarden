@@ -1,0 +1,271 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from guarden import config as config_mod
+from guarden import (
+    errors,
+    furrow,
+    gate,
+    hose,
+    paths,
+    publications,
+    secretschema,
+    service,
+    servicetree,
+    ssh,
+    sudoers,
+)
+
+
+class SecurityPolicyTest(unittest.TestCase):
+    def test_sudoers_text(self):
+        text = sudoers.rule_text()
+        lines = [line.strip() for line in text.splitlines()
+                 if line.strip() and not line.strip().startswith("#")]
+        poke = [line for line in lines if line.startswith(f"{sudoers.GRANTEE} ")]
+        with self.subTest(protects="poke verbs whole, with arguments"):
+            for program, verb in sudoers.VERBS:
+                self.assertIn(f"{sudoers.BIN / program} {verb} *", text)
+            for line in poke:
+                self.assertTrue(line.endswith(" *"), line)
+            self.assertTrue(poke)
+            self.assertTrue(all(line.startswith("hose ") for line in poke))
+            for line in poke:
+                self.assertIn(f"ALL=({sudoers.RUN_AS})", line)
+                self.assertNotIn("ALL=(ALL)", line)
+                self.assertNotIn("ALL=(root)", line)
+        with self.subTest(protects="push cannot grant port/firewall"):
+            for verb in ("port open", "firewall open"):
+                self.assertNotIn(f"weedr {verb}", text)
+        with self.subTest(protects="allowlist excludes purge/rollback/grants"):
+            for verb in ("weedr service purge", "weedr service rollback", "weedr port open",
+                         "weedr firewall open", "weedr service fork", "weedr secret set"):
+                self.assertNotIn(verb, sudoers.GUARDEN_MAY)
+            for verb in ("weedr service ingest", "weedr service start"):
+                self.assertIn(verb, sudoers.GUARDEN_MAY)
+
+    def test_project_ownership(self):
+        reg = ["foo", "foo-bar"]
+        rows = [
+            ("owner redeploys", ("foo-staging", "foo", "foo", "foo"), None, True),
+            ("first claim adopted", ("foo-staging", "", "foo", "foo"), None, True),
+            ("operator source not poke", ("foo-staging", "other", "", "myapp"), None, True),
+            ("poke over other's", ("foo-bar-staging", "foo-bar", "foo", "foo"), None, False),
+            ("victim bypass", ("foo-bar-staging", "foo-bar", "foo", "foo-bar"), None, False),
+            ("manifest rename refused", ("foo-staging", "foo", "foo", "renamed"), None, False),
+            ("shorter claim", ("foo-bar-staging", "", "foo", "foo"), reg, False),
+            ("owner claims own", ("foo-bar-staging", "", "foo-bar", "foo-bar"), reg, True),
+            ("unrelated shorter app ok", ("foo-baz-staging", "", "foo", "foo"), reg, True),
+        ]
+        for protects, args, registered, allowed in rows:
+            with self.subTest(protects=protects):
+                kwargs = {} if registered is None else {"registered": registered}
+                if allowed:
+                    service.refuse_foreign_project(*args, **kwargs)
+                else:
+                    with self.assertRaises(errors.GuardenError) as caught:
+                        service.refuse_foreign_project(*args, **kwargs)
+                    self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+
+    def test_poke_pair_binding_and_callers(self):
+        for pair in ("../tmp/evil@9f2c1ab", "/tmp/evil@9f2c1ab"):
+            with self.subTest(protects="mutator refuses path-as-project", pair=pair):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    service.parse_from(["poke", pair], "ingest")
+                self.assertIn("is not a name", str(caught.exception))
+            with self.subTest(protects="furrow refuses path-as-project", pair=pair):
+                with self.assertRaises(errors.GuardenError):
+                    furrow._poke(["poke", pair], None, True, "svc")
+        with self.subTest(protects="well-formed poke pair accepted"):
+            src = service.parse_from(["poke", "myapp@9f2c1ab"], "ingest")
+            self.assertEqual(src.project, "myapp")
+            self.assertEqual(furrow._poke(["poke", "myapp@9f2c1ab"], None, True, "svc"),
+                             ("myapp", "9f2c1ab"))
+        with self.subTest(protects="staging containment belt"):
+            bad = service.Source(kind="poke", project="../../etc", sha="9f2c1ab")
+            with self.assertRaises(errors.GuardenError) as caught:
+                bad.directory()
+            self.assertIn("outside the staging area", str(caught.exception))
+            good = service.Source(kind="poke", project="myapp", sha="9f2c1ab")
+            self.assertTrue(str(good.directory()).endswith("myapp/9f2c1ab"))
+        guarden_pw = SimpleNamespace(pw_uid=997)
+        rows = [
+            ("plain root is root's own", {}, 0, None, True),
+            ("non-root is not root's own", {}, 994, None, False),
+            ("sudo as guarden narrowed", {"SUDO_UID": "997"}, 0, guarden_pw, False),
+            ("sudo as admin is root's own", {"SUDO_UID": "998"}, 0, guarden_pw, True),
+        ]
+        for protects, env, euid, pw, is_root in rows:
+            with self.subTest(protects=protects):
+                patches = [mock.patch.dict(os.environ, env, clear=True),
+                           mock.patch.object(os, "geteuid", return_value=euid)]
+                if pw is not None:
+                    patches.append(mock.patch("pwd.getpwnam", return_value=pw))
+                for patch in patches:
+                    patch.start()
+                    self.addCleanup(patch.stop)
+                self.assertEqual(furrow._is_root_call(), is_root)
+        with self.subTest(protects="narrowed caller held to key project"):
+            with mock.patch.dict(os.environ, {"SUDO_UID": "997"}, clear=True), \
+                 mock.patch.object(os, "geteuid", return_value=0), \
+                 mock.patch("pwd.getpwnam", return_value=guarden_pw), \
+                 mock.patch.object(furrow.projects, "key_projects",
+                                   return_value={"myapp": "ssh-ed25519 A"}):
+                furrow._require_granted_project("myapp")
+                with self.assertRaises(errors.GuardenError) as caught:
+                    furrow._require_granted_project("otherproject")
+                self.assertIn("myapp", str(caught.exception))
+
+    def test_hose_client_words(self):
+        rows = [
+            ("forced verb not overridden", ["check", "develop"], "poke x y", ["check", "develop"]),
+        ]
+        for protects, forced, client, wanted in rows:
+            with self.subTest(protects=protects):
+                self.assertEqual(hose._client_words(forced, client)[:len(wanted)], wanted)
+        with self.subTest(protects="unbalanced client quotes refused"):
+            with self.assertRaises(errors.GuardenError):
+                hose._client_words([], "poke 'unterminated")
+
+    def test_gate_subject(self):
+        def evaluate(text, requested, stored, gated=True):
+            schema = secretschema.loads(text, Path("/fixtures/.env.schema"))
+            with mock.patch.object(gate, "unit_requests", return_value=list(requested)), \
+                 mock.patch.object(gate.credentials, "value",
+                                   side_effect=lambda _s, n: stored.get(n)):
+                return gate.evaluate("myapp-staging", schema, gated, "2026-10-22T00:00:00Z")
+
+        inferred = "// @defaultRequired=infer\n// API_SECRET\n"
+        optional = "// @defaultRequired=infer\n// @sensitive=false\n// OPTIONAL_NOTE\n"
+        rows = [
+            ("requested optional blocks gated", inferred, ["API_SECRET"], {}, True, gate.BLOCKED),
+            ("planted satisfies", inferred, ["API_SECRET"], {"API_SECRET": "r"}, True, gate.READY),
+            ("example", inferred, ["API_SECRET"], {"API_SECRET": "changeme"}, True, gate.BLOCKED),
+            ("unrequested optional stays optional", optional, [], {}, True, gate.READY),
+            ("ungated warns", inferred, ["API_SECRET"], {}, False, gate.NOT_REQUIRED),
+        ]
+        for protects, text, requested, stored, gated, state in rows:
+            with self.subTest(protects=protects):
+                verdict = evaluate(text, requested, stored, gated)
+                self.assertEqual(verdict.state, state, verdict.reason)
+                if state == gate.BLOCKED:
+                    self.assertEqual(tuple(verdict.unsatisfied), ("API_SECRET",))
+                if state == gate.NOT_REQUIRED:
+                    self.assertTrue(verdict.warnings)
+
+    def test_ssh_accounts_keys_and_forced(self):
+        for user, svc in [("root", "svc"), ("guarden", "svc"), ("hose", "svc"), ("mysvc", "mysvc")]:
+            with self.subTest(protects="ssh login cannot be reserved/own", user=user):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    ssh._ensure_user(user, service=svc)
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        for key in ("", "ssh-ed25519", "ssh-ed25519 A extra", "notakey AAAA"):
+            with self.subTest(protects="malformed public key refused", key=key):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    ssh.validate_key(key)
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        helper = Path("/bin/ssh-helper")
+        with self.subTest(protects="exec scope quotes original command"):
+            want = 'restrict,command="sudo -n /bin/ssh-helper \\"$SSH_ORIGINAL_COMMAND\\""'
+            self.assertEqual(ssh._forced_command(helper, "exec"), want)
+        with self.subTest(protects="tui scope: pty, no original command"):
+            forced = ssh._forced_command(helper, "tui")
+            self.assertIn("pty", forced)
+            self.assertNotIn("SSH_ORIGINAL_COMMAND", forced)
+        with self.subTest(protects="unknown ssh scope refused"):
+            with self.assertRaises(errors.GuardenError):
+                ssh._forced_command(helper, "shell")
+
+    def test_servicetree_no_follow(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with mock.patch.object(paths, "SERVICES", root / "services"), \
+                 mock.patch.object(paths, "STAGING", root / "staging"):
+                me = (os.getuid(), os.getgid())
+                home = root / "services" / "shop" / "home"
+                home.mkdir(parents=True)
+                outside = root / "outside"
+                (outside / "sub").mkdir(parents=True)
+                (outside / "keep").write_text("marker")
+                planted = home / "planted"
+                planted.symlink_to(outside)
+                md = servicetree.make_directory
+                ops = [
+                    ("read through link", lambda: servicetree.read(planted / "keep")),
+                    ("write via link", lambda: servicetree.write(planted / "keep", "x", 0o600, me)),
+                    ("list through link", lambda: servicetree.names(planted / "sub")),
+                    ("mkdir through link", lambda: md(planted / "sub" / "new", me)),
+                ]
+                for protects, operation in ops:
+                    with self.subTest(protects=protects):
+                        with self.assertRaises(servicetree.Refused) as caught:
+                            operation()
+                        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+                        self.assertIn(str(planted), caught.exception.message)
+                with self.subTest(protects="outside planted link untouched"):
+                    self.assertEqual((outside / "keep").read_text(), "marker")
+                    self.assertFalse((outside / "sub" / "new").exists())
+                with self.subTest(protects="write over link replaces it"):
+                    target = root / "target.txt"
+                    target.write_text("orig")
+                    link = home / "linkfile"
+                    link.symlink_to(target)
+                    servicetree.write(link, "new", 0o600, me)
+                    self.assertFalse(link.is_symlink())
+                    self.assertEqual(target.read_text(), "orig")
+
+    def test_providers_and_publications(self):
+        def load_cfg(text):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "guarden.toml"
+                path.write_text(text)
+                return config_mod.load(path)
+
+        base = '[[environments]]\nname = "staging"\nkind = "slot"\n'
+        mapped = base + '[providers.staging]\npostgres = "postgres-staging"\n'
+        rows = [
+            ("unmapped logical is itself", base, ("staging", "postgres"), "postgres"),
+            ("mapped resolves per track", mapped, ("staging", "postgres"), "postgres-staging"),
+            ("full name passes", mapped, ("staging", "postgres-staging"), "postgres-staging"),
+        ]
+        for protects, text, args, wanted in rows:
+            with self.subTest(protects=protects):
+                self.assertEqual(load_cfg(text).resolve_provider(*args), wanted)
+        with self.subTest(protects="non-string provider refused"):
+            with self.assertRaises(Exception) as caught:
+                load_cfg(base + "[providers.staging]\npostgres = 5\n")
+            self.assertIn("postgres", str(caught.exception))
+        rows = [
+            ("existing numbers kept", {"web": 20000, "websecure": 20001},
+             {"web": 20000, "websecure": 20001, "warpsecure": 20002}),
+            ("free ports in sorted order", {},
+             {"warpsecure": 20001, "web": 20002, "websecure": 20003}),
+        ]
+        used = [set(), {20000}]
+        span = (20000, 20005)
+        what = "traefik-production"
+        for (protects, current, expected), taken in zip(rows, used, strict=True):
+            with self.subTest(protects=protects):
+                wanted = list(expected)
+                got = publications.allocate(wanted, current, taken, span, what)
+                self.assertEqual(got, expected)
+        with self.subTest(protects="invalid span/exhaustion refused by name"):
+            with self.assertRaises(errors.GuardenError):
+                publications.allocate(["web"], {}, set(), (21000, 20000), "app")
+            with self.assertRaises(errors.GuardenError) as caught:
+                span2 = (20000, 20001)
+                publications.allocate(["web", "warpsecure"], {"web": 20000}, {20001}, span2, what)
+            self.assertIn("warpsecure", str(caught.exception))
+        with self.subTest(protects="one final host, one claimant"):
+            holders = {"staging.web": "other-staging"}
+            with self.assertRaises(errors.GuardenError) as caught:
+                publications.claim_host("web", "staging.", holders, "app-staging")
+            self.assertIn("other-staging", str(caught.exception))
+            got = publications.claim_host("example.com", "staging.", {}, "app-staging")
+            self.assertEqual(got, "staging.example.com")
+
+
