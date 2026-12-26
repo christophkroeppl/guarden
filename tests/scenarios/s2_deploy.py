@@ -255,6 +255,22 @@ def rotate(c):
     c.check("gated redeploy live, exact secret and marker kept",
             "version=vprod2" in text and "marker=vprod" in text
             and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
+    R(c, "rm -f /etc/guarden/creds/shop-production/DB_PASSWORD.cred",
+      "remove prod db blob so the gate blocks again", timeout=60)
+    rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod3", db=True))
+    text = wait_body(c, "shop-production", ["version=vprod2"], timeout=90)
+    c.check("blocked redeploy leaves running production on old version",
+            rc == 0 and "version=vprod2" in text and "vprod3" not in text
+            and 'state = "blocked"' in reg(c, "shop-production"),
+            f"rc={rc} {ev(out, err, text)}")
+    R(c, ["weedr", "secret", "set", "shop-production", "DB_PASSWORD"],
+      "restore prod db secret", input="prod-secret-2\n", timeout=120)
+    R(c, ["weedr", "service", "restart", "shop-production"],
+      "restart production after restore", timeout=300)
+    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=120)
+    c.check("restored production serves vprod3 with exact secret",
+            "version=vprod3" in text
+            and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
 
 
 def worker_add(c):
@@ -344,7 +360,6 @@ def add_edit(c):
              f"{home}/.guarden/quadlet/web.container":
                  cat(c, f"{home}/.guarden/quadlet/web.container")}
     S["prod_hashes"] = {p: fingerprint(t) for p, t in saved.items()}
-    S["prod_saved"] = saved
     wants = ".config/systemd/user/default.target.wants"
     R(c, f"sed -i 's|localhost/shop-web:latest|localhost/shop-web:edited|g' "
          f"{home}/.guarden/service.yml {home}/.guarden/quadlet/web.container && "
@@ -372,6 +387,11 @@ def add_edit(c):
 
 
 def remove_readd(c):
+    rc, out, err = c.vm.run(["weedr", "service", "remove", "shop-production"], timeout=120)
+    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=90)
+    c.check("remove gated production refused naming gated track, still serving",
+            rc == 1 and "gated" in out + err and "version=vprod3" in text,
+            f"rc={rc} {ev(out, err, text)}")
     rc, out, err = c.vm.run(["weedr", "service", "remove", "shop-staging"], timeout=300)
     c.check("remove staging rc", rc == 0 and "removed shop-staging" in out, ev(out, err))
     rc_id = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[0]
@@ -389,7 +409,7 @@ def remove_readd(c):
     c.check("service list names the set-aside copy", rc == 0 and aside_named, ev(out, err))
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     first = (rc, ev(out, err))
-    symptom23 = rc != 0 and ("sd-bus" in out + err or "did not start" in out + err)
+    symptom23 = rc != 0 and "sd-bus" in out + err
     c.check("first poke after re-add works unaided (#23)", rc == 0, ev(out, err),
             defect="#23: first poke after re-adding a removed service fails (recreated user's "
                    "manager not restarted by enable-linger, build sd-bus denied; planted "
@@ -445,7 +465,9 @@ def revoke(c):
 def purge(c):
     rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], input="", timeout=120)
     c.check("purge without terminal refused", rc == 1 and "needs a terminal" in out + err,
-            ev(out, err))
+            ev(out, err),
+            defect="#new: purge does not ask (empty line on a pipe proceeded)"
+            if rc == 0 else None)
     live = HOME + "shop-staging/state/data"
     rc_live, lst, lst_err = c.vm.run(["ls", "-a", live], timeout=30)
     c.check("volumes survive refused purge", rc_live == 0,
@@ -465,8 +487,8 @@ def purge(c):
             defect="#21: purge fails at snapper delete-config after remove+re-add: the reused "
                    "snapper config's recreated subvolume has no .snapshots directory"
             if symptom21 else None)
-    text = wait_body(c, "shop-production", ["version=vprod2"], timeout=90)
-    c.check("production untouched by purge (still serving)", "version=vprod2" in text, ev(text))
+    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=90)
+    c.check("production untouched by purge (still serving)", "version=vprod3" in text, ev(text))
     if S.get("prod_hashes"):
         now = {p: fingerprint(cat(c, p)) for p in S["prod_hashes"]}
         c.check("production source hashes unchanged since before add_edit",
