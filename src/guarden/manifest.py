@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import errors, images, names, paths, rules
+from guarden import credentials, errors, images, names, paths, rules
 
 MANIFEST_REL = Path(".guarden") / "service.yml"
 
@@ -61,7 +61,7 @@ TOP_LEVEL_KEYS = {
 }
 
 BLOCK_KEYS = {
-    "needs": {"service", "app", "as", "port", "auth", "databases", "via", "hostname"},
+    "needs": {"service", "app", "as", "port", "auth", "databases", "url", "via", "hostname"},
     "ports": {"container", "port"},
     "routes": {"container", "port", "host", "auth", "protocol", "cloudflare", "access"},
     "build": {"container", "dockerfile", "context", "image", "args"},
@@ -166,6 +166,9 @@ class Edge:
     role, named `<consumer>-<entry>`, and the credential is minted once per edge
     and reused for all of them. Empty means the one database named after the
     consumer.
+
+    `url` names the environment variables that carry this edge's one database as
+    a complete connection URL. The URL is a credential and never a rendered value.
     """
 
     prefix: str
@@ -174,6 +177,7 @@ class Edge:
     service: str | None = None
     app: str | None = None
     databases: tuple[str, ...] = ()
+    url: tuple[str, ...] = ()
     via: str = VIA_PASTA
     hostname: str = ""
 
@@ -1080,6 +1084,7 @@ def _needs(value: Any, path: Path) -> list[Edge]:
                 f"and a `databases:` list, and a database is created by a `database` edge "
                 f"alone: an edge of another kind would carry the list and create nothing"
             )
+        url = _url(entry, subject, auth, databases, path)
         out.append(
             Edge(
                 service=None if app is not None else service,
@@ -1088,6 +1093,7 @@ def _needs(value: Any, path: Path) -> list[Edge]:
                 port=port,
                 auth=str(auth),
                 databases=databases,
+                url=url,
                 via=str(via),
                 hostname=hostname,
             )
@@ -1192,6 +1198,43 @@ def _databases(value: Any, subject: str, path: Path) -> tuple[str, ...]:
         seen.add(item)
         out.append(item)
     return tuple(out)
+
+
+def _url(entry: dict, subject: str, auth, databases: tuple[str, ...],
+         path: Path) -> tuple[str, ...]:
+    """The variables that carry the edge's connection URL.
+
+    One URL names one database, so an edge with several databases is refused: which
+    of them a name in the list meant would be a guess.
+    """
+    if "url" not in entry:
+        return ()
+    where = f"the manifest {path}: the needs entry for {subject}"
+    value = entry["url"]
+    if auth != "database":
+        raise errors.GuardenError(
+            f"{where} has `auth: {auth}` and a `url:` list, and a connection URL is composed "
+            f"for an `auth: database` edge alone"
+        )
+    if not isinstance(value, list) or not value:
+        raise errors.GuardenError(
+            f"{where} has a `url:` key that is not a list of variable names"
+        )
+    for name in value:
+        if not isinstance(name, str) or not credentials.KEY_RE.fullmatch(name):
+            raise errors.GuardenError(
+                f"{where} has {name!r} in `url:`, and a variable name must match "
+                f"{credentials.KEY_RE.pattern}"
+            )
+        if value.count(name) > 1:
+            raise errors.GuardenError(f"{where} has {name!r} in `url:` more than once")
+    if len(databases) > 1:
+        raise errors.GuardenError(
+            f"{where} has a `url:` list and {len(databases)} databases "
+            f"({', '.join(databases)}), and one URL names one database: `url:` needs exactly "
+            f"one entry in `databases:`, or none"
+        )
+    return tuple(value)
 
 
 def _publications(value: Any, path: Path) -> list[Publication]:
@@ -1888,6 +1931,7 @@ def _dump(document: Manifest) -> str:
                 "port": edge.port,
                 "auth": edge.auth,
                 **({"databases": list(edge.databases)} if edge.databases else {}),
+                **({"url": list(edge.url)} if edge.url else {}),
                 **({"via": edge.via} if edge.via != VIA_PASTA else {}),
                 **({"hostname": edge.hostname} if edge.hostname else {}),
             }

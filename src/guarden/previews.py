@@ -36,6 +36,7 @@ from datetime import UTC, datetime, timedelta
 
 from guarden import (
     conf,
+    edges,
     errors,
     names,
     paths,
@@ -213,6 +214,7 @@ def forget(resolved, record) -> list[str]:
     _drop(paths.SHARED / resolved.name / "instances" / key)
     servicetree.remove(trees[1])
     del record.instances[key]
+    edges.release_urls(record, key)
 
     released = ", ".join(
         f"{container}={port}" for container, port in sorted(instance.publication.items())
