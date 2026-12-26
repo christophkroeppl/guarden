@@ -74,10 +74,11 @@ class TunnelSecretSelectionTest(unittest.TestCase):
         )
 
     def test_schema_slice_follows_the_selected_mode(self) -> None:
-        schema = secretschema.read(SERVICE / ".guarden" / ".env.schema")
+        document = manifest.read(SERVICE / ".guarden" / "service.yml")
+        schema = secretschema.read(SERVICE / document.schema)
         with mock.patch.object(render, "render_template") as template:
             template.return_value = "x"
-            render._schema_slice(schema, _context("token"))
+            render._schema_slice(document, schema, _context("token"))
         rows = template.call_args.kwargs["rows"]
         self.assertEqual([row["name"] for row in rows], ["TUNNEL_TOKEN"])
 

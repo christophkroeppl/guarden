@@ -1342,6 +1342,7 @@ def build(
         sibling_ports = sibling_publications(document, context, source)
 
     schema = secretschema.read(directory / document.schema if document.schema else ABSENT)
+    check_env_keys(document, schema, context)
     plan.warnings.extend(_image_warnings(source, context))
     containers = source.containers()
     if not containers:
@@ -1414,7 +1415,7 @@ def build(
             ),
         )
     plan.add("shared/routes.toml", _routes(document, context, ports))
-    plan.add("shared/schema.toml", _schema_slice(schema, context))
+    plan.add("shared/schema.toml", _schema_slice(document, schema, context))
     plan.add("shared/widgets.toml", _widget_slice(document, source, context))
     for widget in document.widgets:
         plan.add(f"shared/widgets/{Path(widget.file).name}", _widget_file(directory, widget.file))
@@ -1788,6 +1789,59 @@ TUNNEL_SECRET_MODES = {
 }
 
 
+def check_env_keys(
+    document: manifest_mod.Manifest,
+    schema: secretschema.Schema,
+    context: Context | None = None,
+) -> None:
+    """Every `env:` name is a key the schema declares and the render delivers.
+
+    Judged against the delivered list itself (`_schema_requests`), so a key
+    filtered out for this configuration — a tunnel key the selected mode does
+    not request — is refused here rather than dropped at the `Secret=` line.
+    """
+    supplied = _supplied_variables(document)
+    declared = {key.name for key in schema.keys}
+    delivered = {key.name for key in _schema_requests(schema, context)}
+    for name in document.env:
+        if name in supplied:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which "
+                f"{supplied[name]} already delivers; drop the name"
+            )
+        if name not in declared:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which is "
+                f"not a key in the schema {schema.path}"
+            )
+        if name not in delivered:
+            raise errors.GuardenError(
+                f"the manifest {document.source}: env names {name!r}, which the "
+                f"schema declares but this render never delivers (it is neither "
+                f"required nor sensitive, or the selected mode does not request "
+                f"it), so no credential is ever presented for it; make the key "
+                f"@required or @sensitive in {schema.path}, or drop the name"
+            )
+
+
+def _supplied_variables(document: manifest_mod.Manifest) -> dict[str, str]:
+    """The names an edge or a sibling presents to the container, and which one does."""
+    out: dict[str, str] = {}
+    for edge in document.needs:
+        names = [f"{edge.variable}_HOST", f"{edge.variable}_PORT"]
+        if edge.auth in (edges.AUTH_DATABASE, edges.AUTH_SECRET):
+            names.append(edges.credential_key(edge.auth, edge))
+        if edge.auth == edges.AUTH_DATABASE:
+            databases = [f"_{name.upper()}" for name in edge.databases] or [""]
+            names.append(f"{edge.variable}_USER")
+            names += [f"{edge.variable}{name}_DATABASE" for name in databases]
+        out.update(dict.fromkeys(names, f"the edge to {edge.declared}"))
+    for sibling in document.siblings:
+        names = [f"{sibling.variable}_HOST", f"{sibling.variable}_PORT"]
+        out.update(dict.fromkeys(names, f"the sibling {sibling.container!r}"))
+    return out
+
+
 def _schema_requests(
     schema: secretschema.Schema, context: Context | None
 ) -> list[secretschema.Key]:
@@ -1797,6 +1851,10 @@ def _schema_requests(
         for key in schema.requests()
         if TUNNEL_SECRET_MODES.get(key.name, mode) == mode
     ]
+
+
+def _injection(document: manifest_mod.Manifest, key: secretschema.Key) -> str:
+    return secretschema.TYPE_ENV if key.name in document.env else key.injection
 
 
 def _secret_requests(
@@ -1825,7 +1883,8 @@ def _secret_requests(
     systemd cannot start, and the error would name quadlet rather than the cause.
     """
     out: list[str] = [
-        f"{key.name},type={key.injection}" for key in _schema_requests(schema, context)
+        f"{key.name},type={_injection(document, key)}"
+        for key in _schema_requests(schema, context)
     ]
     out.extend(
         f"{edges.credential_key(edge.auth, edge)},type={secretschema.TYPE_MOUNT}"
@@ -2142,7 +2201,11 @@ def _routes(
     )
 
 
-def _schema_slice(schema: secretschema.Schema, context: Context | None) -> str:
+def _schema_slice(
+    document: manifest_mod.Manifest,
+    schema: secretschema.Schema,
+    context: Context | None,
+) -> str:
     """The shape of the credentials and never a value: names, whether each is
     required, whether it is sensitive, and how the container is given it."""
     return render_template(
@@ -2153,7 +2216,7 @@ def _schema_slice(schema: secretschema.Schema, context: Context | None) -> str:
                 "name": key.name,
                 "required": key.required,
                 "sensitive": key.sensitive,
-                "injection": key.injection,
+                "injection": _injection(document, key),
                 "example": key.example or "",
             }
             for key in _schema_requests(schema, context)

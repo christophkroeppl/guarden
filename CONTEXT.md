@@ -154,14 +154,16 @@ _Avoid_: disabled service, hold, release
 **secret**:
 A value that must not be readable at rest. Encrypted as a systemd credential, materialised
 into the owning service's podman secret store, and injected into a container as a file by
-default; an environment variable only when the application insists. A podman secret's name is
+default; an environment variable only when the application insists — named in the manifest's
+`env:` list, or by `@type env` in the schema, which varlock itself refuses. A podman secret's name is
 the variable it becomes.
 _Avoid_: key, token, env var (when you mean the secret's value)
 
 **manifest**:
 `.guarden/service.yml` at the root of an app, and an app is a directory in a project's tree. The
 only thing an app declares about itself: units, the pod, state, declared edges, requested ports,
-routes, widgets, the shape of its secrets, and the rule for a cloned copy of its data (`scrub:`).
+routes, widgets, the shape of its secrets, which of them arrive as environment variables
+(`env:`), and the rule for a cloned copy of its data (`scrub:`).
 _Avoid_:  config, spec
 
 **state volume**:
