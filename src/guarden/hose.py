@@ -748,25 +748,20 @@ def _pair(project: projects.Project, args) -> str:
 
 
 def _drop(project: projects.Project, ref: str) -> int:
-    """`furrow preview drop` with a name derived here.
+    """`furrow preview drop` for this key's project, on the track the ref maps to.
 
-    The name is computed from the project and the ref through the allowlist and
-    never accepted, so a key for one project cannot drop another project's
-    instance. The refusal for a gated track is root-side in
-    `weedr service remove` against `/etc/guarden/allow-gated-drop`, and this
-    program never reads that file: what stops a poke is the verb `hose` is not
-    permitted, not the mode of the marker.
+    The project comes from the key and the track from the allowlist, so a key for one
+    project cannot drop another project's instance. `furrow` finds the services: a
+    repository with several apps has one per app, and only the registry names them. A
+    branch on a slot track, or one that was never deployed or already evicted, has no
+    instance, and `furrow` says so and exits 0: deleting it is ordinary. The refusal
+    for a gated track is root-side in `weedr service remove` against
+    `/etc/guarden/allow-gated-drop`, and this program never reads that file: what
+    stops a poke is the verb `hose` is not permitted, not the mode of the marker.
     """
     _ref_shape(ref)
     target = _target(project, ref, None)
-    if target.kind == "slot":
-        raise errors.GuardenError(
-            f"ref {ref!r} of {project.name} maps to the track {target.environment!r}, which "
-            f"is kind = \"slot\" and holds one service per workload, so a drop names no "
-            f"instance. A drop removes an instance; a service is removed by an operator",
-            errors.REJECTED_INPUT,
-        )
-    return _relay(_sudo([*PREVIEW_DROP, target.service, ref]))
+    return _relay(_sudo([*PREVIEW_DROP, "--project", project.name, target.service, ref]))
 
 
 def _check(project: projects.Project, ref: str | None) -> int:
