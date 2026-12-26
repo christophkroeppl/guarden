@@ -219,6 +219,11 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-production-cloudflared-dns",
         )
         self._install_instance_units("alpha", ["cloudflared-production"])
+        self._write_unit(
+            self.service_home / "alpha" / ".config" / "containers" / "systemd",
+            "cloudflared-dns",
+            "cloudflared-production-cloudflared-dns",
+        )
         self._install_instance_units("x-alpha", ["cloudflared-production"])
         self._run_sweep(
             ref="alpha",
@@ -227,6 +232,23 @@ class SweepHarness(unittest.TestCase):
         self.assertTrue(alpha_mirror.exists())
         self.assertTrue(other_mirror.exists())
         self.assertFalse(stale.exists())
+
+    def test_base_unit_ending_in_ref_survives_instance_sweep(self) -> None:
+        base = self._write_unit(self.unit_dir, "worker-api")
+        self._install_instance_units("api", ["cloudflared-production"])
+        calls = self._run_sweep(ref="api", instances={"api": object()})
+        self.assertTrue(base.exists())
+        self.assertFalse(any("worker-api.service" in call for call in calls))
+
+    def test_dropped_unit_does_not_remove_other_instances_mirror(self) -> None:
+        mirror = self._write_unit(self.unit_dir, "web-x-alpha")
+        self._install_instance_units("x-alpha", ["web"])
+        self._install_instance_units("alpha", ["web-x"])
+        self._run_sweep(
+            ref="alpha",
+            instances={"alpha": object(), "x-alpha": object()},
+        )
+        self.assertTrue(mirror.exists())
 
     def test_instance_render_translates_to_instance_unit_stems(self) -> None:
         ref = "alpha"

@@ -142,6 +142,28 @@ run weedr service ingest $svc --from poke life@bbbb004
 assert_exit 0
 assert_stderr_has "stale pod"
 assert_file_missing "$quadlet/life.pod"
+run_in "$home" runuser -u "$svc" -- env HOME="$home" \
+    "XDG_RUNTIME_DIR=/run/user/$(id -u "$svc")" podman pod ps --format '{{.Name}}'
+assert_exit 0
+assert_stdout_lacks "systemd-life"
+run weedr service start $svc
+assert_exit 0
+podman_ps $svc
+assert_stdout_has "$svc-web"
+
+# A failed ingest between copying the tree and saving must not leave the
+# previous hash on disk: the cleared hash is saved before the tree is copied,
+# so going back to the previous commit installs again instead of answering
+# converged over the new tree.
+cp /etc/guarden/creds/$svc/API_TOKEN.cred /tmp/life-api-token.cred.bak2
+printf 'not a credential blob\n' > /etc/guarden/creds/$svc/API_TOKEN.cred
+run weedr service ingest $svc --from poke life@cccc003
+assert_exit 1
+assert_file_lacks "/var/lib/guarden/registry/$svc.toml" "source_hash"
+cp /tmp/life-api-token.cred.bak2 /etc/guarden/creds/$svc/API_TOKEN.cred
+run weedr service ingest $svc --from poke life@bbbb004
+assert_exit 0
+assert_file_has "$home/.guarden/service.yml" "life2"
 run weedr service start $svc
 assert_exit 0
 podman_ps $svc
@@ -240,6 +262,9 @@ stage_prev() {
     seed "$staged/.guarden/quadlet/web.container" \
         "[Container]" "Image=docker.io/library/alpine:3.20" \
         "Exec=sleep infinity" "Volume=data:/data"
+    seed "$staged/.guarden/quadlet/worker-r1.container" \
+        "[Container]" "Image=docker.io/library/alpine:3.20" \
+        "Exec=sleep infinity"
     if [ "$extra" = 1 ]; then
         seed "$staged/.guarden/quadlet/extra.container" \
             "[Container]" "Image=docker.io/library/alpine:3.20" \
@@ -247,6 +272,25 @@ stage_prev() {
     fi
     chmod -R a+rX "$staged"
 }
+sstaged=/var/lib/guarden/staging/life/dddd003
+mkdir -p "$sstaged/.guarden/quadlet"
+seed "$sstaged/.guarden/service.yml" \
+    "project: life" "units: .guarden/quadlet/" "state:" "  - data"
+seed "$sstaged/.guarden/quadlet/web.container" \
+    "[Container]" "Image=docker.io/library/alpine:3.20" \
+    "Exec=sleep infinity" "Volume=data:/data"
+seed "$sstaged/.guarden/quadlet/worker-r1.container" \
+    "[Container]" "Image=docker.io/library/alpine:3.20" \
+    "Exec=sleep infinity"
+chmod -R a+rX "$sstaged"
+run weedr service ingest $prev --from poke life@dddd003
+assert_exit 0
+run systemctl --user --machine ${prev}@ daemon-reload
+assert_exit 0
+run systemctl --user --machine ${prev}@ start worker-r1
+assert_exit 0
+podman_ps $prev
+assert_stdout_has "$prev-worker-r1 "
 stage_prev dddd004 1
 run weedr service ingest ${prev}/r1 --from poke life@dddd004
 assert_exit 0
@@ -254,15 +298,75 @@ run weedr service start ${prev}/r1
 assert_exit 0
 podman_ps $prev
 assert_stdout_has "$prev-extra-7231"
+assert_stdout_has "$prev-worker-r1 "
 stage_prev eeee005 0
 run weedr service ingest $prev --from poke life@eeee005
 assert_exit 0
 assert_file_exists "$prev_home/.config/containers/systemd/extra-r1.container"
 podman_ps $prev
 assert_stdout_has "$prev-extra-7231"
+assert_stdout_has "$prev-worker-r1 "
+stage_prev ffff007 0
+run weedr service ingest ${prev}/r1 --from poke life@ffff007
+assert_exit 0
+assert_file_missing "$prev_home/.config/containers/systemd/extra-r1.container"
+podman_ps $prev
+assert_stdout_has "$prev-worker-r1 "
+assert_stdout_lacks "extra-7231"
 run weedr service remove ${prev}/r1
 assert_exit 0
+assert_file_exists "$prev_home/.config/containers/systemd/worker-r1.container"
+podman_ps $prev
+assert_stdout_has "$prev-worker-r1 "
 run weedr service remove $prev
+assert_exit 0
+
+# A multi-app poke: the app's schema imports the tree-root schema with a
+# pick, and its config template lives in the app. The deploy stages from the
+# poke tree root, the restart from the home — both render the same.
+multi=life-web-staging
+multi_home=/var/lib/guarden/services/$multi/home
+mstaged=/var/lib/guarden/staging/life/ffff006
+mkdir -p "$mstaged/apps/web/.guarden/quadlet" "$mstaged/apps/web/templates"
+seed "$mstaged/.env.schema" \
+    '# @defaultSensitive=true' '# @defaultRequired=true' '# ---' '' \
+    '# @example=example-token' 'API_TOKEN='
+seed "$mstaged/apps/web/.guarden/.env.schema" \
+    '# @import(../../../.env.schema, pick=[API_TOKEN])' \
+    '# @defaultSensitive=false' '# ---' '' 'WEB_TOKEN='
+seed "$mstaged/apps/web/.guarden/service.yml" \
+    "project: life" "units: .guarden/quadlet/" "state:" "  - data" \
+    "build:" "  - container: web" "    image: localhost/life-web:latest" \
+    "    context: ." "    dockerfile: Containerfile" \
+    "config_files:" "  - source: templates/app.conf.j2" \
+    "    target: /etc/app/app.conf" "schema: .guarden/.env.schema"
+seed "$mstaged/apps/web/Containerfile" \
+    "FROM docker.io/library/alpine:3.20" "USER 10001" \
+    'CMD ["sleep", "infinity"]'
+seed "$mstaged/apps/web/.guarden/quadlet/web.container" \
+    "[Container]" "Image=localhost/life-web:latest" \
+    "Exec=sleep infinity" "Volume=data:/data" \
+    "Volume=$multi_home/etc/app:/etc/app:ro"
+seed "$mstaged/apps/web/templates/app.conf.j2" \
+    '{% include "templates/head.j2" %}mode=multi domain={{ domain }}'
+seed "$mstaged/apps/web/templates/head.j2" "head=multi"
+chmod -R a+rX "$mstaged"
+run weedr service ingest $multi --from poke life@ffff006
+assert_exit 0
+assert_file_has "$multi_home/etc/app/app.conf" "mode=multi"
+run weedr secret set $multi API_TOKEN <<<"token-value-1"
+assert_exit 0
+run weedr secret set $multi WEB_TOKEN <<<"token-value-1"
+assert_exit 0
+run weedr service build $multi
+assert_exit 0
+run weedr service start $multi
+assert_exit 0
+assert_file_has "$multi_home/etc/app/app.conf" "head=multi"
+run weedr service restart $multi
+assert_exit 0
+assert_file_has "$multi_home/etc/app/app.conf" "mode=multi"
+run weedr service remove $multi
 assert_exit 0
 
 # And the repaired service purges: volumes and configuration gone (#21).

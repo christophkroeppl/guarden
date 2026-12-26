@@ -76,7 +76,7 @@ def module_source_hash(source: Path) -> str:
     return digest.hexdigest()
 
 
-def _record_source_hash(service: str, escaped_ref: str | None, digest: str) -> None:
+def _record_source_hash(service: str, escaped_ref: str | None, digest: str | None) -> None:
     with conf.lock(f"record-{service}"):
         record = registry.load(service)
         if record is None:
@@ -327,6 +327,11 @@ def _install(
     escaped_ref: str | None,
     source_hash: str | None,
 ) -> list[str]:
+    digest = source_hash or (
+        module_source_hash(source) if _module_source(source, service) else None
+    )
+    if digest:
+        _record_source_hash(service, escaped_ref, None)
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
@@ -408,9 +413,6 @@ def _install(
             written.append(str(target))
 
     reload_system()
-    digest = source_hash or (
-        module_source_hash(source) if _module_source(source, service) else None
-    )
     if digest:
         _record_source_hash(service, escaped_ref, digest)
     return written
@@ -549,14 +551,18 @@ def _sweep_stale_units(
     for suffix, rendered, unit_suffix in kinds:
         rendered_stems = {name[: -len(suffix)] for name in rendered}
         expected = {entry_stem(stem, escaped_ref) for stem in rendered_stems}
+        others: set[str] = set()
         for ref in record.instances:
             directory = unit_dir(service, ref)
             if paths.service_home(service) not in directory.parents or ".." in directory.parts:
                 continue
-            expected |= {
+            stems = {
                 entry_stem(stem, ref)
                 for stem in _unit_entry_stems(directory, suffix, service)
             }
+            expected |= stems
+            if ref != escaped_ref:
+                others |= stems
         found: dict[str, None] = {}
         for local in _unit_entry_stems(target_dir, suffix, service):
             if f"{local}{suffix}" in rendered:
@@ -568,14 +574,10 @@ def _sweep_stale_units(
             stale[target_dir / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
             if escaped_ref:
                 mirror = service_dir / f"{stem}{suffix}"
-                if servicetree.is_regular(mirror):
-                    stale[mirror] = f"{stem}{unit_suffix}"
-        if escaped_ref is not None:
-            for local in _unit_entry_stems(service_dir, suffix, service):
-                if local in expected or not _is_instance_entry(local, escaped_ref):
-                    continue
-                found[local] = None
-                stale[service_dir / f"{local}{suffix}"] = f"{local}{unit_suffix}"
+                if stem not in others and servicetree.is_regular(mirror):
+                    mine = servicetree.read(target_dir / f"{local}{suffix}")
+                    if mine is not None and mine == servicetree.read(mirror):
+                        stale[mirror] = f"{stem}{unit_suffix}"
         homes = (
             [paths.instance_home(service, escaped_ref)]
             if escaped_ref
@@ -825,34 +827,6 @@ def entry_stem(unit: str, escaped_ref: str | None) -> str:
     return f"{unit}-{escaped_ref}"
 
 
-def _is_instance_entry(unit: str, escaped_ref: str) -> bool:
-    """Whether a unit name in the admin search path is THIS instance's.
-
-    An instance's drop-in directory is named after the ENTRY STEM, so it is
-    `<unit>-<escaped-ref>.container.d` — the service's own is
-    `<unit>.container.d`, and another instance's is `<unit>-<other-ref>
-    .container.d`. The question is therefore "does this name carry THIS
-    instance's ref suffix?", which the suffix answers.
-
-    The comparison this replaces asked the opposite question — "is this name
-    the BASE unit?" — and `entry_stem` answers that with "no" for every
-    instance, because it appends the ref to the name it is given. So the guard
-    skipped every directory and the instance's own drop-in survived the
-    instance (spec 5.3: an instance that is removed takes its own directory
-    with it).
-
-    The suffix is compared against the END of the name and the base unit must
-    be non-empty, so a unit literally named `-<ref>` is not this instance's
-    entry: there is no unit before the suffix.
-    """
-    if not escaped_ref:
-        return False
-    suffix = f"-{escaped_ref}"
-    if not unit.endswith(suffix):
-        return False
-    return len(unit) > len(suffix)
-
-
 def search_entry(relative: Path, escaped_ref: str | None) -> Path | None:
     """The same unit where podman's generator reads it, for an instance —
     built on `entry_stem`, the rule's one home.
@@ -885,12 +859,35 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
     expressions are two things that can drift (review finding 5). The caller
     therefore runs this while the instance's directory still exists.
     """
-    for name in servicetree.names(unit_dir(service, escaped_ref)):
+    record = registry.load(service)
+    protected: set[str] = set()
+    if record is not None:
+        for other in record.instances:
+            if other == escaped_ref:
+                continue
+            directory = unit_dir(service, other)
+            if paths.service_home(service) not in directory.parents or ".." in directory.parts:
+                continue
+            for suffix in (".container", ".pod"):
+                protected |= {
+                    f"{entry_stem(stem, other)}{suffix}"
+                    for stem in _unit_entry_stems(directory, suffix, service)
+                }
+    own_dir = unit_dir(service, escaped_ref)
+    for name in servicetree.names(own_dir):
         for kind in QUADLET_KINDS:
             if not name.endswith(kind):
                 continue
             stem = entry_stem(name[: -len(kind)], escaped_ref)
-            servicetree.remove(unit_dir(service) / f"{stem}{kind}")
+            entry_name = f"{stem}{kind}"
+            if entry_name in protected:
+                break
+            mirror = unit_dir(service) / entry_name
+            if kind in (".container", ".pod") and servicetree.is_regular(mirror):
+                mine = servicetree.read(own_dir / name)
+                if mine is None or mine != servicetree.read(mirror):
+                    break
+            servicetree.remove(mirror)
             break
     _drop_instance_admin_dropins(service, escaped_ref)
 
@@ -915,24 +912,14 @@ def _drop_instance_admin_dropins(service: str, escaped_ref: str) -> None:
     record = registry.load(service)
     if record is None or not record.uid:
         return
-    root = paths.ADMIN_UNITS / str(record.uid)
-    if not root.is_dir():
-        return
-    for path in sorted(root.iterdir()):
-        if not path.is_dir() or not path.name.endswith((".container.d", ".pod.d")):
-            continue
-        unit = path.name
-        for kind in (".container.d", ".pod.d"):
-            if unit.endswith(kind):
-                unit = unit[: -len(kind)]
-                break
-        if not _is_instance_entry(unit, escaped_ref):
-            continue
-        for dropin in sorted(path.iterdir()):
-            if dropin.is_file() and dropin.name == paths.KEEPID_DROPIN:
-                dropin.unlink()
-        if not any(path.iterdir()):
-            shutil.rmtree(path, ignore_errors=True)
+    for suffix, directory_for in (
+        (".container", paths.admin_dropin_dir),
+        (".pod", paths.admin_pod_dropin_dir),
+    ):
+        for stem in _unit_entry_stems(unit_dir(service, escaped_ref), suffix, service):
+            _remove_guarden_dropin(
+                directory_for(record.uid, entry_stem(stem, escaped_ref))
+            )
 
 
 def _files(directory: Path) -> list[Path]:

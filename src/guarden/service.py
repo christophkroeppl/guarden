@@ -527,6 +527,20 @@ def _create(
     )
     outcome.warnings += label_warnings
 
+    if existing is not None:
+        cleared = False
+        if resolved.escaped_ref:
+            instance = existing.instances.get(resolved.escaped_ref)
+            if instance is not None and instance.source_hash is not None:
+                instance.source_hash = None
+                cleared = True
+        elif existing.source_hash is not None:
+            existing.source_hash = None
+            cleared = True
+        if cleared:
+            with conf.lock("registry"):
+                registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
+
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
     outcome.uid = identity.uid
     owner = users.tree_owner(identity)
@@ -1954,9 +1968,6 @@ def _render_source(
     its own docstring states.
     """
     sources = [Path(source) for source in config_files]
-    if paths.SERVICES not in directory.parents and not sources:
-        yield directory
-        return
     if paths.SERVICES in directory.parents:
         relative = directory.relative_to(paths.SERVICES)
         parent = paths.RENDER_SOURCE / relative.parts[0]
@@ -1966,21 +1977,20 @@ def _render_source(
         except ValueError:
             home = directory
             app_relative = Path(".")
-    else:
+    elif paths.STAGING in directory.parents:
         parent = paths.RENDER_SOURCE / "staged"
-        home = directory
-        app_relative = Path(".")
+        home = secretschema._tree(directory / ".guarden" / "service.yml", None)
+        app_relative = directory.relative_to(home)
+    else:
+        yield directory
+        return
     schema_texts: dict[Path, str] = {}
     schema = _schema_in(directory, environment)
     if schema is not None:
-        try:
-            schema_texts = {
-                source.relative_to(home): text
-                for source, text in secretschema.sources(schema, root=home).items()
-            }
-        except ValueError:
-            yield directory
-            return
+        schema_texts = {
+            source.relative_to(home): text
+            for source, text in secretschema.sources(schema, root=home).items()
+        }
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
