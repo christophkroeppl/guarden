@@ -453,16 +453,16 @@ def grant(project_name: str, pubkey: str) -> str:
     line = f"{forced_command(project_name)} {kind} {blob} {ADDED_TAG}{stamp}"
     with conf.lock("projects"):
         _make_staging(project_name)
-        existing = _lines()
-        if any(_same_key(item, project_name, blob) for item in existing):
+        lines = _lines()
+        kept = [item for item in lines if not _unusable(item, project_name, blob)]
+        if not any(_same_key(item, project_name, blob) for item in kept):
+            kept.append(line)
+        if kept == lines:
             outcome = "already"
         else:
             KEYS.parent.mkdir(parents=True, exist_ok=True)
-            conf.write_file(
-                KEYS, "".join(f"{item}\n" for item in [*existing, line]), KEYS_MODE
-            )
+            conf.write_file(KEYS, "".join(f"{item}\n" for item in kept), KEYS_MODE)
             outcome = "granted"
-        ssh.allow_poke_commands()
     return outcome
 
 
@@ -486,10 +486,17 @@ def revoke(project_name: str, pubkey: str) -> str:
         if taken:
             KEYS.parent.mkdir(parents=True, exist_ok=True)
             conf.write_file(KEYS, "".join(f"{item}\n" for item in kept), KEYS_MODE)
-            ssh.allow_poke_commands()
             if not any(_forced(item) == project_name for item in kept):
                 _drop_staging(project_name)
     return "revoked" if taken else "absent"
+
+
+def _unusable(line: str, project_name: str, blob: str) -> bool:
+    """This key in a line sshd ignores, bound to this project or to none: a grant
+    replaces it."""
+    parsed = parse_line(line)
+    return parsed is not None and parsed["blob"] == blob \
+        and parsed["project"] in (project_name, None) and not ssh.is_poke_line(line)
 
 
 def _same_key(line: str, project_name: str, blob: str) -> bool:
@@ -759,11 +766,13 @@ def do_grant(args) -> int:
     holding one. The per-project staging directory is created here because
     `hose` cannot mkdir under a `0755 root:root` parent."""
     outcome = grant(args.name, args.pubkey)
-    if not ssh.poke_ready():
-        sys.stderr.write(errors.warn(
-            f"this host does not let {HOSE_USER} log in over ssh yet; `soil install --apply` "
-            f"sets it up, and `soil install --check` names what is missing"
-        ) + "\n")
+    for item in ssh.poke_items():
+        if not item.holds():
+            sys.stderr.write(errors.warn(
+                f"{HOSE_USER} may not be able to log in over ssh: {item.what} — does not "
+                f"hold on this host"
+                + ("; `soil install --apply` sets it up" if item.correctable else "")
+            ) + "\n")
     if outcome == "already":
         sys.stdout.write(f"the key is already installed for {args.name}\n")
         return 0

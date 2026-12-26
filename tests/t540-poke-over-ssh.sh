@@ -12,7 +12,6 @@ export GUARDEN_PREFIX=/
 
 fragment=/etc/ssh/sshd_config.d/00-guarden-hose.conf
 shell=/usr/local/sbin/guarden-ssh-shell-hose
-allow=/etc/guarden/ssh/shells/hose.allow
 keys=/etc/ssh/authorized_keys.d/hose
 template=$GUARDEN_ROOT/src/guarden/templates/poke-workflow.yml.j2
 forced='/usr/lib/guarden/bin/hose --project shop'
@@ -56,11 +55,11 @@ assert_stderr_empty
 effective root >"$work/root-after"
 run diff "$work/root-before" "$work/root-after"
 assert_exit 0
-before=$(stat -c '%n %i %y' "$fragment" "$shell" "$allow" /etc/passwd)
+before=$(stat -c '%n %i %y' "$fragment" "$shell" /etc/passwd)
 run soil install --apply
 assert_exit 0
 assert_stderr_empty
-[ "$(stat -c '%n %i %y' "$fragment" "$shell" "$allow" /etc/passwd)" = "$before" ] ||
+[ "$(stat -c '%n %i %y' "$fragment" "$shell" /etc/passwd)" = "$before" ] ||
     _fail "a second install rewrote the hose login"
 
 run_installed ssh-keygen -q -t ed25519 -N '' -f "$work/key"
@@ -140,27 +139,63 @@ assert_exit 255
 assert_stderr_has "Permission denied"
 as_hose "$work/bare" -s hose@127.0.0.1 sftp
 assert_exit 255
-run runuser -u hose -- "$shell" -c "$forced check"
+run runuser -u hose -- "$shell" -c "$forced"
 assert_exit 1
+for command in "$forced check" "$forced;id" "$forced"$'\nid' '/usr/lib/guarden/bin/hose --project ' id; do
+    run runuser -u hose -- env SSH_ORIGINAL_COMMAND=check "$shell" -c "$command"
+    assert_exit 1
+    assert_stdout_empty
+done
 run soil install --check
 assert_exit 1
 assert_one_diagnostic "error:"
-assert_stderr_has "every key in $keys"
-cp "$work/keys" "$keys"
+assert_stderr_has "line 2 of $keys"
+run soil install --apply
+assert_exit 0
+assert_one_diagnostic "warning:"
+assert_stderr_has "line 2 of $keys"
 
-# --- a host set up by hand, and a login policy that names only the admin -----
+# A line with its options first worked by hand and is not passed by the filter, and
+# a file only root reads passes nothing: a grant repairs both.
+sed 's/^command=\("[^"]*"\),/restrict,command=\1,/' "$work/keys" >"$keys"
+chmod 0600 "$keys"
+as_hose "$work/key" hose@127.0.0.1 check
+assert_exit 255
+run weedr project grant shop "$(cut -d' ' -f1,2 "$work/key.pub")"
+assert_exit 0
+assert_stdout_has "granted"
+assert_stderr_empty
+[ "$(wc -l <"$keys")" = 1 ] || _fail "the grant kept the old line: $(cat "$keys")"
+chmod 0600 "$keys"
+run soil install --check
+assert_exit 1
+assert_one_diagnostic "error:"
+assert_stderr_has "$keys is 0644"
+run soil install --apply
+assert_exit 0
+assert_stderr_empty
+
+# A global ForceCommand would replace the key's, and internal-sftp skips the shell.
+seed /etc/ssh/sshd_config.d/71-force.conf "ForceCommand internal-sftp"
+systemctl reload ssh
+as_hose "$work/key" -s hose@127.0.0.1 sftp
+assert_exit 2
+ci poke develop
+assert_exit 0
+rm /etc/ssh/sshd_config.d/71-force.conf
+
+# --- a host set up by hand -------------------------------------------------
 
 printf '%s\n' '#!/bin/sh' 'exec /bin/sh "$@"' >/usr/local/sbin/by-hand
 chmod 0755 /usr/local/sbin/by-hand
 usermod --shell /usr/local/sbin/by-hand hose
 seed /etc/ssh/sshd_config.d/60-by-hand.conf "Match User hose" \
     "    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u" "    PermitTTY yes"
-seed /etc/ssh/sshd_config.d/05-admin.conf "AllowUsers root"
 rm "$fragment"
 run soil install --check
 assert_exit 1
 assert_stderr_has "the login shell of hose"
-assert_stderr_has "sshd applies $fragment"
+assert_stderr_has "$fragment is in place"
 
 # A configuration sshd refuses is never put in place, and the running one stays.
 seed /etc/ssh/sshd_config.d/90-broken.conf "NoSuchKeyword yes"
@@ -180,12 +215,53 @@ as_hose "$work/key" -tt hose@127.0.0.1
 assert_exit 255
 assert_stderr_has "PTY allocation request failed"
 
+# --- the operator's own login rules are reported and never overridden --------
+
+# refused <directive line> <what the report says>: the check and the grant say it.
+refused() {
+    seed /etc/ssh/sshd_config.d/05-admin.conf "$1"
+    systemctl reload ssh
+    run soil install --check
+    assert_exit 1
+    assert_one_diagnostic "error:"
+    assert_stderr_has "$2"
+    run weedr project grant shop "$(cut -d' ' -f1,2 "$work/key.pub")"
+    assert_exit 0
+    assert_one_diagnostic "warning:"
+    assert_stderr_has "$2"
+    as_hose "$work/key" hose@127.0.0.1 check
+    assert_exit 255
+}
+passwd --lock hose
+refused "UsePAM no" "usermod -p '*' hose"
+refused "DenyUsers ho*" "DenyUsers"
+refused "AllowGroups root" "AllowGroups"
+refused "DenyGroups hose" "DenyGroups"
+refused "AllowUsers root" "add \`hose\` to it"
+seed /etc/ssh/sshd_config.d/05-admin.conf "AllowUsers root hose@127.0.0.0/8"
+systemctl reload ssh
+run soil install --check
+assert_exit 0
+as_hose "$work/key" hose@127.0.0.1 check
+assert_exit 0
+
+# An sshd that cannot be asked is never a pass.
+systemctl stop ssh.socket ssh.service
+rm -rf /run/sshd
+run soil install --check
+assert_exit 1
+assert_one_diagnostic "error:"
+assert_stderr_has "could not be asked"
+run soil install --apply
+assert_exit 0
+assert_stderr_empty
+systemctl start ssh
+
 # --- a revoked key is out ----------------------------------------------------
 
 run weedr project revoke shop "$(cut -d' ' -f1,2 "$work/key.pub")"
 assert_exit 0
 as_hose "$work/key" hose@127.0.0.1 check
 assert_exit 255
-[ ! -s "$allow" ] || _fail "the shell still allows: $(cat "$allow")"
 
 echo "ok   t540-poke-over-ssh.sh"

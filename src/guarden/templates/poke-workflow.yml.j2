@@ -6,6 +6,7 @@ name: deploy
 
 on:
   push:
+    branches: ['**']
   delete:
 
 concurrency:
@@ -23,6 +24,7 @@ jobs:
         env:
           REF: ${{ github.ref_name }}
           HOSE_KEY: ${{ secrets.HOSE_POKE_KEY }}
+        shell: bash
         run: |
           printf '%s\n' "$HOSE_KEY" > "$RUNNER_TEMP/poke_key"
           chmod 600 "$RUNNER_TEMP/poke_key"
@@ -33,10 +35,11 @@ jobs:
                 "hose@box.example.com" "poke $REF $(git rev-parse HEAD)"
 
       - name: drop
-        if: ${{ github.event_name == 'delete' }}
+        if: ${{ github.event_name == 'delete' && github.event.ref_type == 'branch' }}
         env:
           REF: ${{ github.event.ref }}
           HOSE_KEY: ${{ secrets.HOSE_POKE_KEY }}
+        shell: bash
         run: |
           printf '%s\n' "$HOSE_KEY" > "$RUNNER_TEMP/poke_key"
           chmod 600 "$RUNNER_TEMP/poke_key"

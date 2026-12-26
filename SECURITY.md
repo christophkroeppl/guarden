@@ -437,18 +437,20 @@ contains none, and it is removed after the deploy.
 **A poke's project comes from the key, never from the request.** The forced command carries
 `--project <name>` and the verb's own signature has no project argument at all, so there is
 nothing for a client to supply or override. The alternative — `hose --project <name> <project>
-<ref> <sha>` — was not equivalent: sshd *appends* the client's command to the forced command, so
-a key holder for project A could send `--project B …`, and a conventional argument parser takes
-the **last** occurrence of a repeated option, so the client would have won. `hose` refuses a
-`--project` argument outright. `hose drop` likewise never accepts a service name: it derives one
-from the project and the ref, so a key for one project cannot drop another project's instance.
+<ref> <sha>` — was not equivalent: sshd passes the client's command in `SSH_ORIGINAL_COMMAND` and
+`hose` reads its words after the forced ones, so a key holder for project A could send `--project
+B …`, and a conventional argument parser takes the **last** occurrence of a repeated option, so
+the client would have won. `hose` refuses a `--project` argument outright. `hose drop` likewise
+never accepts a service name: it derives one from the project and the ref, so a key for one
+project cannot drop another project's instance.
 
 **The `hose` login runs a forced command or nothing.** `soil install` writes
 `/etc/ssh/sshd_config.d/00-guarden-hose.conf`, which holds for `hose` alone: public key only, no
 forwarding, tunnel, terminal, user rc or client environment. sshd reads the keys through a filter
 that passes only the lines `weedr project grant` wrote, so a key without a forced command cannot
-log in. The login shell runs only a command listed in the root-owned
-`/etc/guarden/ssh/shells/hose.allow`, and only when sshd forced it.
+log in. The login shell starts `hose --project <name>` and no other program, and only when sshd
+forced it. `AllowUsers`, `AllowGroups`, `DenyUsers` and `DenyGroups` stay the operator's:
+`soil install --check` says when one keeps `hose` out.
 
 **No verb takes a path, so there is nothing for a caller to point somewhere else.** This
 replaced a staging-confinement design that was correct and needless. `--from <dir>` made the

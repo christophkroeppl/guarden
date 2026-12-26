@@ -22,6 +22,9 @@ def main(template: str, name: str, ref: str) -> int:
     if "${{" in step["run"]:
         sys.stderr.write(f"error: the {name} step has an expression inside its script\n")
         return 1
+    if step.get("shell") != "bash":
+        sys.stderr.write(f"error: the {name} step does not ask for bash, so no pipefail\n")
+        return 1
     known = {
         "${{ secrets.HOSE_POKE_KEY }}": None,
         "${{ github.ref_name }}": ref,

@@ -19,6 +19,9 @@ import re
 import stat
 import tempfile
 from builtins import list as _list
+from collections.abc import Callable
+from dataclasses import dataclass
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 from guarden import conf, errors, names, paths, registry, tool, users
@@ -88,24 +91,18 @@ def _ssh_allow_path(user: str) -> Path:
     return paths.ETC / "guarden" / "ssh" / "shells" / f"{user}.allow"
 
 
-def _ssh_shell_content(user: str, client_command: bool = False) -> str:
+def _ssh_shell_content(user: str) -> str:
     """A login shell that runs only root-allow-listed forced commands.
 
     sshd invokes the login shell with `-c <forced command>`, so `/usr/sbin/nologin`
     refuses even a valid forced command. This shell accepts an exact line from
     a root-owned allow file and executes nothing else.
-
-    With `client_command` it also wants SSH_ORIGINAL_COMMAND, which sshd sets only
-    when a forced command replaced the client's own: a login without a command, or
-    one that sends an allowed line itself, runs nothing.
     """
     allow = _ssh_allow_path(user)
-    forced = '[ -n "$SSH_ORIGINAL_COMMAND" ] || exit 1\n' if client_command else ""
     return (
         '#!/bin/sh\n'
         f'allow="{allow}"\n'
         '[ -n "$2" ] || exit 1\n'
-        f"{forced}"
         '[ "$(printf \'%s\' "$2" | /usr/bin/wc -l)" -eq 0 ] || exit 1\n'
         '/usr/bin/grep -qxF -- "$2" "$allow" || exit 1\n'
         'exec /bin/sh -c "$2"\n'
@@ -521,7 +518,6 @@ def _reload_if(changed: bool) -> None:
 
 POKE_USER = "hose"
 SSHD = Path("/usr/sbin/sshd")
-SSHD_RUN = Path("/run/sshd")
 _POKE_COMMAND = f"{paths.BIN / 'hose'} --project "
 _POKE_LINE = re.compile(rf'command="({re.escape(_POKE_COMMAND)}[a-z0-9._-]+)",')
 
@@ -551,8 +547,8 @@ def _poke_settings() -> dict[str, str]:
         "AuthorizedPrincipalsFile": "none",
         "AuthorizedPrincipalsCommand": "none",
         "TrustedUserCAKeys": "none",
-        "AllowUsers": POKE_USER,
-        "AllowGroups": POKE_USER,
+        "ForceCommand": "none",
+        "ChrootDirectory": "none",
         "DisableForwarding": "yes",
         "X11Forwarding": "no",
         "AllowAgentForwarding": "no",
@@ -570,40 +566,37 @@ def _poke_fragment() -> str:
     return f"Match User {POKE_USER}\n{lines}"
 
 
-def _poke_lines() -> list[str]:
-    try:
-        lines = _user_file(POKE_USER).read_text().splitlines()
-    except FileNotFoundError:
-        return []
-    return [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
+def is_poke_line(line: str) -> bool:
+    """Whether sshd is handed this line: the filter in `_poke_settings` asks the same."""
+    return _POKE_LINE.match(line) is not None
 
 
-def _poke_files() -> list[tuple[Path, str, int, tuple[int, int]]]:
-    commands = sorted({m[1] for m in map(_POKE_LINE.match, _poke_lines()) if m})
-    return [
-        (_ssh_shell_path(POKE_USER), _ssh_shell_content(POKE_USER, True), 0o755, (0, 0)),
-        (_ssh_allow_path(POKE_USER), "".join(f"{command}\n" for command in commands),
-         0o440, _key_file_owner(POKE_USER)),
-    ]
+def _poke_shell() -> str:
+    """The login shell of `hose`: one program, with a project name and nothing else.
 
-
-def allow_poke_commands() -> None:
-    """The forced commands in hose's key file, and only those, may run.
-
-    The caller holds the `projects` lock, which is the lock of the key file.
+    sshd sets SSH_ORIGINAL_COMMAND only when a forced command replaced the client's
+    own, so a login without a command, or one that sends this command itself, runs
+    nothing. The letters are spelled out because a range depends on the locale.
     """
-    for file in _poke_files():
-        if not _in_place(*file):
-            conf.write_file(*file)
+    first = "abcdefghijklmnopqrstuvwxyz0123456789"
+    return (
+        "#!/bin/sh\n"
+        '[ "$1" = -c ] && [ -n "$SSH_ORIGINAL_COMMAND" ] || exit 1\n'
+        f"prefix='{_POKE_COMMAND}'\n"
+        'project=${2#"$prefix"}\n'
+        '[ "$prefix$project" = "$2" ] || exit 1\n'
+        f"case $project in '' | [!{first}]* | *[!{first}._-]*) exit 1 ;; esac\n"
+        f'exec {paths.BIN / "hose"} --project "$project"\n'
+    )
 
 
-def _in_place(path: Path, text: str, mode: int, owner: tuple[int, int]) -> bool:
+def _in_place(path: Path, text: str, mode: int) -> bool:
     try:
         info = path.lstat()
         return (
             stat.S_ISREG(info.st_mode)
             and stat.S_IMODE(info.st_mode) == mode
-            and (info.st_uid, info.st_gid) == owner
+            and (info.st_uid, info.st_gid) == (0, 0)
             and path.read_text() == text
         )
     except FileNotFoundError:
@@ -611,48 +604,71 @@ def _in_place(path: Path, text: str, mode: int, owner: tuple[int, int]) -> bool:
 
 
 def _poke_shell_holds() -> bool:
-    return _login_shell(POKE_USER) == str(_ssh_shell_path(POKE_USER)) and all(
-        _in_place(*file) for file in _poke_files()
-    )
+    shell = _ssh_shell_path(POKE_USER)
+    return _login_shell(POKE_USER) == str(shell) and _in_place(shell, _poke_shell(), 0o755)
 
 
 def _converge_poke_shell() -> None:
-    with conf.lock("projects"):
-        allow_poke_commands()
+    conf.write_file(_ssh_shell_path(POKE_USER), _poke_shell(), 0o755, (0, 0))
     _use_shell(POKE_USER)
 
 
-def _poke_overridden() -> list[str]:
-    """Each setting sshd would not apply to `hose`, or why sshd could not be asked."""
-    if not SSHD.exists() or not SSHD_RUN.is_dir():
-        return []
-    asked = tool.call(
-        [str(SSHD), "-T", "-C",
-         f"user={POKE_USER},host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22"]
+def _run_sshd(*arguments: str, prepare: bool = False) -> tool.Result:
+    """One question to sshd. It refuses every one while its privilege separation
+    directory is missing, and where that is under /run only a started sshd makes it."""
+    result = tool.call([str(SSHD), *arguments])
+    missing = re.search(r"Missing privilege separation directory: (/run/\S+)", result.stderr)
+    if prepare and missing:
+        Path(missing[1]).mkdir(mode=0o755, exist_ok=True)
+        result = tool.call([str(SSHD), *arguments])
+    return result
+
+
+def _reason(result: tool.Result) -> str:
+    return errors.oneline(result.stderr.strip()) or f"exit {result.returncode}"
+
+
+def _sshd_answer(prepare: bool = False) -> tuple[dict[str, list[str]], str]:
+    """What sshd applies to `hose`, or why it could not be asked."""
+    asked = _run_sshd(
+        "-T", "-C", f"user={POKE_USER},host=localhost,addr=127.0.0.1,laddr=127.0.0.1,lport=22",
+        prepare=prepare,
     )
     if not asked.ok:
-        return [errors.oneline(asked.stderr.strip()) or "sshd -T failed"]
+        return {}, _reason(asked)
     answer: dict[str, list[str]] = {}
     for line in asked.stdout.splitlines():
         key, _, value = line.partition(" ")
         answer.setdefault(key.lower(), []).append(value)
-    return [
+    return answer, ""
+
+
+def _poke_sshd_missing(prepare: bool = False) -> list[str]:
+    path = _poke_fragment_path()
+    if not _in_place(path, _poke_fragment(), 0o644):
+        return [f"{path} is in place, so {POKE_USER} logs in with its poke keys and gets no "
+                f"password, forwarding, terminal or environment"]
+    if not SSHD.exists():
+        return []
+    answer, unasked = _sshd_answer(prepare)
+    if unasked:
+        return [f"sshd says what it applies to {POKE_USER} (it could not be asked: {unasked})"]
+    wrong = [
         f"{key} is {', '.join(answer.get(key.lower(), ['unset']))}"
         for key, value in _poke_settings().items()
         if answer.get(key.lower()) != [value]
     ]
-
-
-def _poke_sshd_holds() -> bool:
-    return _in_place(_poke_fragment_path(), _poke_fragment(), 0o644, (0, 0)) \
-        and not _poke_overridden()
+    if not wrong:
+        return []
+    return [f"sshd applies {path} to {POKE_USER} ({', '.join(wrong)}): put `Include "
+            f"/etc/ssh/sshd_config.d/*.conf` first in /etc/ssh/sshd_config, and take "
+            f"{POKE_USER} out of any Match block above it"]
 
 
 def _converge_poke_sshd() -> None:
     path = _poke_fragment_path()
-    if not _in_place(path, _poke_fragment(), 0o644, (0, 0)):
+    if not _in_place(path, _poke_fragment(), 0o644):
         if SSHD.exists():
-            SSHD_RUN.mkdir(mode=0o755, exist_ok=True)
             refusal = _sshd_refuses(_poke_fragment())
             if refusal:
                 h.error(f"{path} is not written, because `sshd -t` refuses the "
@@ -669,10 +685,7 @@ def _converge_poke_sshd() -> None:
                 conf.write_file(path, previous, 0o644, (0, 0))
             h.error(exc.message)
             return
-    for finding in _poke_overridden():
-        h.error(f"sshd does not apply {path} to {POKE_USER}: {finding}; put `Include "
-                f"/etc/ssh/sshd_config.d/*.conf` first in /etc/ssh/sshd_config, and take "
-                f"{POKE_USER} out of any Match block above it")
+    _poke_sshd_missing(prepare=True)
 
 
 def _sshd_refuses(fragment: str) -> str:
@@ -681,38 +694,114 @@ def _sshd_refuses(fragment: str) -> str:
         candidate.write_text(fragment)
         whole = Path(directory) / "sshd_config"
         whole.write_text(f"Include {candidate}\nInclude {paths.ETC / 'ssh' / 'sshd_config'}\n")
-        result = tool.call([str(SSHD), "-t", "-f", str(whole)])
-    return "" if result.ok else errors.oneline(result.stderr.strip()) or "no reason given"
+        result = _run_sshd("-t", "-f", str(whole), prepare=True)
+    return "" if result.ok else _reason(result)
 
 
-def poke_ready() -> bool:
-    return _poke_shell_holds() and _poke_sshd_holds()
+def _named(patterns: _list[str], wanted: set[str]) -> bool:
+    return any(fnmatchcase(name, pattern) for pattern in patterns for name in wanted)
 
 
-def poke_items() -> list[h.Item]:
+def _operator_refusals() -> list[str]:
+    """The operator's own login rules that keep `hose` out. guarden reports them and
+    never overrides them."""
+    if not SSHD.exists():
+        return []
+    answer, _ = _sshd_answer()
+    groups = set(tool.call(["id", "-Gn", POKE_USER]).stdout.split()) or {POKE_USER}
+    found = []
+    allowed = [value.rpartition("@")[0] or value for value in answer.get("allowusers", [])]
+    if allowed and not _named(allowed, {POKE_USER}):
+        found.append(f"sshd's AllowUsers names {POKE_USER}: add `{POKE_USER}` to it")
+    denied = [value.removesuffix("@*") for value in answer.get("denyusers", [])]
+    if _named(denied, {POKE_USER}):
+        found.append(f"sshd's DenyUsers leaves {POKE_USER} out: take it out of that list")
+    if "allowgroups" in answer and not _named(answer["allowgroups"], groups):
+        found.append(f"sshd's AllowGroups names {POKE_USER}: add the group `{POKE_USER}` to it")
+    if _named(answer.get("denygroups", []), groups):
+        found.append(f"sshd's DenyGroups leaves {POKE_USER} out: take its group out of that list")
+    if answer.get("usepam") == ["no"] and _password_locked():
+        found.append(f"{POKE_USER} has an unlocked account, which sshd wants with `UsePAM no`: "
+                     f"run `usermod -p '*' {POKE_USER}`, which still sets no password")
+    return found
+
+
+def _password_locked() -> bool:
+    status = tool.call(["passwd", "-S", POKE_USER])
+    return not status.ok or status.stdout.split()[1:2] in (["L"], ["LK"])
+
+
+def _keys_readable() -> bool:
+    try:
+        info = _user_file(POKE_USER).stat()
+    except FileNotFoundError:
+        return True
+    return stat.S_IMODE(info.st_mode) == 0o644 and info.st_uid == 0
+
+
+def _converge_keys_readable() -> None:
+    os.chown(_user_file(POKE_USER), 0, 0)
+    os.chmod(_user_file(POKE_USER), 0o644)
+
+
+def _foreign_lines() -> list[str]:
+    path = _user_file(POKE_USER)
+    try:
+        lines = path.read_text().splitlines()
+    except FileNotFoundError:
+        return []
+    return [
+        f"line {number} of {path} is as `weedr project grant` writes it (sshd ignores it: "
+        f"grant that key again or take the line out)"
+        for number, line in enumerate(lines, 1)
+        if line.strip() and not line.lstrip().startswith("#") and not is_poke_line(line)
+    ]
+
+
+@dataclass(frozen=True)
+class _Findings:
+    """An `Item` whose sentence is what it found, so one line says what to change."""
+
+    find: Callable[[], _list[str]]
+    repair: Callable[[], None] | None = None
+
+    @property
+    def correctable(self) -> bool:
+        return self.repair is not None
+
+    @property
+    def what(self) -> str:
+        return "; ".join(self.find())
+
+    def holds(self) -> bool:
+        return not self.find()
+
+    def converge(self) -> None:
+        if self.repair is not None:
+            self.repair()
+            return
+        for finding in self.find():
+            h.warn(f"{finding} — does not hold on this host")
+
+
+def poke_items() -> _list[h.Item | _Findings]:
     """What a CI key needs to reach `hose` over ssh, and to reach nothing else."""
     return [
         h.Item(
             f"the login shell of {POKE_USER} runs the forced commands `weedr project "
-            f"grant` wrote and nothing else",
+            f"grant` writes and nothing else",
             _poke_shell_holds,
             _converge_poke_shell,
         ),
         h.Item(
-            f"sshd applies {_poke_fragment_path()}, so {POKE_USER} logs in with its poke "
-            f"keys and gets no password, forwarding, terminal or environment",
-            _poke_sshd_holds,
-            _converge_poke_sshd,
+            f"{_user_file(POKE_USER)} is 0644 and root's, so sshd can read the poke keys",
+            _keys_readable,
+            _converge_keys_readable,
         ),
-        h.Item(
-            f"every key in {_user_file(POKE_USER)} is as `weedr project grant` writes it; "
-            f"sshd ignores any other line",
-            lambda: all(map(_POKE_LINE.match, _poke_lines())),
-            lambda: None,
-            correctable=False,
-        ),
+        _Findings(_poke_sshd_missing, _converge_poke_sshd),
+        _Findings(_operator_refusals),
+        _Findings(_foreign_lines),
     ]
-
 
 
 
