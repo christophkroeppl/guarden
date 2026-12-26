@@ -44,7 +44,7 @@ class Result:
 
 
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-         cwd: str | Path | None = None) -> Result:
+         cwd: str | Path | None = None, pass_fds: tuple[int, ...] = ()) -> Result:
     log.debug("ran: %s", " ".join(argv))
     try:
         finished = subprocess.run(
@@ -55,6 +55,7 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
             encoding="utf-8",
             check=False,
             cwd=cwd,
+            pass_fds=pass_fds,
         )
     except UnicodeDecodeError as exc:
         raise errors.GuardenError(
@@ -64,7 +65,7 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
 
 
 def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-        cwd: str | Path | None = None) -> Result:
+        cwd: str | Path | None = None, pass_fds: tuple[int, ...] = ()) -> Result:
     """Run a tool whose success the caller assumes. A failure is exit `1`.
 
     `stdin` is for the one tool that takes a value on a pipe rather than an
@@ -75,8 +76,10 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
     `cwd` is for the one call whose child must not inherit this process's working
     directory, and it is a directory the child's own uid can enter — see
     `credentials.materialise`, which is why it exists.
+
+    `pass_fds` is for a tool given a `/proc/self/fd/<n>` path (`servicetree`).
     """
-    result = call(argv, stdin=stdin, cwd=cwd)
+    result = call(argv, stdin=stdin, cwd=cwd, pass_fds=pass_fds)
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip()
         raise errors.GuardenError(

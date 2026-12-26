@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, manifest, names, render, service
+from guarden import errors, manifest, names, paths, render, service
 
 
 def _routes(hosts: list[str]):
@@ -200,6 +200,11 @@ class DomainPlaceholderTest(unittest.TestCase):
 
 
 class HomeManifestResolutionTest(unittest.TestCase):
+    def setUp(self):
+        services = mock.patch.object(paths, "SERVICES", Path(tempfile.gettempdir()))
+        services.start()
+        self.addCleanup(services.stop)
+
     def test_multi_app_and_non_active_env_manifests_are_resolved(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
