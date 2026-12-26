@@ -325,7 +325,12 @@ mkdir -p "$ctx_src/.guarden/quadlet"
 seed "$ctx_src/.guarden/service.yml" \
     "project: ctxuser" \
     "units: .guarden/quadlet/" \
-    "schema: .guarden/.env.schema"
+    "schema: .guarden/.env.schema" \
+    "build:" \
+    "  - container: app" \
+    "    image: localhost/ctxuser-production:latest" \
+    "    context: ." \
+    "    dockerfile: Containerfile"
 seed "$ctx_src/.guarden/.env.schema" \
     "// @defaultSensitive=false" \
     "// @defaultRequired=infer" \
@@ -336,8 +341,7 @@ seed "$ctx_src/.guarden/quadlet/app.container" \
     "Description=the build context subject" \
     "" \
     "[Container]" \
-    "Image=localhost/ctxuser-production:latest" \
-    "BuildContext=."
+    "Image=localhost/ctxuser-production:latest"
 seed "$ctx_src/Containerfile" \
     "FROM scratch" \
     "COPY data.txt /copied" \

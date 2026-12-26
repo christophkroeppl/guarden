@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import credentials, errors, names, paths, rules
+from guarden import credentials, errors, images, names, paths, rules
 
 MANIFEST_REL = Path(".guarden") / "service.yml"
 
@@ -1304,7 +1304,9 @@ def _builds(value: Any, path: Path) -> list[Build]:
                 f"entries, and a candidate tag would collide"
             )
         seen_images.add(image.strip())
-        if not LOCAL_IMAGE_RE.match(image.strip()):
+        if not images.valid_reference(image.strip()) or not LOCAL_IMAGE_RE.match(
+            image.strip()
+        ):
             raise errors.GuardenError(
                 f"the manifest {path}: the build image {image.strip()!r} is not a local "
                 f"tagged reference (localhost/<name>:<tag>); a digest or a registry reference "
@@ -1659,6 +1661,21 @@ def _config_files(value: Any, path: Path) -> list[ConfigFile]:
                 f"the manifest {path}: the config_files entry for {source!r} has "
                 f"`target: {target!r}`, and it carries an empty, `.` or `..` component; "
                 f"the target is mirrored under the service home and must not escape it"
+            )
+        target_parts = target.split("/")[1:]
+        if (
+            target_parts[0].startswith(".")
+            or ".guarden" in target_parts
+            or target_parts[-1] in ("compose.yaml", "compose.yml")
+        ):
+            raise errors.GuardenError(
+                f"the manifest {path}: the config_files entry for {source!r} has "
+                f"`target: {target!r}`, and it begins with a dot component, "
+                f"passes through .guarden, or names the unit source itself: "
+                f"the top of the home mirror is the service user's own "
+                f"configuration (.config, .ssh, .local, shell start-up "
+                f"files), where a container-written file becomes a unit, a "
+                f"key or a setting loom never rendered"
             )
         if target in seen:
             raise errors.GuardenError(

@@ -457,7 +457,7 @@ def _create(
         shipped,
         manifest_path if not one_service else manifest.source,
     )
-    _check_config_sources(directory, manifest)
+    _check_config_sources(directory, manifest, tree)
     project = manifest.project or _project_from(source)
     refuse_foreign_project(
         resolved.name,
@@ -1273,7 +1273,9 @@ def _repair(record, resolved) -> list[str]:
     return lines
 
 
-def _check_config_sources(directory: Path, manifest: manifest_mod.Manifest) -> None:
+def _check_config_sources(
+    directory: Path, manifest: manifest_mod.Manifest, tree: Path | None = None
+) -> None:
     """A declared config template that is not in the tree is refused before identity.
 
     The same reason `edges.check` and `check_hosts` run where they do: a refusal
@@ -1281,8 +1283,28 @@ def _check_config_sources(directory: Path, manifest: manifest_mod.Manifest) -> N
     out. The renderer refuses the same file by name when it renders; this is the
     earlier and cheaper answer for a file that is not there at all, and it is the
     one that keeps a bad manifest from creating a service.
+
+    The exclusion is judged tree-relative, as the copy judges it: `directory`
+    is the app's own directory, so an app at `apps/web` whose source is
+    `.config/app.yml` is copied (it is not at the tree's top level) and is
+    accepted here; the same source at the tree root is dropped by the copy
+    and refused here.
     """
+    root = tree if tree is not None else directory
+    try:
+        app_relative = directory.relative_to(root)
+    except ValueError:
+        app_relative = Path(".")
     for entry in manifest.config_files:
+        tree_relative = app_relative / entry.source
+        if _excluded_from_source(tree_relative):
+            raise errors.GuardenError(
+                f"the manifest {manifest.source} declares the config file "
+                f"{entry.source!r}, and it is one the copy into the home drops "
+                f"(.config, .local, .ssh, .docker/config.json or a start-up "
+                f"file at the tree's top level), so it would never be rendered "
+                f"from the tree it was declared in"
+            )
         if not (directory / entry.source).is_file():
             raise errors.GuardenError(
                 f"the manifest {manifest.source} declares the config file {entry.source!r}, "
@@ -1502,7 +1524,23 @@ def _tree_paths(directory: Path, excluded=None):
         ]
         yield Path(root)
         for name in files:
+            entry = relative / name if relative.parts else Path(name)
+            if check(entry):
+                continue
             yield Path(root) / name
+
+
+_HOME_TOP_LEVEL = frozenset({".config", ".local", ".ssh"})
+_HOME_STARTUP_FILES = frozenset(
+    {
+        ".profile",
+        ".bash_profile",
+        ".bash_login",
+        ".bashrc",
+        ".bash_logout",
+        ".pam_environment",
+    }
+)
 
 
 def _excluded_from_source(relative: Path) -> bool:
@@ -1512,6 +1550,16 @@ def _excluded_from_source(relative: Path) -> bool:
     in cleartext, and the podman configuration directory holds the RENDERED
     units of the service the tree was read from. Neither is the source's, and
     a tree read from a service's own home carries both.
+
+    **At the home's top level only**, the user's own configuration trees and
+    start-up files are excluded too: `.config`, `.local` and `.ssh` hold
+    what the service user's manager, shell and tools load from the home,
+    and a repository that ships them there would have the host run its
+    files without loom ever seeing them. Of `.docker` only `config.json`
+    is excluded — a build without `--from` reads the home, and the rest of
+    that tree is build input. The exclusion is at copy time into the home;
+    the build context is a separate copy of the staged tree and keeps
+    whatever a Containerfile actually copies.
     """
     parts = relative.parts
     if paths.SNAPSHOTS in parts:
@@ -1519,6 +1567,12 @@ def _excluded_from_source(relative: Path) -> bool:
     if parts[: len(_PODMAN_STORE_PARTS)] == _PODMAN_STORE_PARTS:
         return True
     if parts[: len(_PODMAN_CONFIG_PARTS)] == _PODMAN_CONFIG_PARTS:
+        return True
+    if parts and parts[0] in _HOME_TOP_LEVEL:
+        return True
+    if parts[:2] == (".docker", "config.json"):
+        return True
+    if len(parts) == 1 and parts[0] in _HOME_STARTUP_FILES:
         return True
     return False
 

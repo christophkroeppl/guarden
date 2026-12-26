@@ -101,7 +101,7 @@ def own_tree(
 ) -> None:
     """A directory and everything under it, given to one owner; a link itself, never its target.
 
-    `skip` is asked about each directory by its path under `path`. The top is
+    `skip` is asked about each entry by its path under `path`. The top is
     given last, so a walk that failed halfway does not look finished.
 
     A hard link to somebody else's file is somebody else's file. It is given away
@@ -466,7 +466,7 @@ def _walk(top: int, path: Path, skip: Skip | None) -> Iterator[_Entry]:
                 continue
             relative = base / name
             is_dir = stat.S_ISDIR(info.st_mode)
-            if skip is not None and (is_dir or stat.S_ISLNK(info.st_mode)) and skip(relative):
+            if skip is not None and skip(relative):
                 continue
             yield _Entry(shown / name, relative, handle, name, info)
             if not is_dir:
