@@ -1,16 +1,11 @@
 #!/usr/bin/env python3
 """The manifest and registry parsers, tested directly.
 
-spec 11 permits exactly this exception: "No test imports a program's internals.
-The one exception is the manifest and registry parsers, which are tested
-directly, because their failure is invisible from outside until it silently
-drops a service's configuration."
-
-Everything else the fast harness drives goes through a command line, because a
-program's contract is its verbs, flags, exit codes, diagnostics and the files it
-writes. A parser's contract is different: a key it drops is a key nobody hears
-about, and the rule this ticket needs proven — **an unknown key is refused by
-name, at every level** — is only observable from inside.
+VM suites test external behaviour; unit tests test functions directly and may
+import a program's internals. A parser is the clearest case: a key it drops is
+a key nobody hears about from outside, and the rule this ticket needs proven —
+**an unknown key is refused by name, at every level** — is only observable
+from inside.
 
 Run by tests/t30-parsers.sh.
 """

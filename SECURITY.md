@@ -4,8 +4,8 @@ What this system actually protects, from what, and how — and, just as importan
 protection stops. A security document that only lists strengths is worse than none, because
 an operator will design around the wrong layer.
 
-Everything here is verifiable from [`docs/spec.md`](docs/spec.md). Where this file and the
-spec disagree, the spec is right.
+Everything here is verifiable from the binding decisions in [`AGENTS.md`](AGENTS.md) and
+the code. Where this file and AGENTS.md disagree, AGENTS.md is right.
 
 ---
 
@@ -39,9 +39,9 @@ an operator who has decided to shoot themselves in the foot.
 has its own user because it is the only program a stranger can reach. `snapperd` is a root daemon
 the distribution ships and the design depends on; the claim is about guarden's own programs.
 
-Both sudoers rules are written out in full, once, in `docs/spec.md` §5.1 with their
-runas targets. They are not repeated here: a rule duplicated across documents is a rule that
-drifts, and this one has changed four times in the spec's own history. What matters *for this
+Both sudoers rules are written out in full, once, in `src/guarden/sudoers.py`
+(`rule_text()`) with their runas targets. They are not repeated here: a rule duplicated
+across documents is a rule that drifts. What matters *for this
 document* is the consequence, which does not need the block: the `guarden` rule runs the
 mutator verbs as **root** — so `guarden`, the user that runs `loom`, reaches root through
 exactly the verb list, and the program that handles repository-supplied paths is not itself
@@ -512,5 +512,6 @@ Stated plainly, because a reader who knows the edges can use the system correctl
 
 This system has one operator and no external users, so there is no disclosure process. If you
 find something that breaks a boundary described above, the fix is the priority: change the
-code, then change this file and the spec it contradicts, in the same change. A boundary that is
+code, then change this file and the binding decisions in AGENTS.md it contradicts, in the
+same change. A boundary that is
 documented and not implemented is worse than one that is neither, because it is trusted.

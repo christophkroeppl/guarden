@@ -102,25 +102,9 @@ def _bulk(record) -> list[registry.Volume]:
     return [volume for volume in record.volume_list() if volume.kind == paths.BULK]
 
 
-def _owner(record) -> tuple[int, int]:
-    entry = users.passwd_entries().get(record.service)
-    if entry is None:
-        raise errors.GuardenError(
-            f"{record.service} has no passwd entry, so its volumes have nobody to own them",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return entry
-
-
-def _root_owner() -> tuple[int, int]:
-    return (0, users.group_id(service.GUARDEN_GROUP))
-
-
 def _save(record) -> None:
     with conf.lock("registry"):
-        registry.save(record, _root_owner())
-
-
+        registry.save(record, users.root_owner())
 
 
 def snapshot(record, now: str) -> list[str]:
@@ -190,9 +174,9 @@ def parse_source(value: str) -> Source:
     different number in each configuration, and no single number names the whole
     set. A bare number is therefore rejected rather than resolved to seconds
     since the epoch, which would answer `1970-01-01T00:00:41Z` with a confident
-    and wrong set. (spec 8.4's own synopsis writes `@<number>`, and
-    docs/sysadmin.md repeats it; this is the step-1 reading and the §8.6 rule,
-    which agree with each other and not with the synopsis.)
+    and wrong set. (spec 8.4's own synopsis writes `@<number>`; this is the
+    step-1 reading and the §8.6 rule, which agree with each other and not with
+    the synopsis.)
     """
     service_name, at, part = value.partition("@")
     if not at:
@@ -391,7 +375,7 @@ def _swap(
     """
     _validate(plan, resolved.name)
     escaped = resolved.escaped_ref
-    owner = _owner(target)
+    owner = users.service_owner(target.service)
     stamp = _stamp(now)
 
     service.stop_units(resolved.name, escaped)
@@ -601,7 +585,7 @@ def seed_instance(resolved, now: str) -> list[str]:
         ]
     plan = _plan(target, source, state, _recorded_seed(target, resolved.escaped_ref), now)
     _validate(plan, resolved.name)
-    owner = _owner(target)
+    owner = users.service_owner(target.service)
     for volume in state:
         entry = next((item for item in plan if item.volume == volume.name), None)
         if entry is None or not entry.number:

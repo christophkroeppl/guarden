@@ -5,8 +5,9 @@
 #
 # The seam is the command line (spec 11), so every helper here either runs one
 # command or asserts on what running it produced: the exit code, the diagnostic
-# lines, and the files that appeared or vanished. No helper imports a program,
-# and no test may.
+# lines, and the files that appeared or vanished. No helper imports a program:
+# VM suites test external behaviour, while the unit tests (`tests/test_*.py`)
+# test functions directly.
 #
 # `run` drives a guarden program and `tool` drives a repo tool. Both capture
 # stdout, stderr and the exit code, so an assertion never has to re-run the
@@ -375,8 +376,8 @@ assert_rule_count() {
 # producer got SIGPIPE while it was still writing, `pipefail` turned that into
 # exit 141, and the pipeline's status was the SIGPIPE rather than the match.
 # The consequence was silent and total: **the assertion could not fail on a
-# file bigger than one pipe buffer.** Measured on this tree's own
-# `docs/sysadmin.md` (86,716 bytes, 1,497 filtered lines): the string was
+# file bigger than one pipe buffer.** Measured on a runbook in this tree
+# (86,716 bytes, 1,497 filtered lines): the string was
 # present at byte 1,156 and the helper reported it absent. A negative
 # assertion that cannot fail is not a weak assertion, it is no assertion at
 # all, and it was silent about that.
@@ -391,10 +392,17 @@ assert_rule_count() {
 # all, because the assertion never ran. **An empty filter is not an error and
 # it is not a match**, so exit 1 is tolerated below and exit >1 is not.
 #
+# **A missing file fails.** Absence of the file itself is `assert_file_missing`'s
+# claim; passing on a missing file hid suites asserting on files that were not
+# there at all.
+#
 # `-a` into a scratch file: a binary's `grep -v` answer is stderr-only, so a
 # captured filter passes vacuously; exit 2 means it could not be searched.
 assert_file_lacks() {
-    [ -e "$1" ] || return 0
+    if [ ! -e "$1" ]; then
+        _fail "$1 is not there, so it cannot be searched for $2"
+        return 1
+    fi
     if [ ! -f "$1" ]; then
         _fail "$1 is not a regular file, so it cannot be searched for $2"
         return 1

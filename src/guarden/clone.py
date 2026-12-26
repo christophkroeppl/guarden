@@ -53,13 +53,18 @@ from guarden import (
     names,
     paths,
     registry,
+    render,
+    snapper,
     tool,
+    unitsource,
+    users,
     volumes,
 )
 from guarden import (
     config as config_mod,
 )
 from guarden import manifest as manifest_mod
+from guarden import service as service_mod
 from guarden import snapshotid as ids
 
 ENGINE = "postgres"
@@ -95,24 +100,6 @@ class Service:
         return [volume for volume in self.record.volume_list() if volume.kind == paths.STATE]
 
 
-def _owner(record: registry.Registry) -> tuple[int, int]:
-    """The service's own uid and gid, out of the machine's passwd database.
-
-    The same question `lineage._owner` asks, and the same answer: a clone is
-    owned by the service that holds the data, because the data IS that
-    service's.
-    """
-    from guarden import users
-
-    entry = users.passwd_entries().get(record.service)
-    if entry is None:
-        raise errors.GuardenError(
-            f"{record.service} has no passwd entry, so its volumes have nobody to own them",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return entry
-
-
 def resolve(name_argument: str, tracks) -> Service:
     """The service a verb acts on, and everything the verb needs to know about it.
 
@@ -139,7 +126,7 @@ def resolve(name_argument: str, tracks) -> Service:
         name=resolved.name,
         record=record,
         document=document,
-        owner=_owner(record),
+        owner=users.service_owner(record.service),
     )
 
 
@@ -208,8 +195,6 @@ def _bulk_volume(service: Service) -> registry.Volume:
 
 
 def _unit_files(service: Service) -> list[Path]:
-    from guarden import service as service_mod
-
     directory = service_mod.units_dir(service.name)
     return sorted(directory.glob("*.container")) if directory.is_dir() else []
 
@@ -227,8 +212,6 @@ def _unit_volume_sources(service: Service, unit: Path) -> list[tuple[str, str]]:
     mounts the volume my snapshot came from" and the answer must survive the
     render.
     """
-    from guarden import unitsource
-
     declared = {volume.name: volume for volume in service.record.volume_list()}
     parsed = unitsource.parse(unit)
     out: list[tuple[str, str]] = []
@@ -267,8 +250,6 @@ def _unit_container_name(unit: Path) -> str:
     this is the name every other verb in guarden uses to reach it
     (`edges.provision` asks for `<provider>-<container>` too).
     """
-    from guarden import unitsource
-
     parsed = unitsource.parse(unit)
     named = parsed.one("Container", "ContainerName")
     if named and named.strip():
@@ -327,8 +308,6 @@ def _database_unit(service: Service, what: str) -> Path:
 
 
 def _snapshots_of(config: str) -> list[dict] | None:
-    from guarden import snapper
-
     return snapper.entries_of(config)
 
 
@@ -471,8 +450,6 @@ def _remove_clone(target: Path) -> None:
 
 
 def _image_of(unit: Path) -> str:
-    from guarden import unitsource
-
     parsed = unitsource.parse(unit)
     image = parsed.one("Container", "Image")
     if not image or not image.strip():
@@ -492,8 +469,6 @@ def _environment(unit: Path) -> list[str]:
     not carried: a snapshot already holds an initialised cluster, so the
     entrypoint skips initialisation and never asks for the superuser password.
     """
-    from guarden import unitsource
-
     parsed = unitsource.parse(unit)
     out: list[str] = []
     for line in parsed.get("Container", "Environment"):
@@ -570,8 +545,6 @@ def _userns(source: Service, unit: Path, image: str) -> str | None:
     data it serves. `None` is an unprobed image or one that declares no user, and
     both mean the default map is the right one.
     """
-    from guarden import render
-
     return render.owner_line(source.record, unit.stem, image)
 
 
@@ -628,8 +601,6 @@ def _diagnosis(account: str, container: str) -> str:
         cwd="/tmp",
     )
     said = state.stdout.strip() if state.ok else ""
-    from guarden import users
-
     entry = users.passwd_entries().get(account)
     if entry is None:
         return said or "the container said nothing"

@@ -2,21 +2,21 @@
 
 Working notes for humans and agents modifying this repo. Read [`CONTEXT.md`](CONTEXT.md)
 first — the glossary is the vocabulary, and the names are not negotiable mid-change.
-[`docs/spec.md`](docs/spec.md) is the contract; where the code and the spec disagree, the code
-is wrong. Where two documents disagree the order of authority is spec, then ticket,
-so a ticket that contradicts the spec is wrong until a decision says otherwise.
+The binding decisions in this file are the contract; where the code and those decisions
+disagree, the code is wrong. Where two documents disagree, the order of authority is
+this file, then the ticket. `spec §x.y` citations cite the deleted spec, readable with
+`git show 8c55475^:docs/spec.md`.
 
 ## Layout
 
-The programs are Python modules under `src/guarden/`; there is no per-program directory. `docs/`
-is the contract and everything else is written to it; the work list is `docs/tickets/`, and ticket 10
-creates the first directory.
+The programs are Python modules under `src/guarden/`; there is no per-program directory.
 
 ```
-src/guarden/  the eight programs: soil, weedr, loom, roots, twig, furrow, hose, stakes
-              (pyproject.toml maps each to a console script `guarden.<name>:main`)
-tools/        golden-vm, the throwaway-machine harness, check-deps, pre-commit, install.sh,
-              render-user-data
+src/guarden/  the nine installed programs: soil, weedr, loom, roots, twig, furrow, hose,
+              stakes, cfranges (pyproject.toml maps the eight operator programs to console
+              scripts `guarden.<name>:main`; hostprep installs all nine into `bin/`)
+tools/        golden-vm and vm, the throwaway-machine harness, vm-deploy, warp-e2e,
+              warp-e2e-vm, check-deps, pre-commit, install.sh, render-user-data
 modules/      shipped module definitions, one directory per module
 packages/     packages.toml — the distribution packages per family
 tests/        the one test seam: lxc.sh (the VM runner), lib.sh (helpers), suitecache.py
@@ -24,7 +24,6 @@ fixtures/     guarden*.toml inputs and project manifests. `fixtures/bin/` and
               `fixtures/lib/` were deleted with the fakes (ticket 35) and
               stay deleted: a stand-in for a system tool is not added without being
               asked for by name
-              docs/         spec, PRD, sysadmin, tickets
 justfile      the task runner: `just test`, `just lint`, `just check`, `just golden-vm`
 pyproject.toml  build config, console script entry points, ruff config
 .env.schema   the tracked half of the varlock contract
@@ -43,9 +42,9 @@ Parts talk over files and paths. There is no internal HTTP API and no socket bet
 
 ## Binding decisions
 
-The decisions are binding. `docs/spec.md` is the contract, and where the code and the
-spec disagree the code is wrong. Do not re-litigate them in a change; if one is wrong, amend
-the spec. The short version:
+The decisions are binding. Where the code and a decision here disagree, the code is
+wrong. Do not re-litigate them in a change; if one is wrong, amend it here. The short
+version:
 
 - One privileged mutator. `soil` and `weedr` run as root; `loom`, `roots`, `twig`, `furrow`
   and `stakes` run as `guarden`; `hose` has its own user because it is network-facing. No
@@ -235,7 +234,7 @@ the spec. The short version:
   container stops, and so does the build. **A blocked gate is a state, not a failure**: the
   deploy exits `0`, the service is installed and waiting, `[gate] reason` in the registry says
   why, and `weedr service start` re-checks and starts once the operator has planted the
-  credentials. Do not disable the unit instead — see docs/sysadmin.md.
+  credentials. Do not disable the unit instead.
   **The gate's subject is the credential REQUESTS the units make, not the keys the schema
   declares.** A unit carries `Secret=<KEY>` for every key the renderer asked for, and a
   service with no schema at all — a template-created one ships quadlet files and nothing else —
@@ -277,8 +276,8 @@ the spec. The short version:
   image builds, unit renders and unit starts stay outside it.
 - **One canonical statement per rule.** The masquerade, the loopback deny and the sudoers
   argument rule each appear in several documents because each was needed in several places, and
-  duplication is why a refuted claim survives in a stale copy. A rule is stated once — in the
-  spec — and every other document points at it. When you change a rule, grep for it.
+  duplication is why a refuted claim survives in a stale copy. A rule is stated once — in this
+  file — and every other document points at it. When you change a rule, grep for it.
 - **No verb on the privileged surface carries a flag that widens authority.** A sudoers rule
   naming a command without an argument specification matches any arguments, and sudoers has no
   negation, so `--grant-ports` on a service-creating verb could never have been withheld — the grant
@@ -351,6 +350,8 @@ the spec. The short version:
 - The file and command-line surface is the API. The language is an implementation detail.
 
 ## Ingress
+
+WARP, tunnel and private-hostname routing: read the [`cf-warp-private`](.agents/skills/cf-warp-private/SKILL.md) skill.
 
 The edge does not bind 80 and 443, and neither does anything else. The kernel holds the public
 ports and forwards them to the edge's published loopback ports. The edge is an ordinary
@@ -449,18 +450,16 @@ Rules that hold for every test:
   fixtures and belong in `tests/` — `tests/pinarchive.py` is one, and is the right shape.
 - **Do not throw the golden away; test runners are per-invocation.** The runner gives each
   invocation a unique name (`guarden-run-<worktree>-<pid>`) so parallel worktrees do not collide.
-  `just provision`, `just deprovision`, `just golden-vm` and `just destroy` rebuild or discard a
+  `just provision`, `just deprovision` and `just golden-vm` rebuild or discard a
   machine that took an hour to build; do not run them to work around a problem. A snapshot that
   is genuinely contaminated (stale repo files, corrupted state) may be rebuilt by hand, but
   report why first. If a run wedges, report it with the
   guest's process state rather than hand-driving `lxc`.
-- External behaviour only. No test imports a program's internals. The single exception is the
-  manifest and registry parsers, tested directly, because their failures are invisible from
-  outside.
+- VM suites test external behaviour on a real machine. Unit tests (`tests/test_*.py`)
+  test functions directly and may import a program's internals — that is what they are for.
 - One command per shell invocation. No `&&`, `|`, or `;`.
 - New tests are new files under `tests/`. Do not restructure `tests/lib.sh`; append to it only
-  when a helper is genuinely shared. `tests/run.sh` is the retired fake tier and goes with
-  ticket 35 — do not add to it and do not restore it.
+  when a helper is genuinely shared.
 - A failing test first, then the fix. Several red-green cycles, not one big bang.
 - **A suite that passes in the VM is evidence about a machine.** Isolation, name resolution,
   clone recovery, an `iptables-save` that shows the rule you rendered — none of them is claimed
@@ -515,12 +514,12 @@ Rules that hold for every test:
 
 ## Tickets
 
-`docs/tickets/` is the work list, numbered in tens so a reorder can slot in without
-renumbering. Each ticket names its blockers; a ticket with no blockers is on the frontier.
+There is no ticket directory; the work list is the tickets assigned to you.
+Each ticket names its blockers; a ticket with no blockers is on the frontier.
 
 When implementing a ticket:
 
-1. Read `CONTEXT.md`, the spec, and every ticket.
+1. Read `CONTEXT.md`, this file, and the ticket that assigns the work.
 2. Implement only the assigned ticket. Do not fix adjacent bugs in the same change.
 3. Finish with `just test` green, then commit the work and say what the commit is.
 

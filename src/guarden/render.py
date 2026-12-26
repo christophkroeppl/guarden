@@ -1660,7 +1660,11 @@ def _pod_unit(
         origin=str(source.origin),
         unit_keys=unit_keys,
         pod_keys=pod_keys,
-        service_keys=[f"WorkingDirectory={paths.service_home(service)}", f"Environment=HOME={paths.service_home(service)}"] + _lines(unit, "Service", domain),
+        service_keys=[
+            f"WorkingDirectory={paths.service_home(service)}",
+            f"Environment=HOME={paths.service_home(service)}",
+        ]
+        + _lines(unit, "Service", domain),
     )
 
 
@@ -1734,7 +1738,8 @@ def _container_unit(
         origin=str(source.origin),
         unit_keys=unit_keys,
         container_keys=container_keys,
-        service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"] + _service_keys(context, unit),
+        service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"]
+        + _service_keys(context, unit),
     )
 
 
@@ -1816,7 +1821,7 @@ TUNNEL_SECRET_MODES = {
 
 
 def _schema_requests(
-    schema: secretschema.Schema, context: "Context | None"
+    schema: secretschema.Schema, context: Context | None
 ) -> list[secretschema.Key]:
     mode = getattr(context.config, "tunnel_auth", "file") if context is not None else "file"
     return [
@@ -1829,7 +1834,7 @@ def _schema_requests(
 def _secret_requests(
     document: manifest_mod.Manifest,
     schema: secretschema.Schema,
-    context: "Context | None" = None,
+    context: Context | None = None,
 ) -> list[str]:
     """A credential *request* and never a value (spec 6.3).
 
@@ -1853,7 +1858,9 @@ def _secret_requests(
     only names it. A renderer that emitted the directive would produce a unit
     systemd cannot start, and the error would name quadlet rather than the cause.
     """
-    out: list[str] = [f"{key.name},type={key.injection}" for key in _schema_requests(schema, context)]
+    out: list[str] = [
+        f"{key.name},type={key.injection}" for key in _schema_requests(schema, context)
+    ]
     out.extend(
         f"{edges.credential_key(edge.auth, edge)},type={secretschema.TYPE_MOUNT}"
         for edge in document.needs

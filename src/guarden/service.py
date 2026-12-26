@@ -352,6 +352,60 @@ def _source_label(source: Source) -> tuple[str, list[str]]:
     return (registry.SOURCE_MANUAL, [])
 
 
+def refuse_foreign_project(
+    service_name: str,
+    existing_project: str,
+    pushing_project: str,
+    project: str,
+    registered=None,
+) -> None:
+    """A poke that is not this name's project, refused before anything is written.
+
+    A claimed record is its owner's alone. An unclaimed name — no record, or
+    an empty project as a template-created service carries — belongs to the
+    longest registered project that prefixes it, and a first manifest naming
+    any other project than the poke's would record that other name. An
+    unreadable projects configuration skips only the prefix rule —
+    `_source_label` already reports it — never the comparisons above. A
+    non-poke source passes an empty pushing project: `add`, module install
+    and guided create are operator acts, not pokes.
+    """
+    if not pushing_project:
+        return
+    if existing_project:
+        if existing_project == pushing_project == project:
+            return
+        raise errors.GuardenError(
+            f"{service_name} belongs to project {existing_project!r}, and the poke names "
+            f"project {pushing_project!r} (manifest project {project!r}); deploy under "
+            f"project {existing_project!r} with its manifest `project:` set to "
+            f"{existing_project!r}, and the ingest is refused and nothing was changed",
+            errors.REJECTED_INPUT,
+        )
+    if project != pushing_project:
+        raise errors.GuardenError(
+            f"{service_name} would be recorded under project {project!r}, and the poke "
+            f"names project {pushing_project!r}; set the manifest's `project:` to "
+            f"{pushing_project!r} or register and poke as {project!r}, and the ingest is "
+            f"refused and nothing was changed",
+            errors.REJECTED_INPUT,
+        )
+    if registered is None:
+        try:
+            registered = projects.load()
+        except (errors.GuardenError, OSError):
+            return
+    owner = projects.owning_project(service_name, registered)
+    if owner is not None and owner != pushing_project:
+        raise errors.GuardenError(
+            f"{service_name} belongs to project {owner!r}, and the poke names "
+            f"project {pushing_project!r}; deploy it as project {owner!r} or rename "
+            f"the app so it is not {service_name!r}, and the ingest is refused and "
+            f"nothing was changed",
+            errors.REJECTED_INPUT,
+        )
+
+
 def create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool = False
 ) -> Outcome:
@@ -402,6 +456,12 @@ def _create(
     )
     _check_config_sources(directory, manifest)
     project = manifest.project or _project_from(source)
+    refuse_foreign_project(
+        resolved.name,
+        existing.project if existing is not None else "",
+        str(source.project) if source.kind == "poke" else "",
+        project,
+    )
     outcome = Outcome(resolved=resolved, app=app)
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)

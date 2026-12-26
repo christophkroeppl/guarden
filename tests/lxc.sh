@@ -616,6 +616,16 @@ _reboot() {
 # device. A mounted host tree would let the harness's state land back on the
 # developer's checkout, which is the one leak this design must not have.
 #
+# **The destination is replaced, not overlaid.** Tar extraction overwrites the
+# files it carries and leaves everything else, so a file deleted from the local
+# checkout since the guest's copy was made survives every later push — measured:
+# a cut's checkout still held `src/guarden/tunnel_dns.py` weeks after the commit
+# that deleted it, and suites ran code nobody had. So the destination's contents
+# go first, except `.venv`, the one thing the guest itself owns there (the
+# developer's never travels, below), and the pushed tree then equals the local
+# one. An empty or root guest path is refused: the clean before the tar is an
+# `rm -rf`, and it must never be able to name the guest's filesystem.
+#
 # **The developer's `.venv` does not travel.** It is the checkout's own
 # interpreter and the two libraries the renderer needs, so it can change what
 # a suite runs against — but a suite in the machine must run against the
@@ -627,8 +637,11 @@ _reboot() {
 # developer's.
 _push() {
     local instance=$1 src=$2 dst=$3
+    case "$dst" in
+        ""|/) die "_push: refusing to replace guest path '$dst'" ;;
+    esac
     tar -C "$src" --exclude=./.venv --hard-dereference -cf - . | vm_exec_t "$instance" \
-        "sudo mkdir -p '$dst' && sudo tar -C '$dst' -xf - && sudo find '$dst' -exec chown root:root {} +"
+        "sudo mkdir -p '$dst' && sudo find '$dst' -mindepth 1 -maxdepth 1 ! -name .venv -exec rm -rf {} + && sudo tar -C '$dst' -xf - && sudo find '$dst' -exec chown root:root {} +"
 }
 
 # The document the golden carries, and the only one: a cut re-runs it, because a
