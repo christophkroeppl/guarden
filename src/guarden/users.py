@@ -66,6 +66,20 @@ def owner_pair(uid: int) -> tuple[int, int] | None:
     return None
 
 
+def service_owner(name: str) -> tuple[int, int]:
+    entry = passwd_entries().get(name)
+    if entry is None:
+        raise errors.GuardenError(
+            f"{name} has no passwd entry, so its volumes have nobody to own them",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    return entry
+
+
+def root_owner() -> tuple[int, int]:
+    return (0, group_id("guarden"))
+
+
 def group_names() -> set[str]:
     out: set[str] = set()
     for line in _read(paths.GROUP):

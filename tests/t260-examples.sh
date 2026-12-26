@@ -153,8 +153,8 @@ assert_file_has "$pg_registry" 'source = "manual"'
 
 # And what it does **not** make: no manifest, and no volume. A template ships
 # neither, so the declared volumes a manifest asks for are still the first
-# manifest's to create — the claim docs/sysadmin.md makes under "Deploying a
-# service by hand".
+# manifest's to create — the claim the deleted runbook made under "Deploying
+# a service by hand".
 assert_file_missing /var/lib/guarden/services/pgexample-staging/home/.guarden
 assert_file_missing /var/lib/guarden/services/pgexample-staging/state/data
 assert_no_subvolume /var/lib/guarden/services/pgexample-staging/state/data

@@ -144,7 +144,7 @@ seed "$GUARDEN_FIXTURES/two/two.sh" '# machine: fresh' '# machine: shared'
 run bash -c '. "$1"; _declaration_of "$2"' plan "$plan_sh" "$GUARDEN_FIXTURES/two/two.sh"
 assert_exit 0
 # First match, not last: two declarations in one suite are a contradiction, not
-# a refinement (docs/tickets/190), and reading the last one would let a file
+# a refinement (ticket 190), and reading the last one would let a file
 # carry both answers.
 got=$(cat "$GUARDEN_STDOUT")
 [ "$got" = fresh ] || _fail "the first declaration of a twice-declared suite is [$got], not [fresh]"

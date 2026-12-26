@@ -206,7 +206,7 @@ wait_for_accept_rule "$db_pub" "$provider_uid"
     || _fail "no accept rule gives the provider the db publication on the loopback address"
 assert_file_lacks "$conf" "10.0.2.2"
 # **No interface match, per spec 7.6.** The spec was rewritten (00bdddd — `git
-# log -S 'no interface match' -- docs/spec.md` finds it alone) to say
+# log -S 'no interface match'` finds it alone) to say
 # the code has never emitted `-o lo` — the example was corrected rather than the
 # render — so this asserts the reconciled state in the form that would have to
 # change for the claim to become true: **the count of accept rules carrying an

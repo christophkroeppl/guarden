@@ -11,7 +11,7 @@
 # and with no chown anywhere.
 #
 # **The residue this file measures.** The runbook still prescribed the step the
-# pin made wrong. `docs/sysadmin.md` said:
+# pin made wrong. The deleted runbook said:
 #
 #     The step is `podman unshare chown -R <image uid>:<image uid> <volume>`,
 #     run as the service user (tickets 273 and 277).
@@ -51,13 +51,12 @@
 
 # machine: fresh
 #
-# The documents are in this suite's read set because the first and the last
-# claim are assertions about their text. `docs/` is out of every cache key by
-# design, so a suite that asserts on a document is the one whose result has to
-# move when that document does — without this line the suite that catches a
-# runbook reintroducing the step would inherit its green over the edit
-# (ticket 309).
-# reads: docs/spec.md docs/sysadmin.md CONTEXT.md AGENTS.md
+# The documents are in this suite's read set because the last claim is an
+# assertion about their text. A suite that asserts on a document is the one
+# whose result has to move when that document does — without this line the
+# suite that catches a document reintroducing the step would inherit its
+# green over the edit (ticket 309).
+# reads: README.md CONTEXT.md AGENTS.md
 
 . "$(dirname "$0")/lib.sh"
 
@@ -369,18 +368,15 @@ rm -f /etc/guarden/services/kidv-staging/overrides.toml
 #
 # The same shape as t350's refuted-claims block: prose is the one surface no
 # assertion in this family reads, which is how a superseded rule survives in a
-# runbook. The standing documents and the programs are the scope — the spec,
-# the runbook, the glossary and the sources — and NOT `docs/tickets/`, which
-# is the findings ledger where a finding is recorded and this ticket's own file
-# is deleted when the work merges.
+# document. The standing documents and the programs are the scope — the
+# README, the glossary, AGENTS.md and the sources.
 #
 # The bracketed spellings keep this line out of its own match, and `-I` keeps a
 # stale `__pycache__` byte-compilation of an older docstring from answering for
 # the file beside it.
 
 run grep -rnI -e 'unshare chown' -e 'chown -R <image' -e 'chown -R 10001' \
-    "$GUARDEN_ROOT/docs/spec.md" \
-    "$GUARDEN_ROOT/docs/sysadmin.md" \
+    "$GUARDEN_ROOT/README.md" \
     "$GUARDEN_ROOT/CONTEXT.md" \
     "$GUARDEN_ROOT/AGENTS.md" \
     "$GUARDEN_ROOT/src"

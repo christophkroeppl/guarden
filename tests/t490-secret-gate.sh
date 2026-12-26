@@ -49,8 +49,8 @@ registry=/var/lib/guarden/registry
 # ---------------------------------------------------------------------------
 # 305: a template-created service, whose unit asks for a key nothing declares.
 #
-# The template ships a quadlet file and nothing else — no manifest, no schema
-# (docs/sysadmin.md, "templates"). The `Secret=` line in it is the request
+# The template ships a quadlet file and nothing else — no manifest, no schema.
+# The `Secret=` line in it is the request
 # nothing satisfies: no schema declares the key, so the gate has nothing to
 # ask about, and podman is the one that refuses the start.
 # ---------------------------------------------------------------------------

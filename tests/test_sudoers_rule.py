@@ -1,7 +1,7 @@
 """The sudoers rules the spec writes out, and the capability split they must keep.
 
 The rules are the one thing in the security model that was written in prose
-and implemented nowhere: the spec's capability table (docs/spec.md:1166) says
+and implemented nowhere: the spec's capability table says
 which verbs a poke may reach, and nine source files rest their argument on it
 ("a sudoers rule cannot tell one argument from another, so a flag on a granted
 verb would grant the capability with it", weedr.py:5).

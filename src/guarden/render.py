@@ -1629,7 +1629,11 @@ def _pod_unit(
         origin=str(source.origin),
         unit_keys=unit_keys,
         pod_keys=pod_keys,
-        service_keys=[f"WorkingDirectory={paths.service_home(service)}", f"Environment=HOME={paths.service_home(service)}"] + _lines(unit, "Service", domain),
+        service_keys=[
+            f"WorkingDirectory={paths.service_home(service)}",
+            f"Environment=HOME={paths.service_home(service)}",
+        ]
+        + _lines(unit, "Service", domain),
     )
 
 
@@ -1703,7 +1707,8 @@ def _container_unit(
         origin=str(source.origin),
         unit_keys=unit_keys,
         container_keys=container_keys,
-        service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"] + _service_keys(context, unit),
+        service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"]
+        + _service_keys(context, unit),
     )
 
 
@@ -1838,7 +1843,7 @@ def _supplied_variables(document: manifest_mod.Manifest) -> dict[str, str]:
 
 
 def _schema_requests(
-    schema: secretschema.Schema, context: "Context | None"
+    schema: secretschema.Schema, context: Context | None
 ) -> list[secretschema.Key]:
     mode = getattr(context.config, "tunnel_auth", "file") if context is not None else "file"
     return [
@@ -1855,7 +1860,7 @@ def _injection(document: manifest_mod.Manifest, key: secretschema.Key) -> str:
 def _secret_requests(
     document: manifest_mod.Manifest,
     schema: secretschema.Schema,
-    context: "Context | None" = None,
+    context: Context | None = None,
 ) -> list[str]:
     """A credential *request* and never a value (spec 6.3).
 
