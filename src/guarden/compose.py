@@ -201,7 +201,8 @@ def document(path: Path) -> dict[str, Any]:
     if not isinstance(loaded, dict):
         raise errors.GuardenError(f"the unit source {path} is not a mapping")
     _refuse_controls(loaded, path, ())
-    _refuse_duplicates(yaml.compose(text), path, (), set())
+    yaml = manifest_mod._yaml()
+    _refuse_duplicates(yaml.compose(raw.decode("utf-8")), path, (), set())
     return loaded
 
 
@@ -214,7 +215,7 @@ def _refuse_duplicates(node: Any, path: Path, where: tuple, seen_nodes: set[int]
     parsers, two answers, one of them the host's — so a repeated key is
     rejected input here, where the path can be named.
     """
-    yaml = yaml_module()
+    yaml = manifest_mod._yaml()
     if id(node) in seen_nodes:
         return
     if isinstance(node, yaml.MappingNode):
