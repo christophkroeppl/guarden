@@ -175,7 +175,8 @@ def main(argv=None):
     if args.from_step and not any(args.from_step in n for n, _ in steps):
         print(f"error: --from {args.from_step!r} matches no step", file=sys.stderr)
         return 2
-    name = args.vm or f"scen-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
+    slug = "".join(ch for ch in ROOT.name if ch.isalnum())
+    name = args.vm or f"scen-{slug}-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
     if len(name) > 63:
         print(f"error: VM name {name!r} exceeds 63 characters", file=sys.stderr)
         return 2
@@ -192,12 +193,14 @@ def main(argv=None):
     remove_failed, created = False, False
     try:
         if not args.vm:
+            created = True
             done = lxc_sh("cut", name)
             sys.stdout.write(dec(done.stdout) + dec(done.stderr))
             if done.returncode != 0:
+                if "already exists" in dec(done.stderr + done.stdout):
+                    created = False
                 print(f"error: cannot cut VM {name}", file=sys.stderr)
                 return 1
-            created = True
         if not vm.wait_ready():
             return 1
         print(f"VM {name} at {vm.addr}", flush=True)
@@ -254,7 +257,8 @@ def main(argv=None):
     print("  not-run steps: " + ", ".join(not_ran), flush=True) if not_ran else None
     for step_name, check_name, evidence in ctx.defects:
         print(f"  KNOWN-DEFECT {step_name} :: {check_name}: {evidence}", flush=True)
-    state = "preserved" if not created else "kept" if args.keep else "removed"
+    state = ("preserved" if not created else "kept" if args.keep
+             else "remove-failed" if remove_failed else "removed")
     print(f"VM {name} {state}", flush=True)
     return 1 if (ctx.failures or not_ran or fatal or remove_failed) else 0
 

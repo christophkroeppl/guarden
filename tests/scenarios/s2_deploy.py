@@ -1,8 +1,8 @@
 import re
 import shlex
-import threading
 from pathlib import Path
 
+import kit
 from kit import (
     R,
     b64,
@@ -51,7 +51,8 @@ def first_poke(c):
             ev(line, out, err),
             defect="#19: rendered workflow sends `hose poke ...` but hose refuses the program "
                    "name in client words; direct poke shape used instead" if symptom19 else None)
-    rc, out, err, sha = poke(c, "main", files, sha)
+    if rc != 0:
+        rc, out, err, sha = poke(c, "main", files, sha)
     c.must(rc == 0, f"first poke rc={rc}: {ev(out, err)}")
     text = reg(c, "shop-staging")
     c.check("deployed, source gitops, sha recorded", "deployed shop-staging" in out
@@ -107,12 +108,10 @@ def concurrent(c):
 
     S["n"] += 2
     shas = [f"{0xA1000 + S['n'] - 1:07x}", f"{0xA1000 + S['n']:07x}"]
-    threads = [threading.Thread(target=run, args=(tag, sha, ver))
+    spawned = [(tag, *kit.spawn(lambda tag=tag, sha=sha, ver=ver: run(tag, sha, ver)))
                for tag, sha, ver in zip(("a", "b"), shas, ("vc1", "vc2"), strict=True)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join(900)
+    for tag, thread, box in spawned:
+        kit.finish_thread(c, thread, box, 900, f"poke {tag}")
     rcs = {tag: results[tag][0] for tag in results}
     match = re.search(r'deployed_sha = "([^"]+)"', reg(c, "shop-staging"))
     winner = next((ver for sha, ver in versions.values() if match and sha == match.group(1)), "")
@@ -367,9 +366,9 @@ def add_edit(c):
       timeout=300)
     text = wait_body(c, "shop-staging", ["plain=edited-2"], timeout=120)
     c.check("edited source serving", "plain=edited-2" in text, ev(text))
-    restored = all(c.vm.run(f"cat > {p}", input=t, timeout=60)[0] == 0
-                   for p, t in saved.items())
-    c.check("production source files restored after add", restored, str(list(saved)))
+    restore_rcs = {p: c.vm.run(f"cat > {p}", input=t, timeout=60)[0] for p, t in saved.items()}
+    c.check("production source files restored after add (all writes run)",
+            all(rc == 0 for rc in restore_rcs.values()), str(restore_rcs))
 
 
 def remove_readd(c):
@@ -423,10 +422,8 @@ def remove_readd(c):
 def revoke(c):
     unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
     paths = ["/var/lib/guarden/registry/shop-staging.toml", unit]
-    before = c.vm.run(["sha256sum", *paths], timeout=60)[1]
-
     def hash_paths():
-        text = c.vm.run(["sha256sum", *paths], timeout=60)[1]
+        text = kit.hashed(c, "sha256sum " + " ".join(paths))
         return {ln.split()[-1]: ln.split()[0] for ln in text.splitlines() if ln.split()}
 
     before_h = hash_paths()
@@ -440,7 +437,7 @@ def revoke(c):
             f"rc={rc} {ev(out, err)}")
     after_h = hash_paths()
     c.check("registry and unit hashes untouched by revoked poke",
-            after_h == before_h, f"before={before_h} after={after_h} {ev(before)}")
+            after_h == before_h, f"before={before_h} after={after_h}")
     text = wait_body(c, "shop-staging", ["version=v2"], timeout=60)
     c.check("still serving after revoke", "version=v2" in text, ev(text))
 

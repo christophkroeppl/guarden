@@ -2,7 +2,6 @@ import base64
 import hashlib
 import json
 import re
-import threading
 import time
 
 import kit
@@ -232,14 +231,16 @@ def edge_http(c):
     rc, out, err = local_run(["curl", "-s", "-i", "-m", "12", "--resolve",
                               f"staging.web:80:{c.vm.addr}", "http://staging.web/"], timeout=60)
     after = nat_count(c, 80, ep["web"])
+    first = out.splitlines()[0] if out.splitlines() else ""
     c.check("off-box http reaches edge via PREROUTING DNAT (counter moves), 301 to https",
-            rc == 0 and "301" in out.splitlines()[0] and "https://staging.web/" in out
+            rc == 0 and "301" in first and "https://staging.web/" in out
             and after > before, f"rc={rc} dnat80 {before}->{after} {ev(out, err)}")
     rc, out, err = local_run(["curl", "-s", "-i", "-m", "12", "--resolve",
                               f"nosuchhost.invalid:80:{c.vm.addr}", "http://nosuchhost.invalid/"],
                              timeout=60)
+    first2 = out.splitlines()[0] if out.splitlines() else ""
     c.check("unclaimed host on http entrypoint redirects to its own name (no route match claimed)",
-            "301" in out.splitlines()[0] and "https://nosuchhost.invalid/" in out, ev(out, err))
+            "301" in first2 and "https://nosuchhost.invalid/" in out, ev(out, err))
 
 
 def tls(c):
@@ -310,7 +311,9 @@ def tunnel(c):
             f"before={same} after={settled_ts} now={ts()}")
     time.sleep(3)
     settled = ts()
-    c.vm.run("printf '10.0.2.2 junk.invalid\\n' >> /var/lib/guarden/tunnel/hosts", timeout=30)
+    arc, aout, aerr = c.vm.run("printf '10.0.2.2 junk.invalid\\n' >> "
+                               "/var/lib/guarden/tunnel/hosts", timeout=30)
+    c.must(arc == 0, f"append junk tunnel host rc={arc}: {ev(aout, aerr)}")
     roots_sync(c, "hosts-only roots sync")
     time.sleep(2)
     c.check("identical/hosts-only sync does not trigger connector restart",
@@ -331,7 +334,7 @@ def tunnel(c):
     rc, out, err = c.vm.run(["runuser", "-u", "cloudflared-production", "--", "curl", "-sk",
                              "-m", "10", "--resolve", "staging.tun:443:127.0.0.1",
                              "https://staging.tun/"], timeout=60)
-    rc2, out2, err2 = c.vm.run(["timeout", "4", "runuser", "-u", "operator", "--", "curl", "-sk",
+    rc2, out2, err2 = c.vm.run(["timeout", "4", "runuser", "-u", TUN, "--", "curl", "-sk",
                                 "--resolve", "staging.tun:443:127.0.0.1",
                                 "https://staging.tun/"], timeout=60)
     c.check("connector uid dials warpsecure to app 200; non-connector uid refused",
@@ -488,15 +491,10 @@ def port_grant(c):
     rc, out, err = local_run(["curl", "-s", "-m", "6", f"http://{c.vm.addr}:8333/"], timeout=60)
     c.check("pending port request installs nothing: client refused, no DNAT",
             rc != 0 and "dport 8333 DNAT" not in conf, f"rc={rc} {ev(out, err)}")
-    result = {}
-
-    def deploy():
-        result["poke"] = next_poke(c, "main", shop_tree("v2g"))
-    t = threading.Thread(target=deploy)
-    t.start()
+    thread, box = kit.spawn(lambda: next_poke(c, "main", shop_tree("v2g")))
     rc, out, err = c.vm.run(["weedr", "port", "open", SHOP, "8333/tcp"], timeout=300)
-    t.join(900)
-    poke_rc = result.get("poke", (None,))[0]
+    poke_result = kit.finish_thread(c, thread, box, 900, "concurrent deploy")
+    poke_rc = poke_result[0] if poke_result else None
     overrides = cat(c, f"/etc/guarden/services/{SHOP}/overrides.toml")
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     c.check("port open during concurrent deploy survives: grant and retention seed present",
@@ -544,9 +542,9 @@ def firewall(c):
     conf = cat(c, conf_path)
     lines = [ln for ln in conf.splitlines() if "51820" in ln and not ln.strip().startswith("#")]
     listing = c.vm.run(["weedr", "firewall", "list"], timeout=120)[1]
-    deny = max(i for i, ln in enumerate(conf.splitlines()) if "jump DROP" in ln)
-    grant = max(i for i, ln in enumerate(conf.splitlines())
-                if "51820" in ln and not ln.strip().startswith("#"))
+    deny = max((i for i, ln in enumerate(conf.splitlines()) if "jump DROP" in ln), default=-1)
+    grant = max((i for i, ln in enumerate(conf.splitlines())
+                 if "51820" in ln and not ln.strip().startswith("#")), default=-1)
     c.check("two names one rule: single 51820 line above deny, list carries both names once",
             len(lines) == 1 and grant < deny and SHOP in listing and TUN in listing
             and listing.count("51820") == 1, f"lines={lines} grant@{grant} deny@{deny}")
@@ -559,10 +557,11 @@ def firewall(c):
     R(c, ["weedr", "firewall", "close", TUN, "wg-peer2"], "close tunapp wg-peer2", timeout=300)
     got, evd = udp_probe(c, SHOP)
     conf = cat(c, conf_path)
-    last_jump = [ln for ln in conf.splitlines() if "jump" in ln][-1]
+    jumps = [ln for ln in conf.splitlines() if "jump" in ln]
+    last_jump = jumps[-1] if jumps else ""
     c.check("last close removes rule; deny still last jump line",
             not got and "51820" not in conf and "DROP" in last_jump,
-            f"delivered={got} last={last_jump.strip()}")
+            f"delivered={got} last={last_jump.strip()} conf_tail={ev(conf)}")
 
 
 def isolation(c):
@@ -614,34 +613,39 @@ def broken(c):
 
 
 def reboot(c):
-    before = c.vm.run(["cat", "/proc/sys/kernel/random/boot_id"], timeout=30)[1].strip()
+    before = kit.boot_id(c)
     c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
-
-    def booted():
-        rc, out, _ = c.vm.run(["cat", "/proc/sys/kernel/random/boot_id"], timeout=20)
-        return out.strip() if rc == 0 and out.strip() and out.strip() != before else None
-
-    c.must(c.wait_for(booted, timeout=900), "VM never came back with a new boot id")
+    kit.wait_new_boot(c, before)
     c.must(c.wait_for(lambda: kit.ssh_hose(c, "check")[0] == 0, timeout=180),
            "ssh hose check never worked after reboot")
+
+    def unit_symptom(svc, unit):
+        en = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-enabled", unit],
+                      timeout=60)
+        ac = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-active", unit],
+                      timeout=60)
+        return en[1].strip() == "enabled" and ac[1].strip() != "active"
 
     def http_ok():
         rc, out, _ = local_run(["curl", "-s", "-i", "-m", "10", "--resolve",
                                 f"staging.web:80:{c.vm.addr}", "http://staging.web/"], timeout=60)
-        return "301" in out.splitlines()[0] if out.splitlines() else False
+        first = out.splitlines()[0] if out.splitlines() else ""
+        return "301" in first
 
     def tcp_ok():
         rc, out, _ = local_run(["curl", "-s", "-m", "10", f"http://{c.vm.addr}:1080/"], timeout=60)
         return rc == 0 and "version=vtcp1" in out
 
     ok1 = c.wait_for(http_ok, timeout=180)
+    symptom1 = not ok1 and unit_symptom(EDGE, "traefik.service")
     c.check("after reboot: http redirect via DNAT answers from client", bool(ok1), "",
-            defect="#new: edge does not answer after reboot although its unit is enabled "
-                   "(see report)" if not ok1 else None)
+            defect="#new: edge unit enabled but not active in its user manager after reboot"
+            if symptom1 else None)
     ok2 = c.wait_for(tcp_ok, timeout=120)
+    symptom2 = not ok2 and unit_symptom(TCP, "web.service")
     c.check("after reboot: tcp slot dial answers from client", bool(ok2), "",
-            defect="#new: tcp-routed service does not answer after reboot although its "
-                   "unit is enabled (see report)" if not ok2 else None)
+            defect="#new: tcp-routed service unit enabled but not active in its user "
+                   "manager after reboot" if symptom2 else None)
 
 
 STEPS = [

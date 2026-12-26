@@ -1,7 +1,9 @@
 import base64
 import hashlib
+import json
 import re
 import shlex
+import threading
 from pathlib import Path
 
 from driver import local_run, tree
@@ -120,9 +122,15 @@ def R(c, argv, name=None, want=0, input=None, timeout=180):
     return rc, out, err
 
 
-def cat(c, path):
+def _cat_raw(c, path):
     rc, out, err = c.vm.run(["cat", path], timeout=30)
     return out if rc == 0 else f"error rc={rc} cat {path}: {ev(err, out)}"
+
+
+def cat(c, path):
+    rc, out, err = c.vm.run(["cat", path], timeout=30)
+    c.must(rc == 0, f"cat {path} rc={rc}: {ev(err, out)}")
+    return out
 
 
 def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worker=False,
@@ -167,7 +175,7 @@ def poke(c, ref, files, sha):
 
 
 def reg(c, svc):
-    return cat(c, f"/var/lib/guarden/registry/{svc}.toml")
+    return _cat_raw(c, f"/var/lib/guarden/registry/{svc}.toml")
 
 
 def body(c, svc):
@@ -191,8 +199,57 @@ def fp_line(text, name):
     return match.group(1) if match else ""
 
 
+def snap_entries(c, cfg):
+    rc, out, err = c.vm.run(["snapper", "--machine-readable", "json", "--config", cfg, "list"],
+                            timeout=120)
+    c.must(rc == 0, f"snapper list {cfg} rc={rc}: {ev(out, err)}")
+    return sorted((e for e in json.loads(out)[cfg] if e.get("number", 0) > 0),
+                  key=lambda e: e["number"])
+
+
+def hashed(c, shell_cmd):
+    rc, out, err = c.vm.run(["bash", "-c", f"set -o pipefail; {shell_cmd}"], timeout=600)
+    c.must(rc == 0 and out.strip(), f"hash command rc={rc}: {ev(out, err)}")
+    return out
+
+
+def boot_id(c):
+    rc, out, _ = c.vm.run(["cat", "/proc/sys/kernel/random/boot_id"], timeout=20)
+    return out.strip() if rc == 0 else ""
+
+
+def wait_new_boot(c, before, timeout=900):
+    def changed():
+        cur = boot_id(c)
+        return cur if cur and cur != before else None
+    c.must(c.wait_for(changed, timeout=timeout), f"boot id never changed from {before!r}")
+
+
+def spawn(fn):
+    box = {}
+
+    def wrap():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:
+            box["error"] = exc
+    thread = threading.Thread(target=wrap)
+    thread.start()
+    return thread, box
+
+
+def finish_thread(c, thread, box, timeout, what):
+    thread.join(timeout)
+    c.must(not thread.is_alive(), f"{what} thread still alive after {timeout}s")
+    if "error" in box:
+        raise box["error"]
+    return box.get("value")
+
+
 def podman_as(c, svc, *args):
-    uid = c.vm.run(["id", "-u", svc], timeout=30)[1].strip()
+    rc, out, err = c.vm.run(["id", "-u", svc], timeout=30)
+    uid = out.strip()
+    c.must(rc == 0 and uid.isdigit(), f"id -u {svc} rc={rc}: {ev(out, err)}")
     home = f"/var/lib/guarden/services/{svc}/home"
     shell = (f"cd {home} && runuser -u {svc} -- env HOME={home} "
              f"XDG_RUNTIME_DIR=/run/user/{uid} podman {shlex.join(args)}")

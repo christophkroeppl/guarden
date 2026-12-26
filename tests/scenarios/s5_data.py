@@ -1,10 +1,9 @@
-import json
 import re
 import shlex
 from pathlib import Path
 
 import kit
-from kit import cat, ev, podman_as, poke, reg, tree, wait_body
+from kit import cat, ev, podman_as, poke, reg, snap_entries, tree, wait_body
 
 R, setup_host, grant_project = kit.R, kit.setup_host, kit.grant_project
 HOME, PROD, STG = "/var/lib/guarden/services/", "dataapp-production", "dataapp-staging"
@@ -61,18 +60,8 @@ def exec_write(c, svc, data, cache, bulk):
     c.must(rc == 0, f"exec write markers in {svc} rc={rc}: {ev(out, err)}")
 
 
-def snap_entries(c, cfg):
-    rc, out, err = c.vm.run(["snapper", "--machine-readable", "json", "--config", cfg,
-                             "list"], timeout=120)
-    if rc != 0:
-        return f"error rc={rc}: {ev(out, err)}"
-    return sorted((e for e in json.loads(out)[cfg] if e.get("number", 0) > 0),
-                  key=lambda e: e["number"])
-
-
 def entry(c, cfg, n):
-    rows = snap_entries(c, cfg)
-    return next((e for e in rows if e["number"] == n), {}) if isinstance(rows, list) else {}
+    return next((e for e in snap_entries(c, cfg) if e["number"] == n), {})
 
 
 def marked(e):
@@ -105,6 +94,8 @@ def snapshot(c):
     for i in range(5):
         rc, out, err = c.vm.run(["weedr", "service", "snapshot", PROD], timeout=300)
         found = {k: int(v) for k, v in re.findall(rf"snapshotted {PROD}:(\w+)@(\d+)", out)}
+        c.must(rc == 0 and found.get("data") and found.get("cache"),
+               f"snapshot ids missing rc={rc} found={found} {ev(out, err)}")
         if i == 0:
             c.check("ids are <svc>:<vol>@<n> per state volume, bulk named skipped",
                     rc == 0 and set(found) == {"data", "cache"}
@@ -345,11 +336,14 @@ def clone(c):
     c.must(rc == 0, f"pgdual poke rc={rc}: {ev(out, err)}")
     c.must(pg_ready(c, PGSTG), "pgdual staging never ready")
     cfg = f"{PG}-pgdata"
-    c.vm.run(["snapper", "-c", cfg, "create", "--cleanup-algorithm", "number",
-              "--description", "the clone source"], timeout=300)
+    rc, out, err = c.vm.run(["snapper", "-c", cfg, "create", "--cleanup-algorithm", "number",
+                             "--description", "the clone source"], timeout=300)
+    c.must(rc == 0, f"snapper create clone source rc={rc}: {ev(out, err)}")
     rows = snap_entries(c, cfg)
+    c.must(rows, "no snapshots listed after create for clone source")
     n = rows[-1]["number"]
-    c.vm.run(["stakes", "pin", f"{PG}:pgdata@{n}", "clone source"], timeout=120)
+    rc, out, err = c.vm.run(["stakes", "pin", f"{PG}:pgdata@{n}", "clone source"], timeout=120)
+    c.must(rc == 0, f"stakes pin clone source rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
     c.check("clone source number snapshot pinned and marked",
             rc == 0 and marked(entry(c, cfg, n)), f"n={n} {ev(out, err)}")
@@ -401,8 +395,9 @@ def clone(c):
 
 def purge(c):
     payload = vol_path(STG, "data") + "/data/payload.bin"
-    c.vm.run(["runuser", "-u", STG, "--", "dd", "if=/dev/urandom", f"of={payload}",
-              "bs=1M", "count=8"], timeout=120)
+    rc, out, err = c.vm.run(["runuser", "-u", STG, "--", "dd", "if=/dev/urandom", f"of={payload}",
+                             "bs=1M", "count=8"], timeout=120)
+    c.must(rc == 0, f"dd payload rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "purge", STG], input="", timeout=120)
     alive = c.vm.run(["test", "-e", vol_path(STG, "data")], timeout=30)[0]
     c.check("purge without terminal refused, volumes survive",
@@ -412,11 +407,14 @@ def purge(c):
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in
                (vol_path(STG, "data"), vol_path(STG, "cache"), vol_path(STG, "chainstate"),
                 payload))
-    cfgs = c.vm.run(["snapper", "list-configs"], timeout=120)[1]
-    asides = [x for x in c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)[1].split()
-              if ".replaced." in x]
-    registry_left = c.vm.run(["test", "-e", f"/var/lib/guarden/registry/{STG}.toml"],
-                             timeout=30)[0] == 0
+    rc_cfgs, cfgs, err_cfgs = c.vm.run(["snapper", "list-configs"], timeout=120)
+    c.must(rc_cfgs == 0, f"snapper list-configs rc={rc_cfgs}: {ev(cfgs, err_cfgs)}")
+    rc_ls, ls_out, err_ls = c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)
+    c.must(rc_ls == 0, f"ls state dir rc={rc_ls}: {ev(ls_out, err_ls)}")
+    asides = [x for x in ls_out.split() if ".replaced." in x]
+    rc_reg = c.vm.run(["test", "-e", f"/var/lib/guarden/registry/{STG}.toml"], timeout=30)[0]
+    c.must(rc_reg in (0, 1), f"registry existence test rc={rc_reg}")
+    registry_left = rc_reg == 0
     leftovers = asides + ([f"registry/{STG}.toml"] if registry_left else [])
     c.check("purge leaves no .replaced asides or registry of the service behind",
             not leftovers, f"leftovers={leftovers}",

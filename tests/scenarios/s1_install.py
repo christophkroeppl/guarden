@@ -57,9 +57,8 @@ def install(c):
 
 
 def hash_tree(c):
-    return c.vm.run(
-        "find /usr/lib/guarden /etc/guarden -type f -print0 | sort -z | "
-        "xargs -0 sha256sum", timeout=300)[1]
+    return kit.hashed(c, "find /usr/lib/guarden /etc/guarden -type f -print0 | sort -z "
+                         "| xargs -0 sha256sum")
 
 
 def second_install(c):
@@ -247,7 +246,9 @@ def guided(c):
 
 def reboot(c):
     before = hash_tree(c)
+    boot_before = kit.boot_id(c)
     c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
+    kit.wait_new_boot(c, boot_before)
     c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
 
     def probe():

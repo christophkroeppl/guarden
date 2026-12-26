@@ -2,7 +2,8 @@ import json
 import re
 import tomllib
 
-from kit import R, cat, ev, local_run, make_tree, podman_as, poke, reg, setup_host, wait_body
+from kit import R, cat, ev, local_run, make_tree, podman_as, poke, reg, setup_host, snap_entries
+from kit import wait_body
 
 S = {"n": 0}
 ENVS = "main=staging,release=production,*=preview"
@@ -48,18 +49,12 @@ def wait_inst(c, ref, needles, timeout=180):
     return c.wait_for(probe, timeout=timeout) or inst_body(c, ref)
 
 
-def inst_dir(c, suffix):
+def inst_dir(c, escaped):
     rc, out, err = c.vm.run(["ls", "-1", INSTANCES], timeout=30)
-    hits = [ln for ln in out.splitlines() if ln.rstrip().endswith(suffix)]
-    return hits[0] if len(hits) == 1 else ""
-
-
-def snap_entries(c, config="shop-staging-data"):
-    rc, out, err = c.vm.run(["snapper", "--machine-readable", "json", "--config", config,
-                             "list"], timeout=120)
-    if rc != 0:
-        return [], f"rc={rc} {ev(out, err)}"
-    return json.loads(out)[config], ""
+    hits = [ln.strip() for ln in out.splitlines() if ln.strip() == escaped]
+    if len(hits) == 1:
+        return hits[0]
+    return "" if not hits else f"AMBIGUOUS {escaped}"
 
 
 def snapshot(c, svc="shop-staging"):
@@ -76,11 +71,11 @@ def staging(c):
     c.check("staging serves v1 with marker", "version=v1" in text and "marker=v1" in text,
             ev(text))
     num = snapshot(c)
-    entries, diag = snap_entries(c)
+    entries = snap_entries(c, "shop-staging-data")
     entry = next((e for e in entries if e.get("number") == num), {})
     S["snapA"], S["snapA_date"] = num, entry.get("date", "")
     c.check("routine snapshot A captured with a time for rollback",
-            bool(S["snapA_date"]), f"num={num} date={S['snapA_date']!r} {diag}")
+            bool(S["snapA_date"]), f"num={num} date={S['snapA_date']!r}")
 
 
 def preview_x(c):
@@ -116,17 +111,19 @@ def preview_y(c):
     c.check("preview x container discovered", rc == 0 and bool(xname), ev(out, err))
     rc, out, err = podman_as(c, "shop-preview", "exec", xname, "sh", "-c",
                              "printf only-x > /data/only-x")
-    xdir, ydir = inst_dir(c, "x"), inst_dir(c, "y")
+    xdir, ydir = inst_dir(c, "feature\\x2fx"), inst_dir(c, "feature\\x2fy")
     xpath = f"{INSTANCES}/{xdir}/state/data/data/only-x"
     ypath = f"{INSTANCES}/{ydir}/state/data/data/only-x"
     got = cat(c, xpath) if xdir else "no-x-dir"
     missing = c.vm.run(["test", "!", "-e", ypath], timeout=30)[0] if ydir else 1
     c.check("previews have separate data (only-x in x volume, absent in y)",
             rc == 0 and got.strip() == "only-x" and missing == 0,
-            f"xdir={xdir} got={got!r} ydir={ydir} missing_rc={missing}")
+            f"exec_rc={rc} {ev(out, err)} xdir={xdir} got={got!r} ydir={ydir} "
+            f"missing_rc={missing}")
 
 
 def rollback(c):
+    c.must(S.get("snapA_date"), "snapshot A date missing; staging step must capture it")
     rc, out, err = podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c",
                              "printf rollback-proof > /data/proof2")
     c.check("write proof2 into staging data", rc == 0, f"rc={rc} {ev(out, err)}")
@@ -148,35 +145,35 @@ def rollback(c):
 
 
 def pin_cleanup(c):
-    before, _ = snap_entries(c)
+    before = snap_entries(c, "shop-staging-data")
     base_nums = [e.get("number") for e in before]
     for i in range(12):
         R(c, ["snapper", "-c", "shop-staging-data", "create", "--cleanup-algorithm", "number",
               "--description", f"s3 pin probe {i}"], f"number snapshot {i}", timeout=300)
-    entries, diag = snap_entries(c)
+    entries = snap_entries(c, "shop-staging-data")
     new_nums = sorted(e.get("number") for e in entries if e.get("number") not in base_nums)
-    c.must(len(new_nums) == 12, f"expected 12 new number snapshots, got {new_nums} {diag}")
+    c.must(len(new_nums) == 12, f"expected 12 new number snapshots, got {new_nums}")
     n1, n2, n3 = new_nums[0], new_nums[1], new_nums[-1]
     sid = f"shop-staging:data@{n1}"
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     R(c, ["weedr", "pin", "sync"], "pin sync marks snapshot", timeout=300)
-    entries, diag = snap_entries(c)
+    entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry} {diag}")
+            f"n1={n1_entry}")
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
       timeout=300)
     effective = c.vm.run(["snapper", "-c", "shop-staging-data", "get-config"], timeout=120)[1]
-    entries, diag = snap_entries(c)
+    entries = snap_entries(c, "shop-staging-data")
     nums = [e.get("number") for e in entries]
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after} {diag}")
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
     symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
                                   for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
@@ -194,7 +191,7 @@ def cap(c):
     refs = inst_refs(c)
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
             str(refs))
-    xdir = inst_dir(c, "x")
+    xdir = inst_dir(c, "feature\\x2fx")
     c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}")
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
@@ -211,9 +208,15 @@ def drop(c):
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
                              timeout=300)
     symptom = rc != 0 and "Failed to set locale" in out + err
-    c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="dropping an instance whose escaped ref contains a backslash fails in "
+    drop_defect = ("dropping an instance whose escaped ref contains a backslash fails in "
                    "snapper delete-config (Failed to set locale)" if symptom else None)
+    c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
+            defect=drop_defect)
+    refs = inst_refs(c)
+    c.check("feature/y ref gone after drop", "feature/y" not in refs, str(refs),
+            defect=drop_defect)
+    ydir = inst_dir(c, "feature\\x2fy")
+    c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}", defect=drop_defect)
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
     c.check("preview c still serves vc after drops", "version=vc" in text, ev(text))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
