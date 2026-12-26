@@ -51,6 +51,7 @@ from guarden import (
     paths,
     projects,
     registry,
+    ssh,
     sudoers,
     swap,
     users,
@@ -91,6 +92,9 @@ INSTALL_DIRECTORIES = (
     (("etc", "guarden", "firewall", "services"), 0o750, "root", "guarden"),
     (("etc", "guarden", "projects.d"), 0o755, "root", "root"),
     (("etc", "guarden", "services"), 0o755, "root", "root"),
+    (("etc", "guarden", "ssh"), 0o755, "root", "root"),
+    (("etc", "guarden", "ssh", "shells"), 0o755, "root", "root"),
+    (("etc", "ssh", "authorized_keys.d"), 0o755, "root", "root"),
 )
 
 PROGRAM_USERS = ("guarden", "hose")
@@ -2599,6 +2603,7 @@ def install_items(
             sudoers.SUDOERS_FILE,
             sudoers.rule_text(),
         ),
+        *ssh.poke_items(),
     ]
     items += [
         Item("the host configuration exists", lambda: config_path.is_file(), _seed_config),

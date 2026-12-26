@@ -80,8 +80,8 @@ assert_exit 0
 assert_stdout_has "python3-yaml"
 
 # The two program users and the one group, and nothing else. What the account is
-# is the claim, not the argv that made it: a system account with no login shell,
-# no home and the guarden group as its primary group. `--no-create-home` is
+# is the claim, not the argv that made it: a system account whose shell runs at most
+# a poke's forced command, no home and the guarden group as its primary group. `--no-create-home` is
 # asserted as the absence of a home directory rather than as the flag, because
 # the flag is an intent and the missing directory is the outcome.
 guarden_gid=$(getent group guarden | cut -d: -f3)
@@ -110,7 +110,7 @@ assert_passwd_field hose 4 "$hose_gid"
     || _fail "hose's primary group is the guarden group, and that group reads the host's configuration"
 echo "MEASURE: hose's primary group is its own ($hose_gid), not the guarden group ($guarden_gid)"
 assert_passwd_field guarden 7 /usr/sbin/nologin
-assert_passwd_field hose 7 /usr/sbin/nologin
+assert_passwd_field hose 7 /usr/local/sbin/guarden-ssh-shell-hose
 assert_file_missing /home/guarden
 assert_file_missing /home/hose
 assert_no_group edge

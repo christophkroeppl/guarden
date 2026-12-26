@@ -443,6 +443,13 @@ the **last** occurrence of a repeated option, so the client would have won. `hos
 `--project` argument outright. `hose drop` likewise never accepts a service name: it derives one
 from the project and the ref, so a key for one project cannot drop another project's instance.
 
+**The `hose` login runs a forced command or nothing.** `soil install` writes
+`/etc/ssh/sshd_config.d/00-guarden-hose.conf`, which holds for `hose` alone: public key only, no
+forwarding, tunnel, terminal, user rc or client environment. sshd reads the keys through a filter
+that passes only the lines `weedr project grant` wrote, so a key without a forced command cannot
+log in. The login shell runs only a command listed in the root-owned
+`/etc/guarden/ssh/shells/hose.allow`, and only when sshd forced it.
+
 **No verb takes a path, so there is nothing for a caller to point somewhere else.** This
 replaced a staging-confinement design that was correct and needless. `--from <dir>` made the
 caller choose a location, and the only question was how much checking to wrap around it — a

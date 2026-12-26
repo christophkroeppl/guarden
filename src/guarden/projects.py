@@ -37,7 +37,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import conf, errors, names, paths, users
+from guarden import conf, errors, names, paths, ssh, users
 
 PROJECTS_D = paths.ETC_GUARDEN / "projects.d"
 KEYS = paths.ETC / "ssh" / "authorized_keys.d" / "hose"
@@ -462,6 +462,7 @@ def grant(project_name: str, pubkey: str) -> str:
                 KEYS, "".join(f"{item}\n" for item in [*existing, line]), KEYS_MODE
             )
             outcome = "granted"
+        ssh.allow_poke_commands()
     return outcome
 
 
@@ -485,6 +486,7 @@ def revoke(project_name: str, pubkey: str) -> str:
         if taken:
             KEYS.parent.mkdir(parents=True, exist_ok=True)
             conf.write_file(KEYS, "".join(f"{item}\n" for item in kept), KEYS_MODE)
+            ssh.allow_poke_commands()
             if not any(_forced(item) == project_name for item in kept):
                 _drop_staging(project_name)
     return "revoked" if taken else "absent"
@@ -757,6 +759,11 @@ def do_grant(args) -> int:
     holding one. The per-project staging directory is created here because
     `hose` cannot mkdir under a `0755 root:root` parent."""
     outcome = grant(args.name, args.pubkey)
+    if not ssh.poke_ready():
+        sys.stderr.write(errors.warn(
+            f"this host does not let {HOSE_USER} log in over ssh yet; `soil install --apply` "
+            f"sets it up, and `soil install --check` names what is missing"
+        ) + "\n")
     if outcome == "already":
         sys.stdout.write(f"the key is already installed for {args.name}\n")
         return 0

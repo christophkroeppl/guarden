@@ -370,7 +370,7 @@ weedr service list --json                # per state volume: totals, marked, old
 furrow deploy myapp-production --from poke myapp@"$(git rev-parse --short HEAD)"
 furrow queue list
 
-hose poke main 9f2c1ab < site.tar      # what a project's CI sends; the project comes
+ssh hose@box 'poke main 9f2c1ab' < site.tar   # what a project's CI sends; the project comes
                                   # from the key's forced command, not from here
 ```
 
@@ -701,6 +701,8 @@ source. `hose` maps the ref to a track using a root-owned allowlist, unpacks the
 asks `furrow` to deploy. The box keeps no git state. CI holds one ssh key per project and
 nothing else — no registry token, no GitHub credential. `weedr project grant` installs one key
 bound to its project by a forced command, and `weedr project revoke` takes it away again.
+`soil install` sets up the ssh login those keys use, so there is nothing to add to sshd by hand;
+the workflow to copy is `src/guarden/templates/poke-workflow.yml.j2`.
 
 A push to `main` can create and deploy a service in a gated track, production included. That is
 forced, not chosen: with no clone on the box, a poke carrying a tree is the only way code reaches
