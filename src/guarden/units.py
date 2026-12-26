@@ -321,17 +321,63 @@ def install(
         return _install(source, service, escaped_ref, source_hash)
 
 
+def _refuse_collisions(
+    service: str,
+    escaped_ref: str | None,
+    record,
+    rendered_container_names: set[str],
+    rendered_pod_names: set[str],
+) -> None:
+    service_dir = unit_dir(service)
+    for suffix, rendered in (
+        (".container", rendered_container_names),
+        (".pod", rendered_pod_names),
+    ):
+        rendered_stems = {name[: -len(suffix)] for name in rendered}
+        owners: dict[str, str] = {}
+        for ref in record.instances:
+            if ref == escaped_ref:
+                continue
+            directory = unit_dir(service, ref)
+            if paths.service_home(service) not in directory.parents or ".." in directory.parts:
+                continue
+            for stem in _unit_entry_stems(directory, suffix, service):
+                owners[entry_stem(stem, ref)] = f"preview {ref}'s unit {stem}{suffix}"
+        if escaped_ref:
+            own_previous = {
+                entry_stem(stem, escaped_ref)
+                for stem in _unit_entry_stems(
+                    unit_dir(service, escaped_ref), suffix, service
+                )
+            }
+            for stem in _unit_entry_stems(service_dir, suffix, service):
+                if stem not in owners and stem not in own_previous:
+                    owners[stem] = f"the base service's unit {stem}{suffix}"
+            for stem in sorted(rendered_stems):
+                entry = entry_stem(stem, escaped_ref)
+                if entry in owners:
+                    raise errors.GuardenError(
+                        f"{service}: preview {escaped_ref}'s unit {stem}{suffix} and "
+                        f"{owners[entry]} both use the entry name {entry}{suffix}; "
+                        f"rename one of them",
+                        errors.REJECTED_INPUT,
+                    )
+        else:
+            for stem in sorted(rendered_stems):
+                if stem in owners:
+                    raise errors.GuardenError(
+                        f"{service}: the base unit {stem}{suffix} collides with "
+                        f"{owners[stem]}, both named {stem}{suffix}; rename one of them",
+                        errors.REJECTED_INPUT,
+                    )
+
+
 def _install(
     source: Path,
     service: str,
     escaped_ref: str | None,
     source_hash: str | None,
 ) -> list[str]:
-    digest = source_hash or (
-        module_source_hash(source) if _module_source(source, service) else None
-    )
-    if digest:
-        _record_source_hash(service, escaped_ref, None)
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
@@ -351,6 +397,14 @@ def _install(
         for path in _files(out / "units")
         if path.name.endswith(".pod")
     }
+    _refuse_collisions(
+        service, escaped_ref, record, rendered_container_names, rendered_pod_names
+    )
+    digest = source_hash or (
+        module_source_hash(source) if _module_source(source, service) else None
+    )
+    if digest:
+        _record_source_hash(service, escaped_ref, None)
 
     for path in sorted(_files(out / "units")):
         relative = path.relative_to(out / "units")
@@ -575,9 +629,7 @@ def _sweep_stale_units(
             if escaped_ref:
                 mirror = service_dir / f"{stem}{suffix}"
                 if stem not in others and servicetree.is_regular(mirror):
-                    mine = servicetree.read(target_dir / f"{local}{suffix}")
-                    if mine is not None and mine == servicetree.read(mirror):
-                        stale[mirror] = f"{stem}{unit_suffix}"
+                    stale[mirror] = f"{stem}{unit_suffix}"
         homes = (
             [paths.instance_home(service, escaped_ref)]
             if escaped_ref
@@ -589,6 +641,8 @@ def _sweep_stale_units(
                 if f"{local}{suffix}" in rendered:
                     continue
                 stem = entry_stem(local, escaped_ref)
+                if stem in (others if escaped_ref else expected):
+                    continue
                 found[stem] = None
                 stale[quadlet / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
         stems_by_kind[suffix] = list(found)
@@ -883,10 +937,6 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
             if entry_name in protected:
                 break
             mirror = unit_dir(service) / entry_name
-            if kind in (".container", ".pod") and servicetree.is_regular(mirror):
-                mine = servicetree.read(own_dir / name)
-                if mine is None or mine != servicetree.read(mirror):
-                    break
             servicetree.remove(mirror)
             break
     _drop_instance_admin_dropins(service, escaped_ref)
