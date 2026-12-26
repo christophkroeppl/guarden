@@ -133,6 +133,14 @@ class SweepHarness(unittest.TestCase):
             )
         return calls
 
+    def test_a_retired_units_admin_drop_in_goes_with_it(self) -> None:
+        self._write_unit(self.unit_dir, "retired")
+        directory = self.admin / "1" / "retired.container.d"
+        directory.mkdir(parents=True)
+        (directory / paths.KEEPID_DROPIN).write_text("[Container]\n")
+        self._run_sweep()
+        self.assertFalse(directory.exists())
+
     def test_base_render_removes_retired_mirror_and_preserves_current_mirror(self) -> None:
         self._write_unit(
             self.unit_dir,

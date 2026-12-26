@@ -57,6 +57,9 @@ assert_no_snapper_config myapp-production-chainstate
 # first. Taken through the verb rather than by calling `snapper` directly, because
 # this file is about what the verb does and a hand-placed snapshot would make the
 # counts this file goes on to assert ones a test arranged.
+#
+# The ingest made the configuration under the `snapshots` lock and left its file.
+rm -f /run/guarden/locks/snapshots.lock
 run weedr service snapshot myapp-production
 assert_exit 0
 assert_snapshot_count myapp-production-data 1

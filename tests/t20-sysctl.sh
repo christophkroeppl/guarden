@@ -51,7 +51,7 @@ restore_ipv6() {
 # seeded it went with the probe — so the only thing put back at the end is IPv6.
 trap restore_ipv6 EXIT
 
-# Every key starts wrong so the converge has all four to write, and the persisted
+# Every key starts wrong so the converge has every one to write, and the persisted
 # file starts absent so that "`--check` writes no file" is about this run rather
 # than about whichever file converged it before. The port threshold is put to
 # 2048 and not to 0: 0 is the failure this rule exists to stop, a machine left at
@@ -62,6 +62,7 @@ rm -f /etc/sysctl.d/90-guarden.conf
 sysctl -q -w net.ipv4.ip_unprivileged_port_start=2048
 sysctl -q -w net.ipv6.conf.all.disable_ipv6=0
 sysctl -q -w net.ipv6.conf.default.disable_ipv6=0
+sysctl -q -w fs.protected_hardlinks=0
 sysctl -q -w "net.ipv4.conf.$interface.route_localnet=0"
 
 # `--check` reports and changes nothing, and names each key by its invariant.
@@ -70,6 +71,7 @@ assert_exit 1
 assert_stderr_has "drift: net.ipv4.ip_unprivileged_port_start is 1024"
 assert_stderr_has "drift: net.ipv6.conf.all.disable_ipv6 is 1"
 assert_stderr_has "drift: net.ipv6.conf.default.disable_ipv6 is 1"
+assert_stderr_has "drift: fs.protected_hardlinks is 1"
 assert_stderr_has "drift: net.ipv4.conf.$interface.route_localnet is 1"
 
 # It changed nothing: it read the keys and wrote no file, and the port threshold
@@ -88,6 +90,8 @@ assert_sysctl "net.ipv4.conf.$interface.route_localnet" 1
 assert_sysctl net.ipv4.ip_unprivileged_port_start 1024
 assert_sysctl net.ipv6.conf.all.disable_ipv6 1
 assert_sysctl net.ipv6.conf.default.disable_ipv6 1
+assert_sysctl fs.protected_hardlinks 1
+assert_file_has /etc/sysctl.d/90-guarden.conf "fs.protected_hardlinks = 1"
 
 # Every firewall rule guarden writes is IPv4 only, because IPv6 is off, and a
 # converged host checks clean. `default` is the key that stops a new interface
@@ -135,7 +139,7 @@ ip -4 route del 10.0.2.0/24 dev "$interface" scope link
 
 # The persisted file holds only soil's keys, and a key in it that soil does not
 # own is a key soil rewrites away. The rewrite is of the file only: soil converges
-# four named knobs and does not run sysctl --system, so `forwarding` never
+# its named knobs and does not run sysctl --system, so `forwarding` never
 # reaches the kernel from here.
 say /etc/sysctl.d/90-guarden.conf "net.ipv4.conf.all.forwarding = 1"
 run soil sysctl --check

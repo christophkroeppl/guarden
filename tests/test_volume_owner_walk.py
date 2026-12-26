@@ -4,8 +4,8 @@
 runs as the mutator -- root. Its input is `<tree>/<kind>/<vol>`, and `<tree>/bulk`
 is the service's OWN 0700 directory: the service user, or its container under the
 keep-id pin, can free well and leave a symlink there. So the walk's safety is not
-"the volume is where we think" -- it is "the volume is a directory, and resolving
-it does not leave the service's tree".
+"the volume is where we think" -- it is "the volume is a directory, reached through
+no link".
 
 Measured before these checks existed, with `pathlib` alone:
 
@@ -29,7 +29,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from guarden import errors, volumes
+from guarden import errors, paths, servicetree, volumes
 
 
 class OwnTreeStaysInsideTheTreeTest(unittest.TestCase):
@@ -42,6 +42,9 @@ class OwnTreeStaysInsideTheTreeTest(unittest.TestCase):
         (self.vol / "nested").mkdir()
         (self.vol / "nested" / "deep").write_text("payload")
         self.pair = (65534, 65534)
+        patched = mock.patch.object(paths, "SERVICES", self.root / "services")
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def tearDown(self):
         self._tmp.cleanup()
@@ -58,8 +61,8 @@ class OwnTreeStaysInsideTheTreeTest(unittest.TestCase):
         link.symlink_to(elsewhere)
 
         with self.assertRaises(errors.GuardenError) as caught:
-            volumes.own_tree(link, self.pair, base=self.base)
-        self.assertIn("is a symlink", str(caught.exception))
+            volumes.own_tree(link, self.pair)
+        self.assertIn("is a symbolic link", str(caught.exception))
         # and nothing under the link was touched
         self.assertEqual((elsewhere / "victim").stat().st_uid, os.getuid())
 
@@ -68,8 +71,8 @@ class OwnTreeStaysInsideTheTreeTest(unittest.TestCase):
         link = self.base / "bulk" / "rootlink"
         link.symlink_to("/")
         with self.assertRaises(errors.GuardenError) as caught:
-            volumes.own_tree(link, self.pair, base=self.base)
-        self.assertIn("is a symlink", str(caught.exception))
+            volumes.own_tree(link, self.pair)
+        self.assertIn("is a symbolic link", str(caught.exception))
 
     def test_a_link_above_the_volume_is_refused(self):
         """`bulk` itself replaced by a link: the volume looks real, and is not ours."""
@@ -81,21 +84,29 @@ class OwnTreeStaysInsideTheTreeTest(unittest.TestCase):
         bulk.symlink_to(outside)
 
         with self.assertRaises(errors.GuardenError) as caught:
-            volumes.own_tree(bulk / "data", self.pair, base=self.base)
-        self.assertIn("outside the service's own tree", str(caught.exception))
+            volumes.own_tree(bulk / "data", self.pair)
+        self.assertIn(f"{bulk} is a symbolic link", str(caught.exception))
 
     def test_a_real_volume_inside_the_tree_is_walked(self):
         """The ordinary path is unchanged, and it is the only one that walks."""
-        with mock.patch.object(volumes.conf, "set_owner") as chown:
-            notes = volumes.own_tree(self.vol, self.pair, base=self.base)
+        with mock.patch.object(servicetree, "_give") as chown:
+            notes = volumes.own_tree(self.vol, self.pair)
         self.assertTrue(notes, "a walked tree reports what it did")
         self.assertGreater(chown.call_count, 1, "the root and its entries, not just the root")
+
+    def test_a_granted_volume_that_is_not_there_is_a_failure(self):
+        """A grant that applied to nothing must not read as one that applied."""
+        with self.assertRaises(errors.GuardenError) as caught:
+            volumes.own_tree(self.base / "bulk" / "gone", self.pair)
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+        self.assertIn(str(self.base / "bulk" / "gone"), str(caught.exception))
+        self.assertNotIn("\n", str(caught.exception))
 
     def test_a_volume_already_carrying_the_pair_costs_one_stat(self):
         """Convergence: no walk when the root already has the granted pair."""
         held = self.vol.lstat()
-        with mock.patch.object(volumes.conf, "set_owner") as chown:
-            notes = volumes.own_tree(self.vol, (held.st_uid, held.st_gid), base=self.base)
+        with mock.patch.object(servicetree, "_give") as chown:
+            notes = volumes.own_tree(self.vol, (held.st_uid, held.st_gid))
         self.assertEqual(notes, [])
         self.assertEqual(chown.call_count, 0, "a converged deploy must not walk the tree")
 
