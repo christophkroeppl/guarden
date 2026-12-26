@@ -125,7 +125,7 @@ assert_stderr_has "/.config/systemd/user/web.service"
 # A mount source is refused rather than resolved: the `..` is the refusal,
 # whichever spelling carries it.
 refuse_quadlet ".." "Container" "Volume=/etc/guarden/../../etc/shadow:/host"
-refuse_quadlet ".." "Container" "Mount=type=bind,source=/etc/guarden/../shadow,destination=/host"
+refuse_quadlet "Mount=" "Container" "Mount=type=bind,source=/etc/guarden/../shadow,destination=/host"
 
 # A bind of the whole tree, or of the home, is not a declared volume.
 tree=$GUARDEN_PREFIX/var/lib/guarden/services/myapp-staging

@@ -221,7 +221,6 @@ GUARDEN_OWNED_ORDER = (
     "AddHost",
     "EnvironmentFile",
     "Volume",
-    "Mount",
     "PublishPort",
     "Secret",
 )
@@ -721,16 +720,10 @@ def _assignments(line: str) -> list[str]:
 
 
 def _mounts_of_unit(unit: Unit) -> list[Mount]:
-    out: list[Mount] = []
-    for key in ("Volume", "Mount"):
-        for value in unit.get("Container", key):
-            out.append(_quadlet_mount(value, unit))
-    return out
+    return [_quadlet_mount(value, unit) for value in unit.get("Container", "Volume")]
 
 
 def _quadlet_mount(value: str, unit: Unit) -> Mount:
-    if "=" in value and ":" not in value:
-        return _quadlet_long_mount(value, unit)
     parts = value.split(":")
     if len(parts) == 1:
         raise errors.GuardenError(
@@ -756,45 +749,6 @@ def _quadlet_mount(value: str, unit: Unit) -> Mount:
     )
     kind = "bind" if source.startswith("/") else "volume"
     return Mount(kind=kind, source=source, target=target, mode=mode)
-
-
-def _quadlet_long_mount(value: str, unit: Unit) -> Mount:
-    """`Mount=type=bind,source=<path>,destination=<path>[,opt...]`.
-
-    Quadlet's long form, and the only one that can express a bind with mount
-    options. The keys are read rather than the string being split on `:`, because
-    there are no colons in it and a source path is the `source=` value verbatim.
-    """
-    fields: dict[str, str] = {}
-    for part in value.split(","):
-        key, _, item = part.partition("=")
-        fields[key.strip().lower()] = item.strip()
-    source = fields.get("source", "")
-    if not source:
-        raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} has no source=, so it names no "
-            f"volume and no host path"
-        )
-    if source.endswith(".volume") or source.endswith(".image") or source.endswith(".network"):
-        raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} names {source!r}, and quadlet "
-            f"resolves that suffix to a podman object rather than a host path; a guarden "
-            f"volume is a btrfs subvolume and is mounted by its own path"
-        )
-    if source.startswith(("./", "../", "~")):
-        raise errors.GuardenError(
-            f"the unit source {unit.path}: Mount={value!r} names the relative host path "
-            f"{source!r}, and a relative path resolves against whatever directory podman is "
-            f"started in; use a declared volume, an absolute path under the service's own "
-            f"volumes, or one the admin allowed in [mounts] allow"
-        )
-    source = _normalised_mount_source(source, unit, value)
-    _refuse_mount_specifier(fields.get("destination", ""), unit, value)
-    _refuse_mount_specifier(fields.get("options", ""), unit, value)
-    _refuse_mount_options(fields.get("options", "").split(","), unit, value)
-    kind = "bind" if source.startswith("/") else "volume"
-    mode = fields.get("options", "")
-    return Mount(kind=kind, source=source, target=fields.get("destination", ""), mode=mode)
 
 
 def _refuse_mount_options(options: list[str], unit: Unit, shown: str) -> None:
