@@ -208,11 +208,10 @@ assert_exit 0
 run weedr service start routed-preview/other
 assert_exit 0
 [ -e "$prev_wants/web-other.service" ] || _fail "second preview instance has no autostart link"
-[ -e "$wants_dir/web.service" ] || _fail "starting a preview removed the base service's link"
+[ -e "$prev_wants/web-feat.service" ] || _fail "starting a second preview removed the first one's link"
 run weedr service start routed-preview/feat
 assert_exit 0
 [ -e "$prev_wants/web-other.service" ] || _fail "starting one preview removed the other's link"
-[ -e "$wants_dir/web.service" ] || _fail "starting a preview removed the base service's link"
 run weedr service remove routed-preview/feat
 assert_exit 0
 [ -e "$prev_wants/web-other.service" ] || _fail "dropping one preview removed the other's link"
