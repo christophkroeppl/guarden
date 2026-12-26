@@ -50,7 +50,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from guarden import conf, credentials, errors, overrides, paths, registry, users
+from guarden import conf, credentials, errors, overrides, paths, registry, tool, users
 
 KEY = "GUARDEN_BASICAUTH"
 
@@ -285,6 +285,13 @@ def rotate(service: str, key: str, stored: str) -> bool:
     value that was just planted, so the entry and the blob are derived from
     ONE value rather than from two reads of one file.
 
+    **The edge is restarted after the entry is rewritten.** Traefik builds its
+    basic-auth middleware, and reads the users file, when its configuration is
+    loaded, so a rewritten entry alone leaves the old login working and the new
+    one refused. Restarting the edge's active units makes the rotation take
+    effect when the verb returns; a stopped edge is left stopped and reads the
+    entry at its next start.
+
     **A service that never carried a login is not this function's business.**
     The flag is the record of the fact, and a service created before the
     policy has no entry and no middleware — so there is nothing to rewrite
@@ -307,7 +314,49 @@ def rotate(service: str, key: str, stored: str) -> bool:
             f"{exc.strerror or exc}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from None
+    _restart_edge()
     return True
+
+
+def _edge_units() -> tuple[str, list[str]]:
+    for name in registry.names():
+        try:
+            record = registry.load(name)
+        except errors.GuardenError:
+            continue
+        if record is None or not registry.is_control_surface(record):
+            continue
+        quadlet = paths.service_home(name) / ".config" / "containers" / "systemd"
+        if not quadlet.is_dir():
+            return name, []
+        return name, [f"{unit.stem}.service" for unit in sorted(quadlet.glob("*.container"))]
+    return "", []
+
+
+def _restart_edge() -> None:
+    edge, units = _edge_units()
+    if not edge:
+        return
+    active = False
+    for unit in units:
+        state = tool.call(
+            ["systemctl", "--user", "--machine", f"{edge}@", "show", unit,
+             "--property=ActiveState", "--value"]
+        )
+        if state.stdout.strip() == "active":
+            active = True
+    if not active:
+        return
+    from guarden import service as service_mod
+
+    try:
+        service_mod.stop_units(edge)
+        service_mod.start_units(edge)
+    except errors.GuardenError as exc:
+        raise errors.GuardenError(
+            f"the edge {edge} could not be restarted: {exc.message}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
 
 
 def restore(record) -> bool:

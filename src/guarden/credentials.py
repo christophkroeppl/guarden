@@ -193,6 +193,12 @@ def plant(service: str, key: str, stored: str) -> Path:
             owner.rotate(service, key, stored)
     except errors.GuardenError as exc:
         undone = _restore_blob(service, key, previous, blob)
+        if undone and previous is not None:
+            for owner in owners:
+                try:
+                    owner.rotate(service, key, previous)
+                except errors.GuardenError:
+                    pass
         raise errors.GuardenError(
             f"{service}: {key} was not rotated: {exc.message}; the value typed is not on the "
             f"host, and {blob} "
