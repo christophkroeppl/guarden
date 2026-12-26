@@ -45,7 +45,7 @@ id -u operator >/dev/null 2>&1 || {
 
 stage_quadlet()
 {
-    local project=qapp ref=9f2c1ab
+    local project=quadlet-app ref=9f2c1ab
     local staged=$GUARDEN_PREFIX/var/lib/guarden/staging/$project/$ref
     mkdir -p "$staged/.guarden/quadlet" "$staged/.guarden/widgets"
     cp "$GUARDEN_ROOT/fixtures/projects/quadlet-app/.guarden/.env.schema" \
@@ -121,7 +121,7 @@ for unit in guarden-creds.path guarden-creds-boot.service; do
     fi
 done
 systemctl daemon-reload
-run weedr service ingest qapp-production --from poke qapp@9f2c1ab
+run weedr service ingest qapp-production --from poke quadlet-app@9f2c1ab
 assert_exit 0
 # The edge installed with the provider's own allocation, which is the record the
 # credential below hangs on: exit `0` alone would also be true of a consumer whose
@@ -244,7 +244,7 @@ assert_file_lacks "$per_blob" "[Install]"
 # The generated unit names the secret and nothing else. It is rendered from the
 # same project the schema came from, and the whole render tree is searched for the
 # directive that would put a key where a user manager would have to read it.
-run loom render "$GUARDEN_PREFIX/var/lib/guarden/staging/qapp/9f2c1ab" \
+run loom render "$GUARDEN_PREFIX/var/lib/guarden/staging/quadlet-app/9f2c1ab" \
     --service qapp-production --out "$GUARDEN_FIXTURES/render"
 assert_exit 0
 render=$GUARDEN_FIXTURES/render

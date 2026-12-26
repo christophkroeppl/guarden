@@ -465,6 +465,91 @@ def _yaml():
     return yaml
 
 
+YAML_NODE_LIMIT = 100_000
+
+
+def _check_yaml_nodes(node, yaml, where: str) -> None:
+    memo: dict[int, int] = {}
+    active: set[int] = set()
+
+    def size(current) -> int:
+        if isinstance(current, yaml.SequenceNode):
+            children = list(current.value)
+        elif isinstance(current, yaml.MappingNode):
+            children = [part for pair in current.value for part in pair]
+        else:
+            return 1
+        marker = id(current)
+        if marker in active:
+            raise errors.GuardenError(
+                f"{where}: YAML aliases nest recursively", errors.REJECTED_INPUT
+            )
+        if marker in memo:
+            return memo[marker]
+        active.add(marker)
+        total = 1
+        for child in children:
+            total += size(child)
+            if total > YAML_NODE_LIMIT:
+                raise errors.GuardenError(
+                    f"{where}: YAML expands past {YAML_NODE_LIMIT} nodes",
+                    errors.REJECTED_INPUT,
+                )
+        active.discard(marker)
+        memo[marker] = total
+        return total
+
+    try:
+        size(node)
+    except RecursionError:
+        raise errors.GuardenError(
+            f"{where}: YAML is nested too deeply", errors.REJECTED_INPUT
+        ) from None
+
+
+def _checked_node(loader, yaml, where: str):
+    try:
+        node = loader.get_single_node()
+    except (yaml.YAMLError, ValueError, RecursionError) as exc:
+        raise errors.GuardenError(
+            f"{where} is not valid YAML: {errors.oneline(str(exc))}"
+        ) from exc
+    if node is not None:
+        _check_yaml_nodes(node, yaml, where)
+    return node
+
+
+def load_yaml(content, where: str):
+    """`safe_load` for a repository document, bounded against alias expansion.
+
+    Aliases are shared nodes, so a few hundred bytes can expand to gigabytes
+    once constructed (merge keys included); the expanded node count is taken
+    over the node graph before construction, with a memo keyed by identity,
+    which keeps the check linear in the unique nodes.
+    """
+    yaml = _yaml()
+    if isinstance(content, bytes):
+        try:
+            text = content.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise errors.GuardenError(
+                f"{where} is not UTF-8: {errors.oneline(str(exc))}"
+            ) from exc
+    else:
+        text = content
+    loader = yaml.SafeLoader(text)
+    try:
+        node = _checked_node(loader, yaml, where)
+        try:
+            return loader.construct_document(node) if node is not None else None
+        except (yaml.YAMLError, ValueError, RecursionError, TypeError) as exc:
+            raise errors.GuardenError(
+                f"{where} is not valid YAML: {errors.oneline(str(exc))}"
+            ) from exc
+    finally:
+        loader.dispose()
+
+
 def read(path: Path, domain: str = "") -> Manifest:
     """Read one manifest. A repository that ships a broken one is rejected input.
 
@@ -484,21 +569,24 @@ def read(path: Path, domain: str = "") -> Manifest:
     staging postgres, the very service ticket 326 is about, is such an
     installed service.
     """
-    yaml = _yaml()
     try:
-        text = path.read_text()
+        raw = path.read_bytes()
     except FileNotFoundError:
         raise errors.GuardenError(f"the manifest {path} does not exist") from None
     except OSError as exc:
         raise errors.GuardenError(f"the manifest {path} could not be read: {exc.strerror}") from exc
 
+    document = load_yaml(raw, f"the manifest {path}")
+
     try:
-        document = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+        return _document(document, path, domain)
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError) as exc:
         raise errors.GuardenError(
-            f"the manifest {path} is not valid YAML: {errors.oneline(str(exc))}"
+            f"the manifest {path} is not a valid manifest document: {errors.oneline(str(exc))}"
         ) from exc
 
+
+def _document(document, path, domain):
     if document is None:
         document = {}
     if not isinstance(document, dict):
@@ -1217,12 +1305,11 @@ def _builds(value: Any, path: Path) -> list[Build]:
 
 def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
     yaml = _yaml()
+    loader = yaml.SafeLoader(text)
     try:
-        root = yaml.compose(text)
-    except yaml.YAMLError as exc:
-        raise errors.GuardenError(
-            f"the manifest {path} is not valid YAML: {errors.oneline(str(exc))}"
-        ) from exc
+        root = _checked_node(loader, yaml, f"the manifest {path}")
+    finally:
+        loader.dispose()
     if root is None:
         return text
 
@@ -1267,15 +1354,22 @@ def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
 
 def has_domain_placeholder(text: str, path: Path) -> bool:
     yaml = _yaml()
+    loader = yaml.SafeLoader(text)
     try:
-        root = yaml.compose(text)
-    except yaml.YAMLError:
+        root = _checked_node(loader, yaml, f"the manifest {path}")
+    except errors.GuardenError:
         return DOMAIN_PLACEHOLDER in text
+    finally:
+        loader.dispose()
     if root is None:
         return False
     stack = [root]
+    seen: set[int] = set()
     while stack:
         node = stack.pop()
+        if id(node) in seen:
+            continue
+        seen.add(id(node))
         if isinstance(node, yaml.ScalarNode):
             if isinstance(node.value, str) and DOMAIN_PLACEHOLDER in node.value:
                 return True
