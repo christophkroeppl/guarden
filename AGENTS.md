@@ -346,7 +346,7 @@ version:
 
 ## Ingress
 
-WARP, tunnel and private-hostname routing: read the [`guarden-warp`](.claude/skills/guarden-warp/SKILL.md) skill.
+WARP, tunnel and private-hostname routing: read the [`cf-warp-private`](.agents/skills/cf-warp-private/SKILL.md) skill.
 
 The edge does not bind 80 and 443, and neither does anything else. The kernel holds the public
 ports and forwards them to the edge's published loopback ports. The edge is an ordinary

@@ -1,5 +1,5 @@
 ---
-name: guarden-warp
+name: cf-warp-private
 description: How WARP / Cloudflare Tunnel / Zero Trust private hostnames reach a guarden container (Gateway, cloudflared, pasta, kernel DNAT, Traefik warpsecure). Use when touching or debugging tunnel routes, private names, cloudflared, `/etc/hosts` sync, `[ingress]` or firewall DNAT.
 ---
 

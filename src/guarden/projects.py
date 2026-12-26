@@ -268,6 +268,26 @@ def add(name: str, repository: str, mapping: str | None, config) -> Project:
     return project
 
 
+def _has_project_prefix(project: str, name: str) -> bool:
+    return name.startswith(f"{project}-")
+
+
+def ambiguous_with(name: str, existing) -> list[str]:
+    return sorted(
+        other
+        for other in existing
+        if other != name
+        and (_has_project_prefix(other, name) or _has_project_prefix(name, other))
+    )
+
+
+def owning_project(service_name: str, registered) -> str | None:
+    candidates = [
+        project for project in registered if _has_project_prefix(project, service_name)
+    ]
+    return max(candidates, key=len, default=None)
+
+
 def remove(name: str) -> None:
     project = load().get(name)
     target = path_of(name)
@@ -589,7 +609,29 @@ def list_keys(args) -> int:
 def do_add(args) -> int:
     """Writing the `projects.d/` copy is the whole of what `add` is: the shared
     file is left alone, so an edit is one file and a rollback is one `rm`."""
+    try:
+        ambiguous = ambiguous_with(args.name, load())
+    except (errors.GuardenError, OSError) as exc:
+        ambiguous = []
+        detail = getattr(exc, "message", None) or exc.strerror or str(exc)
+        sys.stderr.write(
+            errors.warn(
+                f"the projects configuration could not be read, so the prefix "
+                f"ambiguity of {args.name!r} was not checked: {detail}"
+            )
+            + "\n"
+        )
     project = add(args.name, args.repository, args.environments, _config())
+    if ambiguous:
+        sys.stderr.write(
+            errors.warn(
+                f"project {project.name!r} shares a prefix with "
+                f"{', '.join(repr(other) for other in ambiguous)}: an app of the "
+                f"shorter project can deploy as a service of the longer one, and such "
+                f"a poke is refused over the other project's service"
+            )
+            + "\n"
+        )
     sys.stdout.write(
         f"added {project.name} to {project.where}; refs and the tracks they may deploy "
         f"to:\n"
