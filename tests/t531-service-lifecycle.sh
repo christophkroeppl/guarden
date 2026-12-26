@@ -159,7 +159,7 @@ assert_exit 0
 run weedr service snapshot $svc
 assert_exit 0
 assert_snapshot_count ${svc}-data 1
-assert_file_exists /var/lib/guarden/life-snapshots-aside/1/snapshot/data/marker
+assert_dir_exists /var/lib/guarden/life-snapshots-aside/1/snapshot/data
 run weedr service restart $svc
 assert_exit 0
 

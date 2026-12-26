@@ -1225,6 +1225,14 @@ def _converged(
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
     if declared != {volume.name: volume.kind for volume in record.volumes.values()}:
         return False
+    if any(
+        not servicetree.is_directory(
+            paths.volume(record.service, volumes.SUBVOLUME, volume, resolved.escaped_ref)
+            / paths.SNAPSHOTS
+        )
+        for volume in manifest.state
+    ):
+        return False
     return all(
         record.volumes[vol].config == paths.snapper_config(resolved.name, vol, resolved.escaped_ref)
         for vol in manifest.state
