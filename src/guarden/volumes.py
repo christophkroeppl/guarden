@@ -135,7 +135,7 @@ def create_state(
                 servicetree.create_subvolume(
                     target / paths.SNAPSHOTS, (0, 0), SNAPSHOTS_MODE
                 )
-                tool.run(["snapper", "--config", config, "delete-config"])
+                _delete_configuration(config)
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
     for key, value in canonical_values(retention):
         tool.run(["snapper", "--config", config, "set-config", f"{key}={value}"])
@@ -283,6 +283,13 @@ def _give_back(target, owner: tuple[int, int]) -> list:
     ]
 
 
+def _delete_configuration(config: str) -> None:
+    tool.run(["snapper", "--config", config, "delete-config"])
+    leftover = paths.SNAPPER_CONFIGS / config
+    if leftover.exists():
+        leftover.unlink()
+
+
 def delete_config(
     name: str, vol: str, owner: tuple[int, int], escaped_ref: str | None = None
 ) -> None:
@@ -304,10 +311,7 @@ def delete_config(
                 servicetree.create_subvolume(
                     target / paths.SNAPSHOTS, (0, 0), SNAPSHOTS_MODE
                 )
-            tool.run(["snapper", "--config", config, "delete-config"])
-        leftover = paths.SNAPPER_CONFIGS / config
-        if leftover.exists():
-            leftover.unlink()
+            _delete_configuration(config)
 
 
 def own_tree(target, owner: tuple[int, int]) -> list[str]:
