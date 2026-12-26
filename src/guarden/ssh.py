@@ -644,12 +644,12 @@ def _sshd_answer(prepare: bool = False) -> tuple[dict[str, list[str]], str]:
 
 
 def _poke_sshd_missing(prepare: bool = False) -> list[str]:
+    if not SSHD.exists():
+        return []
     path = _poke_fragment_path()
     if not _in_place(path, _poke_fragment(), 0o644):
         return [f"{path} is in place, so {POKE_USER} logs in with its poke keys and gets no "
                 f"password, forwarding, terminal or environment"]
-    if not SSHD.exists():
-        return []
     answer, unasked = _sshd_answer(prepare)
     if unasked:
         return [f"sshd says what it applies to {POKE_USER} (it could not be asked: {unasked})"]
@@ -668,12 +668,11 @@ def _poke_sshd_missing(prepare: bool = False) -> list[str]:
 def _converge_poke_sshd() -> None:
     path = _poke_fragment_path()
     if not _in_place(path, _poke_fragment(), 0o644):
-        if SSHD.exists():
-            refusal = _sshd_refuses(_poke_fragment())
-            if refusal:
-                h.error(f"{path} is not written, because `sshd -t` refuses the "
-                        f"configuration with it: {refusal}")
-                return
+        refusal = _sshd_refuses(_poke_fragment())
+        if refusal:
+            h.error(f"{path} is not written, because `sshd -t` refuses the "
+                    f"configuration with it: {refusal}")
+            return
         previous = path.read_text() if path.is_file() else None
         conf.write_file(path, _poke_fragment(), 0o644, (0, 0))
         try:

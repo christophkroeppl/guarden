@@ -98,6 +98,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     drop = top["preview"]["verbs"]["drop"]
     drop.add_argument("name", metavar="NAME", help="the preview service")
+    drop.add_argument("--if-present", action="store_true",
+                      help="exit 0 when the ref has no instance, which is what `hose drop` asks")
     drop.add_argument("ref", metavar="REF", help="the ref, taken raw")
 
     cli.add_json(top["queue"]["verbs"]["list"])
@@ -592,6 +594,11 @@ def _preview_drop(args) -> int:
         target, list(config_mod.load().tracks), allow_default=False
     )
     with conf.lock(_deploy_lock(resolved)):
+        if args.if_present:
+            record = registry.load(resolved.name)
+            if record is None or resolved.escaped_ref not in record.instances:
+                sys.stdout.write(f"{args.name} has no instance of {args.ref} to drop\n")
+                return 0
         _weedr("remove", target, f"dropping the preview instance {target}")
         _sync_roots()
     sys.stdout.write(f"dropped the instance {args.ref} of {args.name}\n")

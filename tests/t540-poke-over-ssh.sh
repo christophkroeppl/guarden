@@ -31,11 +31,17 @@ as_hose() {
     assert_stdout_lacks "SHELL-RAN"
 }
 
-# ci <poke|drop> <ref>: that step of the workflow, as the runner's bash runs it.
-ci() {
-    run python3 "$GUARDEN_ROOT/tests/workflowstep.py" "$template" "$1" "$2"
+# ci_script <push|delete> <branch|tag> <ref>: what the workflow runs for that event.
+ci_script() {
+    run python3 "$GUARDEN_ROOT/tests/workflowstep.py" "$template" "$@"
     assert_exit 0
+}
+
+# ci <push|delete> <branch>: the workflow for that event, as the runner's bash runs it.
+ci() {
+    ci_script "$1" branch "$2"
     cp "$GUARDEN_STDOUT" "$work/step.sh"
+    [ -s "$work/step.sh" ] || _fail "the workflow runs nothing for a $1 of a branch"
     run env -C "$work/repo" HOSE_KEY="$(cat "$work/key")" RUNNER_TEMP="$work" \
         bash -eo pipefail "$work/step.sh"
 }
@@ -45,6 +51,7 @@ stage_podlet_release
 run soil packages --apply
 assert_not_rejected
 systemctl start ssh
+grep -q '^AcceptEnv LANG LC_' /etc/ssh/sshd_config || _fail "the distribution sets no AcceptEnv"
 effective root >"$work/root-before"
 
 # --- the install, and a second one that changes nothing ----------------------
@@ -55,6 +62,10 @@ assert_stderr_empty
 effective root >"$work/root-after"
 run diff "$work/root-before" "$work/root-after"
 assert_exit 0
+# The block replaces the distribution's `AcceptEnv LANG LC_*` and does not add to it.
+effective hose | grep -i '^acceptenv' >"$work/acceptenv"
+[ "$(cat "$work/acceptenv")" = "acceptenv none" ] ||
+    _fail "sshd accepts from hose: $(cat "$work/acceptenv")"
 before=$(stat -c '%n %i %y' "$fragment" "$shell" /etc/passwd)
 run soil install --apply
 assert_exit 0
@@ -82,20 +93,44 @@ git -C "$work/repo" add -A
 git -C "$work/repo" -c user.name=ci -c user.email=ci@example.invalid commit -qm one
 sha=$(git -C "$work/repo" rev-parse HEAD)
 
-ci poke develop
+# Deleting a branch with nothing to drop is no failure: before the first deploy, on
+# a slot track, and a second time. A tag runs nothing.
+ci delete feature/login
+assert_exit 0
+assert_stdout_has "shop-preview has no instance of feature/login to drop"
+ci push develop
 assert_exit 0
 assert_file_has /var/lib/guarden/registry/shop-staging.toml "deployed_sha = \"$sha\""
 
-ci poke feature/login
+ci push feature/login
 assert_exit 0
 ls /var/lib/guarden/services/shop-preview/instances >"$work/instances"
 [ "$(wc -l <"$work/instances")" = 1 ] || _fail "no preview: $(cat "$work/instances")"
-ci drop feature/login
+ci delete feature/login
 assert_exit 0
 assert_dir_empty /var/lib/guarden/services/shop-preview/instances
+assert_stdout_has "dropped the instance feature/login of shop-preview"
+ci delete feature/login
+assert_exit 0
+assert_stdout_has "has no instance of feature/login to drop"
+ci delete develop
+assert_exit 0
+assert_stdout_has "shop-staging has no instance of develop to drop"
+assert_file_exists /var/lib/guarden/registry/shop-staging.toml
+ci_script push tag v1
+assert_stdout_empty
+ci_script delete tag v1
+assert_stdout_empty
+
+# A ref the project may not use stays refused.
+run weedr project add narrow --repository https://example.invalid/n.git --environments develop=staging
+assert_exit 0
+run hose --project narrow drop feature/login
+assert_exit 1
+assert_stderr_has "matches no pattern"
 
 # A branch name is data on the runner and on the box.
-ci poke 'x$(touch${IFS}/tmp/branch-ran)'
+ci push 'x$(touch${IFS}/tmp/branch-ran)'
 assert_exit 2
 assert_stderr_has "a character a ref may not"
 assert_file_missing /tmp/branch-ran
@@ -180,7 +215,7 @@ seed /etc/ssh/sshd_config.d/71-force.conf "ForceCommand internal-sftp"
 systemctl reload ssh
 as_hose "$work/key" -s hose@127.0.0.1 sftp
 assert_exit 2
-ci poke develop
+ci push develop
 assert_exit 0
 rm /etc/ssh/sshd_config.d/71-force.conf
 
@@ -256,6 +291,24 @@ run soil install --apply
 assert_exit 0
 assert_stderr_empty
 systemctl start ssh
+
+# --- a host without sshd, and one that gets it later -------------------------
+
+mv /usr/sbin/sshd /usr/sbin/sshd-away
+rm "$fragment"
+run soil install --apply
+assert_exit 0
+assert_stderr_empty
+assert_file_missing "$fragment"
+run weedr project grant shop "$(cut -d' ' -f1,2 "$work/key.pub")"
+assert_exit 0
+assert_one_diagnostic "warning:"
+assert_stderr_has "no sshd is installed"
+mv /usr/sbin/sshd-away /usr/sbin/sshd
+run soil install --apply
+assert_exit 0
+assert_stderr_empty
+assert_file_exists "$fragment"
 
 # --- a revoked key is out ----------------------------------------------------
 

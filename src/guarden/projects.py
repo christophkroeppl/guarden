@@ -766,6 +766,11 @@ def do_grant(args) -> int:
     holding one. The per-project staging directory is created here because
     `hose` cannot mkdir under a `0755 root:root` parent."""
     outcome = grant(args.name, args.pubkey)
+    if not ssh.SSHD.exists():
+        sys.stderr.write(errors.warn(
+            f"no sshd is installed, so no key can log in as {HOSE_USER}; install one and run "
+            f"`soil install --apply`"
+        ) + "\n")
     for item in ssh.poke_items():
         if not item.holds():
             sys.stderr.write(errors.warn(
