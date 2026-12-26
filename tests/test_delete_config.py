@@ -41,13 +41,28 @@ class DeleteConfigTest(unittest.TestCase):
             volumes.delete_config("shop", "data", (1000, 1000))
         give_back.assert_called_once()
 
-    def test_a_planted_snapshots_does_not_pass_for_snappers_own(self) -> None:
-        with tempfile.TemporaryDirectory() as held:
-            planted = Path(held) / ".snapshots"
-            self.assertFalse(volumes._made_by_snapper(planted))
-            planted.symlink_to("/")
-            self.assertFalse(volumes._made_by_snapper(planted))
-        self.assertTrue(volumes._made_by_snapper(Path("/usr")))
+    def test_snapper_makes_a_configuration_only_behind_a_sealed_path(self) -> None:
+        sealed = [False]
+        seen = []
+
+        @contextmanager
+        def seal(_path):
+            sealed[0] = True
+            yield
+            sealed[0] = False
+
+        with (
+            mock.patch.object(conf, "lock"),
+            mock.patch.object(volumes, "create_subvolume"),
+            mock.patch.object(volumes, "_payload"),
+            mock.patch.object(volumes, "_give_back"),
+            mock.patch.object(volumes, "canonical_values", return_value=[]),
+            mock.patch.object(snapper, "configuration_exists", return_value=False),
+            mock.patch.object(volumes.servicetree, "sealed", seal),
+            mock.patch.object(tool, "run", lambda argv: seen.append((argv[3], sealed[0]))),
+        ):
+            volumes.create_state("shop", "data", None, (1000, 1000))
+        self.assertEqual(seen, [("create-config", True)])
 
 
 if __name__ == "__main__":
