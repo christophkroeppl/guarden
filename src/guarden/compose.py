@@ -67,6 +67,26 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
 
 SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
+MOUNT_OPTIONS = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
+
+SERVICE_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def mount_option_refusal(options: Any) -> str | None:
+    """The first mount option outside the allowlist, or `None`.
+
+    One helper for every spelling of a mount — quadlet short and long,
+    Compose short and long, and what the converter emitted: `ro`, `rw`,
+    `z`, `Z` are the whole vocabulary. Anything else (`O`, `U`, `idmap`,
+    `upperdir=…`, a propagation word, an upper-case variant) reaches podman
+    as an option the declaration never named, so it is refused rather
+    than passed through.
+    """
+    for option in options:
+        if option and option not in MOUNT_OPTIONS:
+            return option
+    return None
+
 EDGE_MODULE = ("gate-traefik", "traefik-production")
 
 
@@ -294,8 +314,12 @@ def services(doc: dict[str, Any], path: Path) -> dict[str, dict]:
         raise errors.GuardenError(f"the unit source {path}: `services:` is empty or not a mapping")
     out: dict[str, dict] = {}
     for name, body in table.items():
-        if not isinstance(name, str) or not name.strip():
-            raise errors.GuardenError(f"the unit source {path}: a service name is empty")
+        if not isinstance(name, str) or not SERVICE_NAME_RE.fullmatch(name):
+            raise errors.GuardenError(
+                f"the unit source {path}: the service name {name!r} is not one "
+                f"alphanumerically-led word, and a name systemd would expand "
+                f"as a variable would shift the generated unit's words"
+            )
         if body is None:
             body = {}
         if not isinstance(body, dict):
@@ -871,6 +895,22 @@ def _mount(source: str, target: str, mode: str, container: str, path: Path) -> M
             f"use a named volume, an absolute path under the service's own volumes, or one "
             f"the admin allowed in [mounts] allow"
         )
+    bad_option = mount_option_refusal(mode.split(","))
+    if bad_option is not None:
+        raise errors.GuardenError(
+            f"the unit source {path}: the service {container!r} mounts {source!r} at "
+            f"{target}, and the mount option {bad_option!r} is not one a guarden "
+            f"service gets (ro, rw, z, Z, noexec, nosuid, nodev)"
+        )
+    for named in (source, target, mode):
+        if "%" in named or "$" in named:
+            raise errors.GuardenError(
+                f"the unit source {path}: the service {container!r} mounts {source!r} "
+                f"at {target!r}, and {named!r} carries a systemd specifier or a "
+                f"variable: a mount source, target and options are checked as "
+                f"written, and what systemd expands them to is a host path this "
+                f"check never saw"
+            )
     if ".." in PurePosixPath(source).parts:
         raise errors.GuardenError(
             f"the unit source {path}: the service {container!r} mounts {source!r} at "

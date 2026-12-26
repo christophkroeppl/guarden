@@ -266,6 +266,11 @@ def format_line(key: str, value: str, path: Path) -> str:
             f"{path}: the value of {key}= carries a control character, and a unit "
             f"value is one whitespace-separated line at most: {value!r}"
         )
+    if value.endswith("\\"):
+        raise errors.GuardenError(
+            f"{path}: the value of {key}= ends in a backslash, and a unit line "
+            f"ending in one continues onto the next: {value!r}"
+        )
     if " " in value and key not in QUOTABLE:
         raise errors.GuardenError(
             f"{path}: the value of {key}= has a space in it and {key} does not take a "
@@ -287,5 +292,7 @@ def format_line(key: str, value: str, path: Path) -> str:
             )
         return f"{key}={value}"
     if key in QUOTABLE and (" " in value or '"' in value):
+        if key == "Label" and ('"' in value or "'" in value):
+            return f"{key}={value}"
         return f'{key}="{value}"'
     return f"{key}={value}"

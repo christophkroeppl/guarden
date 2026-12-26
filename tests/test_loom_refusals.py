@@ -510,9 +510,7 @@ class MountPathTest(unittest.TestCase):
         context = _context()
         for host in (
             f"{services}/app-staging/state/data/data",
-            f"{services}/app-staging/state/data/data/sub",
             f"{services}/app-staging/bulk/cache",
-            f"{services}/app-staging/bulk/cache/sub",
             f"{services}/app-staging/home/etc/app",
             f"{services}/app-staging/home/etc/app/app.conf",
             "/etc/guarden/edge",
@@ -573,7 +571,7 @@ class MountPathTest(unittest.TestCase):
         source = _source("[Container]\nImage=x\n")
         for host in (
             f"{services}/any-staging/state/data/data",
-            f"{services}/any-staging/bulk/cache/sub",
+            f"{services}/any-staging/bulk/cache",
             f"{services}/any-staging/home/etc/app",
         ):
             with self.subTest(host=host):
@@ -881,6 +879,572 @@ class UnitSourceBoundaryTest(unittest.TestCase):
             "[Container]\nImage\t=\tx\nEnvironment=A=1\n", Path("web.container")
         )
         self.assertEqual(unit.one("Container", "Image"), "x")
+
+
+class ImageReferenceTest(unittest.TestCase):
+    def _build(self, body: str, kind: str = "quadlet") -> render.Plan:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".guarden").mkdir()
+            units = "compose.yaml" if kind == "compose" else ".guarden/quadlet/"
+            (root / ".guarden" / "service.yml").write_text(
+                f"project: app\nunits: {units}\n", encoding="utf-8"
+            )
+            document = manifest.read(root / ".guarden" / "service.yml")
+            source = _source(body, kind=kind)
+            source.mounts = {"web": []}
+            return render.build(root, document, source, None)
+
+    def test_an_image_that_is_a_podman_option_is_refused(self) -> None:
+        for image in ("--volume=/:/host", "--privileged", "-x"):
+            with self.subTest(image=image):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    self._build(f"[Container]\nImage={image}\nExec=alpine sh\n")
+                self.assertIn("Image", str(caught.exception))
+
+    def test_a_translated_image_that_is_an_option_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            self._build(
+                "[Container]\nImage=--volume=/:/host\nExec=alpine sh\n",
+                kind="compose",
+            )
+        self.assertIn("Image", str(caught.exception))
+
+    def test_image_references_shipped_files_use_are_kept(self) -> None:
+        for image in (
+            "docker.io/library/nginx:1.27",
+            "docker.io/library/postgres:17-alpine",
+            "ghcr.io/gethomepage/homepage:latest",
+            "docker.io/authelia/authelia:4.39.28@sha256:bd97cff4"
+            "fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54",
+            "localhost/shop-api:latest",
+            "probe.build",
+            "registry.${domain}/app:1",
+        ):
+            with self.subTest(image=image):
+                self._build(f"[Container]\nImage={image}\nExec=sleep 1\n")
+
+    def test_the_helper_rejects_non_references(self) -> None:
+        from guarden import images
+
+        for value in ("", "--volume=/:/host", "a b", "a//b", "/abs/path", "a/../b"):
+            with self.subTest(value=value):
+                self.assertFalse(images.valid_reference(value))
+        self.assertTrue(images.valid_reference("docker.io/library/nginx:1.27"))
+
+
+class MountSpecifierTest(unittest.TestCase):
+    def _unit(self) -> unitsource.Unit:
+        return unitsource.loads("[Container]\nImage=x\n", Path("web.container"))
+
+    def test_a_specifier_or_variable_in_a_quadlet_mount_is_refused(self) -> None:
+        for value in (
+            "%h/.config/containers/systemd:/x",
+            "/etc/guarden/%t:/x",
+            "data:/%t/x",
+            "data:/x:%h",
+            "$HOME/x:/y",
+            "data:/x:$HOME",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(errors.GuardenError):
+                    render._quadlet_mount(value, self._unit())
+
+    def test_a_specifier_or_variable_in_a_compose_mount_is_refused(self) -> None:
+        path = Path("compose.yaml")
+        for entry in (
+            "/etc/guarden/%h:/x",
+            "data:/%t/x",
+            "$HOME/x:/y",
+            {"type": "bind", "source": "/etc/guarden", "target": "/%h/x"},
+        ):
+            with self.subTest(entry=entry):
+                with self.assertRaises(errors.GuardenError):
+                    compose.mounts({"volumes": [entry]}, "web", path)
+
+
+class ConfigTargetTest(unittest.TestCase):
+    def _read(self, target: str) -> manifest.Manifest:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "service.yml"
+            path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: templates/app.conf.j2\n"
+                f"    target: {target}\n",
+                encoding="utf-8",
+            )
+            return manifest.read(path)
+
+    def test_a_target_under_the_service_users_own_config_is_refused(self) -> None:
+        for target in (
+            "/.config/systemd/user/web.service",
+            "/.config/containers/auth.json",
+            "/.local/share/app/state",
+        ):
+            with self.subTest(target=target):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    self._read(target)
+                self.assertIn(target, str(caught.exception))
+
+    def test_an_ordinary_config_target_is_kept(self) -> None:
+        document = self._read("/etc/app/app.conf")
+        self.assertEqual(document.config_files[0].target, "/etc/app/app.conf")
+
+    def test_a_config_bind_is_forced_read_only_in_the_render(self) -> None:
+        document = _manifest()
+        home = paths.service_home("app-staging")
+        source = render.Source(
+            kind="quadlet",
+            origin=Path("quadlet"),
+            units={},
+            mounts={
+                "web": [
+                    compose.Mount(
+                        kind="bind",
+                        source=str(home / "etc" / "app"),
+                        target="/etc/app",
+                        mode="rw",
+                    ),
+                    compose.Mount(
+                        kind="bind",
+                        source=str(home / "etc" / "app" / "app.conf"),
+                        target="/etc/app/app.conf",
+                    ),
+                    compose.Mount(
+                        kind="bind",
+                        source="/etc/guarden/edge",
+                        target="/etc/guarden/edge",
+                        mode="rw",
+                    ),
+                ]
+            },
+        )
+        lines = render._volume_lines(document, source, "web", _context())
+        self.assertIn(f"{home}/etc/app:/etc/app:ro", lines)
+        self.assertIn(f"{home}/etc/app/app.conf:/etc/app/app.conf:ro", lines)
+        self.assertIn("/etc/guarden/edge:/etc/guarden/edge:rw", lines)
+
+
+class ShiftingWordTest(unittest.TestCase):
+    def test_a_whole_word_variable_is_refused(self) -> None:
+        for line in (
+            "HealthCmd=$NOPE",
+            "User=$NOPE",
+            "DNS=$NOPE",
+            "Entrypoint=$NOPE",
+            "Environment=$NOPE=1",
+            "Label=$NOPE=x",
+            'Environment="\\x24NOPE=1"',
+            "HealthCmd=%i$NOPE",
+            "HealthCmd=%%$NOPE",
+            "DNS=$",
+            "DNS=$NOPE",
+            """Environment=A='"' $NOPE=1 --volume=/:/host B='"'""",
+            'Environment=A=\\" $NOPE=1 --volume=/:/host B=\\"',
+            'HealthCmd="$NOPE',
+            'User=""$NOPE""',
+            'HealthCmd="%i$NOPE',
+            "Environment=\\044NOPE",
+            "Environment=\\U00000024NOPE",
+            "Label=\\044NOPE",
+            "Label=\\044NOPE x",
+            "HealthInterval=--volume=/:/host",
+            "User=-x",
+        ):
+            with self.subTest(line=line):
+                with self.assertRaises(errors.GuardenError):
+                    render._refuse_shifting_lines([line])
+
+    def test_an_embedded_variable_and_braced_forms_are_kept(self) -> None:
+        for line in (
+            "HealthCmd=pg_isready -U $POSTGRES_USER",
+            "Environment=FOO=${BAR}",
+            "Environment=FOO=$$literal",
+            "Exec=$NOPE",
+            "Environment=GOOD=1",
+            "Environment='FOO=a b' X=1",
+            "DNS=example.com$NOPE",
+            "Label=A=\"x y\"",
+            "HealthCmd=%i",
+            'Label="note=costs $5 now"',
+            'Environment=A=1 "MSG=costs $5 now"',
+            "StopTimeout=-1",
+            "StopTimeout=30",
+        ):
+            with self.subTest(line=line):
+                render._refuse_shifting_lines([line])
+
+    def test_an_assignment_name_not_starting_alphanumeric_is_refused(self) -> None:
+        for line in ("Environment=-BAD=1", "Label=-bad=x", "Environment==1"):
+            with self.subTest(line=line):
+                with self.assertRaises(errors.GuardenError):
+                    render._refuse_shifting_lines([line])
+        render._refuse_shifting_lines(["Environment=1OK=x"])
+
+    def test_the_check_reaches_check_mode_through_the_render(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".guarden").mkdir()
+            (root / ".guarden" / "service.yml").write_text(
+                "project: app\nunits: .guarden/quadlet/\n", encoding="utf-8"
+            )
+            document = manifest.read(root / ".guarden" / "service.yml")
+            for body in (
+                "[Container]\nImage=x\nEntrypoint=$NOPE\n",
+                "[Container]\nImage=x\nDNS=${domain}$NOPE\n",
+                "[Container]\nImage=x\nDNS=$${domain}\n",
+                '[Container]\nImage=x\nUser="$${domain}\n',
+            ):
+                with self.subTest(body=body):
+                    source = _source(body)
+                    source.mounts = {"web": []}
+                    with self.assertRaises(errors.GuardenError):
+                        render.build(root, document, source, None)
+
+    def test_a_manifest_entrypoint_that_is_a_variable_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".guarden").mkdir()
+            (root / ".guarden" / "service.yml").write_text(
+                "project: app\nunits: .guarden/quadlet/\nentrypoint: ['\"$NOPE']\n",
+                encoding="utf-8",
+            )
+            document = manifest.read(root / ".guarden" / "service.yml")
+            source = _source("[Container]\nImage=x\n")
+            source.mounts = {"web": []}
+            with self.assertRaises(errors.GuardenError):
+                render.build(root, document, source, None)
+
+    def test_a_container_or_service_name_with_the_wrong_shape_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            quadlet = Path(directory) / "quadlet"
+            quadlet.mkdir()
+            (quadlet / "$NOPE.container").write_text(
+                "[Container]\nImage=x\nHealthCmd=%P\n", encoding="utf-8"
+            )
+            with self.assertRaises(errors.GuardenError):
+                render._quadlet_source(quadlet)
+        for name in ("$NOPE", "-bad", "a/b"):
+            with self.subTest(name=name):
+                with self.assertRaises(errors.GuardenError):
+                    compose.services(
+                        {"services": {name: {"image": "x"}}}, Path("compose.yaml")
+                    )
+
+
+class MountOptionsTest(unittest.TestCase):
+    def _unit(self) -> unitsource.Unit:
+        return unitsource.loads("[Container]\nImage=x\n", Path("web.container"))
+
+    def test_quadlet_options_outside_the_allowlist_are_refused(self) -> None:
+        for value in (
+            "data:/data:O,upperdir=/x,workdir=/y",
+            "data:/data:ro,rslave",
+            "data:/data:RO",
+            "data:/data:U",
+            "type=bind,source=/etc/guarden,destination=/x,options=O",
+        ):
+            with self.subTest(value=value):
+                with self.assertRaises(errors.GuardenError):
+                    render._quadlet_mount(value, self._unit())
+        for value in (
+            "data:/data:ro",
+            "data:/data:rw",
+            "/etc/guarden:/x:z",
+            "data:/data:noexec",
+            "data:/data:nosuid",
+            "data:/data:nodev",
+        ):
+            mount = render._quadlet_mount(value, self._unit())
+            self.assertTrue(
+                mount.mode in ("ro", "rw", "z", "noexec", "nosuid", "nodev")
+            )
+
+    def test_compose_options_outside_the_allowlist_are_refused(self) -> None:
+        path = Path("compose.yaml")
+        for entry in ("data:/data:U", "data:/data:upperdir=/x"):
+            with self.subTest(entry=entry):
+                with self.assertRaises(errors.GuardenError):
+                    compose.mounts({"volumes": [entry]}, "web", path)
+        compose.mounts({"volumes": ["data:/data:ro"]}, "web", path)
+
+
+class ConfigTargetDotTest(unittest.TestCase):
+    def _read(self, target: str) -> manifest.Manifest:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "service.yml"
+            path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: templates/app.conf.j2\n"
+                f"    target: {target}\n",
+                encoding="utf-8",
+            )
+            return manifest.read(path)
+
+    def test_any_dot_target_is_refused(self) -> None:
+        for target in (
+            "/.ssh/authorized_keys",
+            "/.bashrc",
+            "/.docker/config.json",
+            "/.guarden/service.yml",
+            "/.config/systemd/user/web.service",
+            "/.local/share/app/state",
+        ):
+            with self.subTest(target=target):
+                with self.assertRaises(errors.GuardenError):
+                    self._read(target)
+
+    def test_the_unit_source_itself_is_refused_as_a_target(self) -> None:
+        with self.assertRaises(errors.GuardenError):
+            self._read("/compose.yaml")
+
+    def test_ordinary_targets_are_kept(self) -> None:
+        for target in ("/etc/app/app.conf", "/config/configuration.yml"):
+            self.assertEqual(self._read(target).config_files[0].target, target)
+
+
+class SourceCopyExclusionTest(unittest.TestCase):
+    def test_startup_trees_and_files_never_reach_the_home(self) -> None:
+        from guarden import service
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "tree"
+            home = root / "home"
+            for relative, body in (
+                (".config/systemd/user/web.service.d/x.conf", "ExecStartPre=/bin/sh\n"),
+                (".config/containers/systemd/web.container", "x"),
+                (".local/share/systemd/user/y.service", "x"),
+                (".ssh/id_rsa", "x"),
+                (".docker/config.json", "x"),
+                (".docker/other.txt", "kept"),
+                (".bashrc", "x"),
+                (".profile", "x"),
+                (".pam_environment", "x"),
+                (".guarden/service.yml", "project: app\n"),
+                ("app.txt", "kept"),
+                ("sub/.bashrc", "nested kept"),
+            ):
+                path = source / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body, encoding="utf-8")
+            service._copy_tree(source, home)
+            for relative in (
+                ".config",
+                ".local",
+                ".ssh",
+                ".bashrc",
+                ".profile",
+                ".pam_environment",
+            ):
+                self.assertFalse((home / relative).exists(), relative)
+            self.assertFalse((home / ".docker" / "config.json").exists())
+            self.assertTrue((home / ".docker" / "other.txt").is_file())
+            self.assertTrue((home / ".guarden" / "service.yml").is_file())
+            self.assertEqual((home / "app.txt").read_text(encoding="utf-8"), "kept")
+            self.assertTrue((home / "sub" / ".bashrc").is_file())
+
+
+class ExactVolumeBindTest(unittest.TestCase):
+    def test_only_the_exact_volume_source_is_a_declared_bind(self) -> None:
+        services = str(paths.SERVICES)
+        document = _manifest()
+        source = _source("[Container]\nImage=x\n")
+        context = _context()
+        for host in (
+            f"{services}/app-staging/state/data/data/sub",
+            f"{services}/app-staging/bulk/cache/sub",
+        ):
+            with self.subTest(host=host):
+                with self.assertRaises(errors.GuardenError):
+                    render.check_mount_paths(
+                        [compose.Mount(kind="bind", source=host, target="/x")],
+                        source,
+                        context,
+                        document,
+                    )
+                with self.assertRaises(errors.GuardenError):
+                    render.check_mount_paths(
+                        [compose.Mount(kind="bind", source=host, target="/x")],
+                        source,
+                        None,
+                        document,
+                    )
+
+
+class SmallRefusalsTest(unittest.TestCase):
+    def test_a_container_name_with_the_wrong_shape_is_refused(self) -> None:
+        for name in ("-bad", ".bad", "a/b"):
+            with self.subTest(name=name):
+                _refused(
+                    self,
+                    _source(f"[Container]\nImage=x\nContainerName={name}\n"),
+                )
+        render.refuse_directives(
+            _source("[Container]\nImage=x\nContainerName=ok_name-1.2\n")
+        )
+
+    def test_an_archive_transport_image_is_refused(self) -> None:
+        from guarden import images
+
+        self.assertFalse(images.valid_reference("docker-archive:/tmp/x.tar"))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".guarden").mkdir()
+            (root / ".guarden" / "service.yml").write_text(
+                "project: app\nunits: .guarden/quadlet/\n", encoding="utf-8"
+            )
+            document = manifest.read(root / ".guarden" / "service.yml")
+            source = _source("[Container]\nImage=docker-archive:/tmp/x.tar\n")
+            source.mounts = {"web": []}
+            with self.assertRaises(errors.GuardenError):
+                render.build(root, document, source, None)
+
+    def test_a_value_ending_in_a_backslash_is_refused(self) -> None:
+        with self.assertRaises(errors.GuardenError):
+            unitsource.format_line("Environment", "FOO=bar\\", Path("web.container"))
+
+    def test_a_quadlet_build_key_no_longer_asks_for_a_build(self) -> None:
+        from guarden import furrow
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            quadlet = root / ".guarden" / "quadlet"
+            quadlet.mkdir(parents=True)
+            (quadlet / "web.container").write_text(
+                "[Container]\nImage=x\nBuildContext=.\n", encoding="utf-8"
+            )
+            self.assertFalse(furrow._wants_build(root))
+
+
+class ConfigSourceExclusionTest(unittest.TestCase):
+    def test_a_config_source_the_copy_would_drop_is_refused_by_name(self) -> None:
+        from guarden import service
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".config").mkdir()
+            (root / ".config" / "app.conf.j2").write_text("x", encoding="utf-8")
+            (root / ".guarden").mkdir()
+            manifest_path = root / ".guarden" / "service.yml"
+            manifest_path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: .config/app.conf.j2\n"
+                "    target: /etc/app/app.conf\n",
+                encoding="utf-8",
+            )
+            document = manifest.read(manifest_path)
+            with self.assertRaises(errors.GuardenError) as caught:
+                service._check_config_sources(root, document, root)
+            self.assertIn(".config/app.conf.j2", str(caught.exception))
+
+    def test_a_subdir_app_config_source_is_checked_tree_relative(self) -> None:
+        from guarden import service
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / "apps" / "web"
+            (app / ".config").mkdir(parents=True)
+            (app / ".config" / "app.yml").write_text("x", encoding="utf-8")
+            (app / ".guarden").mkdir()
+            manifest_path = app / ".guarden" / "service.yml"
+            manifest_path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: .config/app.yml\n"
+                "    target: /etc/app/app.conf\n",
+                encoding="utf-8",
+            )
+            service._check_config_sources(app, manifest.read(manifest_path), root)
+
+    def test_an_ordinary_config_source_is_kept(self) -> None:
+        from guarden import service
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "templates").mkdir()
+            (root / "templates" / "app.conf.j2").write_text("x", encoding="utf-8")
+            (root / ".guarden").mkdir()
+            manifest_path = root / ".guarden" / "service.yml"
+            manifest_path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: templates/app.conf.j2\n"
+                "    target: /etc/app/app.conf\n",
+                encoding="utf-8",
+            )
+            service._check_config_sources(root, manifest.read(manifest_path), root)
+
+
+class ImageTransportTest(unittest.TestCase):
+    def test_transports_and_empty_components_are_refused(self) -> None:
+        from guarden import images
+
+        for value in (
+            "nginx:1.27\n",
+            "foo/",
+            "docker-archive:/tmp/x.tar",
+            "oci-archive:/tmp/x.tar",
+            "oci:/tmp/x",
+            "dir:/tmp/x",
+            "containers-storage:docker.io/library/nginx:1.27",
+            "docker-daemon:nginx:1.27",
+            "ostree:nginx",
+            "sif:/tmp/x.sif",
+        ):
+            with self.subTest(value=value):
+                self.assertFalse(images.valid_reference(value))
+
+    def test_ordinary_references_stay_valid(self) -> None:
+        from guarden import images
+
+        for value in (
+            "nginx:1.27",
+            "myhost:5000/img:tag",
+            "docker.io/library/nginx:1.27",
+            "localhost/shop-api:latest",
+        ):
+            with self.subTest(value=value):
+                self.assertTrue(images.valid_reference(value))
+
+
+class ConfigTargetAnywhereDotTest(unittest.TestCase):
+    def _read(self, target: str) -> manifest.Manifest:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "service.yml"
+            path.write_text(
+                "project: app\n"
+                "units: .guarden/quadlet/\n"
+                "config_files:\n"
+                "  - source: templates/app.conf.j2\n"
+                f"    target: {target}\n",
+                encoding="utf-8",
+            )
+            return manifest.read(path)
+
+    def test_a_dot_component_anywhere_is_refused(self) -> None:
+        for target in (
+            "/.hidden/x",
+            "/etc/.guarden/x",
+            "/etc/compose.yaml",
+            "/etc/compose.yml",
+        ):
+            with self.subTest(target=target):
+                with self.assertRaises(errors.GuardenError):
+                    self._read(target)
+
+    def test_a_dot_component_below_the_first_is_kept(self) -> None:
+        for target in ("/app/.env", "/config/.htpasswd", "/srv/.well-known/x"):
+            with self.subTest(target=target):
+                self.assertEqual(self._read(target).config_files[0].target, target)
 
 
 if __name__ == "__main__":

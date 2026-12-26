@@ -94,6 +94,34 @@ refuse_quadlet "Tmpfs" "Container" "Tmpfs=/run:size=1m"
 refuse_quadlet "GroupAdd" "Container" "GroupAdd=keep-groups"
 refuse_quadlet "Annotation" "Container" "Annotation=probe=one"
 
+# `Image=` is placed bare in the generated podman run line, ahead of the
+# container's command: a value beginning `--` is a podman option, not an
+# image, and an Exec= behind it becomes the image's argument.
+seed "$project/.guarden/quadlet/web.container" "[Container]" \
+    "Image=--volume=/:/host" "Exec=alpine sh"
+run loom check "$project"
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has "[Container] Image="
+
+# A systemd specifier in a mount is expanded after the text check that was
+# supposed to judge the source: `%h/...` reads as a named volume here and
+# as the service home there.
+refuse_quadlet "%h" "Container" "Volume=%h/.config/containers/systemd:/x"
+refuse_quadlet "%t" "Container" "Volume=data:/%t/x"
+
+# A config target under the service user's own units or settings would put
+# the rendered file where a container-written unit lives.
+seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/" \
+    "config_files:" "  - source: templates/app.conf.j2" \
+    "    target: /.config/systemd/user/web.service"
+seed "$project/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/nginx:1.27"
+run loom check "$project"
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has "/.config/systemd/user/web.service"
+
 # A mount source is refused rather than resolved: the `..` is the refusal,
 # whichever spelling carries it.
 refuse_quadlet ".." "Container" "Volume=/etc/guarden/../../etc/shadow:/host"
@@ -232,3 +260,81 @@ seed "$project/compose.yaml" "services:" "  web:" \
 run loom check "$project"
 assert_exit 0
 assert_stderr_empty
+
+# --- argument shifting, mount options, and the home copy ----------------------
+#
+# A whole-word `$NAME` is dropped by systemd from the generated line, so
+# the value after it becomes a podman option: `HealthCmd=$NOPE` ahead of
+# `HealthInterval=--volume=/:/host` is refused on the final merged unit,
+# while an embedded `$` mid-word survives into the rendered unit intact.
+rm -f "$project/compose.yaml"
+seed "$project/.guarden/service.yml" "project: myapp" "units: .guarden/quadlet/"
+seed "$project/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/nginx:1.27" "HealthCmd=\$NOPE" \
+    "HealthInterval=--volume=/:/host"
+run loom check "$project"
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has "HealthCmd"
+
+seed "$GUARDEN_PREFIX/var/lib/guarden/registry/myapp-staging.toml" \
+    'service = "myapp-staging"' 'workload = "myapp"' 'project = "myapp"' \
+    'environment = "staging"' 'uid = 1101' 'created = "2026-09-30T09:00:00Z"'
+seed "$project/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/nginx:1.27" "HealthCmd=pg_isready" \
+    "HealthInterval=30s" "Environment=DSN=postgres://u:\$PASS@db/app"
+render=$GUARDEN_FIXTURES/render
+run loom render "$project" --service myapp-staging --out "$render"
+assert_exit 0
+assert_stderr_empty
+assert_file_has "$render/units/web.container" "HealthCmd=pg_isready"
+assert_file_has "$render/units/web.container" "HealthInterval=30s"
+assert_file_has "$render/units/web.container" 'Environment=DSN=postgres://u:$PASS@db/app'
+
+# A mount option outside ro/rw/z/Z — an overlay upperdir aimed at the user
+# unit directory — is refused by name.
+seed "$project/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/nginx:1.27" \
+    "Volume=data:/data:O,upperdir=$tree/home/.config/systemd/user,workdir=/x"
+run loom check "$project"
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has "upperdir"
+
+# A repository that ships its own user-manager configuration gets none of
+# it into the home: the copy excludes the top-level dot trees and shell
+# start-up files, so the user manager never loads them. A file planted
+# there by an older deploy is not swept by this branch's install (the
+# recursive sweep waits on the no-follow helper); it stays until then.
+# The ingest is the
+# real path, so it runs against the real prefix, as in t40-untrusted.
+export GUARDEN_PREFIX=/
+ensure_accounts
+stage_config guarden-measured.toml
+run soil install --apply
+assert_not_rejected
+droptest=/var/lib/guarden/staging/droptest/abc1234
+seed "$droptest/.guarden/service.yml" "project: droptest" "units: .guarden/quadlet/"
+seed "$droptest/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/alpine:3.20" "Exec=sleep 3600"
+seed "$droptest/.config/systemd/user/web.service.d/x.conf" \
+    "[Service]" "ExecStartPre=/bin/true"
+seed "$droptest/.bashrc" "export PWNED=1"
+seed "$droptest/.ssh/id_rsa" "not-a-key"
+run weedr service ingest droptest-staging --from poke droptest@abc1234
+assert_exit 0
+home=/var/lib/guarden/services/droptest-staging/home
+assert_file_missing "$home/.config/systemd/user/web.service.d/x.conf"
+assert_file_missing "$home/.bashrc"
+assert_file_missing "$home/.ssh/id_rsa"
+assert_file_lacks "$home/.config/containers/systemd/web.container" "ExecStartPre"
+
+seed "$home/.config/systemd/user/web.service.d/x.conf" \
+    "[Service]" "ExecStartPre=/bin/true"
+seed "$droptest/.guarden/quadlet/web.container" "[Container]" \
+    "Image=docker.io/library/alpine:3.20" "Exec=sleep 3600" \
+    "Environment=REDEPLOYED=1"
+run weedr service ingest droptest-staging --from poke droptest@abc1234
+assert_exit 0
+assert_file_exists "$home/.config/systemd/user/web.service.d/x.conf"
+assert_file_has "$home/.config/containers/systemd/web.container" "REDEPLOYED=1"

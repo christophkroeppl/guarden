@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import os
 import posixpath
+import re
 import shutil
 import sys
 from dataclasses import dataclass, field
@@ -639,6 +640,12 @@ def _quadlet_source(directory: Path, known: set[str] | None = None) -> Source:
     units: dict[str, Unit] = {}
     for path in files:
         unit = unitsource.parse(path)
+        if not CONTAINER_NAME_RE.match(unit.stem()):
+            raise errors.GuardenError(
+                f"the unit source {path}: the container name {unit.stem()!r} is "
+                f"not one alphanumerically-led word, and a name systemd would "
+                f"expand as a variable would shift the generated unit's words"
+            )
         units[unit.stem()] = unit
     mounts = {name: _mounts_of_unit(unit) for name, unit in units.items()}
     compose.check_siblings(
@@ -742,6 +749,11 @@ def _quadlet_mount(value: str, unit: Unit) -> Mount:
             f"volumes, or one the admin allowed in [mounts] allow"
         )
     source = _normalised_mount_source(source, unit, value)
+    _refuse_mount_specifier(target, unit, value)
+    _refuse_mount_specifier(mode, unit, value)
+    _refuse_mount_options(
+        [option for field in parts[2:] for option in field.split(",")], unit, value
+    )
     kind = "bind" if source.startswith("/") else "volume"
     return Mount(kind=kind, source=source, target=target, mode=mode)
 
@@ -777,12 +789,36 @@ def _quadlet_long_mount(value: str, unit: Unit) -> Mount:
             f"volumes, or one the admin allowed in [mounts] allow"
         )
     source = _normalised_mount_source(source, unit, value)
+    _refuse_mount_specifier(fields.get("destination", ""), unit, value)
+    _refuse_mount_specifier(fields.get("options", ""), unit, value)
+    _refuse_mount_options(fields.get("options", "").split(","), unit, value)
     kind = "bind" if source.startswith("/") else "volume"
     mode = fields.get("options", "")
     return Mount(kind=kind, source=source, target=fields.get("destination", ""), mode=mode)
 
 
+def _refuse_mount_options(options: list[str], unit: Unit, shown: str) -> None:
+    bad = compose.mount_option_refusal(options)
+    if bad is not None:
+        raise errors.GuardenError(
+            f"the unit source {unit.path}: the mount {shown!r} carries the mount "
+            f"option {bad!r}, and a guarden service gets only ro, rw, z, Z, "
+            f"noexec, nosuid, nodev"
+        )
+
+
+def _refuse_mount_specifier(value: str, unit: Unit, shown: str) -> None:
+    if "%" in value or "$" in value:
+        raise errors.GuardenError(
+            f"the unit source {unit.path}: the mount {shown!r} carries a systemd "
+            f"specifier or a variable in {value!r}, and a mount source, target "
+            f"and options are checked as written: what systemd expands them to "
+            f"is a host path this check never saw"
+        )
+
+
 def _normalised_mount_source(source: str, unit: Unit, value: str) -> str:
+    _refuse_mount_specifier(source, unit, value)
     if ".." in PurePosixPath(source).parts:
         raise errors.GuardenError(
             f"the unit source {unit.path}: the mount {value!r} names the host path "
@@ -796,6 +832,8 @@ def _normalised_mount_source(source: str, unit: Unit, value: str) -> str:
 
 
 
+
+CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
 
 EDGE_MODULE = ("gate-traefik", "traefik-production")
 EDGE_ONLY_KEYS = ("GroupAdd", "Annotation")
@@ -890,6 +928,13 @@ def refuse_directives(source: Source) -> None:
         unit = source.units[container]
         if source.kind == "quadlet":
             _refuse_caps_and_network(unit, container)
+        for value in unit.get("Container", "ContainerName"):
+            if not CONTAINER_NAME_RE.match(value.strip()):
+                raise errors.GuardenError(
+                    f"the unit source {unit.path}: the container {container!r} sets "
+                    f"[Container] ContainerName={value!r}, and a container name is "
+                    f"one alphanumerically-led word"
+                )
         for section in unit.order:
             allowed = ALLOWED_QUADLET_KEYS.get(section)
             if allowed is None:
@@ -1064,11 +1109,13 @@ def check_mount_paths(
 ) -> None:
     """A host-path bind outside the declared binds is refused, naming the path.
 
-    The declared binds are a declared volume's own mount source (or below
-    it), a `config_files:` target's directory in the service home (or the
-    file itself), `/etc/guarden`, and the admin's `[mounts] allow`. The
-    service's whole tree and its home are not declared binds: a container
-    that could bind either could rewrite the units root later reads.
+    The declared binds are a declared volume's own mount source exactly —
+    a path below it may be a link the container made, and podman follows
+    it — a `config_files:` target's directory in the service home (or the
+    file itself), `/etc/guarden`, and the admin's `[mounts] allow`, whose
+    entries grant the path and what is below it. The service's whole tree
+    and its home are not declared binds: a container that could bind
+    either could rewrite the units root later reads.
 
     A repository cannot widen its own mounts: `overrides.toml` is root-owned and
     outside the service's tree, and an entry in `[mounts] allow` is a grant in the
@@ -1085,12 +1132,16 @@ def check_mount_paths(
         if _under(mount.source, ALLOWED_ROOT):
             continue
         if context is not None:
-            roots = [
+            exact = [
                 str(context.volume_path(kind, name))
                 for name, kind in _declared_volumes(document)
             ]
-            roots += list(context.granted.mounts)
-            roots += _config_roots(document, context)
+            if any(
+                posixpath.normpath(mount.source) == posixpath.normpath(root)
+                for root in exact
+            ):
+                continue
+            roots = list(context.granted.mounts) + _config_roots(document, context)
             if any(_under(mount.source, root) for root in roots if root):
                 continue
         elif document is not None and _declared_shape(mount.source, document):
@@ -1138,24 +1189,47 @@ def _declared_shape(source: str, document: manifest_mod.Manifest) -> bool:
         rest = rest[2:]
     state = {name for name, kind in document.volumes() if kind == "state"}
     bulk = {name for name, kind in document.volumes() if kind == "bulk"}
-    if len(rest) >= 3 and rest[0] == "state" and rest[1] in state and rest[2] == "data":
+    if len(rest) == 3 and rest[0] == "state" and rest[1] in state and rest[2] == "data":
         return True
-    if len(rest) >= 2 and rest[0] == "bulk" and rest[1] in bulk:
+    if len(rest) == 2 and rest[0] == "bulk" and rest[1] in bulk:
         return True
-    if rest[:1] == ("home",):
-        home_rest = rest[1:]
-        shapes: list[tuple[str, ...]] = []
-        for entry in document.config_files:
-            target = PurePosixPath(posixpath.normpath(entry.target))
-            shapes.append(target.parts[1:])
-            if str(target.parent) != "/":
-                shapes.append(target.parent.parts[1:])
-        for shape in shapes:
-            if home_rest[: len(shape)] == shape:
-                return True
-            if len(home_rest) >= 2 and home_rest[1 : 1 + len(shape)] == shape:
-                return True
+    return _config_shape(normalised, document)
+
+
+def _config_shape(source: str, document: manifest_mod.Manifest) -> bool:
+    normalised = posixpath.normpath(source)
+    try:
+        relative = Path(normalised).relative_to(paths.SERVICES)
+    except ValueError:
+        return False
+    parts = relative.parts
+    if len(parts) < 3 or parts[1] != "home":
+        return False
+    home_rest = parts[2:]
+    shapes: list[tuple[str, ...]] = []
+    for entry in document.config_files:
+        target = PurePosixPath(posixpath.normpath(entry.target))
+        shapes.append(target.parts[1:])
+        if str(target.parent) != "/":
+            shapes.append(target.parent.parts[1:])
+    for shape in shapes:
+        if home_rest[: len(shape)] == shape:
+            return True
+        if len(home_rest) >= 2 and home_rest[1 : 1 + len(shape)] == shape:
+            return True
     return False
+
+
+def _is_config_bind(
+    source: str, document: manifest_mod.Manifest, context: Context | None
+) -> bool:
+    if not document.config_files:
+        return False
+    if context is not None:
+        return any(
+            _under(source, root) for root in _config_roots(document, context)
+        )
+    return _config_shape(source, document)
 
 
 def _under(path: str, root: str) -> bool:
@@ -1891,6 +1965,18 @@ def _container_unit(
     if requests:
         unit.put("Container", "Secret", requests)
     container_keys.extend(_lines(unit, "Container", domain, only=GUARDEN_OWNED_ORDER))
+    for line in container_keys:
+        if line.startswith("Image=") and not images.valid_reference(
+            line[len("Image=") :].strip()
+        ):
+            raise errors.GuardenError(
+                f"the unit source {unit.path}: the container {container!r} sets "
+                f"[Container] {line!r}, and quadlet places it bare in the "
+                f"podman run line, ahead of the container's command: a value "
+                f"that is not an image reference would be read as a podman "
+                f"option"
+            )
+    _refuse_shifting_lines(container_keys)
 
     return render_template(
         "quadlet-container.j2",
@@ -1902,6 +1988,206 @@ def _container_unit(
         service_keys=[f"WorkingDirectory={_home}", f"Environment=HOME={_home}"]
         + _service_keys(context, unit),
     )
+
+
+WORD_SPLIT_KEYS = ("Environment", "Label")
+
+
+def _c_unescape_at(text: str, index: int) -> tuple[str, int]:
+    """One systemd C-escape at `index`, ported from `cunescape_one`.
+
+    Unknown escapes, short or non-hex numbers and a trailing backslash are
+    rejected (`ValueError`): a reader that disagrees with systemd about
+    what a word is cannot be the reader that judges it.
+    """
+    if index + 1 >= len(text):
+        raise ValueError("trailing backslash")
+    nxt = text[index + 1]
+    simple = {
+        "a": "\a",
+        "b": "\b",
+        "f": "\f",
+        "n": "\n",
+        "r": "\r",
+        "t": "\t",
+        "v": "\v",
+        "s": " ",
+        "\\": "\\",
+        '"': '"',
+        "'": "'",
+    }
+    if nxt in simple:
+        return simple[nxt], 2
+    if nxt == "x":
+        digits = text[index + 2 : index + 4]
+        if len(digits) != 2 or any(c not in "0123456789abcdefABCDEF" for c in digits):
+            raise ValueError("bad \\x escape")
+        return chr(int(digits, 16)), 4
+    if nxt in ("u", "U"):
+        width = 4 if nxt == "u" else 8
+        digits = text[index + 2 : index + 2 + width]
+        if len(digits) != width or any(
+            c not in "0123456789abcdefABCDEF" for c in digits
+        ):
+            raise ValueError("bad \\u escape")
+        codepoint = int(digits, 16)
+        if codepoint > 0x10FFFF or 0xD800 <= codepoint <= 0xDFFF:
+            raise ValueError("codepoint out of range")
+        return chr(codepoint), 2 + width
+    if nxt in "01234567":
+        digits = nxt
+        consumed = 2
+        while (
+            consumed < 4
+            and index + consumed < len(text)
+            and text[index + consumed] in "01234567"
+        ):
+            digits += text[index + consumed]
+            consumed += 1
+        value = int(digits, 8)
+        if value > 0xFF:
+            raise ValueError("octal escape out of range")
+        return chr(value), consumed
+    raise ValueError(f"unknown escape \\{nxt}")
+
+
+def _c_unescape(text: str) -> str:
+    out: list[str] = []
+    index = 0
+    while index < len(text):
+        if text[index] == "\\":
+            decoded, consumed = _c_unescape_at(text, index)
+            out.append(decoded)
+            index += consumed
+        else:
+            out.append(text[index])
+            index += 1
+    return "".join(out)
+
+
+def _quadlet_words(value: str) -> list[str]:
+    """One value split the way quadlet splits it: whitespace separates,
+    single and double quotes group, backslash C-unescapes."""
+    words: list[str] = []
+    current = ""
+    active = False
+    quote: str | None = None
+    index = 0
+    while index < len(value):
+        char = value[index]
+        if quote is not None:
+            if char == quote:
+                quote = None
+            elif char == "\\":
+                decoded, consumed = _c_unescape_at(value, index)
+                current += decoded
+                index += consumed - 1
+            else:
+                current += char
+        elif char in ("'", '"'):
+            quote = char
+            active = True
+        elif char == "\\":
+            decoded, consumed = _c_unescape_at(value, index)
+            current += decoded
+            active = True
+            index += consumed - 1
+        elif char in (" ", "\t"):
+            if active:
+                words.append(current)
+                current = ""
+                active = False
+        else:
+            current += char
+            active = True
+        index += 1
+    if active:
+        words.append(current)
+    return words
+
+
+def _after_specifiers(word: str) -> str:
+    rest = word
+    while (
+        len(rest) >= 2
+        and rest[0] == "%"
+        and (rest[1] == "%" or (rest[1].isascii() and rest[1].isalpha()))
+    ):
+        rest = rest[2:]
+    return rest
+
+
+def _shifts(word: str) -> bool:
+    rest = _after_specifiers(word)
+    return rest.startswith("$") and not rest.startswith(("${", "$$"))
+
+
+PLAIN_NUMBER_RE = re.compile(r"-?\d+(\.\d+)?")
+
+
+def _refuse_shifting_lines(lines: list[str]) -> None:
+    """A droppable word in a final `[Container]` line, after substitution.
+
+    Quadlet writes each value as words in the generated `podman run` line,
+    and systemd drops a word that is exactly `$NAME` (once any leading
+    `%`-specifiers have expanded, possibly to nothing) when the variable
+    is unset: the value after it slides into its place and is read as a
+    podman option. The check runs on the formatted line — after
+    `${domain}` substitution and `format_line` quoting — because those
+    are what the generator reads. `Exec=` is the container's own command
+    line and is exempt. `${…}` is substituted, never dropped; `$$` is a
+    literal dollar. A `$` embedded in the middle of a word is not
+    expanded by systemd and stays accepted.
+    """
+    for line in lines:
+        key, separator, value = line.partition("=")
+        if not separator or key == "Exec":
+            continue
+        try:
+            if key in WORD_SPLIT_KEYS:
+                words = _quadlet_words(value)
+            else:
+                words = [_c_unescape(value.strip().strip('"'))]
+        except ValueError as exc:
+            raise errors.GuardenError(
+                f"the unit source: [Container] {line!r} carries an escape "
+                f"systemd rejects ({exc}), and a reader that disagrees with "
+                f"systemd about what a word is cannot judge it"
+            ) from None
+        for word in words:
+            if key in WORD_SPLIT_KEYS:
+                name = word.split("=", 1)[0]
+                if not name or not (
+                    name[0].isascii() and (name[0].isalnum() or name[0] == "_")
+                ):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries the "
+                        f"assignment {word!r}, whose name does not start with "
+                        f"a letter, digit or underscore"
+                    )
+                if _shifts(word):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a word "
+                        f"starting with $, and systemd drops such a word when "
+                        f"the variable is unset, sliding the next value into "
+                        f"a podman option's place"
+                    )
+            else:
+                rest = _after_specifiers(word)
+                if _shifts(word):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a word "
+                        f"starting with $, and systemd drops such a word when "
+                        f"the variable is unset, sliding the next value into "
+                        f"a podman option's place"
+                    )
+                if rest.startswith("-") and not PLAIN_NUMBER_RE.fullmatch(rest):
+                    raise errors.GuardenError(
+                        f"the unit source: [Container] {line!r} carries a value "
+                        f"starting with -, and a bare value quadlet places "
+                        f"after its flag may be read by podman as an option "
+                        f"of its own"
+                    )
 
 
 def _lines(unit: Unit, section: str, domain: str, drop: tuple[str, ...] = (),
@@ -1955,13 +2241,28 @@ def _volume_lines(
     """A declared volume becomes the subvolume's own path; an admin-allowed host
     path is passed through as it was written.
 
+    A bind of a `config_files:` file or its directory is forced read-only:
+    the renderer writes those files, root installs them on later deploys,
+    and a writable bind would let the container rewrite what root writes
+    next.
+
     The values carry no `Volume=` prefix: the key is the key, and a value that
     repeated it would render a line no parser could read.
     """
     declared = dict(document.volumes())
     out: list[str] = []
     for mount in source.mounts.get(container, []):
-        mode = f":{mount.mode}" if mount.mode else ""
+        mount_mode = mount.mode
+        if mount.is_path and _is_config_bind(mount.source, document, context):
+            options = [
+                option
+                for option in mount_mode.split(",")
+                if option and option != "rw"
+            ]
+            if "ro" not in options:
+                options.insert(0, "ro")
+            mount_mode = ",".join(options)
+        mode = f":{mount_mode}" if mount_mode else ""
         if mount.is_path:
             out.append(f"{mount.source}:{mount.target}{mode}")
         elif mount.source in declared:
