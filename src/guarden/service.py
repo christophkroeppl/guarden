@@ -2975,8 +2975,8 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
             raise errors.GuardenError(
                 f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
                 f"already holds a named volume {vol} with this service's data; save it "
-                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, deploy, and "
-                f"unpack it into {new_path}",
+                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, both as the "
+                f"user {resolved.name}, deploy, and unpack it into {new_path}",
                 errors.REJECTED_INPUT,
             )
         if result.returncode != 1:
@@ -3137,27 +3137,27 @@ def autostart_links_right(name: str) -> bool:
     return not _self_links(name)
 
 
-def autostart_repair(name: str) -> bool:
+def autostart_repair(name: str) -> None:
     """Repair old self-links for one service; the install phase's upgrade path.
 
     Only the old broken form is handled: remove every self-link, and put the
     right link in its place for a unit that is active while the recorded gate
     is not blocked. Nothing else is derived from live state — a correct link
-    is never removed here, and a service the manager cannot be asked about is
-    reported and left with its self-links removed but nothing added.
+    is never removed here, and a service whose manager does not answer is
+    reported and left as it is, so the check keeps naming it.
     """
-    links = _self_links(name)
-    if not links:
-        return True
+    if not _self_links(name):
+        return
     with conf.lock(f"record-{name}"):
+        links = _self_links(name)
         record = registry.load(name)
         active = _active_units(name)
+        if active is None:
+            return
         owner = users.service_owner(name)
         wants_dir = units.user_unit_dir(name) / "default.target.wants"
         for entry in links:
             servicetree.remove(wants_dir / entry)
-        if active is None:
-            return False
         if not _gate_blocked(record):
             generator = f"/run/user/{owner[0]}/systemd/generator"
             for stem in links:
@@ -3169,7 +3169,6 @@ def autostart_repair(name: str) -> bool:
                 else:
                     target = f"{generator}/{unit}"
                 servicetree.link(wants_dir / unit, target, owner)
-    return True
 
 
 def start_units(

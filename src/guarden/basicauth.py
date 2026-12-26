@@ -373,8 +373,13 @@ def rotate(service: str, key: str, stored: str, edge_was_running: bool | None = 
 
 
 def _edge_units() -> tuple[str, list[str]]:
+    unreadable: errors.GuardenError | None = None
     for name in registry.names():
-        record = registry.load(name)
+        try:
+            record = registry.load(name)
+        except errors.GuardenError as exc:
+            unreadable = exc
+            continue
         if record is None or not registry.is_control_surface(record):
             continue
         quadlet = paths.service_home(name) / ".config" / "containers" / "systemd"
@@ -389,10 +394,9 @@ def _edge_units() -> tuple[str, list[str]]:
             if entry.endswith(".container")
         ]
         return name, [f"{stem}.service" for stem in stems]
+    if unreadable is not None:
+        raise unreadable
     return "", []
-
-
-
 
 
 def forget(service: str, key: str, edge_was_running: bool | None = None) -> None:
@@ -406,9 +410,9 @@ def forget(service: str, key: str, edge_was_running: bool | None = None) -> None
     """
     if not owns(service, key):
         return
+    host_file(service).unlink(missing_ok=True)
     edge, units = _edge_units()
     was_running = _edge_running(edge, units) if edge_was_running is None else edge_was_running
-    host_file(service).unlink(missing_ok=True)
     if was_running:
         _start_edge(edge)
 

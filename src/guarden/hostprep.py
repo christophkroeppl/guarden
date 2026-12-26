@@ -2567,6 +2567,14 @@ def _converge_config_mode() -> None:
         h.error(f"{path} could not be set to 0640: {exc.strerror}")
 
 
+def _repair_autostart() -> None:
+    for name in registry.names():
+        try:
+            service.autostart_repair(name)
+        except errors.GuardenError as exc:
+            h.error(f"the boot links of {name} were not repaired: {exc.message}")
+
+
 def _enabled_modules() -> list[str]:
     """The modules `[modules] enabled` currently records, in file order."""
     enabled = h.read_config(h.config_path()).get("modules", {}).get("enabled", [])
@@ -2693,7 +2701,7 @@ def install_items(
             "old autostart self-links are repaired or removed, so an upgrade "
             "fixes links an older start wrote wrong",
             lambda: all(service.autostart_links_right(name) for name in registry.names()),
-            lambda: [service.autostart_repair(name) for name in registry.names()],
+            _repair_autostart,
         ),
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
