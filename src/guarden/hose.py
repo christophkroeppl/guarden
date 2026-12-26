@@ -48,6 +48,19 @@ GUARDEN = "guarden"
 TREE_MODE = 0o755
 FILE_MODE = 0o644
 UMASK = 0o022
+MAX_COMPONENT_BYTES = 255
+
+MAX_TOTAL_BYTES = 1 << 30
+MAX_MEMBER_BYTES = 1 << 28
+MAX_MEMBERS = 100_000
+MAX_PATH_DEPTH = 32
+MAX_PATH_LENGTH = 1024
+MAX_HEADER_BYTES = 8 * 1024
+MAX_PAX_RECORDS = 32
+MAX_GLOBAL_HEADERS = 1
+MAX_CONSECUTIVE_EXTENDED_HEADERS = 3
+HEADER_ALLOWANCE = 128 * 1024 * 1024
+CHUNK_SIZE = 128 * 1024
 
 DEPLOY = "deploy"
 PREVIEW_DROP = ("preview", "drop")
@@ -222,20 +235,134 @@ def _sha_shape(sha: str) -> None:
 
 
 def _refuse(member_name: str, why: str) -> errors.GuardenError:
+    shown = member_name if len(member_name) <= 64 else member_name[:61] + "..."
     return errors.GuardenError(
-        f"the archive member {member_name!r} {why}, so it is refused and no service was "
+        f"the archive member {shown!r} {why}, so it is refused and no service was "
         f"touched",
         errors.REJECTED_INPUT,
     )
 
 
+EXTENDED_HEADER_TYPES = (
+    tarfile.XHDTYPE,
+    tarfile.XGLTYPE,
+    tarfile.SOLARIS_XHDTYPE,
+    tarfile.GNUTYPE_LONGNAME,
+    tarfile.GNUTYPE_LONGLINK,
+)
+
+
+class _StrictTarInfo(tarfile.TarInfo):
+    extended_headers = 0
+    global_headers = 0
+    consecutive_extended = 0
+
+    @classmethod
+    def fromtarfile(cls, archive):
+        """tarfile ends quietly at a bad or missing header; only a zero block is the end."""
+        try:
+            return super().fromtarfile(archive)
+        except tarfile.EOFHeaderError:
+            raise
+        except tarfile.HeaderError as exc:
+            raise _unreadable_archive(exc) from None
+
+    @classmethod
+    def _frombuf(cls, buf, encoding, errors, *, dircheck=True):
+        obj = super()._frombuf(buf, encoding, errors, dircheck=dircheck)
+        cls._check_header(obj)
+        return obj
+
+    def _refuse_sparse(self, *args):
+        """Before tarfile reads the member's map, whose size no limit here covers."""
+        named = args[0] if isinstance(args[0], tarfile.TarInfo) else self
+        raise _refuse(named.name, "is a sparse member, and sparse members are refused")
+
+    _proc_sparse = _refuse_sparse
+    _proc_gnusparse_00 = _refuse_sparse
+    _proc_gnusparse_01 = _refuse_sparse
+    _proc_gnusparse_10 = _refuse_sparse
+
+    @classmethod
+    def _check_header(cls, obj) -> None:
+        if obj.size < 0:
+            raise _refuse(
+                obj.name,
+                f"declares a negative size of {obj.size} bytes, so it is "
+                f"refused",
+            )
+        if obj.type in EXTENDED_HEADER_TYPES:
+            cls.extended_headers += 1
+            cls.consecutive_extended += 1
+            if cls.extended_headers > MAX_MEMBERS:
+                raise errors.GuardenError(
+                    f"the archive carries more than {MAX_MEMBERS} extended "
+                    f"headers, over the {MAX_MEMBERS} member limit, so it is "
+                    f"refused and no service was touched",
+                    errors.REJECTED_INPUT,
+                )
+            if cls.consecutive_extended > MAX_CONSECUTIVE_EXTENDED_HEADERS:
+                raise errors.GuardenError(
+                    f"the archive carries more than "
+                    f"{MAX_CONSECUTIVE_EXTENDED_HEADERS} extended headers in "
+                    f"a row for one member, so it is refused and no service "
+                    f"was touched",
+                    errors.REJECTED_INPUT,
+                )
+            if obj.type == tarfile.XGLTYPE:
+                cls.global_headers += 1
+                if cls.global_headers > MAX_GLOBAL_HEADERS:
+                    raise errors.GuardenError(
+                        f"the archive carries more than "
+                        f"{MAX_GLOBAL_HEADERS} global header, over the "
+                        f"{MAX_GLOBAL_HEADERS} global header limit, so it "
+                        f"is refused and no service was touched",
+                        errors.REJECTED_INPUT,
+                    )
+            if obj.size > MAX_HEADER_BYTES:
+                raise errors.GuardenError(
+                    f"the archive carries an extended header of {obj.size} "
+                    f"bytes, over the {MAX_HEADER_BYTES}-byte header limit, "
+                    f"so it is refused and no service was touched",
+                    errors.REJECTED_INPUT,
+                )
+        elif obj.type not in tarfile.REGULAR_TYPES and obj.size != 0:
+            raise _refuse(
+                obj.name,
+                f"declares {obj.size} bytes for a non-file member, and only a "
+                f"regular file is unpacked",
+            )
+        else:
+            cls.consecutive_extended = 0
+
+
 def _member_path(target: Path, name: str) -> Path:
     """Where one member lands, and whether that is inside the target at all."""
+    if "\x00" in name:
+        raise _refuse(name, "contains a NUL byte, which no filename may carry")
     if name.startswith("/") or name.startswith("~"):
         raise _refuse(name, "is an absolute name")
     parts = [part for part in name.split("/") if part not in ("", ".")]
     if any(part == ".." for part in parts):
         raise _refuse(name, "carries a '..' component")
+    if len(os.fsencode(name)) > MAX_PATH_LENGTH:
+        raise _refuse(
+            name,
+            f"is longer than the {MAX_PATH_LENGTH}-byte path length limit",
+        )
+    if len(parts) > MAX_PATH_DEPTH:
+        raise _refuse(
+            name,
+            f"is deeper than the {MAX_PATH_DEPTH}-component path depth limit",
+        )
+    for part in parts:
+        encoded = len(os.fsencode(part))
+        if encoded > MAX_COMPONENT_BYTES:
+            raise _refuse(
+                name,
+                f"has a component of {encoded} bytes, over the "
+                f"{MAX_COMPONENT_BYTES}-byte component limit",
+            )
     where = target.joinpath(*parts)
     resolved = Path(os.path.realpath(where))
     root = Path(os.path.realpath(target))
@@ -244,38 +371,257 @@ def _member_path(target: Path, name: str) -> Path:
     return where
 
 
+def _mkdir(root: Path, where: Path) -> None:
+    current = root
+    for part in where.relative_to(root).parts:
+        current = current / part
+        current.mkdir(exist_ok=True)
+        os.chmod(current, TREE_MODE)
+
+
 def unpack(stream, target: Path) -> int:
     """Unpack as the `hose` user, and refuse rather than follow.
 
     No ownership and no timestamps come out of the archive: every file is
-    `0644` and every directory `0755`, under `umask 022`, because `guarden` has
-    to read the tree and root has to render it. Only regular files and
-    directories are written — a symlink, a hardlink, a device and a fifo are all
-    refused by name, because a member that is followed is a member whose target
-    this program chose.
+    `0644` and every directory `0755`, under `umask 022`, an executable
+    member `0755`, and no setuid, setgid or sticky bit from the archive
+    survives. The modes inside are ordinary on purpose: the per-project
+    staging directory is `2750 hose:guarden`, which is what keeps every
+    other uid out, and the tree is copied into homes and build contexts
+    whose files a container's non-root user must be able to read. The
+    explicit chmods also clear the setgid bit inherited from that parent,
+    so it cannot travel into a home or a context. Only regular files and
+    directories are written — a symlink, a hardlink, a device, a fifo and a
+    sparse member are all refused by name, because a member that is
+    followed is a member whose target this program chose. Size is counted
+    as bytes are written, not trusted from the header, and a chunk that
+    would cross a limit is refused before it is written. A member that
+    lands where another member already stands — a file where a directory
+    is needed, or the reverse — is refused the same way. Only an
+    uncompressed tar stream is accepted; a compressed one is refused by
+    name. A truncated or malformed archive is refused the same way; a
+    failure to write the staging directory is the host, exit 1.
     """
     os.umask(UMASK)
-    target.mkdir(parents=True, exist_ok=True)
-    os.chmod(target, TREE_MODE)
+    _make_target(target)
+    return _unpack_members(stream, target)
+
+
+def _make_target(target: Path) -> None:
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+        os.chmod(target, TREE_MODE)
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the staging directory {target} could not be created "
+            f"({exc.strerror}), so the poke failed",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+
+
+COMPRESSION_MAGICS = (
+    (b"\x1f\x8b", "gzip"),
+    (b"BZh", "bzip2"),
+    (b"\xfd7zXZ\x00", "xz"),
+    (b"\x28\xb5\x2f\xfd", "zstd"),
+)
+
+
+class _CountingReader:
+    def __init__(self, stream) -> None:
+        self._stream = stream
+        self._pending = bytearray()
+        self.total = 0
+        self._sniffed = False
+
+    def _count(self, amount: int) -> None:
+        self.total += amount
+        if self.total > MAX_TOTAL_BYTES + HEADER_ALLOWANCE:
+            raise errors.GuardenError(
+                f"the archive stream exceeds the {MAX_TOTAL_BYTES}-byte "
+                f"total limit plus its header allowance, so it is refused "
+                f"and no service was touched",
+                errors.REJECTED_INPUT,
+            )
+
+    def _sniff(self) -> None:
+        while len(self._pending) < 6:
+            chunk = self._stream.read(6 - len(self._pending))
+            if not chunk:
+                break
+            self._pending += chunk
+        self._sniffed = True
+        self._count(len(self._pending))
+        for magic, kind in COMPRESSION_MAGICS:
+            if bytes(self._pending[: len(magic)]) == magic:
+                raise errors.GuardenError(
+                    f"the archive arrives {kind}-compressed; send "
+                    f"`git archive --format=tar`, so it is refused and no "
+                    f"service was touched",
+                    errors.REJECTED_INPUT,
+                )
+
+    def read(self, size=-1):
+        if size == 0:
+            return b""
+        if not self._sniffed:
+            self._sniff()
+        if size is None or size < 0:
+            data = bytes(self._pending)
+            self._pending.clear()
+            while True:
+                chunk = self._stream.read(65536)
+                if not chunk:
+                    break
+                self._count(len(chunk))
+                data += chunk
+            return data
+        data = bytes(self._pending[:size])
+        del self._pending[:size]
+        while len(data) < size:
+            chunk = self._stream.read(size - len(data))
+            if not chunk:
+                break
+            self._count(len(chunk))
+            data += chunk
+        return data
+
+
+def _write_member(archive, member, target: Path, total: int) -> int:
+    where = _member_path(target, member.name)
+    if member.issparse():
+        raise _refuse(
+            member.name, "is a sparse member, and sparse members are refused"
+        )
+    if len(member.pax_headers) > MAX_PAX_RECORDS:
+        raise _refuse(
+            member.name,
+            f"carries {len(member.pax_headers)} PAX records, over the "
+            f"{MAX_PAX_RECORDS} PAX record limit",
+        )
+    if member.isdir():
+        try:
+            _mkdir(target, where)
+        except (FileExistsError, NotADirectoryError, IsADirectoryError) as exc:
+            raise _refuse(
+                member.name,
+                f"conflicts with a member already unpacked ({exc.strerror})",
+            ) from None
+        except OSError as exc:
+            raise _write_failed(exc) from None
+        return total
+    if where == target:
+        raise _refuse(
+            member.name,
+            "names the staging directory itself, and only a file "
+            "below it is unpacked",
+        )
+    if not member.isfile():
+        kind = "link" if member.issym() or member.islnk() else "special file"
+        raise _refuse(
+            member.name, f"is a {kind}, and only a regular file is unpacked"
+        )
+    if member.size < 0:
+        raise _refuse(
+            member.name, f"declares a negative size of {member.size} bytes"
+        )
+    if member.size > MAX_MEMBER_BYTES:
+        raise _refuse(
+            member.name,
+            f"is {member.size} bytes, over the {MAX_MEMBER_BYTES}-byte "
+            f"per-member limit",
+        )
+    if member.size > MAX_TOTAL_BYTES - total:
+        raise _refuse(
+            member.name,
+            f"would take the archive over the {MAX_TOTAL_BYTES}-byte total limit",
+        )
+    try:
+        extracted = archive.extractfile(member)
+    except Exception as exc:
+        raise _unreadable_archive(exc) from None
+    if extracted is None:
+        raise _refuse(member.name, "carries no data")
+    try:
+        _mkdir(target, where.parent)
+        with open(where, "wb") as out:
+            while True:
+                try:
+                    chunk = extracted.read(CHUNK_SIZE)
+                except Exception as exc:
+                    raise _unreadable_archive(exc) from None
+                if not chunk:
+                    break
+                out.write(chunk)
+        os.chmod(where, FILE_MODE | (0o111 if member.mode & 0o111 else 0))
+    except errors.GuardenError:
+        raise
+    except (FileExistsError, NotADirectoryError, IsADirectoryError) as exc:
+        raise _refuse(
+            member.name,
+            f"conflicts with a member already unpacked ({exc.strerror})",
+        ) from None
+    except OSError as exc:
+        raise _write_failed(exc) from None
+    return total + member.size
+
+
+def _unreadable_archive(exc: BaseException) -> errors.GuardenError:
+    return errors.GuardenError(
+        f"the archive could not be read ({errors.oneline(str(exc))}), so "
+        f"it is refused and no service was touched",
+        errors.REJECTED_INPUT,
+    )
+
+
+def _write_failed(exc: OSError) -> errors.GuardenError:
+    return errors.GuardenError(
+        f"the staging directory could not be written ({exc.strerror}), so "
+        f"the poke failed",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
+def _unpack_members(stream, target: Path) -> int:
     written = 0
-    with tarfile.open(fileobj=stream, mode="r|*") as archive:
-        for member in archive:
-            where = _member_path(target, member.name)
-            if member.isdir():
-                where.mkdir(parents=True, exist_ok=True)
-                os.chmod(where, TREE_MODE)
-                continue
-            if not member.isfile():
-                kind = "link" if member.issym() or member.islnk() else "special file"
-                raise _refuse(member.name, f"is a {kind}, and only a regular file is unpacked")
-            where.parent.mkdir(parents=True, exist_ok=True)
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                raise _refuse(member.name, "carries no data")
-            with open(where, "wb") as out:
-                shutil.copyfileobj(extracted, out)
-            os.chmod(where, FILE_MODE)
-            written += 1
+    members = 0
+    total = 0
+    _StrictTarInfo.extended_headers = 0
+    _StrictTarInfo.global_headers = 0
+    _StrictTarInfo.consecutive_extended = 0
+    reader = _CountingReader(stream)
+    try:
+        archive = tarfile.open(
+            fileobj=reader, mode="r|", tarinfo=_StrictTarInfo
+        )
+    except errors.GuardenError:
+        raise
+    except Exception as exc:
+        raise _unreadable_archive(exc) from None
+    with archive:
+        try:
+            for member in archive:
+                members += 1
+                if members > MAX_MEMBERS:
+                    raise _refuse(
+                        member.name,
+                        f"is member {members} of the archive, over the "
+                        f"{MAX_MEMBERS} member limit",
+                    )
+                archive.members.clear()
+                total = _write_member(archive, member, target, total)
+                if not member.isdir():
+                    written += 1
+        except errors.GuardenError:
+            raise
+        except Exception as exc:
+            raise _unreadable_archive(exc) from None
+    if reader.total % tarfile.BLOCKSIZE:
+        raise errors.GuardenError(
+            "the archive could not be read (truncated), so it is "
+            "refused and no service was touched",
+            errors.REJECTED_INPUT,
+        )
     return written
 
 
@@ -320,15 +666,28 @@ def _target_argument(target: Target) -> str:
     return f"{target.service}/{target.ref}" if target.ref else target.service
 
 
+def _staging_ready(project: projects.Project) -> None:
+    if not projects.staging_dir_ready(project.name):
+        directory = projects.staging(project.name)
+        raise errors.GuardenError(
+            f"the staging directory {directory} is not "
+            f"{projects.HOSE_USER}:{GUARDEN} {projects.STAGING_MODE:04o}, so a tree "
+            f"unpacked there could not be read by `furrow` and `loom` as {GUARDEN} "
+            f"alone; `soil install --apply` converges it",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
 def _poke(project: projects.Project, args) -> int:
     _ref_shape(args.ref)
     _sha_shape(args.sha)
     target = _target(project, args.ref, args.environment)
+    _staging_ready(project)
     target_dir = projects.staging(project.name) / args.sha
 
-    files = unpack(sys.stdin.buffer, target_dir)
-    sys.stdout.write(f"unpacked {files} files into {target_dir}\n")
     try:
+        files = unpack(sys.stdin.buffer, target_dir)
+        sys.stdout.write(f"unpacked {files} files into {target_dir}\n")
         return _deploy(target, args, project)
     finally:
         _remove(target_dir)
@@ -439,12 +798,12 @@ def _check(project: projects.Project, ref: str | None) -> int:
 
     directory = projects.staging(project.name)
     try:
-        hose_ids = projects._hose_ids()
+        projects._hose_ids()
     except errors.GuardenError as exc:
         failures.append(exc.message)
     else:
         try:
-            info = directory.stat()
+            directory.lstat()
         except OSError:
             failures.append(
                 f"the staging directory {directory} does not exist, and a poke for "
@@ -452,13 +811,13 @@ def _check(project: projects.Project, ref: str | None) -> int:
                 f"it, because a poke cannot mkdir under a 0755 root:root parent"
             )
         else:
-            if info.st_uid != hose_ids[0]:
+            if not projects.staging_dir_ready(project.name):
                 failures.append(
-                    f"{directory} is owned by uid {info.st_uid} and not by the "
-                    f"{projects.HOSE_USER} user, so a poke cannot write its tree there"
+                    f"{directory} is not {projects.HOSE_USER}:{GUARDEN} "
+                    f"{projects.STAGING_MODE:04o}, so a tree unpacked there is not "
+                    f"readable by `furrow` and `loom` as {GUARDEN} alone; "
+                    f"`soil install --apply` converges it"
                 )
-            if not info.st_mode & stat.S_IWUSR:
-                failures.append(f"{directory} is not writable by its owner")
 
     if ref is None:
         for pattern, tracks in project.environments.items():

@@ -152,8 +152,8 @@ assert_file_has "$keys" 'ssh-ed25519'
 assert_file_has "$keys" "guarden-added-"
 # The per-project staging directory is created here, not when the poke arrives:
 # `hose` is unprivileged and cannot `mkdir` under a `0755 root:root` parent.
-assert_mode "$staging/myapp" 755
-assert_owner "$staging/myapp" "hose:root"
+assert_mode "$staging/myapp" 2750
+assert_owner "$staging/myapp" "hose:guarden"
 
 # A second grant of the same key is already true, which is exit 0 and not a
 # second line.
@@ -169,7 +169,7 @@ assert_stdout_has "already"
 run weedr project grant onlyshared "$second"
 assert_exit 0
 assert_file_has "$keys" 'hose --project onlyshared'
-assert_mode "$staging/onlyshared" 755
+assert_mode "$staging/onlyshared" 2750
 
 # --- `keys` lists what is installed, and one project's list is one project's --
 

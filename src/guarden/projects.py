@@ -25,10 +25,13 @@ from __future__ import annotations
 
 import base64
 import binascii
+import grp
 import hashlib
 import json
 import os
+import pwd
 import shutil
+import stat
 import sys
 import time
 from dataclasses import dataclass
@@ -40,8 +43,9 @@ PROJECTS_D = paths.ETC_GUARDEN / "projects.d"
 KEYS = paths.ETC / "ssh" / "authorized_keys.d" / "hose"
 CONFIG_MODE = 0o444
 KEYS_MODE = 0o644
-STAGING_MODE = 0o755
+STAGING_MODE = 0o2750
 HOSE_USER = "hose"
+GUARDEN_GROUP = "guarden"
 KEY_TYPE = "ssh-ed25519"
 ADDED_TAG = "guarden-added-"
 OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"
@@ -428,15 +432,17 @@ def grant(project_name: str, pubkey: str) -> str:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     line = f"{forced_command(project_name)} {kind} {blob} {ADDED_TAG}{stamp}"
     with conf.lock("projects"):
+        _make_staging(project_name)
         existing = _lines()
-        if any(
-            _same_key(item, project_name, blob) for item in existing
-        ):
-            return "already"
-        KEYS.parent.mkdir(parents=True, exist_ok=True)
-        conf.write_file(KEYS, "".join(f"{item}\n" for item in [*existing, line]), KEYS_MODE)
-    _make_staging(project_name)
-    return "granted"
+        if any(_same_key(item, project_name, blob) for item in existing):
+            outcome = "already"
+        else:
+            KEYS.parent.mkdir(parents=True, exist_ok=True)
+            conf.write_file(
+                KEYS, "".join(f"{item}\n" for item in [*existing, line]), KEYS_MODE
+            )
+            outcome = "granted"
+    return outcome
 
 
 def revoke(project_name: str, pubkey: str) -> str:
@@ -503,14 +509,112 @@ def _hose_ids() -> tuple[int, int]:
     return entry
 
 
+def _converge_staging_dir(target: Path, hose_uid: int, guarden_gid: int) -> None:
+    """One staging directory to `hose:guarden 2750`, opened without
+    following it and changed through the descriptor, so root is not led
+    through a link to chown and chmod somewhere else."""
+    try:
+        descriptor = os.open(target, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"{target} could not be opened as a directory without following it: "
+            f"{exc.strerror}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    try:
+        os.fchown(descriptor, hose_uid, guarden_gid)
+        os.fchmod(descriptor, STAGING_MODE)
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the staging directory {target} could not be converged "
+            f"({exc.strerror})",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+    finally:
+        os.close(descriptor)
+
+
 def _make_staging(project_name: str) -> None:
     """Created when the key is installed, because `hose` cannot mkdir under a
-    `0755 root:root` parent and a poke must not have to ask permission to exist."""
+    `0755 root:root` parent and a poke must not have to ask permission to exist.
+    Setgid `hose:guarden`, so trees unpacked inside it inherit the group."""
     target = staging(project_name)
-    target.mkdir(parents=True, exist_ok=True)
-    os.chmod(target, STAGING_MODE)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the staging directory {target} could not be created "
+            f"({exc.strerror})",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
     uid, _ = _hose_ids()
-    conf.set_owner(target, (uid, users.group_id("root")))
+    _converge_staging_dir(target, uid, users.group_id(GUARDEN_GROUP))
+
+
+def _staging_ids() -> tuple[int, int] | None:
+    try:
+        return (
+            pwd.getpwnam(HOSE_USER).pw_uid,
+            grp.getgrnam(GUARDEN_GROUP).gr_gid,
+        )
+    except KeyError:
+        return None
+
+
+def staging_dir_ready(name: str) -> bool:
+    """Whether one project's staging directory is a real directory of the
+    exact expected owner, group and mode, never followed."""
+    ids = _staging_ids()
+    if ids is None:
+        return False
+    try:
+        info = staging(name).lstat()
+    except OSError:
+        return False
+    return (
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == ids[0]
+        and info.st_gid == ids[1]
+        and stat.S_IMODE(info.st_mode) == STAGING_MODE
+    )
+
+
+def staging_converged() -> bool:
+    """Whether every existing per-project staging directory is already
+    `hose:guarden 2750`. A project with no directory yet is not drift: the
+    directory is created by `grant`, and both accounts existing is itself
+    part of what `soil install` converges."""
+    if _staging_ids() is None:
+        return False
+    for name in load():
+        try:
+            staging(name).lstat()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return False
+        if not staging_dir_ready(name):
+            return False
+    return True
+
+
+def converge_staging() -> None:
+    """Make every existing per-project staging directory `hose:guarden 2750`.
+
+    Opened with `O_NOFOLLOW|O_DIRECTORY` and changed through the descriptor:
+    root must not be led through a link to chown and chmod somewhere else.
+    """
+    ids = _staging_ids()
+    if ids is None:
+        raise errors.GuardenError(
+            f"the {HOSE_USER} user or the {GUARDEN_GROUP} group does not exist, so no "
+            f"staging directory can be converged; `soil install --apply` creates both",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    for name in sorted(load()):
+        _converge_staging_dir(staging(name), ids[0], ids[1])
 
 
 def _drop_staging(project_name: str) -> None:
@@ -617,8 +721,8 @@ def do_grant(args) -> int:
     _, blob = _decode(args.pubkey, "the argument")
     sys.stdout.write(f"granted {args.name} {fingerprint(blob)}\n")
     sys.stdout.write(f"the forced command is: {forced_command(args.name)}\n")
-    sys.stdout.write(f"{staging(args.name)} is {STAGING_MODE:04o} and owned by "
-                     f"{HOSE_USER}\n")
+    sys.stdout.write(f"{staging(args.name)} is {STAGING_MODE:04o} "
+                     f"{HOSE_USER}:{GUARDEN_GROUP}\n")
     return 0
 
 

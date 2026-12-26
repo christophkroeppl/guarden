@@ -65,11 +65,13 @@ install -d -m 2770 -o root -g guarden /run/guarden/locks
 install -d -m 0750 -o root -g guarden /var/lib/guarden/registry
 install -m 0640 -o root -g guarden "$GUARDEN_ROOT/fixtures/guarden.toml" \
     /etc/guarden/guarden.toml
-# The per-project directory, pre-created and owned by the `hose` user, because
-# `hose` is unprivileged and cannot `mkdir` under a `0755 root:root` parent. A
-# poke's own tree inside it is `0755` with `0644` files, so `guarden` can render
-# it and root can read it.
-install -d -m 0755 -o hose -g root "$tree"
+# The per-project directory, pre-created exactly as `weedr project grant`
+# creates it: setgid `hose:guarden` `2750`, because `hose` is unprivileged and
+# cannot `mkdir` under a `0755 root:root` parent. A poke's own tree inside it
+# is `0755` with `0644` files: ordinary modes, kept private by this `2750`
+# parent, so `guarden` can render it, root can read it, and no other uid can
+# reach it through the parent.
+install -d -m 2750 -o hose -g guarden "$tree"
 
 seed /etc/guarden/projects.d/myapp.toml \
     '[projects.myapp]' \
@@ -205,6 +207,7 @@ seed /etc/guarden/projects.d/multi.toml \
     'repository = "git@github.com:you/multi.git"' \
     'environments = { "release/*" = ["staging", "production"] }'
 chmod 0444 /etc/guarden/projects.d/multi.toml
+install -d -m 2750 -o hose -g guarden /var/lib/guarden/staging/multi
 run hose --project multi poke release/1.0 9f2c1ab <"$tree_tar"
 assert_exit 2
 assert_one_diagnostic "error:"
@@ -237,6 +240,7 @@ seed /etc/guarden/projects.d/order.toml \
     'repository = "git@github.com:you/order.git"' \
     'environments = { "*" = ["preview"], "release/*" = ["staging"] }'
 chmod 0444 /etc/guarden/projects.d/order.toml
+install -d -m 2750 -o hose -g guarden /var/lib/guarden/staging/order
 # `*` is the catch-all and it is declared first, so `release/*` is never
 # consulted and the branch is offered exactly the catch-all's track. Exit 2: the
 # instance retry fires and its own argument is the rejected input, which is the
@@ -310,20 +314,11 @@ assert_file_missing /etc/guarden/payload
 tar -cf "$GUARDEN_FIXTURES/link.tar" -C "$escape" link
 run hose --project myapp poke main 9f2c1ab <"$GUARDEN_FIXTURES/link.tar"
 assert_exit 2
-# **The modes the unpack really applied, asserted on the tree that survives it.**
-# `unpack()` raises on the bad member BEFORE the try/finally that removes the
-# tree, so this refusal leaves `$tree/9f2c1ab` on disk with the files it had
-# already written -- which is the only moment in this file the unpacked tree's own
-# modes are observable. Asserted here rather than after the well-formed poke
-# above, where the tree is gone and the parent is this suite's own.
-assert_file_exists "$tree/9f2c1ab"
-# Measured in the VM: the mode is 755 as the comment promises. **The owner is
-# root:root, not hose:root** -- this suite drives `hose` through lib.sh's `run`,
-# which invokes it as the invoking user, and that is root here, so the tree is
-# owned by whoever unpacked it. An owner assertion naming `hose` was my error and
-# the suite caught it; asserting the mode is the claim, and the owner follows the
-# caller rather than a fixed name.
-assert_mode "$tree/9f2c1ab" 755
+# A refusal leaves nothing behind: the tree the unpack had already started
+# writing is removed with the rest of it. The modes a staged tree carries
+# while it exists are asserted in t525-hose-limits.sh, on a poke frozen
+# mid-deploy.
+assert_file_missing "$tree/9f2c1ab"
 assert_stderr_has "link"
 assert_file_missing "$manifest"
 
@@ -332,18 +327,12 @@ assert_file_missing "$manifest"
 rm -f /etc/guarden/payload
 assert_file_missing "$manifest"
 
-# A well-formed archive is unpacked `0755`/`0644` as the `hose` user, and the
-# mode is asserted on the tree while it exists. The tree is gone afterwards,
-# which is the next assertion, so the mode is read from a run whose deploy
-# answer this suite can see: the deploy is refused after the unpack, and the
-# removal happens whatever the deploy returned.
+# A well-formed archive is unpacked and the tree is gone afterwards, whatever
+# the deploy returned. Its `0755`/`0644` modes are asserted in
+# t525-hose-limits.sh, where the tree is read while a poke is frozen over it.
 run hose --project myapp poke develop 9f2c1ab <"$tree_tar"
 assert_exit 1
 assert_file_missing "$manifest"
-# The tree's 0755 is asserted above, on the path where the tree survives. The
-# 0644 on an unpacked file is asserted nowhere — 0064c9a records that in its own
-# message, which corrected the sentence this one replaces; the tree this path
-# unpacks into is removed whatever the deploy returned, so nothing here reads it.
 
 # --- `hose drop` derives the name and never takes one -------------------------
 
@@ -441,11 +430,12 @@ assert_exit 1
 assert_stderr_has "staging directory"
 assert_stderr_has "grant"
 
-# And the mode: a tree `hose` could not write into is a failure named as one.
+# And the mode: a staging directory not in the expected shape is a failure
+# named as one, with the command that converges it.
 install -d -m 0555 -o hose -g root /var/lib/guarden/staging/keyless
 run hose --project keyless check
 assert_exit 1
-assert_stderr_has "not writable"
+assert_stderr_has "2750"
 chmod 0755 /var/lib/guarden/staging/keyless
 
 # What `furrow` reads as `guarden` is a question only a machine answers: take
