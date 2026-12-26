@@ -66,6 +66,8 @@ assert_stderr_empty
 run weedr project add foo-bar --repository https://example.invalid/foo-bar.git --environments 'develop=staging'
 assert_exit 0
 assert_stderr_has "project 'foo-bar' shares a prefix with 'foo'"
+# No key is granted here, so make the directories `weedr project grant` makes.
+install -d -m 2750 -o hose -g guarden "$staging/foo" "$staging/foo-bar"
 
 attack_tree=$GUARDEN_FIXTURES/foo-attack-tree
 rm -rf "$attack_tree"
