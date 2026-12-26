@@ -619,33 +619,45 @@ def reboot(c):
     c.must(c.wait_for(lambda: kit.ssh_hose(c, "check")[0] == 0, timeout=180),
            "ssh hose check never worked after reboot")
 
-    def unit_symptom(svc, unit):
+    def unit_state(svc, unit):
         en = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-enabled", unit],
                       timeout=60)
         ac = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-active", unit],
                       timeout=60)
-        return en[1].strip() == "enabled" and ac[1].strip() != "active"
+        st = c.vm.run(["loginctl", "show-user", svc, "-p", "Linger", "-p", "State"], timeout=60)
+        return en, ac, st
+
+    def unit_symptom(svc, unit):
+        en, ac, st = unit_state(svc, unit)
+        enabled_dead = en[1].strip() in ("enabled", "generated") and ac[1].strip() != "active"
+        return enabled_dead or "State=lingering" not in st[1], (en, ac, st)
+
+    seen_http, seen_tcp = {}, {}
 
     def http_ok():
         rc, out, _ = local_run(["curl", "-s", "-i", "-m", "10", "--resolve",
                                 f"staging.web:80:{c.vm.addr}", "http://staging.web/"], timeout=60)
         first = out.splitlines()[0] if out.splitlines() else ""
+        seen_http.update(rc=rc, first=first)
         return "301" in first
 
     def tcp_ok():
         rc, out, _ = local_run(["curl", "-s", "-m", "10", f"http://{c.vm.addr}:1080/"], timeout=60)
+        seen_tcp.update(rc=rc, out=out[:80])
         return rc == 0 and "version=vtcp1" in out
 
     ok1 = c.wait_for(http_ok, timeout=180)
-    symptom1 = not ok1 and unit_symptom(EDGE, "traefik.service")
-    c.check("after reboot: http redirect via DNAT answers from client", bool(ok1), "",
-            defect="#new: edge unit enabled but not active in its user manager after reboot"
+    symptom1, state1 = unit_symptom(EDGE, "traefik.service") if not ok1 else (False, None)
+    c.check("after reboot: http redirect via DNAT answers from client", bool(ok1),
+            f"curl={seen_http} unit={state1}",
+            defect="#new: edge quadlet unit generated but inactive in its user manager after reboot"
             if symptom1 else None)
     ok2 = c.wait_for(tcp_ok, timeout=120)
-    symptom2 = not ok2 and unit_symptom(TCP, "web.service")
-    c.check("after reboot: tcp slot dial answers from client", bool(ok2), "",
-            defect="#new: tcp-routed service unit enabled but not active in its user "
-                   "manager after reboot" if symptom2 else None)
+    symptom2, state2 = unit_symptom(TCP, "web.service") if not ok2 else (False, None)
+    c.check("after reboot: tcp slot dial answers from client", bool(ok2),
+            f"curl={seen_tcp} unit={state2}",
+            defect="#new: tcp-routed service quadlet unit generated but inactive in its "
+                   "user manager after reboot" if symptom2 else None)
 
 
 STEPS = [
