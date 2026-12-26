@@ -6,9 +6,11 @@ name: deploy
 
 on:
   push:
+    branches: ['**']
+  delete:
 
 concurrency:
-  group: myapp/${{ github.ref_name }}
+  group: myapp/${{ github.event_name == 'delete' && github.event.ref || github.ref_name }}
   cancel-in-progress: true
 
 jobs:
@@ -18,8 +20,11 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: poke
+        if: ${{ github.event_name == 'push' }}
         env:
+          REF: ${{ github.ref_name }}
           HOSE_KEY: ${{ secrets.HOSE_POKE_KEY }}
+        shell: bash
         run: |
           printf '%s\n' "$HOSE_KEY" > "$RUNNER_TEMP/poke_key"
           chmod 600 "$RUNNER_TEMP/poke_key"
@@ -27,16 +32,18 @@ jobs:
             ssh -i "$RUNNER_TEMP/poke_key" \
                 -o StrictHostKeyChecking=accept-new \
                 -p 2222 \
-                "hose@box.example.com" "hose poke ${{ github.ref_name }} $(git rev-parse HEAD)"
+                "hose@box.example.com" "poke $REF $(git rev-parse HEAD)"
 
       - name: drop
-        if: ${{ github.event_name == 'delete' }}
+        if: ${{ github.event_name == 'delete' && github.event.ref_type == 'branch' }}
         env:
+          REF: ${{ github.event.ref }}
           HOSE_KEY: ${{ secrets.HOSE_POKE_KEY }}
+        shell: bash
         run: |
           printf '%s\n' "$HOSE_KEY" > "$RUNNER_TEMP/poke_key"
           chmod 600 "$RUNNER_TEMP/poke_key"
           ssh -i "$RUNNER_TEMP/poke_key" \
               -o StrictHostKeyChecking=accept-new \
               -p 2222 \
-              "hose@box.example.com" "hose drop ${{ github.event.ref }}"
+              "hose@box.example.com" "drop $REF"
