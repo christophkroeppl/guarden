@@ -693,7 +693,7 @@ def stage_tree(tree: Path) -> Path:
     so that nothing is dereferenced even if one appears.
     """
     _refuse_links(tree)
-    staging = paths.RENDER_SOURCE / "guided"
+    staging = paths.LIB / "render-source" / "guided"
     staging.mkdir(parents=True, exist_ok=True)
     os.chmod(staging.parent, 0o755)
     os.chmod(staging, 0o755)

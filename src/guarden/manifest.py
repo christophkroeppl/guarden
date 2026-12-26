@@ -592,8 +592,8 @@ def _is_declaration(path: Path) -> bool:
         return True
     if _under(resolved, paths.SERVICES):
         return False
-    if _under(resolved, paths.RENDER_SOURCE):
-        relative = resolved.relative_to(paths.RENDER_SOURCE)
+    if _under(resolved, paths.LIB / "render-source"):
+        relative = resolved.relative_to(paths.LIB / "render-source")
         return bool(relative.parts) and relative.parts[0] == "guided"
     return True
 
