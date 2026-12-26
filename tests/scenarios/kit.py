@@ -1,10 +1,12 @@
+import base64
+import hashlib
 import re
 import shlex
 from pathlib import Path
 
 from driver import local_run, tree
 
-K = {"uids": {}}
+IMAGE = "localhost/shop-web:latest"
 SERVE = """#!/bin/sh
 [ -e /data/marker ] || cat /srv/version.txt > /data/marker
 [ -e /bulk/bulkmarker ] || printf 'bulk-%s\\n' "$(cat /srv/version.txt)" > /bulk/bulkmarker
@@ -97,7 +99,18 @@ systemctl restart ssh.socket
 
 
 def ev(*parts):
-    return " | ".join(p.strip()[-700:] for p in parts if p and p.strip())
+    def clip(p):
+        p = p.strip()
+        return p[:350] + " ... " + p[-350:] if len(p) > 700 else p
+    return " | ".join(clip(p) for p in parts if p and p.strip())
+
+
+def fingerprint(value):
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def b64(value):
+    return base64.b64encode(value.encode()).decode()
 
 
 def R(c, argv, name=None, want=0, input=None, timeout=180):
@@ -108,20 +121,20 @@ def R(c, argv, name=None, want=0, input=None, timeout=180):
 
 
 def cat(c, path):
-    return c.vm.run(["cat", path], timeout=30)[1]
+    rc, out, err = c.vm.run(["cat", path], timeout=30)
+    return out if rc == 0 else f"error rc={rc} cat {path}: {ev(err, out)}"
 
 
 def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worker=False,
-              project="shop", containerfile=None, serve=None, image="localhost/shop-web:latest",
-              broken_manifest=False, template_root=False):
+              project="shop", broken_manifest=False, template_root=False):
     home = f"/var/lib/guarden/services/{svc}/home"
-    web = ["[Unit]", "Description=shop web", "", "[Container]", f"Image={image}",
+    web = ["[Unit]", "Description=shop web", "", "[Container]", f"Image={IMAGE}",
            "Volume=data:/data", "Volume=chainstate:/bulk", f"Volume={home}/etc/app:/etc/app:ro"]
     if plain is not None:
         web.append(f"Environment=PLAIN={plain}")
     man = ["project: " + project, "units: .guarden/quadlet/", "state:", "  - data",
            "bulk:", "  - chainstate", "build:", "  - container: web",
-           f"    image: {image}", "    context: .",
+           f"    image: {IMAGE}", "    context: .",
            "    dockerfile: Containerfile", "config_files:",
            "  - source: " + ("templates/app.conf.j2" if template_root
                              else ".guarden/templates/app.conf.j2"),
@@ -133,13 +146,13 @@ def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worke
         man.append("boguskey: true")
     files = {".guarden/service.yml": "\n".join(man) + "\n",
              ".guarden/quadlet/web.container": "\n".join(web) + "\n",
-             "Containerfile": containerfile or CONTAINERFILE, "src/version.txt": version + "\n",
-             "src/serve.sh": serve or SERVE,
+             "Containerfile": CONTAINERFILE, "src/version.txt": version + "\n",
+             "src/serve.sh": SERVE,
              ("templates/app.conf.j2" if template_root else ".guarden/templates/app.conf.j2"):
                  f"mode={cfg} domain=" + "{{ domain }}\n"}
     if worker:
         files[".guarden/quadlet/worker.container"] = \
-            f"[Container]\nImage={image}\nExec=sleep infinity\n"
+            f"[Container]\nImage={IMAGE}\nExec=sleep infinity\n"
     if db or token:
         files[".guarden/.env.schema"] = (SCHEMA_DB if db else "") + (SCHEMA_TOKEN if token else "")
     return files
@@ -156,9 +169,10 @@ def reg(c, svc):
 def body(c, svc):
     match = re.search(r"\[publication\]\nweb = (\d+)", reg(c, svc))
     if not match:
-        return ""
+        return f"error: no [publication] web for {svc}; registry: {ev(reg(c, svc))}"
     url = f"http://127.0.0.1:{match.group(1)}/"
-    return c.vm.run(["curl", "-fsS", "-m", "5", url], timeout=30)[1]
+    rc, out, err = c.vm.run(["curl", "-fsS", "-m", "5", url], timeout=30)
+    return out if rc == 0 else f"error rc={rc} curl {url}: {ev(err, out)}"
 
 
 def wait_body(c, svc, needles, timeout=180):
@@ -184,12 +198,16 @@ def podman_as(c, svc, *args):
 def info(c, svc, container="web"):
     rc, out, err = podman_as(c, svc, "inspect", "--format",
                              "{{.State.Pid}} {{.Id}} {{.Image}}", f"{svc}-{container}")
-    return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
+    return (rc == 0, out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}")
 
 
-def ssh_hose(c, command, port="22"):
-    argv = c.vm.ssh_argv(c.vm.workdir / "poke_key", command, port)
-    return local_run(argv, timeout=60)
+def image_id(c, svc, ref=IMAGE):
+    rc, out, err = podman_as(c, svc, "image", "inspect", "--format", "{{.Id}}", ref)
+    return (rc == 0, out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}")
+
+
+def ssh_hose(c, command):
+    return local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", command), timeout=60)
 
 
 def write_host_config(c, toml=None):
@@ -201,8 +219,7 @@ def soil_phases(c, phases=("packages", "install")):
     for phase in phases:
         rc, out, err = c.vm.run("cd /home/ubuntu/guarden && PYTHONPATH=src GUARDEN_PREFIX=/ "
                                 f"python3 -m guarden.soil {phase} --apply", timeout=1200)
-        c.check(f"soil {phase} --apply", rc == 0, ev(out, err))
-        c.must(rc == 0, f"soil {phase} rc={rc}: {ev(out, err)}")
+        c.must(rc == 0, f"soil {phase} --apply rc={rc}: {ev(out, err)}")
 
 
 def grant_project(c, project="shop", environments="main=staging,release=production",
@@ -215,31 +232,39 @@ def grant_project(c, project="shop", environments="main=staging,release=producti
         rc, out, err = local_run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "",
                                   "-C", "shop-ci", "-f", str(key)])
         c.must(rc == 0, f"ssh-keygen rc={rc}: {ev(out, err)}")
-    K["pubkey"] = Path(str(key) + ".pub").read_text().strip()
-    rc, out, err = R(c, ["weedr", "project", "grant", project, K["pubkey"]], timeout=120)
+    c.pubkey = Path(str(key) + ".pub").read_text().strip()
+    rc, out, err = R(c, ["weedr", "project", "grant", project, c.pubkey], timeout=120)
     c.must(rc == 0 and ("granted" in out or "already" in out),
            f"project grant rc={rc}: {ev(out, err)}")
-    return K["pubkey"]
+    return c.pubkey
 
 
 def operator_sshd(c):
-    rc, out, err = ssh_hose(c, "check", port="22")
-    c.check("ssh poke works out of the box (#18)", rc == 0, ev(out, err),
-            defect="#18: hose shell is nologin and sshd has no Match User hose block, so the "
-                   "forced command never runs; operator sshd config + hose shell below")
-    rc, out, err = c.vm.run(SSHD_OPERATOR, timeout=180)
-    c.must(rc == 0, f"operator sshd/hose config rc={rc}: {ev(out, err)}")
     seen = []
 
     def listen():
         text = c.vm.run(["ss", "-ltn"], timeout=30)[1]
         seen.append(text)
         return text if ":22 " in text or text.rstrip().endswith(":22") else None
-    got = c.wait_for(listen, timeout=120)
-    c.must(got, f"sshd never listened on 22; last listeners: {ev(seen[-1] if seen else '')}")
+
+    def wait22():
+        got = c.wait_for(listen, timeout=120)
+        c.must(got, f"sshd never listened on 22; last listeners: {ev(seen[-1] if seen else '')}")
+
+    wait22()
+    rc, out, err = ssh_hose(c, "check")
+    symptom18 = rc != 0 and ("Permission denied" in err or "not available" in out + err)
+    c.check("ssh poke works out of the box (#18)", rc == 0, ev(out, err),
+            defect="#18: hose shell is nologin and sshd has no Match User hose block, so the "
+                   "forced command never runs; operator sshd config + hose shell below"
+            if symptom18 else None)
+    if rc == 0:
+        return
+    rc, out, err = c.vm.run(SSHD_OPERATOR, timeout=180)
+    c.must(rc == 0, f"operator sshd/hose config rc={rc}: {ev(out, err)}")
+    wait22()
     rc, out, err = ssh_hose(c, "check")
     c.must(rc == 0, f"ssh hose check rc={rc}: {ev(out, err)}")
-    return K["pubkey"]
 
 
 def setup_host(c, project="shop", environments="main=staging,release=production",
@@ -248,5 +273,6 @@ def setup_host(c, project="shop", environments="main=staging,release=production"
     soil_phases(c)
     rc, out, err = R(c, ["weedr", "module", "add", "gate-traefik"], timeout=300)
     c.must(rc == 0 or "already" in out + err, f"module add gate-traefik rc={rc}: {ev(out, err)}")
-    grant_project(c, project, environments, repository)
-    return operator_sshd(c)
+    pubkey = grant_project(c, project, environments, repository)
+    operator_sshd(c)
+    return pubkey

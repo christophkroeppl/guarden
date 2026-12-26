@@ -1,20 +1,25 @@
-import hashlib
 import re
 import shlex
+import threading
 from pathlib import Path
 
 from kit import (
-    K,
     R,
+    b64,
+    body,
     cat,
     ev,
+    fingerprint,
     fp_line,
+    image_id,
     info,
+    local_run,
     make_tree,
     podman_as,
     poke,
     reg,
     setup_host,
+    tree,
     wait_body,
 )
 
@@ -32,12 +37,21 @@ def staging_tree(worker=False):
     return make_tree("shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, worker=worker)
 
 
-def setup(c):
-    setup_host(c)
-
-
 def first_poke(c):
-    rc, out, err, sha = next_sha(c, "main", make_tree("shop-staging", "v1"))
+    S["n"] += 1
+    sha = f"{0xA1000 + S['n']:07x}"
+    files = make_tree("shop-staging", "v1")
+    tmpl = cat(c, "/home/ubuntu/guarden/src/guarden/templates/poke-workflow.yml.j2")
+    line = next((ln.strip() for ln in tmpl.splitlines() if "hose poke" in ln), "")
+    remote = f"hose poke main {sha}" if "hose poke" in line else "poke main " + sha
+    rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", remote),
+                             input=tree(files), timeout=900)
+    symptom19 = rc == 2 and "invalid choice" in err
+    c.check("ssh command from rendered poke-workflow works (#19)", rc == 0 and "hose poke" in line,
+            ev(line, out, err),
+            defect="#19: rendered workflow sends `hose poke ...` but hose refuses the program "
+                   "name in client words; direct poke shape used instead" if symptom19 else None)
+    rc, out, err, sha = poke(c, "main", files, sha)
     c.must(rc == 0, f"first poke rc={rc}: {ev(out, err)}")
     text = reg(c, "shop-staging")
     c.check("deployed, source gitops, sha recorded", "deployed shop-staging" in out
@@ -48,25 +62,65 @@ def first_poke(c):
         c.check(f"serves {needle}", needle in text, ev(text))
     c.must("version=v1" in text, f"not serving v1: {ev(text)}")
     base = HOME + "shop-staging/"
-    rc, out, err = c.vm.run(f"stat -c %U {base}state/data/data/marker; "
-                            f"cat {base}bulk/chainstate/bulkmarker", timeout=30)
+    rc1, owner, err1 = c.vm.run(["stat", "-c", "%U", base + "state/data/data/marker"], timeout=30)
+    rc2, bulk, err2 = c.vm.run(["cat", base + "bulk/chainstate/bulkmarker"], timeout=30)
     c.check("marker service-owned, bulk marker written",
-            rc == 0 and out.split()[:2] == ["shop-staging", "bulk-v1"], ev(out, err))
+            rc1 == 0 and owner.strip() == "shop-staging" and rc2 == 0
+            and bulk.strip() == "bulk-v1", ev(owner, bulk, err1, err2))
     uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
-    unit = base + "home/.config/containers/systemd/web.container"
-    script = (f"! grep -q '^UserNS=' {unit} && "
-              f"grep -rl 'UserNS=keep-id:uid=10001' /etc/containers/systemd/users/{uid}")
-    rc, out, err = c.vm.run(script, timeout=30)
-    c.check("base unit no UserNS, keep-id drop-in rendered", rc == 0, ev(out, err))
+    unit = cat(c, base + "home/.config/containers/systemd/web.container")
+    dropin_path = f"/etc/containers/systemd/users/{uid}/shop.pod.d/50-guarden-keepid.conf"
+    pin = cat(c, dropin_path)
+    c.check("base unit no UserNS, exact keep-id drop-in pair",
+            "UserNS=" not in unit and "UserNS=keep-id:uid=10001,gid=" in pin, ev(unit, pin))
+    rc_s, show_s, err_s = c.vm.run(["btrfs", "subvolume", "show", base + "state/data"], timeout=60)
+    rc_b, show_b, err_b = c.vm.run(["btrfs", "subvolume", "show", base + "bulk/chainstate"],
+                                   timeout=60)
+    snap_state = c.vm.run(["test", "-f", "/etc/snapper/configs/shop-staging-data"], timeout=30)[0]
+    snap_bulk = c.vm.run(["test", "!", "-e", "/etc/snapper/configs/shop-staging-chainstate"],
+                         timeout=30)[0]
+    c.check("state+bulk are subvolumes, snapper config for state only",
+            rc_s == 0 and rc_b == 0 and snap_state == 0 and snap_bulk == 0,
+            ev(show_s, show_b, err_s, err_b))
 
 
 def noop(c):
-    before = info(c, "shop-staging")
+    ok1, before = info(c, "shop-staging")
     rc, out, err, sha = next_sha(c, "main", make_tree("shop-staging", "v1"))
     c.check("no-op says unchanged", rc == 0 and "unchanged shop-staging" in out, ev(out, err))
-    c.check("deployed_sha advances", f'deployed_sha = "{sha}"' in reg(c, "shop-staging"), "")
-    c.check("container and image unchanged (no restart)", info(c, "shop-staging") == before,
-            f"before={before} after={info(c, 'shop-staging')}")
+    regline = re.search(r'deployed_sha = "[^"]+"', reg(c, "shop-staging"))
+    want_line = f'deployed_sha = "{sha}"'
+    c.check("deployed_sha advances", bool(regline) and regline.group(0) == want_line,
+            f"expected {want_line} got {regline.group(0) if regline else 'none'}")
+    ok2, after = info(c, "shop-staging")
+    c.check("container and image unchanged (no restart)", ok1 and ok2 and after == before,
+            f"before ok={ok1} {before} after ok={ok2} {after}")
+
+
+def concurrent(c):
+    versions = {}
+    results = {}
+
+    def run(tag, sha, version):
+        versions[tag] = (sha, version)
+        results[tag] = poke(c, "main", make_tree("shop-staging", version), sha)
+
+    S["n"] += 2
+    shas = [f"{0xA1000 + S['n'] - 1:07x}", f"{0xA1000 + S['n']:07x}"]
+    threads = [threading.Thread(target=run, args=(tag, sha, ver))
+               for tag, sha, ver in zip(("a", "b"), shas, ("vc1", "vc2"), strict=True)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(900)
+    rcs = {tag: results[tag][0] for tag in results}
+    match = re.search(r'deployed_sha = "([^"]+)"', reg(c, "shop-staging"))
+    winner = next((ver for sha, ver in versions.values() if match and sha == match.group(1)), "")
+    text = (wait_body(c, "shop-staging", [f"version={winner}"], timeout=120)
+            if winner else body(c, "shop-staging"))
+    c.check("both concurrent pokes answered true, later commit serves",
+            rcs == {"a": 0, "b": 0} and winner and f"version={winner}" in text,
+            f"rcs={rcs} winner={winner} sha={match.group(1) if match else 'none'} {ev(text)}")
 
 
 def code_change(c):
@@ -89,9 +143,11 @@ def config_change(c):
     c.check("container serves new config", "config=mode=cfg2" in text, ev(text))
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2",
                                                     template_root=True))
+    symptom22 = rc != 0 and "app.conf.j2" in out + err and "does not exist" in out + err
     c.check("config template at tree root renders at start (#22)", rc == 0, ev(out, err),
             defect="#22: _render_source does not stage templates/ outside .guarden, so a "
-                   "start re-render from home fails for the root templates/ layout")
+                   "start re-render from home fails for the root templates/ layout"
+            if symptom22 else None)
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
     text = wait_body(c, "shop-staging", ["config=mode=cfg2"], timeout=120)
     c.check("restored .guarden template layout serves", rc == 0 and "config=mode=cfg2" in text,
@@ -104,20 +160,22 @@ def plain_var(c):
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     c.check("plain var poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["plain=hello-1"])
-    S["tokfp"] = fp_line(text, "tokfp")
-    c.check("container plain var and token fingerprint",
-            "plain=hello-1" in text and bool(S["tokfp"]), ev(text))
+    c.check("container plain var and exact token fingerprint",
+            "plain=hello-1" in text and fp_line(text, "tokfp") == fingerprint("tok-value-1"),
+            ev(text))
 
 
 def plain_remove(c):
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
     c.check("remove-var poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "plain=none"], timeout=120)
+    unit = cat(c, HOME + "shop-staging/home/.config/containers/systemd/web.container")
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
     rc2, out2, err2 = c.vm.run(["systemd-creds", "decrypt", "--with-key=host", blob], timeout=60)
-    c.check("plain var and token request gone, still serving; planted blob remains in creds",
+    c.check("plain var and token request gone from unit, still serving; blob remains in creds",
             "plain=none" in text and not fp_line(text, "tokfp")
-            and rc2 == 0 and out2.strip() == "tok-value-1", ev(text, out2, err2))
+            and "Secret=API_TOKEN" not in unit and "Environment=PLAIN" not in unit
+            and rc2 == 0 and out2.strip() == "tok-value-1", ev(text, unit, out2, err2))
 
 
 def gate(c):
@@ -128,13 +186,18 @@ def gate(c):
     c.check("gate blocked naming key",
             'state = "blocked"' in text and "DB_PASSWORD" in text, ev(text))
     rc, out, err = c.vm.run(["weedr", "service", "start", "shop-production"], timeout=120)
-    c.check("start refuses gated naming key+command", rc == 1 and "DB_PASSWORD" in out + err
-            and "weedr secret set" in out + err and "125" not in out + err
-            and "Traceback" not in out + err, ev(out, err))
+    exact = "weedr secret set shop-production DB_PASSWORD"
+    c.check("start refuses gated naming key+exact plant command", rc == 1 and exact in out + err
+            and "125" not in out + err and "Traceback" not in out + err, ev(out, err))
     R(c, ["weedr", "secret", "set", "shop-production", "DB_PASSWORD"], "plant example value",
       input="changeme\n", timeout=120)
     rc, out, err = c.vm.run(["weedr", "service", "start", "shop-production"], timeout=120)
-    c.check("example value still blocked", rc == 1, ev(out, err))
+    reason = re.search(r'reason = "[^"]*"', reg(c, "shop-production"))
+    example_named = "changeme" in (out + err) or "example" in (out + err).lower()
+    c.check("example value still blocked naming the example cause",
+            rc == 1 and example_named and "125" not in out + err and "Traceback" not in out + err
+            and reason and ("changeme" in reason.group(0) or "example" in reason.group(0).lower()),
+            ev(out, err, reason.group(0) if reason else "no gate reason"))
     match = re.search(r"\[publication\]\nweb = (\d+)", reg(c, "shop-production"))
     rc = 1
     if match:
@@ -144,30 +207,37 @@ def gate(c):
             bool(match) and rc != 0, f"publication={match.group(1) if match else 'MISSING'}")
 
 
+def secretsdata(c, svc):
+    path = HOME + f"{svc}/home/.local/share/containers/storage/secrets/filedriver/secretsdata.json"
+    return cat(c, path)
+
+
 def plant_start(c):
     rc, out, err = c.vm.run(["weedr", "secret", "set", "shop-production", "DB_PASSWORD"],
                             input="prod-secret-1\n", timeout=120)
     c.check("plant real secret", rc == 0 and "planted DB_PASSWORD" in out, ev(out, err))
+    store = secretsdata(c, "shop-production")
+    c.check("materialised synchronously on plant return (new value in, example out)",
+            rc == 0 and b64("prod-secret-1") in store and b64("changeme") not in store,
+            ev(store))
     blob = "/etc/guarden/creds/shop-production/DB_PASSWORD.cred"
-    rc, out, err = c.vm.run(f"stat -c '%a' {blob} /etc/guarden/creds/shop-production; "
-                            f"systemd-creds decrypt --with-key=host {blob}", timeout=60)
-    words = out.split()
-    c.check("blob 0600 dir 0700 decrypts with host key",
-            rc == 0 and words[:2] == ["600", "700"] and "".join(words[2:]) == "prod-secret-1",
-            ev(out, err))
-    rc, out, err = c.vm.run(["grep", "-rl", "prod-secret-1", "/etc/guarden/services",
-                             HOME + "shop-production/home/etc",
-                             HOME + "shop-production/home/.config",
-                             "/var/lib/guarden/registry"], timeout=120)
-    c.check("no plaintext outside credential store", rc == 1, ev(out, err))
-    rc, out, err = podman_as(c, "shop-production", "secret", "ls")
-    c.check("secret materialised synchronously", rc == 0 and "DB_PASSWORD" in out, ev(out, err))
+    rc, out, err = c.vm.run(["stat", "-c", "%a", blob, "/etc/guarden/creds/shop-production"],
+                            timeout=60)
+    c.check("blob 0600 dir 0700", rc == 0 and out.split() == ["600", "700"], ev(out, err))
+    rc, out, err = c.vm.run(["systemd-creds", "decrypt", "--with-key=host", blob], timeout=60)
+    c.check("blob decrypts with host key to planted value",
+            rc == 0 and out.strip() == "prod-secret-1", ev(out, err))
+    rc, out, err = c.vm.run(["grep", "-rl", "prod-secret-1", "/etc/guarden", "/var/lib/guarden",
+                             "/usr/lib/guarden"], timeout=300)
+    c.check("no plaintext under guarden roots outside credential store",
+            rc == 1 and not out.strip(), ev(out, err))
     R(c, ["weedr", "service", "start", "shop-production"], "production starts after plant",
       timeout=300)
     text = wait_body(c, "shop-production", ["version=vprod"])
-    S["dbfp"] = fp_line(text, "dbfp")
-    c.check("production serves with fingerprint",
-            "version=vprod" in text and bool(S["dbfp"]), ev(text))
+    c.must("version=vprod" in text and fp_line(text, "dbfp") == fingerprint("prod-secret-1"),
+           f"baseline fingerprint wrong, rotation has no known baseline: {ev(text)}")
+    c.check("production serves exact secret fingerprint (baseline for rotation)",
+            fp_line(text, "dbfp") == fingerprint("prod-secret-1"), ev(text))
 
 
 def rotate(c):
@@ -175,35 +245,40 @@ def rotate(c):
       input="prod-secret-2\n", timeout=120)
     R(c, ["weedr", "service", "restart", "shop-production"], "restart after rotate", timeout=300)
     text = wait_body(c, "shop-production", ["version=vprod"])
-    new = fp_line(text, "dbfp")
-    c.check("fingerprint changed on rotation", bool(new) and new != S["dbfp"],
-            f"old={S['dbfp']} new={new} {ev(text)}")
-    S["dbfp"] = new
+    store = secretsdata(c, "shop-production")
+    c.check("rotation: exact new fingerprint, old value gone from store",
+            fp_line(text, "dbfp") == fingerprint("prod-secret-2")
+            and b64("prod-secret-2") in store and b64("prod-secret-1") not in store,
+            ev(text, store))
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod2", db=True))
     c.check("gated redeploy poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-production", ["version=vprod2", "marker=vprod"], timeout=120)
-    c.check("gated redeploy live, secret and marker kept",
+    c.check("gated redeploy live, exact secret and marker kept",
             "version=vprod2" in text and "marker=vprod" in text
-            and fp_line(text, "dbfp") == S["dbfp"], ev(text))
+            and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
 
 
 def worker_add(c):
     rc, out, err, _ = next_sha(c, "main", staging_tree(worker=True))
     c.check("worker poke rc", rc == 0, ev(out, err))
     units = HOME + "shop-staging/home/.config/containers/systemd"
-    rc, out, err = c.vm.run(["find", units, "-maxdepth", "1", "-name", "*.pod"], timeout=30)
-    c.check("exactly one pod unit", rc == 0 and len(out.splitlines()) == 1, ev(out, err))
+    rc, out, err = c.vm.run(["find", units, "-maxdepth", "1", "-name", "shop.pod"], timeout=30)
+    c.check("exactly the shop.pod unit", rc == 0 and len(out.splitlines()) == 1, ev(out, err))
     for name in ("web", "worker"):
         unit = cat(c, f"{units}/{name}.container")
-        c.check(f"{name} in pod only", "Pod=" in unit
+        c.check(f"{name} in shop pod only", "Pod=shop.pod" in unit
                 and "Network=" not in unit and "PublishPort=" not in unit, ev(unit))
+    last = []
 
     def dial():
-        rc2, out2, _ = podman_as(c, "shop-staging", "exec", "shop-staging-worker",
-                                 "wget", "-qO-", "http://127.0.0.1:8080/")
+        rc2, out2, err2 = podman_as(c, "shop-staging", "exec", "shop-staging-worker",
+                                    "wget", "-qO-", "http://127.0.0.1:8080/")
+        last.append((rc2, out2, err2))
         return out2 if rc2 == 0 and "version=v2" in out2 else None
     text = c.wait_for(dial, timeout=120) or ""
-    c.check("worker dials web in pod", "version=v2" in text, ev(text))
+    rc2, out2, err2 = last[-1] if last else (None, "", "")
+    c.check("worker dials web in pod", "version=v2" in text,
+            f"last rc={rc2} {ev(out2, err2, text)}")
 
 
 def worker_remove(c):
@@ -211,34 +286,46 @@ def worker_remove(c):
     c.check("remove worker poke rc", rc == 0, ev(out, err))
     units = HOME + "shop-staging/home/.config/containers/systemd"
     rc1 = c.vm.run(["test", "!", "-e", f"{units}/worker.container"], timeout=30)[0]
-    rc2, out, err = podman_as(c, "shop-staging", "ps", "-a", "--format", "{{.Names}} {{.State}}")
-    worker_states = [ln.split()[-1] for ln in out.splitlines() if "worker" in ln]
-    c.check("worker unit gone and container not running", rc1 == 0 and rc2 == 0
-            and all(s != "running" for s in worker_states), ev(out, err),
+    _, listing, _ = c.vm.run(["ls", units], timeout=30)
+    c.check("worker unit file gone", rc1 == 0,
+            f"test_rc={rc1} units dir: {' '.join(listing.split())}",
+            defect="#20: removing a container does not prune its unit file" if rc1 != 0 else None)
+    rc2, out, err = podman_as(c, "shop-staging", "ps", "-a", "--format", "{{.Names}}")
+    listed = "shop-staging-worker" in out
+    c.check("podman ps -a does not list the worker", rc2 == 0 and not listed, ev(out, err),
             defect="#20: removing a container from the source prunes its unit but leaves the "
-                   "container running in the pod")
+                   "container listed (running) in the pod" if listed and rc2 == 0 else None)
     text = wait_body(c, "shop-staging", ["version=v2"])
     c.check("web still serves after worker removal", "version=v2" in text, ev(text))
 
 
 def broken(c):
-    before_info = info(c, "shop-staging")
+    ok0, before_info = info(c, "shop-staging")
+    oki0, before_img = image_id(c, "shop-staging")
     match = re.search(r'deployed_sha = "([^"]+)"', reg(c, "shop-staging"))
     before_sha = match.group(1) if match else ""
     files = dict(staging_tree())
     files["Containerfile"] = BROKEN_FILE
     rc, out, err, _ = next_sha(c, "main", files)
-    c.check("broken Containerfile poke refused", rc != 0, f"rc={rc} {ev(out, err)}")
+    c.check("broken Containerfile poke refused rc=1 naming podman build",
+            rc == 1 and "podman build" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree(
         "shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, broken_manifest=True))
-    c.check("broken manifest poke refused", rc != 0, f"rc={rc} {ev(out, err)}")
+    c.check("broken manifest poke refused rc=2 naming boguskey",
+            rc == 2 and "boguskey" in out + err, f"rc={rc} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=90)
     c.check("old version serving, data intact",
             "version=v2" in text and "marker=v1" in text, ev(text))
-    match = re.search(r'deployed_sha = "([^"]+)"', reg(c, "shop-staging"))
-    c.check("deployed_sha unchanged", bool(match) and match.group(1) == before_sha, before_sha)
-    c.check("container and image unchanged by broken deploys",
-            info(c, "shop-staging") == before_info, before_info)
+    after_sha = re.search(r'deployed_sha = "([^"]+)"', reg(c, "shop-staging"))
+    after_sha = after_sha.group(1) if after_sha else "none"
+    c.check("deployed_sha unchanged", after_sha == before_sha and bool(before_sha),
+            f"before={before_sha} after={after_sha}")
+    ok1, after_info = info(c, "shop-staging")
+    oki1, after_img = image_id(c, "shop-staging")
+    c.check("container and :latest image unchanged by broken deploys",
+            ok0 and ok1 and oki0 and oki1 and after_info == before_info
+            and after_img == before_img,
+            f"info ok={ok0}/{ok1} {before_info} -> {after_info}; image {before_img} -> {after_img}")
 
 
 def ownership(c):
@@ -254,33 +341,47 @@ def add_edit(c):
     R(c, ["weedr", "secret", "set", "shop-staging", "DB_PASSWORD"],
       "plant staging db for add source", input="prod-secret-1\n", timeout=120)
     home = HOME + "shop-production/home"
-    wants = "home/.config/systemd/user/default.target.wants"
+    saved = {f"{home}/.guarden/service.yml": cat(c, f"{home}/.guarden/service.yml"),
+             f"{home}/.guarden/quadlet/web.container":
+                 cat(c, f"{home}/.guarden/quadlet/web.container")}
+    S["prod_hashes"] = {p: fingerprint(t) for p, t in saved.items()}
+    S["prod_saved"] = saved
+    wants = ".config/systemd/user/default.target.wants"
     R(c, f"sed -i 's|localhost/shop-web:latest|localhost/shop-web:edited|g' "
          f"{home}/.guarden/service.yml {home}/.guarden/quadlet/web.container && "
          f"sed -i 's|services/shop-production/home|services/shop-staging/home|g' "
          f"{home}/.guarden/quadlet/web.container && "
          f"sed -i '/^Environment=PLAIN=/d' {home}/.guarden/quadlet/web.container && "
          f"printf '\\nEnvironment=PLAIN=edited-2\\n' >> {home}/.guarden/quadlet/web.container && "
-         f"rm -rf {home}/{wants} /var/lib/guarden/services/shop-staging/{wants}",
+         f"rm -rf {home}/{wants} {HOME}shop-staging/home/{wants}",
       "edit source service tree", timeout=60)
     R(c, ["weedr", "service", "add", "shop-staging", "--from", "shop-production"],
       "service add rc", timeout=300)
     unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
-    c.check("edited image tag installed", "localhost/shop-web:edited" in cat(c, unit), "")
+    unit_text = cat(c, unit)
+    image_line = next((ln for ln in unit_text.splitlines() if ln.startswith("Image=")), "none")
+    c.check("edited image tag installed", "Image=localhost/shop-web:edited" in unit_text,
+            f"unit Image line: {image_line}; expected Image=localhost/shop-web:edited")
     R(c, ["weedr", "service", "build", "shop-staging"], "build edited image", timeout=900)
     R(c, ["weedr", "service", "restart", "shop-staging"], "restart staging on edited source",
       timeout=300)
     text = wait_body(c, "shop-staging", ["plain=edited-2"], timeout=120)
     c.check("edited source serving", "plain=edited-2" in text, ev(text))
+    restored = all(c.vm.run(f"cat > {p}", input=t, timeout=60)[0] == 0
+                   for p, t in saved.items())
+    c.check("production source files restored after add", restored, str(list(saved)))
 
 
 def remove_readd(c):
     rc, out, err = c.vm.run(["weedr", "service", "remove", "shop-staging"], timeout=300)
     c.check("remove staging rc", rc == 0 and "removed shop-staging" in out, ev(out, err))
-    user_gone = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[0] != 0
-    gone = user_gone and all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in (
-        HOME + "shop-staging", "/var/lib/guarden/registry/shop-staging.toml"))
-    c.check("user, home, registry gone", gone, "")
+    rc_id = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[0]
+    rc_home = c.vm.run(["test", "!", "-e", HOME + "shop-staging"], timeout=30)[0]
+    rc_reg = c.vm.run(["test", "!", "-e", "/var/lib/guarden/registry/shop-staging.toml"],
+                      timeout=30)[0]
+    gone = rc_id != 0 and rc_home == 0 and rc_reg == 0
+    c.check("user, home, registry gone", gone,
+            f"id_rc={rc_id} home_absent_rc={rc_home} registry_absent_rc={rc_reg}")
     rc, out, err = c.vm.run("find /var/lib/guarden/removed/shop-staging -name marker "
                             "-exec cat {} \\;", timeout=60)
     c.check("data set aside intact (v1)", rc == 0 and out.strip() == "v1", ev(out, err))
@@ -289,10 +390,12 @@ def remove_readd(c):
     c.check("service list names the set-aside copy", rc == 0 and aside_named, ev(out, err))
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     first = (rc, ev(out, err))
+    symptom23 = rc != 0 and ("sd-bus" in out + err or "did not start" in out + err)
     c.check("first poke after re-add works unaided (#23)", rc == 0, ev(out, err),
             defect="#23: first poke after re-adding a removed service fails (recreated user's "
                    "manager not restarted by enable-linger, build sd-bus denied; planted "
-                   "secret not materialised into the new store before start)")
+                   "secret not materialised into the new store before start)"
+            if symptom23 else None)
     if rc != 0:
         uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
         c.vm.run(f"loginctl enable-linger shop-staging; systemctl start user@{uid}.service",
@@ -300,76 +403,84 @@ def remove_readd(c):
         bus = c.wait_for(
             lambda: c.vm.run(["test", "-S", f"/run/user/{uid}/bus"], timeout=10)[0] == 0,
             timeout=120)
-        brc, bout, berr = 1, "", ""
-        for _ in range(6):
-            brc, bout, berr = c.vm.run(["weedr", "service", "build", "shop-staging"], timeout=900)
-            if brc == 0:
-                break
-            c.vm.run(["sleep", "15"], timeout=60)
+        brc, bout, berr = c.vm.run(["weedr", "service", "build", "shop-staging"], timeout=900)
         c.vm.run(["systemctl", "start", "guarden-creds-boot.service"], timeout=180)
         rc, out, err, _ = next_sha(c, "main", staging_tree())
-        out, err = out + f" bus={bus} build_rc={brc} {ev(bout, berr)}", err
-    c.check("re-add poke rc", rc == 0, ev(first[1] if first[0] else "", out, err))
-    if rc != 0:
-        c.vm.run(["systemctl", "start", "guarden-creds-boot.service"], timeout=180)
-        R(c, ["weedr", "service", "start", "shop-staging"], "staging starts after materialiser",
-          timeout=300)
+        note = f"manual repair (manager start+build+creds-boot): bus={bool(bus)} build_rc={brc}"
+        out, err = out + f" {note} {ev(bout, berr)}", err
+    c.check("re-add poke rc after manual repair retry (#23 workaround)", rc == 0,
+            ev(first[1] if first[0] else "", out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "plain=hello-1"], timeout=180)
     c.check("re-added serves with new data (marker is current version)",
             "version=v2" in text and "plain=hello-1" in text and "marker=v2" in text, ev(text))
-    if not S.get("tokfp"):
-        blob0 = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
-        rc0, out0, _ = c.vm.run(["systemd-creds", "decrypt", "--with-key=host", blob0], timeout=60)
-        if rc0 == 0:
-            S["tokfp"] = hashlib.sha256(out0.strip().encode()).hexdigest()
-    newfp = fp_line(text, "tokfp")
-    c.check("secret survives re-add without replant", bool(newfp) and newfp == S.get("tokfp", ""),
-            f"before={S.get('tokfp')} after={newfp}")
+    c.check("secret survives re-add without replant (exact fingerprint)",
+            fp_line(text, "tokfp") == fingerprint("tok-value-1"), ev(text))
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
     rc, out, err = c.vm.run(["systemd-creds", "decrypt", "--with-key=host", blob], timeout=60)
     c.check("staging secret blob intact", rc == 0 and out.strip() == "tok-value-1", ev(out, err))
 
 
 def revoke(c):
-    path = "/var/lib/guarden/registry/shop-staging.toml"
-    before = c.vm.run(["stat", "-c", "%Y", path], timeout=30)[1].strip()
-    pub = K.get("pubkey") or Path(c.vm.workdir / "poke_key.pub").read_text().strip()
-    R(c, ["weedr", "project", "revoke", "shop", pub], "revoke key rc", timeout=120)
+    unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
+    paths = ["/var/lib/guarden/registry/shop-staging.toml", unit]
+    before = c.vm.run(["sha256sum", *paths], timeout=60)[1]
+
+    def hash_paths():
+        text = c.vm.run(["sha256sum", *paths], timeout=60)[1]
+        return {ln.split()[-1]: ln.split()[0] for ln in text.splitlines() if ln.split()}
+
+    before_h = hash_paths()
+    pub = getattr(c, "pubkey", None) or Path(c.vm.workdir / "poke_key.pub").read_text().strip()
+    rc, out, err = c.vm.run(["weedr", "project", "revoke", "shop", pub], timeout=120)
+    c.check("revoke removes exactly one key line", rc == 0 and "revoked one key" in out,
+            f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", staging_tree())
-    c.check("poke with revoked key refused", rc != 0, f"rc={rc} {ev(out, err)}")
-    after = c.vm.run(["stat", "-c", "%Y", path], timeout=30)[1].strip()
-    c.check("registry untouched by revoked poke", after == before, f"{before} -> {after}")
+    c.check("poke with revoked key refused at ssh auth (255, no unpack)",
+            rc == 255 and "Permission denied" in err and "unpacked" not in out,
+            f"rc={rc} {ev(out, err)}")
+    after_h = hash_paths()
+    c.check("registry and unit hashes untouched by revoked poke",
+            after_h == before_h, f"before={before_h} after={after_h} {ev(before)}")
     text = wait_body(c, "shop-staging", ["version=v2"], timeout=60)
     c.check("still serving after revoke", "version=v2" in text, ev(text))
 
 
 def purge(c):
-    rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], timeout=120)
+    rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], input="", timeout=120)
     c.check("purge without terminal refused", rc == 1 and "needs a terminal" in out + err,
             ev(out, err))
     live = HOME + "shop-staging/state/data"
-    c.check("volumes survive refused purge",
-            c.vm.run(["test", "-e", live], timeout=30)[0] == 0, "")
+    rc_live, lst, lst_err = c.vm.run(["ls", "-a", live], timeout=30)
+    c.check("volumes survive refused purge", rc_live == 0,
+            f"ls {live} rc={rc_live}: {ev(lst, lst_err)}")
     snap = c.vm.run("snapper --config shop-staging-data list 2>&1 | tail -n 8; "
                     "snapper list-configs 2>&1 | tail -n 8; "
                     f"ls -a {live}; test -d {live}/.snapshots && echo snapshots-present "
                     "|| echo snapshots-MISSING", timeout=120)[1]
     rc, out, err = c.vm.run(["script", "-qec", shlex.join(
-        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"], timeout=300)
+        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"], input="", timeout=300)
     paths = (live, HOME + "shop-staging/bulk/chainstate", "/etc/snapper/configs/shop-staging-data")
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in paths)
     destroyed = rc == 0 and "destroyed every volume" in out + err and gone
+    symptom21 = (rc != 0 and "Deleting config failed" in out + err
+                 and "snapshots-MISSING" in snap)
     c.check("purge destroys volumes and snapper config", destroyed, ev(out, err, snap),
             defect="#21: purge fails at snapper delete-config after remove+re-add: the reused "
-                   "snapper config's recreated subvolume has no .snapshots directory")
+                   "snapper config's recreated subvolume has no .snapshots directory"
+            if symptom21 else None)
     text = wait_body(c, "shop-production", ["version=vprod2"], timeout=90)
-    c.check("production untouched by purge", "version=vprod2" in text, ev(text))
+    c.check("production untouched by purge (still serving)", "version=vprod2" in text, ev(text))
+    if S.get("prod_hashes"):
+        now = {p: fingerprint(cat(c, p)) for p in S["prod_hashes"]}
+        c.check("production source hashes unchanged since before add_edit",
+                now == S["prod_hashes"], f"before={S['prod_hashes']} now={now}")
 
 
 STEPS = [
-    ("setup install and grant", setup),
+    ("setup install and grant", setup_host),
     ("2.2 first poke serves v1", first_poke),
     ("2.3 no-op redeploy unchanged", noop),
+    ("2.3 concurrent pokes one waits", concurrent),
     ("2.4 code change serves v2", code_change),
     ("2.4 config change rendered and served", config_change),
     ("2.5 plain variable and staging secret", plain_var),

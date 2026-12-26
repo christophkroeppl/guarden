@@ -57,14 +57,13 @@ class VM:
         full = [LXC, "exec", "-T", self.name, "--cwd", "/",
                 "--env", f"PYTHONPATH={VM_REPO}/src", "--env", "GUARDEN_PREFIX=/",
                 "--env", f"GUARDEN_ROOT={VM_REPO}", "--", *argv]
-        rc, out, err = local_run(full, input, timeout)
-        return rc, out, err + (f"timed out: {cmd!r}\n" if rc == 124 and "timed out" in err else "")
+        return local_run(full, input, timeout)
 
-    def ssh_argv(self, key, command, port="22"):
+    def ssh_argv(self, key, command):
         return ["ssh", "-i", str(key), "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                 "-o", f"UserKnownHostsFile={self.workdir / 'known_hosts'}",
                 "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
-                "-p", str(port), f"hose@{self.addr}", command]
+                "-p", "22", f"hose@{self.addr}", command]
 
     def poke(self, key, ref, sha, data, timeout=900):
         return local_run(self.ssh_argv(key, f"poke {ref} {sha}"), data, timeout)
@@ -92,9 +91,8 @@ class Ctx:
 
     def check(self, name, cond, evidence="", defect=None):
         if cond and defect:
-            item = (self.current, name, f"known-defect mark stale, remove it: {defect}")
-            self.step_failures.append(item)
-            self.failures.append(item)
+            self.step_failures.append((self.current, name, f"stale mark, remove it: {defect}"))
+            self.failures.append(self.step_failures[-1])
             return False
         if cond:
             return True
@@ -119,19 +117,24 @@ class Ctx:
 
 
 def lxc_sh(verb, name, timeout=1800):
-    env = dict(os.environ, GUARDEN_LXC_REPO=str(ROOT))
-    return subprocess.run([str(ROOT / "tests" / "lxc.sh"), verb, name],
-                          capture_output=True, timeout=timeout, env=env)
+    argv = [str(ROOT / "tests" / "lxc.sh"), verb, name]
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=timeout,
+                              env=dict(os.environ, GUARDEN_LXC_REPO=str(ROOT)))
+    except subprocess.TimeoutExpired as exc:
+        err = (exc.stderr or b"") + b"error: lxc.sh timed out\n"
+        return subprocess.CompletedProcess(argv, 124, exc.stdout or b"", err)
 
 
 def remove_vm(name):
     done = lxc_sh("remove", name, timeout=600)
     sys.stdout.write(dec(done.stdout))
     sys.stderr.write(dec(done.stderr))
-    _, listing, _ = local_run([LXC, "list", name, "-f", "csv", "-c", "n"], timeout=60)
+    rc, listing, _ = local_run([LXC, "list", name, "-f", "csv", "-c", "n"], timeout=60)
     alive = name in [line.strip() for line in listing.splitlines()]
-    if done.returncode or alive:
-        print(f"error: VM {name} not removed rc={done.returncode} alive={alive}", file=sys.stderr)
+    if done.returncode or rc != 0 or alive:
+        print(f"error: VM {name} remove unverified rc={done.returncode} list_rc={rc} alive={alive}",
+              file=sys.stderr)
         return False
     return True
 
@@ -164,27 +167,29 @@ def load_scenario(pattern):
 
 def main(argv=None):
     parser = argparse.ArgumentParser()
-    parser.add_argument("scenario")
-    parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--vm")
-    parser.add_argument("--from", dest="from_step")
+    for dest, kw in (("scenario", {}), ("--keep", {"action": "store_true"}), ("--vm", {}),
+                     ("--from", {"dest": "from_step"})):
+        parser.add_argument(dest, **kw)
     args = parser.parse_args(argv)
     steps = load_scenario(args.scenario).STEPS
+    if args.from_step and not any(args.from_step in n for n, _ in steps):
+        print(f"error: --from {args.from_step!r} matches no step", file=sys.stderr)
+        return 2
     name = args.vm or f"scen-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
     if len(name) > 63:
         print(f"error: VM name {name!r} exceeds 63 characters", file=sys.stderr)
         return 2
     base = Path(tempfile.gettempdir()) / "guarden-scenarios" / name
     base.mkdir(parents=True, exist_ok=True)
-    vm = VM(name, base)
-    ctx = Ctx(vm)
+    ctx = Ctx(vm := VM(name, base))
 
     def on_signal(signum, frame):
         raise KeyboardInterrupt(signum)
 
-    old = {s: signal.signal(s, on_signal) for s in (signal.SIGINT, signal.SIGTERM)}
+    old = {s: signal.signal(s, on_signal) for s in
+           (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)}
     started, fatal, ran, reached = time.time(), "", set(), args.from_step is None
-    remove_failed = False
+    remove_failed, created = False, False
     try:
         if not args.vm:
             done = lxc_sh("cut", name)
@@ -192,6 +197,7 @@ def main(argv=None):
             if done.returncode != 0:
                 print(f"error: cannot cut VM {name}", file=sys.stderr)
                 return 1
+            created = True
         if not vm.wait_ready():
             return 1
         print(f"VM {name} at {vm.addr}", flush=True)
@@ -226,23 +232,30 @@ def main(argv=None):
         print(f"error: interrupted by signal {exc.args}", file=sys.stderr)
         fatal = fatal or "interrupted"
     finally:
+        if created and not args.keep:
+            for sig in old:
+                signal.signal(sig, signal.SIG_IGN)
+            try:
+                remove_failed = not remove_vm(name)
+            except Exception as exc:
+                print(f"error: removing VM {name} failed: {exc}", file=sys.stderr)
+                remove_failed = True
+        elif args.keep:
+            print(f"kept VM {name} (remove with tests/lxc.sh remove {name})", flush=True)
+        else:
+            print(f"preserved VM {name} (not created by this run)", flush=True)
         for sig, prev in old.items():
             signal.signal(sig, prev)
-        if args.keep:
-            print(f"kept VM {name} (remove with tests/lxc.sh remove {name})", flush=True)
-        elif not remove_vm(name):
-            remove_failed = True
     names = [n for n, _ in steps]
     idx = next((i for i, n in enumerate(names) if args.from_step and args.from_step in n), 0)
     not_ran = [n for n in names[idx:] if n not in ran]
-    print(f"summary: steps={len(ran)}/{len(steps)} failed_checks={len(ctx.failures)} "
-          f"known_defects={len(ctx.defects)} not_ran={len(not_ran)} "
-          f"duration={time.time() - started:.1f}s", flush=True)
-    for n in not_ran:
-        print(f"  not-run step: {n}", flush=True)
+    print(f"summary: steps={len(ran)}/{len(steps)} failed={len(ctx.failures)} "
+          f"def={len(ctx.defects)} lost={len(not_ran)} t={time.time()-started:.1f}s", flush=True)
+    print("  not-run steps: " + ", ".join(not_ran), flush=True) if not_ran else None
     for step_name, check_name, evidence in ctx.defects:
         print(f"  KNOWN-DEFECT {step_name} :: {check_name}: {evidence}", flush=True)
-    print(f"VM {name} {'kept' if args.keep else 'removed'}", flush=True)
+    state = "preserved" if not created else "kept" if args.keep else "removed"
+    print(f"VM {name} {state}", flush=True)
     return 1 if (ctx.failures or not_ran or fatal or remove_failed) else 0
 
 
