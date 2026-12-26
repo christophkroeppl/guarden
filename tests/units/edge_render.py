@@ -326,6 +326,7 @@ class EdgeRenderTest(unittest.TestCase):
                     return firewall._cloudflare_ranges()
 
         with self.subTest(protects="ranges IPv4 only, fails closed"):
+            self.assertEqual(ranges("\n173.245.48.0/20\n2606:4700::/32\n"), ["173.245.48.0/20"])
             with self.assertRaises(errors.GuardenError):
                 ranges("2606:4700::/32\n")
         svc = modules.Service("traefik-production", (), True, "", "warpsecure")

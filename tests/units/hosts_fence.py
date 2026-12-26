@@ -30,6 +30,7 @@ class HostsFenceTest(unittest.TestCase):
             ("wildcard refused", b"10.0.2.2 *.example.com\n"),
             ("trailing dot refused", b"10.0.2.2 example.com.\n"),
             ("control char refused", b"10.0.2.2 web.example\x01\n"),
+            ("CR separator refused", b"10.0.2.2 web.example\r10.0.2.2 evil.example\n"),
             ("separator in comment refused", b"# note\x0bhere\n10.0.2.2 web.example\n"),
         ]
         dup = b"10.0.2.2 web.example\n10.0.2.2 Web.Example\n"

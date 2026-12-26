@@ -30,6 +30,7 @@ class CreatorTest(unittest.TestCase):
         self.assertEqual(creator.validate_port("65535"), 65535)
         bad = [
             ("bad name", creator.validate_name, ["my/app", "my..app", "MyApp", ""]),
+            ("bad port", creator.validate_port, ["0", "65536", "http", ""]),
             ("bad volume", creator.validate_volume, ["data/x", "Data"]),
             ("bad key", creator.validate_key, ["1PASSWORD", "DB-PASSWORD"]),
             ("bad image", creator.validate_image, ["-rf", "../etc/passwd", "img;rm x"]),
@@ -118,6 +119,7 @@ class CreatorTest(unittest.TestCase):
                     stage = creator.stage_tree(tree)
                     self.assertEqual(stage.stat().st_mode & 0o777, 0o755)
                     self.assertEqual((stage / ".guarden").stat().st_mode & 0o777, 0o755)
+                    self.assertEqual((stage/".guarden"/"service.yml").stat().st_mode & 0o777, 0o644)
                     creator.drop_tree(stage)
                     self.assertFalse(stage.exists())
 
@@ -138,6 +140,7 @@ class CreatorTest(unittest.TestCase):
                      ("unit_active", "container_running", "publication_listening")}
             with mock.patch.multiple(creator, **mocks):
                 checks = creator.verify("myapp", "web", "myapp-web", 20001)
+            self.assertEqual(len(checks), 3)
             self.assertTrue(all(c.ok for c in checks))
         rows = [
             ("loopback listener passes", "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\n", True),
