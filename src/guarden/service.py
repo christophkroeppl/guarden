@@ -24,7 +24,6 @@ renamed is a data problem and not a cosmetic one.
 
 from __future__ import annotations
 
-import errno
 import json
 import os
 import re
@@ -54,6 +53,7 @@ from guarden import (
     publications,
     registry,
     render,
+    servicetree,
     tool,
     units,
     unitsource,
@@ -95,6 +95,7 @@ BUILD_EXCLUSIONS = (
 BUILD_IGNORE_NAMES = (".containerignore", ".dockerignore")
 BUILD_MARKER = "# guarden: the podman store and the rendered units are never in the build context"
 IGNORE_MODE = 0o644
+SOURCE_DIRECTORY_MODE = 0o755
 
 
 @dataclass(frozen=True)
@@ -507,9 +508,7 @@ def create(
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
     if manifest_path != base_manifest_path and manifest_path.is_file():
         home_manifest = paths.service_home(resolved.name) / ".guarden" / "service.yml"
-        home_manifest.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(manifest_path, home_manifest, follow_symlinks=False)
-        conf.set_owner(home_manifest, owner)
+        servicetree.copy(manifest_path, home_manifest, owner, from_anywhere=True)
     _resolve_home_manifests(paths.service_home(resolved.name), config.domain)
 
     with conf.lock("overrides"):
@@ -790,12 +789,11 @@ def create_service(
     _make_tree(resolved.name, owner, resolved.escaped_ref)
 
     quadlet_dir = units_dir(resolved.name, resolved.escaped_ref)
-    quadlet_dir.mkdir(parents=True, exist_ok=True)
+    servicetree.make_directory(quadlet_dir, owner)
     for path in sorted(template_dir.rglob("*")):
         if path.is_file():
             target = quadlet_dir / path.relative_to(template_dir)
-            units.own_directory(target.parent, owner, paths.service_home(resolved.name))
-            conf.write_file(target, path.read_text(encoding="utf-8"), TREE_MODE, owner)
+            servicetree.write(target, path.read_text(encoding="utf-8"), TREE_MODE, owner)
 
     record = registry.Registry(
         service=resolved.name,
@@ -1151,7 +1149,8 @@ def _repair(record, resolved) -> list[str]:
     says, so the deploy exits `0` and the operator sees what was corrected.
     """
     owner = units.owner_of(record)
-    repaired = units.repair_unit_dirs(record.service, owner, sorted(record.instances))
+    repaired = volumes.give_back(record.service, record, owner)
+    repaired += units.repair_unit_dirs(record.service, owner, sorted(record.instances))
     removed = units.drop_legacy_order(record.service, sorted(record.instances))
     lines = [f"repaired {path} to the service's own" for path in repaired]
     lines += [f"removed {path}" for path in removed]
@@ -1187,7 +1186,6 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
     production service.
     """
     tree = paths.service_tree(name)
-    tree.mkdir(parents=True, exist_ok=True)
     directories = [
         paths.service_home(name),
         paths.unit_dir(name),
@@ -1202,19 +1200,14 @@ def _make_tree(name: str, owner: tuple[int, int], escaped_ref: str | None = None
             paths.instance_tree(name, escaped_ref) / volumes.BULK,
         ]
     for directory in directories:
-        directory.mkdir(parents=True, exist_ok=True)
+        servicetree.make_directory(directory, owner)
     home = paths.service_home(name)
 
     def excluded(relative: Path) -> bool:
         absolute = tree / relative
         return paths.SNAPSHOTS in absolute.parts or _in_podman_store(absolute, home)
 
-    for path in _tree_paths(tree, excluded):
-        if path.is_symlink():
-            conf.set_owner(path, owner, follow=False)
-            continue
-        conf.set_owner(path, owner)
-        os.chmod(path, TREE_MODE)
+    servicetree.own_tree(tree, owner, TREE_MODE, excluded)
 
 
 def _check_volume_owners(manifest, name: str, granted) -> None:
@@ -1278,7 +1271,6 @@ def _apply_volume_owners(manifest, name: str, granted,
         notes += volumes.own_tree(
             paths.mount_source(name, declared[volume], volume, escaped_ref),
             pair,
-            base=paths.mount_base(name, escaped_ref),
         )
     return notes
 
@@ -1353,14 +1345,19 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
     ignore file is a second thing and is written at BUILD time
     (`weedr._build`), because the home's store grows after this copy and a
     copy-time exclusion would be a statement about the past.
+
+    **A link is carried and never followed**, on either side: the source is a
+    tree a POKE brought in or another service's home, and the target is the
+    service's own.
     """
-    home = paths.service_home(name)
-    _copy_tree(directory, home)
-    for path in _tree_paths(home):
-        if path.is_symlink():
-            conf.set_owner(path, owner, follow=False)
-            continue
-        conf.set_owner(path, owner)
+    servicetree.copy(
+        directory,
+        paths.service_home(name),
+        owner,
+        skip=_excluded_from_source,
+        directory_mode=SOURCE_DIRECTORY_MODE,
+        from_anywhere=True,
+    )
 
 
 _PODMAN_STORE_PARTS = paths.PODMAN_STORE.parts
@@ -1410,41 +1407,6 @@ def _excluded_from_source(relative: Path) -> bool:
     return False
 
 
-def _copy_tree(directory: Path, home: Path) -> None:
-    """The source tree into the home, minus the subtrees that are not the
-    source's.
-
-    **A link is not dereferenced, and one is carried rather than copied.** The
-    source is a tree a POKE brought in, so it is untrusted, and `copytree`
-    follows links by default — which would copy a target's bytes into the
-    service's home. The copy carries the link instead.
-
-    **The podman store and the podman configuration are not copied.** The
-    store is podman's own (it holds the image layers and the per-user secret
-    database), and the configuration directory holds the RENDERED units of
-    the service the tree was read from — neither is the source's, and a tree
-    read from a service's own home carries both.
-
-    **The `.snapshots` subtree is not copied**, for the reason the service
-    walk skips it: snapper's subvolumes are read-only, and a build context
-    that carried one is a context `podman build` cannot copy.
-    """
-    for path in sorted(_tree_paths(directory)):
-        relative = path.relative_to(directory)
-        target = home / relative
-        if path.is_symlink():
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target, follow_symlinks=False)
-            continue
-        if path.is_dir():
-            target.mkdir(parents=True, exist_ok=True)
-            continue
-        if not path.is_file():
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target, follow_symlinks=False)
-
-
 def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     """Guarden's exclusion into the context's own ignore file, for both of the
     names podman reads.
@@ -1492,12 +1454,12 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     source_lines: list[str] = []
     seen: set[str] = set()
     for name in BUILD_IGNORE_NAMES:
-        path = home / name
-        if not path.is_file():
+        content = servicetree.read(home / name)
+        if content is None:
             continue
         try:
-            body = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            body = content.decode("utf-8")
+        except UnicodeDecodeError:
             continue
         for line in _source_ignore_lines(body):
             if line not in seen:
@@ -1505,7 +1467,7 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
                 source_lines.append(line)
     for name in BUILD_IGNORE_NAMES:
         body = "\n".join([*source_lines, *guarden_lines]) + "\n"
-        conf.write_file(home / name, body, IGNORE_MODE, owner)
+        servicetree.write(home / name, body, IGNORE_MODE, owner)
 
 
 def _source_ignore_lines(body: str) -> list[str]:
@@ -1636,23 +1598,17 @@ def _manifest_file_stat(path: Path) -> os.stat_result | None:
 
 
 def _read_manifest_text(path: Path) -> str:
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise errors.GuardenError(
-                f"the manifest {path} is a symbolic link; a manifest must be a regular file"
-            ) from exc
+    content = servicetree.read(path)
+    if content is None:
         raise errors.GuardenError(
-            f"the manifest {path} could not be read: {exc.strerror}"
+            f"the manifest {path} is gone or not a regular file", errors.HOST_NOT_AS_ASSUMED
+        )
+    try:
+        return content.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(
+            f"the manifest {path} is not UTF-8: {errors.oneline(str(exc))}"
         ) from exc
-    with os.fdopen(fd, encoding="utf-8") as stream:
-        try:
-            return stream.read()
-        except UnicodeDecodeError as exc:
-            raise errors.GuardenError(
-                f"the manifest {path} is not UTF-8: {errors.oneline(str(exc))}"
-            ) from exc
 
 
 def _resolve_manifest_domain(path: Path, domain: str) -> None:
@@ -1663,12 +1619,7 @@ def _resolve_manifest_domain(path: Path, domain: str) -> None:
     updated = manifest_mod.resolve_route_hosts(text, path, domain)
     if updated == text:
         return
-    conf.write_file(
-        path,
-        updated,
-        stat.S_IMODE(info.st_mode),
-        (info.st_uid, info.st_gid),
-    )
+    servicetree.write(path, updated, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid))
 
 
 def _refuse_symlinked_manifests(root: Path) -> None:
@@ -1790,20 +1741,16 @@ def _render_source(directory: Path) -> Iterator[Path]:
         yield directory
         return
     relative = directory.relative_to(paths.SERVICES)
-    parent = paths.LIB / "render-source" / relative.parts[0]
+    parent = paths.RENDER_SOURCE / relative.parts[0]
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
     stage = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=parent))
     try:
-        for relative_input in (".guarden", "compose.yaml", *BUILD_INPUTS):
-            source = directory / relative_input
-            target = stage / relative_input
-            if source.is_dir():
-                shutil.copytree(source, target, symlinks=True)
-            elif source.is_file():
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target, follow_symlinks=False)
+        present = servicetree.names(directory)
+        for relative_input in (".guarden", "compose.yaml", *map(str, BUILD_INPUTS)):
+            if relative_input in present:
+                servicetree.copy(directory / relative_input, stage / relative_input, (0, 0))
         for path in [stage, *sorted(stage.rglob("*"))]:
             if path.is_symlink():
                 raise errors.GuardenError(
@@ -1912,8 +1859,8 @@ def ensure_volumes(
 
     Idempotent: volumes that already exist are left alone. State volumes get
     btrfs subvolumes + snapper configs; bulk volumes get plain subvolumes.
-    The owner comes from the record's keep-id pair, and retention from the
-    track's defaults.
+    They belong to the service user, and retention comes from the track's
+    defaults.
     """
     homes = [paths.service_home(name)]
     if escaped_ref:
@@ -1930,7 +1877,7 @@ def ensure_volumes(
         return
 
     retention = volumes.retention_from(track, overrides_mod.Overrides())
-    owner = (record.owner_uid or 0, record.owner_gid or 0)
+    owner = units.owner_of(record)
 
     for vol in manifest.state:
         target = paths.volume(name, volumes.SUBVOLUME, vol, escaped_ref)
@@ -2784,17 +2731,18 @@ def _remove_service(resolved, record, now: str) -> list[str]:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
+    volumes.refuse_planted(resolved.name, record)
     printed = [f"removed {resolved.name}"]
     stop_units(resolved.name)
 
     when = _stamp(now)
     for volume in record.volume_list():
         source = paths.volume(resolved.name, volume.kind, volume.name)
-        if not source.exists():
+        if not servicetree.is_directory(source):
             continue
         target = paths.removed(resolved.name, when, volume.name)
         target.parent.mkdir(parents=True, exist_ok=True)
-        os.rename(source, target)
+        servicetree.move(source, target)
         printed.append(f"moved the {volume.kind} volume {volume.name} to {target}")
 
     users.destroy(resolved.name, record.uid)
@@ -2802,7 +2750,7 @@ def _remove_service(resolved, record, now: str) -> list[str]:
     printed += [
         f"removed {path}" for path in units.drop_legacy_order(resolved.name, [])
     ]
-    _drop(paths.service_tree(resolved.name))
+    servicetree.remove(paths.service_tree(resolved.name))
     _drop(paths.ETC_SERVICES / resolved.name)
     _drop(paths.SHARED / resolved.name)
     basicauth_mod.drop(resolved.name)
