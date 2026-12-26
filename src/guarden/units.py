@@ -480,7 +480,9 @@ def _sweep_stale_units(
             (".pod", pod_stems, stale_pods),
         ):
             rendered_entries = {
-                f"{entry_stem(stem, escaped_ref)}{suffix}" for stem in stems
+                f"{entry_stem(stem, ref)}{suffix}"
+                for stem in stems
+                for ref in record.instances
             }
             for path in sorted(service_dir.glob(f"*{suffix}")):
                 if (

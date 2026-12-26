@@ -1,4 +1,4 @@
-"""Stale module-unit sweep and no-checkout installed-file manifest behavior."""
+"""Stale-unit sweep and no-checkout installed-file manifest behavior."""
 
 from __future__ import annotations
 
@@ -123,12 +123,12 @@ class SweepHarness(unittest.TestCase):
                 side_effect=lambda service, *argv: [str(part) for part in argv],
             ),
         ):
-            units._sweep_stale_module_units(
-                self.source,
+            units._sweep_stale_units(
                 "cloudflared-production",
                 ref,
                 record,
                 rendered,
+                set(),
                 [],
             )
         return calls
@@ -341,12 +341,12 @@ class SweepHarness(unittest.TestCase):
                 side_effect=lambda service, *argv: [str(part) for part in argv],
             ),
         ):
-            units._sweep_stale_module_units(
-                self.source,
+            units._sweep_stale_units(
                 "cloudflared-production",
                 None,
                 record,
                 {"cloudflared-production.container"},
+                set(),
                 [],
             )
         self.assertFalse(any("systemctl" in call and "restart" in call for call in calls))
