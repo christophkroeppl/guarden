@@ -306,6 +306,22 @@ assert_file_exists "$prev_home/.config/containers/systemd/extra-r1.container"
 podman_ps $prev
 assert_stdout_has "$prev-extra-7231"
 assert_stdout_has "$prev-worker-r1 "
+cstaged=/var/lib/guarden/staging/life/eeee006
+mkdir -p "$cstaged/.guarden/quadlet"
+seed "$cstaged/.guarden/service.yml" \
+    "project: life" "units: .guarden/quadlet/" "state:" "  - data"
+seed "$cstaged/.guarden/quadlet/web.container" \
+    "[Container]" "Image=docker.io/library/alpine:3.20" \
+    "Exec=sleep infinity" "Volume=data:/data"
+seed "$cstaged/.guarden/quadlet/web-r1.container" \
+    "[Container]" "Image=docker.io/library/alpine:3.20" \
+    "Exec=sleep infinity"
+chmod -R a+rX "$cstaged"
+run weedr service ingest $prev --check --from poke life@eeee006
+assert_exit 2
+assert_stderr_has "web-r1"
+podman_ps $prev
+assert_stdout_has "$prev-worker-r1 "
 stage_prev ffff007 0
 run weedr service ingest ${prev}/r1 --from poke life@ffff007
 assert_exit 0

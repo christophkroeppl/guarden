@@ -288,6 +288,28 @@ class SweepHarness(unittest.TestCase):
         )
         self.assertTrue(mirror.exists())
 
+    def test_stale_mirror_is_removed_before_the_instances_own_file(self) -> None:
+        own = self._write_unit(
+            self.service_home / "alpha" / ".config" / "containers" / "systemd",
+            "cloudflared-dns",
+            "cloudflared-production-cloudflared-dns",
+        )
+        mirror = self._write_unit(
+            self.unit_dir,
+            "cloudflared-dns-alpha",
+            "cloudflared-production-cloudflared-dns",
+        )
+        removed: list[Path] = []
+        real_remove = units.servicetree.remove
+
+        def recording(path):
+            removed.append(path)
+            return real_remove(path)
+
+        with mock.patch.object(units.servicetree, "remove", side_effect=recording):
+            self._run_sweep(ref="alpha", instances={"alpha": object()})
+        self.assertLess(removed.index(mirror), removed.index(own))
+
     def test_instance_render_translates_to_instance_unit_stems(self) -> None:
         ref = "alpha"
         instance_units = self.service_home / ref / ".config" / "containers" / "systemd"

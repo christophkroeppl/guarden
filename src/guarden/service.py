@@ -498,6 +498,24 @@ def _create(
         if set(_wanted(manifest, source)) != set(existing.publication):
             converged = False
     if check:
+        if not converged and existing is not None:
+            with _render_source(
+                directory,
+                resolved.track.name,
+                [entry.source for entry in manifest.config_files],
+            ) as staged:
+                if one_service:
+                    _flatten_one_service(
+                        staged, tree, shipped, resolved.track.name, domain=config.domain
+                    )
+                out = units.render_units(staged, resolved.name, resolved.escaped_ref)
+                units._refuse_collisions(
+                    resolved.name,
+                    resolved.escaped_ref,
+                    existing,
+                    {path.name for path in (out / "units").glob("*.container")},
+                    {path.name for path in (out / "units").glob("*.pod")},
+                )
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
         return outcome, None

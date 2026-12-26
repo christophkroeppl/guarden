@@ -625,11 +625,11 @@ def _sweep_stale_units(
             if escaped_ref is None and stem in expected:
                 continue
             found[stem] = None
-            stale[target_dir / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
             if escaped_ref:
                 mirror = service_dir / f"{stem}{suffix}"
                 if stem not in others and servicetree.is_regular(mirror):
                     stale[mirror] = f"{stem}{unit_suffix}"
+            stale[target_dir / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
         homes = (
             [paths.instance_home(service, escaped_ref)]
             if escaped_ref
