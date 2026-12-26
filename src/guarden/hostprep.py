@@ -1221,6 +1221,8 @@ def sysctl_items() -> list[Item]:
         ("net.ipv4.ip_unprivileged_port_start", IP_UNPRIVILEGED_PORT_START),
         ("net.ipv6.conf.all.disable_ipv6", "1"),
         ("net.ipv6.conf.default.disable_ipv6", "1"),
+        # Root's walk over a service's tree relies on it (`servicetree.own_tree`).
+        ("fs.protected_hardlinks", "1"),
     ]
     if zram.knob(config) is not None:
         wanted.append(("vm.swappiness", zram.SWAPPINESS))
@@ -2957,7 +2959,8 @@ def what_for(phase: str) -> str:
                     "packages, the packages the host must not carry, and the pinned releases",
         "storage": "btrfs layout, the snapper value set, the root configuration, the cleanup timer",
         "sysctl": "route_localnet on the ingress interface, IPv6 off, the port threshold, "
-                  "and vm.swappiness when this host asked for a zram device",
+                  "fs.protected_hardlinks, and vm.swappiness when this host asked for a zram "
+                  "device",
         "firewall": "ferm, fail2ban, 10-framework.conf, 20-ingress-nat.conf",
         "install": "guarden into /usr/lib/guarden, the two program users, the derived "
                    "ingress alias, and the zram device when this host asked for one, then "

@@ -211,7 +211,8 @@ class Build:
     `context` and `dockerfile` are relative to the service's tree; the build
     resolves them inside it and refuses an escape. `args` are the Containerfile's
     build arguments -- the market among them -- because a value baked at build
-    time cannot be changed by the container environment.
+    time cannot be changed by the container environment. A context that is a link, or
+    is reached through one, is refused.
     """
 
     container: str
@@ -591,8 +592,8 @@ def _is_declaration(path: Path) -> bool:
         return True
     if _under(resolved, paths.SERVICES):
         return False
-    if _under(resolved, paths.LIB / "render-source"):
-        relative = resolved.relative_to(paths.LIB / "render-source")
+    if _under(resolved, paths.RENDER_SOURCE):
+        relative = resolved.relative_to(paths.RENDER_SOURCE)
         return bool(relative.parts) and relative.parts[0] == "guided"
     return True
 

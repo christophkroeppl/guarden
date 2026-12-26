@@ -25,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from guarden import errors, paths, servicetree, snapper, tool
+from guarden import conf, errors, paths, servicetree, snapper, tool
 
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
@@ -228,7 +228,75 @@ def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
     snapper, which finds a volume by its path and follows a link in it.
     """
     for volume in record.volume_list():
-        servicetree.is_directory(paths.volume(name, volume.kind, volume.name, escaped_ref))
+        target = paths.volume(name, volume.kind, volume.name, escaped_ref)
+        if servicetree.is_directory(target) and volume.kind == SUBVOLUME:
+            _refuse_planted_snapshots(target)
+
+
+def _refuse_planted_snapshots(target) -> None:
+    """Refuse a `.snapshots` that is not the directory snapper made in a volume.
+
+    The volume is the service's, so it can rename that directory and put a link, or
+    a directory of its own with links in it, in its place. It cannot make one that
+    is root's.
+    """
+    snapshots = target / paths.SNAPSHOTS
+    if not servicetree.is_directory(snapshots):
+        return
+    with servicetree.directory(snapshots) as held:
+        uid = held.stat().st_uid
+    if uid != 0:
+        raise errors.GuardenError(
+            f"{snapshots} belongs to uid {uid} and snapper's own belongs to root, so it is "
+            f"refused; with the service stopped, put the one it replaced back and run the "
+            f"command again",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
+def give_back(name: str, record, owner: tuple[int, int]) -> list:
+    """The directories a killed `delete_config` left to root, the service's again."""
+    tree = paths.service_tree(name)
+    targets = [
+        target
+        for ref in (None, *sorted(record.instances))
+        for volume in record.volume_list()
+        if volume.kind == SUBVOLUME
+        and tree in (target := paths.volume(name, SUBVOLUME, volume.name, ref)).parents
+        and ".." not in target.parts
+    ]
+    if not any(servicetree.left_sealed(target) for target in targets):
+        return []
+    with conf.lock("snapshots"):
+        return [path for target in targets for path in _give_back(target, owner)]
+
+
+def _give_back(target, owner: tuple[int, int]) -> list:
+    return [
+        path
+        for path in servicetree.left_sealed(target)
+        if servicetree.own(path, owner, paths.TREE_MODE)
+    ]
+
+
+def delete_config(
+    name: str, vol: str, owner: tuple[int, int], escaped_ref: str | None = None
+) -> None:
+    """A state volume's snapper configuration and every snapshot under it, gone.
+
+    snapperd reaches the volume by its path and follows a link above it, so the
+    path is sealed until snapper is done. The lock keeps two seals of one tree
+    apart, so a directory that is root's before this one was left by a killed run.
+    """
+    config = paths.snapper_config(name, vol, escaped_ref)
+    target = paths.volume(name, SUBVOLUME, vol, escaped_ref)
+    with conf.lock("snapshots"):
+        _give_back(target, owner)
+        if not snapper.configuration_exists(config):
+            return
+        with servicetree.sealed(target):
+            _refuse_planted_snapshots(target)
+            tool.run(["snapper", "--config", config, "delete-config"])
 
 
 def own_tree(target, owner: tuple[int, int]) -> list[str]:

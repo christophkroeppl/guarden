@@ -19,9 +19,10 @@ class ServiceTreeTest(unittest.TestCase):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         root = Path(held.name)
-        patched = mock.patch.object(paths, "SERVICES", root / "services")
-        patched.start()
-        self.addCleanup(patched.stop)
+        for name in ("SERVICES", "STAGING"):
+            patched = mock.patch.object(paths, name, root / name.lower())
+            patched.start()
+            self.addCleanup(patched.stop)
         self.home = root / "services" / "shop" / "home"
         self.home.mkdir(parents=True)
         self.outside = root / "outside"
@@ -29,8 +30,8 @@ class ServiceTreeTest(unittest.TestCase):
         (self.outside / "keep").write_text("marker")
         (self.outside / "sub" / "keep").write_text("marker")
         self.outside.chmod(0o755)
-        self.source = root / "source"
-        self.source.mkdir()
+        self.source = root / "staging" / "source"
+        self.source.mkdir(parents=True)
         self.before = self.state()
 
     def state(self) -> list[tuple]:
@@ -164,6 +165,74 @@ class ServiceTreeTest(unittest.TestCase):
             (self.home / "a").rename(self.home / "real")
             (self.home / "a").symlink_to(self.outside)
             self.assertEqual(os.listdir(held), ["mine"])
+
+    def test_a_sealed_path_is_roots_until_the_block_ends(self) -> None:
+        volume = self.home / "state" / "data"
+        volume.mkdir(parents=True, mode=0o700)
+        levels = [paths.SERVICES / "shop", self.home, self.home / "state", volume]
+        for level in levels:
+            level.chmod(0o700)
+        given: list[tuple[str, int]] = []
+        real = os.path.realpath
+
+        def chown(handle, uid, gid):
+            given.append((real(f"/proc/self/fd/{handle}"), uid))
+
+        with mock.patch.object(os, "geteuid", lambda: 0), mock.patch.object(os, "fchown", chown):
+            with servicetree.sealed(volume):
+                self.assertEqual(given, [(str(level), 0) for level in levels])
+                for level in levels:
+                    self.assertEqual(stat.S_IMODE(level.stat().st_mode), 0o710)
+                given.clear()
+        self.assertEqual(given, [(str(level), ME[0]) for level in reversed(levels)])
+        for level in levels:
+            self.assertEqual(stat.S_IMODE(level.stat().st_mode), 0o700)
+
+    def test_a_link_met_while_sealing_undoes_what_was_sealed(self) -> None:
+        self.home.chmod(0o700)
+        planted = self.home / "state"
+        planted.symlink_to(self.outside)
+        with self.assertRaises(servicetree.Refused), servicetree.sealed(planted / "sub"):
+            self.fail("the block must not run")
+        self.assertEqual(stat.S_IMODE(self.home.stat().st_mode), 0o700)
+
+    def test_a_failed_restore_leaves_no_level_behind_and_hides_no_error(self) -> None:
+        volume = self.home / "state"
+        volume.mkdir()
+        levels = [paths.SERVICES / "shop", self.home, volume]
+        for level in levels:
+            level.chmod(0o700)
+        real = os.fchmod
+
+        def fail_on_the_home(handle, mode):
+            if mode == 0o700 and os.path.realpath(f"/proc/self/fd/{handle}") == str(self.home):
+                raise PermissionError(1, "Operation not permitted")
+            real(handle, mode)
+
+        before = len(os.listdir("/proc/self/fd"))
+        for raised, expected in ((KeyError("the block's"), KeyError), (None, errors.GuardenError)):
+            with self.subTest(expected=expected.__name__):
+                with mock.patch.object(os, "fchmod", fail_on_the_home):
+                    with self.assertRaises(expected), servicetree.sealed(volume):
+                        if raised:
+                            raise raised
+                modes = [stat.S_IMODE(level.stat().st_mode) for level in levels]
+                self.assertEqual(modes, [0o700, 0o710, 0o700])
+                self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+                self.home.chmod(0o700)
+
+    def test_a_seal_that_cannot_read_a_level_leaves_no_descriptor_open(self) -> None:
+        before = len(os.listdir("/proc/self/fd"))
+        with mock.patch.object(os, "fstat", side_effect=OSError(5, "Input/output error")):
+            with self.assertRaises(errors.GuardenError), servicetree.sealed(self.home):
+                self.fail("the block must not run")
+        self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+    def test_a_path_in_no_known_tree_is_refused_unless_the_caller_vouches(self) -> None:
+        self.refuses(self.outside, servicetree.write, self.outside / "new", "x", 0o600, ME)
+        self.refuses(self.outside, servicetree.copy, self.outside, self.home / "app", ME)
+        servicetree.copy(self.outside, self.home / "app", ME, from_anywhere=True)
+        self.assertEqual((self.home / "app" / "keep").read_text(), "marker")
 
     # --- hard links -----------------------------------------------------------
 

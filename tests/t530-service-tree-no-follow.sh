@@ -121,6 +121,7 @@ purge() {
 }
 
 has_config() { snapper --config "$1" get-config >/dev/null 2>&1; }
+failed_swap() { [ -s "$1" ] && [ "$(cat "$1")" != 0 ]; }
 lost_config() { ! has_config "$1"; }
 
 # --- ordinary ingests ----------------------------------------------------------
@@ -371,8 +372,79 @@ check "f: and the state volume is where it was" test -d "$tree/state/data"
 rm -f "$tree/bulk/scratch"
 mv "$tree/bulk/kept" "$tree/bulk/scratch"
 
+# snapper's own directory is in the volume, so the service can put a link there too.
+as_service "$svc" sh -c "mv '$tree/state/data/.snapshots' '$tree/state/data/kept'; \
+    ln -s '$victim/state/data/.snapshots' '$tree/state/data/.snapshots'"
+printf 'MEASURE: .snapshots before the purge: %s\n' "$(stat -c '%F %N' "$tree/state/data/.snapshots")"
 purge "$svc"
-check "f: the purge works once the links are gone" succeeded
+check "f: a link in the place of snapper's directory is refused by name" \
+    refused "$tree/state/data/.snapshots"
+check "f: and another service's snapshots are still there" kept_snapshots
+check "f: and nothing was destroyed" has_config "$svc-data"
+rm -f "$tree/state/data/.snapshots"
+mv "$tree/state/data/kept" "$tree/state/data/.snapshots"
+
+# What a run killed while the path was root's leaves behind.
+# leave_sealed <user> <directory>...
+leave_sealed() {
+    local user=$1
+    shift
+    chown "root:$(id -g "$user")" "$@"
+    chmod 0710 "$@"
+}
+given_back() {
+    local user=$1 level
+    shift
+    for level in "$@"; do
+        [ "$(stat -c '%U %a' "$level")" = "$user 700" ] && continue
+        stat -c '  %n is %U %a' "$level" >&2
+        return 1
+    done
+}
+leave_sealed "$svc" "$tree" "$tree/state" "$tree/state/data"
+run weedr service ingest "$svc" --from poke plant@000000d
+check "f: an ingest over what a killed run left succeeds" succeeded
+check "f: and it is a converged one" holds "$GUARDEN_STDOUT" converged
+check "f: and gives every directory back" \
+    given_back "$svc" "$tree" "$tree/state" "$tree/state/data"
+
+w=$preview_tree/instances/w
+run weedr service ingest "$preview/w" --from poke plant@000000b
+assert_exit 0
+leave_sealed "$preview" "$preview_tree" "$preview_tree/instances" "$w" "$w/state" "$w/state/data"
+run weedr service remove "$preview/w"
+check "f: a removal repeated over what a killed run left succeeds" succeeded
+check "f: and gives the service its directories back" \
+    given_back "$preview" "$preview_tree" "$preview_tree/instances"
+
+# The same link, planted by a live process after root's check and before snapper:
+# first by a sibling of the instance that is removed, then by the purged service.
+run weedr service ingest "$preview/z" --from poke plant@000000b
+assert_exit 0
+snapper --config "$svc-data" create --description t530
+own_snapshots() { find "$tree/state/data/.snapshots" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort; }
+own_taken=$(own_snapshots)
+[ -n "$own_taken" ] || _fail "the service has no snapshot to lose"
+kept_own() { [ "$(own_snapshots)" = "$own_taken" ]; }
+z=$preview_tree/instances/z
+run python3 "$GUARDEN_ROOT/tests/swap-before.py" delete-config "$preview" \
+    "mv '$z/state' '$z/kept' && ln -s '$tree/state' '$z/state'" "$GUARDEN_FIXTURES/swap-z" -- \
+    service remove "$preview/z"
+check "f: a removal is not turned aside by a swap before snapper" succeeded
+check "f: the swap was tried and could not be made" failed_swap "$GUARDEN_FIXTURES/swap-z"
+check "f: and another service's snapshots are still there" kept_own
+check "f: and the instance's own configuration is gone" lost_config "$preview-z-data"
+check "f: and the service has its tree back" owned_by "$preview_tree" "$preview"
+check "f: with its own mode" test "$(stat -c %a "$preview_tree/instances")" = 700
+
+run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" -- \
+    python3 "$GUARDEN_ROOT/tests/swap-before.py" delete-config "$svc" \
+    "mv '$tree/state' '$tree/kept' && ln -s '$victim/state' '$tree/state'" \
+    "$GUARDEN_FIXTURES/swap-purge" -- service purge "$svc"
+check "f: a purge is not turned aside by a swap before snapper" succeeded
+check "f: the swap was tried and could not be made" failed_swap "$GUARDEN_FIXTURES/swap-purge"
+check "f: and another service's snapshots are still there" kept_snapshots
+check "f: and the service has its tree back" owned_by "$tree/state" "$svc"
 check "f: the state volume is gone" missing "$tree/state/data"
 check "f: the bulk volume is gone" missing "$tree/bulk/scratch"
 check "f: the snapper configuration is gone" lost_config "$svc-data"

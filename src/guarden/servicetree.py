@@ -173,14 +173,18 @@ def copy(
     *,
     skip: Skip | None = None,
     directory_mode: int | None = None,
+    from_anywhere: bool = False,
 ) -> None:
     """A file, a link or a whole tree, given to one owner. A link is carried as a link.
 
     A directory made here has `directory_mode`, or its source's own mode and time.
     A file keeps its permission bits and its time, and never a set-user-id bit. A
     device, a socket and a fifo are not copied.
+
+    `from_anywhere` is the caller saying that a source in none of guarden's trees is
+    one root chose: a module, a template, or the directory an operator named.
     """
-    with _parent(source) as (parent, name):
+    with _parent(source, from_anywhere=from_anywhere) as (parent, name):
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
         if not stat.S_ISDIR(info.st_mode):
             _copy_entry(_Entry(source, Path(), parent, name, info), target, owner)
@@ -259,6 +263,47 @@ def directory(path: Path) -> Iterator[Path]:
         yield Path(_held(handle))
 
 
+@contextmanager
+def sealed(path: Path) -> Iterator[None]:
+    """A directory that stays at its path while the block runs, for a program that
+    takes a path and follows links above it.
+
+    Every directory from the service's own down to this one is root's meanwhile, so
+    the service passes through them and can rename nothing in them. A run killed
+    inside the block leaves them root's, which `left_sealed` finds.
+    """
+    held: list[tuple[int, os.stat_result]] = []
+    try:
+        _seal(path, held)
+        yield
+    except BaseException:
+        _unseal(held)
+        raise
+    failed = _unseal(held)
+    if failed is not None:
+        raise errors.GuardenError(
+            f"{path} could not be given back to its service with every directory above it: "
+            f"{errors.oneline(str(failed.strerror or failed))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
+@_one_line
+def left_sealed(path: Path) -> list[Path]:
+    """The directories from the service's own down to this one that are root's."""
+    shown, parts = _anchor(path)
+    found = []
+    for part in parts:
+        shown = shown / part
+        with _parent(shown) as (parent, name):
+            info = _stat(parent, name)
+        if info is None or not stat.S_ISDIR(info.st_mode):
+            break
+        if info.st_uid == 0:
+            found.append(shown)
+    return found
+
+
 # --- how a path is reached ----------------------------------------------------
 
 
@@ -277,23 +322,66 @@ def _hold(path: Path) -> int:
         return _open_directory(parent, name, path)
 
 
-def _anchor(path: Path) -> tuple[Path, tuple[str, ...]]:
-    """The directory only root can change that `path` is reached from, and the rest.
+@_one_line
+def _seal(path: Path, held: list[tuple[int, os.stat_result]]) -> None:
+    shown, parts = _anchor(path)
+    with _closing(os.open(shown, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)) as top:
+        above = top
+        for part in parts:
+            shown = shown / part
+            above = _open_directory(above, part, shown)
+            try:
+                info = os.fstat(above)
+            except BaseException:
+                os.close(above)
+                raise
+            held.append((above, info))
+            mode = info.st_mode & 0o755 | 0o010
+            os.fchmod(above, mode)
+            if os.geteuid() == 0:
+                os.fchown(above, 0, info.st_gid)
+                # Until the line above, the service could still set a mode of its own.
+                os.fchmod(above, mode)
 
-    A path in neither tree is a place root made for itself, so its parent is one.
-    """
+
+def _unseal(held: list[tuple[int, os.stat_result]]) -> OSError | None:
+    """Every level tried and closed, whichever fails. The first failure."""
+    failed = None
+    for handle, info in reversed(held):
+        with _closing(handle):
+            try:
+                if os.geteuid() == 0:
+                    os.fchown(handle, info.st_uid, info.st_gid)
+                os.fchmod(handle, stat.S_IMODE(info.st_mode))
+            except OSError as exc:
+                failed = failed or exc
+    return failed
+
+
+def _anchor(path: Path, from_anywhere: bool = False) -> tuple[Path, tuple[str, ...]]:
+    """The directory only root can change that `path` is reached from, and the rest."""
     if ".." in path.parts:
         raise Refused(f"{path} climbs out of the tree it names, so root does not follow it")
-    for root in (paths.SERVICES, paths.STAGING):
+    for root in (
+        paths.SERVICES,
+        paths.STAGING,
+        paths.REMOVED,
+        paths.RENDER_SOURCE,
+        paths.ADMIN_UNITS,
+    ):
         if root in path.parents:
             return root, path.relative_to(root).parts
-    return path.parent, (path.name,)
+    if from_anywhere:
+        return path.parent, (path.name,)
+    raise Refused(f"{path} is in none of guarden's own trees, so root does not act on it")
 
 
 @contextmanager
-def _parent(path: Path, owner: Owner | None = None) -> Iterator[tuple[int, str]]:
+def _parent(
+    path: Path, owner: Owner | None = None, *, from_anywhere: bool = False
+) -> Iterator[tuple[int, str]]:
     """The held directory `path` is an entry of, and the entry's name."""
-    shown, parts = _anchor(path)
+    shown, parts = _anchor(path, from_anywhere)
     if owner is not None:
         shown.mkdir(parents=True, exist_ok=True)
     handle = os.open(shown, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)

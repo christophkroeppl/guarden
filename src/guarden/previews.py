@@ -41,8 +41,6 @@ from guarden import (
     paths,
     registry,
     servicetree,
-    snapper,
-    tool,
     units,
     users,
     volumes,
@@ -205,13 +203,11 @@ def forget(resolved, record) -> list[str]:
     for tree in trees:
         servicetree.is_directory(tree)  # refuses a planted link before anything goes
     volumes.refuse_planted(resolved.name, record, key)
+    owner = units.owner_of(record)
     _stop(resolved.name, key)
     for vol, volume in sorted(record.volumes.items()):
-        if volume.kind != volumes.SUBVOLUME:
-            continue
-        config = paths.snapper_config(resolved.name, vol, key)
-        if snapper.configuration_exists(config):
-            tool.run(["snapper", "--config", config, "delete-config"])
+        if volume.kind == volumes.SUBVOLUME:
+            volumes.delete_config(resolved.name, vol, owner, key)
     servicetree.remove(trees[0])
     units.drop_instance_entries(resolved.name, key)
     _drop(paths.SHARED / resolved.name / "instances" / key)

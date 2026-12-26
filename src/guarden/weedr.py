@@ -1153,6 +1153,7 @@ def _purge(args) -> int:
         service._gated_refusal(resolved.name, resolved.track.name)
 
     volumes.refuse_planted(resolved.name, record)
+    owner = units.owner_of(record)
     sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1164,9 +1165,7 @@ def _purge(args) -> int:
         )
     for volume in record.volume_list():
         if volume.kind == volumes.SUBVOLUME:
-            config = paths.snapper_config(resolved.name, volume.name)
-            if snapper.configuration_exists(config):
-                tool.run(["snapper", "--config", config, "delete-config"])
+            volumes.delete_config(resolved.name, volume.name, owner)
         servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
     sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
     return 0
@@ -1485,6 +1484,9 @@ def _build(args) -> int:
                 errors.HOST_NOT_AS_ASSUMED,
             )
 
+        # The path as root names it, so that every level under STAGING is opened as itself.
+        tree = paths.STAGING / tree.relative_to(root)
+
     from guarden import service as _service_mod
 
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
@@ -1606,15 +1608,9 @@ def _build_declared(
     built: list[tuple[str, str]] = []
     try:
         for entry in entries:
-            context = (scratch / entry.context).resolve()
-            root = scratch.resolve()
-            if context != root and root not in context.parents:
-                raise errors.GuardenError(
-                    f"build {service}: the context {entry.context!r} escapes the tree",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
+            context = scratch / entry.context
             dockerfile = (context / entry.dockerfile).resolve()
-            if context not in dockerfile.parents or not dockerfile.is_file():
+            if context.resolve() not in dockerfile.parents or not dockerfile.is_file():
                 raise errors.GuardenError(
                     f"build {service}: {entry.dockerfile!r} is not a file inside "
                     f"{entry.context!r}",

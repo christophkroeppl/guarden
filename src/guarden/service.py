@@ -448,7 +448,7 @@ def create(
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
     if manifest_path != base_manifest_path and manifest_path.is_file():
         home_manifest = paths.service_home(resolved.name) / ".guarden" / "service.yml"
-        servicetree.copy(manifest_path, home_manifest, owner)
+        servicetree.copy(manifest_path, home_manifest, owner, from_anywhere=True)
     _resolve_home_manifests(paths.service_home(resolved.name), config.domain)
 
     with conf.lock("overrides"):
@@ -1089,7 +1089,8 @@ def _repair(record, resolved) -> list[str]:
     says, so the deploy exits `0` and the operator sees what was corrected.
     """
     owner = units.owner_of(record)
-    repaired = units.repair_unit_dirs(record.service, owner, sorted(record.instances))
+    repaired = volumes.give_back(record.service, record, owner)
+    repaired += units.repair_unit_dirs(record.service, owner, sorted(record.instances))
     removed = units.drop_legacy_order(record.service, sorted(record.instances))
     lines = [f"repaired {path} to the service's own" for path in repaired]
     lines += [f"removed {path}" for path in removed]
@@ -1295,6 +1296,7 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_file
         owner,
         skip=_excluded_from_source,
         directory_mode=SOURCE_DIRECTORY_MODE,
+        from_anywhere=True,
     )
 
 
@@ -1674,7 +1676,7 @@ def _render_source(directory: Path) -> Iterator[Path]:
         yield directory
         return
     relative = directory.relative_to(paths.SERVICES)
-    parent = paths.LIB / "render-source" / relative.parts[0]
+    parent = paths.RENDER_SOURCE / relative.parts[0]
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
