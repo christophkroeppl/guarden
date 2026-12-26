@@ -7,6 +7,7 @@ from pathlib import Path
 from kit import (
     SCHEMA_DB,
     b64,
+    boot_id,
     cat,
     ev,
     fingerprint,
@@ -18,6 +19,7 @@ from kit import (
     ssh_hose,
     tree,
     wait_body,
+    wait_new_boot,
     write_host_config,
 )
 
@@ -224,12 +226,10 @@ def after_upgrade(c):
             and fp_line(text, "dbfp") == fingerprint(SECRET), ev(text))
 
 def after_reboot(c):
-    before = catmust(c, "/proc/sys/kernel/random/boot_id").strip()
+    before = boot_id(c)
+    c.must(before, "boot_id unreadable before reboot")
     c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
-    c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
-    changed = c.wait_for(lambda: cat(c, "/proc/sys/kernel/random/boot_id").strip() != before
-                         and before, timeout=180)
-    c.must(changed, f"boot id unchanged after reboot: {before}")
+    wait_new_boot(c, before, timeout=600)
     live = c.wait_for(lambda: ssh_hose(c, "check")[0] == 0, timeout=180)
     c.check("ssh works after reboot", bool(live), "hose check never answered")
     rc, out, err = inst(c, ["soil", "--check"], timeout=600)
