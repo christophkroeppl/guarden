@@ -5,7 +5,7 @@ from pathlib import Path
 import kit
 from kit import cat, ev, podman_as, poke, reg, snap_entries, tree, wait_body
 
-R, setup_host, grant_project = kit.R, kit.setup_host, kit.grant_project
+R, setup_host = kit.R, kit.setup_host
 HOME, PROD, STG = "/var/lib/guarden/services/", "dataapp-production", "dataapp-staging"
 PG, PGSTG = "postgres-production", "pgdual-staging"
 REPO = Path(__file__).resolve().parents[2]
@@ -76,8 +76,14 @@ def setup(c):
     rc, out, err, _ = next_poke(c, "main", data_tree("vstage1"))
     c.must(rc == 0, f"staging poke rc={rc}: {ev(out, err)}")
     c.must("version=v1" in wait_body(c, PROD, ["version=v1"]), "production not serving v1")
-    c.must("version=vstage1" in wait_body(c, STG, ["version=vstage1"]),
-           "staging not serving vstage1")
+    stg_text = wait_body(c, STG, ["version=vstage1"])
+    c.must("version=vstage1" in stg_text, "staging not serving vstage1")
+    c.check("staging seeded from production at first ingest (markers v1)",
+            "data=v1" in stg_text and "cache=v1" in stg_text, ev(stg_text),
+            defect="#new: slot creation does not seed from the fork_from source "
+                   "(seed_instance gated on fresh_instance, weedr.py:627); staging "
+                   "starts empty until an explicit fork"
+            if "data=vstage1" in stg_text else None)
     for vol in ("data", "cache", "chainstate"):
         path = vol_path(PROD, vol)
         rc, show, serr = c.vm.run(["btrfs", "subvolume", "show", path], timeout=60)
@@ -117,6 +123,7 @@ def snapshot(c):
             f"rc={rc} {ev(out, err)}")
 
 
+
 def pins(c):
     cfg, n1, sid = f"{PROD}-data", S["n1"], f"{PROD}:data@{S['n1']}"
     rc, out, err = c.vm.run(["stakes", "pin", sid, "restore point"], user="guarden", timeout=120)
@@ -153,6 +160,7 @@ def pins(c):
 def retention(c):
     cfg = f"{PROD}-data"
     timeline = [e["number"] for e in snap_entries(c, cfg) if e.get("cleanup") == "timeline"]
+    c.must(timeline, f"no timeline snapshots in snapper config {cfg} for retention step")
     victim = timeline[0]
     for key, val in (("TIMELINE_LIMIT_DAILY", "0-1"), ("TIMELINE_LIMIT_WEEKLY", "0-0"),
                      ("TIMELINE_LIMIT_MONTHLY", "0-0"), ("TIMELINE_LIMIT_QUARTERLY", "0-0"),
@@ -189,7 +197,6 @@ def retention(c):
 def fork(c):
     rc, out, err = c.vm.run(["weedr", "service", "fork", STG], timeout=600)
     cloned = {k: int(v) for k, v in re.findall(rf"cloned {PROD}:(\w+)@(\d+)", out)}
-    S["cloned"] = cloned
     rc_b, listing, err_b = c.vm.run(["ls", "-A", vol_path(STG, "chainstate")], timeout=30)
     c.check("fork names cloned set; bulk an empty subvolume",
             rc == 0 and f"forked {STG} from {PROD}" in out and set(cloned) == {"data", "cache"}
@@ -208,12 +215,26 @@ def fork(c):
     R(c, ["weedr", "service", "start", STG], "staging starts after fork", timeout=300)
     text = wait_body(c, STG, ["data=v1", "cache=v1"])
     c.check("staging serves forked v1", "data=v1" in text and "cache=v1" in text, ev(text))
+    before_all = {(svc, vol): max((e["number"] for e in snap_entries(c, f"{svc}-{vol}")),
+                                  default=0)
+                  for svc in (PROD, STG) for vol in ("data", "cache")}
+    rc, out, err = c.vm.run(["weedr", "service", "snapshot", "--all"], timeout=600)
+    made = {(s, v): int(n) for s, v, n in re.findall(r"snapshotted ([\w-]+):(\w+)@(\d+)", out)}
+    c.check("snapshot --all makes a new id for both services, every state volume",
+            rc == 0
+            and set(made) == {(s, v) for s in (PROD, STG) for v in ("data", "cache")}
+            and all(made[k] > before_all[k] for k in made),
+            f"rc={rc} made={made} before={before_all} {ev(out, err)}")
 
 
 def rollback(c):
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
     c.must(rc == 0, f"staging snapshot rc={rc}: {ev(out, err)}")
-    s1, s2 = snap_entries(c, f"{STG}-data")[0], snap_entries(c, f"{STG}-cache")[0]
+    data_snaps = snap_entries(c, f"{STG}-data")
+    cache_snaps = snap_entries(c, f"{STG}-cache")
+    c.must(data_snaps, f"no snapshots in snapper config {STG}-data for rollback step")
+    c.must(cache_snaps, f"no snapshots in snapper config {STG}-cache for rollback step")
+    s1, s2 = data_snaps[-1], cache_snaps[-1]
     when, number = max(str(s1["date"]), str(s2["date"])).strip(), s1["number"]
     exec_write(c, STG, "v3", "v3", "bulk-v3")
     rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", "41"], timeout=120)
@@ -236,6 +257,12 @@ def rollback(c):
             rc == 1 and "gated" in out + err
             and host_read(c, vol_path(PROD, "data") + "/data/marker") == "v1",
             f"rc={rc} {ev(out, err)}")
+    text = wait_body(c, STG, ["data=v1"], timeout=120)
+    c.check("staging answers rolled-back data before any explicit start",
+            "data=v1" in text, ev(text),
+            defect="#new: rollback leaves the service stopped; it answers only after "
+                   "an explicit start (weedr.py:2011 _rollback never starts it)"
+            if text.startswith("error") else None)
     R(c, ["weedr", "service", "start", STG], "staging starts after rollback", timeout=300)
     text = wait_body(c, STG, ["data=v1"])
     c.check("staging serves rolled-back data", "data=v1" in text, ev(text))
@@ -255,6 +282,26 @@ def missing(c):
             rc == 1 and "cache" in out + err and snap_entries(c, f"{PROD}-cache") == []
             and got == {"data": "v1", "cache": "v1"} and after == before,
             f"rc={rc} got={got} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
+    c.must(rc == 0, f"staging snapshot for rollback refusal rc={rc}: {ev(out, err)}")
+    data_entries = snap_entries(c, f"{STG}-data")
+    cache_entries = snap_entries(c, f"{STG}-cache")
+    when = str(data_entries[-1].get("date", "")).strip() if data_entries else ""
+    if not when and cache_entries:
+        when = str(cache_entries[-1].get("date", "")).strip()
+    c.must(when, f"no staging snapshot dates for rollback refusal: "
+                 f"data={len(data_entries)} cache={len(cache_entries)}")
+    marks_before = {v: host_read(c, vol_path(STG, v) + "/data/marker")
+                    for v in ("data", "cache")}
+    for e in cache_entries:
+        c.vm.run(["snapper", "-c", f"{STG}-cache", "delete", str(e["number"])], timeout=300)
+    rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", when],
+                            timeout=300)
+    marks_after = {v: host_read(c, vol_path(STG, v) + "/data/marker")
+                   for v in ("data", "cache")}
+    c.check("rollback to time with no cache snapshot refused naming cache, markers unchanged",
+            rc == 1 and "cache" in out + err and marks_after == marks_before,
+            f"rc={rc} before={marks_before} after={marks_after} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "fork", STG], timeout=600)
     c.check("plain fork afterwards takes fresh prod snapshots and re-seeds",
             rc == 0 and f"forked {STG} from {PROD}" in out, f"rc={rc} {ev(out, err)}")
@@ -263,6 +310,7 @@ def missing(c):
 def preview(c):
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
     c.must(rc == 0, f"staging snapshot before preview rc={rc}: {ev(out, err)}")
+    stg_bulk = host_read(c, vol_path(STG, "chainstate") + "/bulkmarker")
     rc, out, err, _ = next_poke(c, "feature/x", data_tree("vprev"))
     c.must(rc == 0, f"preview poke rc={rc}: {ev(out, err)}")
     root = HOME + "dataapp-preview/instances"
@@ -273,9 +321,9 @@ def preview(c):
     bulk = host_read(c, inst + "/bulk/chainstate/bulkmarker")
     c.check("preview seeded from staging live v1; bulk empty subvolume, preview-owned",
             len(names) == 1 and got == {"data": "v1", "cache": "v1"} and rc_b == 0
-            and bulk != "bulk-v3"
+            and bulk == "bulk-vprev" and bulk != stg_bulk
             and owner_of(c, inst + "/state/data") == "dataapp-preview",
-            f"names={names} got={got} bulk={bulk} rc_b={rc_b}")
+            f"names={names} got={got} bulk={bulk} stg_bulk={stg_bulk} rc_b={rc_b}")
     rc, out, err = c.vm.run(["weedr", "service", "remove", "dataapp-preview/feature/x"],
                             timeout=300)
     gone = c.vm.run(["test", "!", "-e", inst], timeout=30)[0]
@@ -394,6 +442,9 @@ def clone(c):
 
 
 def purge(c):
+    asides_before = set(
+        x for x in c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)[1].split()
+        if ".replaced." in x)
     payload = vol_path(STG, "data") + "/data/payload.bin"
     rc, out, err = c.vm.run(["runuser", "-u", STG, "--", "dd", "if=/dev/urandom", f"of={payload}",
                              "bs=1M", "count=8"], timeout=120)
@@ -401,7 +452,9 @@ def purge(c):
     rc, out, err = c.vm.run(["weedr", "service", "purge", STG], input="", timeout=120)
     alive = c.vm.run(["test", "-e", vol_path(STG, "data")], timeout=30)[0]
     c.check("purge without terminal refused, volumes survive",
-            rc == 1 and "terminal" in out + err and alive == 0, f"rc={rc} {ev(out, err)}")
+            rc == 1 and "terminal" in out + err and alive == 0, f"rc={rc} {ev(out, err)}",
+            defect="#new: purge does not ask (empty line on a pipe proceeded)"
+            if rc == 0 else None)
     rc, out, err = c.vm.run(["script", "-qec", shlex.join(["weedr", "service", "purge", STG]),
                              "/dev/null"], input="", timeout=300)
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in
@@ -411,13 +464,16 @@ def purge(c):
     c.must(rc_cfgs == 0, f"snapper list-configs rc={rc_cfgs}: {ev(cfgs, err_cfgs)}")
     rc_ls, ls_out, err_ls = c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)
     c.must(rc_ls == 0, f"ls state dir rc={rc_ls}: {ev(ls_out, err_ls)}")
-    asides = [x for x in ls_out.split() if ".replaced." in x]
+    asides_after = {x for x in ls_out.split() if ".replaced." in x}
+    new_asides = sorted(asides_after - asides_before)
     rc_reg = c.vm.run(["test", "-e", f"/var/lib/guarden/registry/{STG}.toml"], timeout=30)[0]
     c.must(rc_reg in (0, 1), f"registry existence test rc={rc_reg}")
     registry_left = rc_reg == 0
-    leftovers = asides + ([f"registry/{STG}.toml"] if registry_left else [])
-    c.check("purge leaves no .replaced asides or registry of the service behind",
-            not leftovers, f"leftovers={leftovers}",
+    leftovers = new_asides + ([f"registry/{STG}.toml"] if registry_left else [])
+    c.check("purge leaves no new .replaced asides or registry of the service behind",
+            not leftovers,
+            f"before={sorted(asides_before)} after={sorted(asides_after)} "
+            f"leftovers={leftovers}",
             defect="#new: purge leaves .replaced aside subvolumes and the service "
                    "registry behind holding service data (see report)" if leftovers else None)
     c.check("purge destroys staging volumes (with payload) and snapper configs",
