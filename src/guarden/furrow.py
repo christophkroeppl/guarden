@@ -98,8 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     drop = top["preview"]["verbs"]["drop"]
     drop.add_argument("name", metavar="NAME", help="the preview service")
-    drop.add_argument("--if-present", action="store_true",
-                      help="exit 0 when the ref has no instance, which is what `hose drop` asks")
+    drop.add_argument("--project", metavar="PROJECT",
+                      help="every instance of the ref this project has on NAME's track, and "
+                           "exit 0 when it has none; what `hose drop` asks")
     drop.add_argument("ref", metavar="REF", help="the ref, taken raw")
 
     cli.add_json(top["queue"]["verbs"]["list"])
@@ -593,16 +594,82 @@ def _preview_drop(args) -> int:
     resolved = names.resolve(
         target, list(config_mod.load().tracks), allow_default=False
     )
+    if args.project:
+        return _project_drop(args.project, resolved)
     with conf.lock(_deploy_lock(resolved)):
-        if args.if_present:
-            record = registry.load(resolved.name)
-            if record is None or resolved.escaped_ref not in record.instances:
-                sys.stdout.write(f"{args.name} has no instance of {args.ref} to drop\n")
-                return 0
         _weedr("remove", target, f"dropping the preview instance {target}")
         _sync_roots()
     sys.stdout.write(f"dropped the instance {args.ref} of {args.name}\n")
     return 0
+
+
+def _project_drop(project: str, asked: names.Resolved) -> int:
+    """The ref's instance of every app of one project, on the track `asked` names.
+
+    The queue is read before the registry: a request that has left the queue by then
+    has its instance on record, so a deploy cannot slip between the two answers.
+    """
+    _require_granted_project(project)
+    failed: dict[str, int] = {}
+    dropped = False
+    while True:
+        waiting = any(
+            entry.get("project") == project and entry.get("ref") == asked.ref
+            and entry.get("state") in (QUEUED, *RUNNING)
+            for entry in _entries_fresh()
+        )
+        services = _services_with_ref(project, asked, failed)
+        if not services:
+            break
+        for service in services:
+            try:
+                _weedr_drop(names.resolve(
+                    f"{service}/{asked.ref}", list(config_mod.load().tracks), allow_default=False
+                ))
+                dropped = True
+            except errors.GuardenError as failure:
+                _drop_failed(failed, service, failure)
+    _sync_roots()
+    if waiting:
+        raise errors.GuardenError(
+            f"a deploy of {asked.ref} for {project} is still queued or running and would "
+            f"create its instance after this drop; run the drop again when it is done",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if not dropped and not failed:
+        sys.stdout.write(
+            f"{project} has no instance of {asked.ref} on {asked.track.name} to drop\n"
+        )
+    return max(failed.values(), default=0)
+
+
+def _services_with_ref(project: str, asked: names.Resolved, failed: dict[str, int]) -> list[str]:
+    found = []
+    for service in registry.names():
+        if service in failed:
+            continue
+        try:
+            record = registry.load(service)
+        except errors.GuardenError as failure:
+            _drop_failed(failed, service, failure)
+            continue
+        if record is not None and record.project == project \
+                and record.environment == asked.track.name \
+                and asked.escaped_ref in record.instances:
+            found.append(service)
+    return found
+
+
+def _weedr_drop(resolved: names.Resolved) -> None:
+    target = f"{resolved.name}/{resolved.ref}"
+    with conf.lock(_deploy_lock(resolved)):
+        _weedr("remove", target, f"dropping the preview instance {target}")
+    sys.stdout.write(f"dropped the instance {resolved.ref} of {resolved.name}\n")
+
+
+def _drop_failed(failed: dict[str, int], service: str, failure: errors.GuardenError) -> None:
+    failed[service] = failure.code
+    sys.stderr.write(failure.report("furrow preview drop") + "\n")
 
 
 def _images_missing(resolved: names.Resolved, app: str) -> bool:

@@ -375,15 +375,16 @@ def _options(line: str) -> list[str]:
     """The option list, respecting the quotes inside a `command="…"` value.
 
     Splitting on `,` alone splits a forced command's own words, and the value
-    has to come back whole or the project name in it is a fragment."""
+    has to come back whole or the project name in it is a fragment. The list ends
+    at the first unquoted space, where the key type starts."""
     out: list[str] = []
     current = ""
     quoted = False
     for char in line:
-        if char == '"':
+        if char == '"' and not current.endswith("\\"):
             quoted = not quoted
-            current += char
-            continue
+        elif char in " \t" and not quoted:
+            break
         if char == "," and not quoted:
             out.append(current)
             current = ""
@@ -452,6 +453,7 @@ def grant(project_name: str, pubkey: str) -> str:
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     line = f"{forced_command(project_name)} {kind} {blob} {ADDED_TAG}{stamp}"
     with conf.lock("projects"):
+        _refuse_narrowed(project_name, blob)
         _make_staging(project_name)
         lines = _lines()
         kept = [item for item in lines if not _unusable(item, project_name, blob)]
@@ -497,6 +499,23 @@ def _unusable(line: str, project_name: str, blob: str) -> bool:
     parsed = parse_line(line)
     return parsed is not None and parsed["blob"] == blob \
         and parsed["project"] in (project_name, None) and not ssh.is_poke_line(line)
+
+
+def _refuse_narrowed(project_name: str, blob: str) -> None:
+    """A line to be replaced may carry a limit the new one would not."""
+    for line in _lines():
+        if not _unusable(line, project_name, blob):
+            continue
+        limits = [option for option in _options(line)
+                  if option.lower().startswith(("from=", "expiry-time="))]
+        if limits:
+            raise errors.GuardenError(
+                f"{KEYS} holds this key in a line limited by {', '.join(limits)}, which "
+                f"sshd ignores because the line does not start with the forced command; "
+                f"begin it with `{forced_command(project_name)},{','.join(limits)}`, or take "
+                f"the line out and grant again",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
 
 
 def _same_key(line: str, project_name: str, blob: str) -> bool:

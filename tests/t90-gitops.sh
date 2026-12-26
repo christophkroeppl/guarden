@@ -344,14 +344,14 @@ assert_file_missing "$manifest"
 # removal, and deleting such a branch is no failure of CI's.
 run hose --project myapp drop main
 assert_exit 0
-assert_stdout_has "myapp-production has no instance of main to drop"
+assert_stdout_has "myapp has no instance of main on production to drop"
 
 # A ref on the instance track is dropped through `furrow preview drop` with a
 # name derived here and never accepted from the caller, so a key for one
 # project cannot drop another project's instance.
 run hose --project myapp drop feature/login
 assert_exit 0
-assert_stdout_has "myapp-preview has no instance of feature/login to drop"
+assert_stdout_has "myapp has no instance of feature/login on preview to drop"
 
 run hose --project myapp drop '../../etc'
 assert_exit 2

@@ -726,8 +726,12 @@ def _operator_refusals() -> list[str]:
 
 
 def _password_locked() -> bool:
-    status = tool.call(["passwd", "-S", POKE_USER])
-    return not status.ok or status.stdout.split()[1:2] in (["L"], ["LK"])
+    """sshd's own test on Linux; `passwd -S` calls `*` locked too, and sshd does not."""
+    for line in (paths.ETC / "shadow").read_text().splitlines():
+        name, _, rest = line.partition(":")
+        if name == POKE_USER:
+            return rest.startswith("!")
+    return False
 
 
 def _keys_readable() -> bool:

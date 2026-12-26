@@ -37,12 +37,12 @@ ci_script() {
     assert_exit 0
 }
 
-# ci <push|delete> <branch>: the workflow for that event, as the runner's bash runs it.
+# ci <push|delete> <branch> [repository] [key]: the workflow for that event, as the runner's bash runs it.
 ci() {
     ci_script "$1" branch "$2"
     cp "$GUARDEN_STDOUT" "$work/step.sh"
     [ -s "$work/step.sh" ] || _fail "the workflow runs nothing for a $1 of a branch"
-    run env -C "$work/repo" HOSE_KEY="$(cat "$work/key")" RUNNER_TEMP="$work" \
+    run env -C "$work/${3:-repo}" HOSE_KEY="$(cat "$work/${4:-key}")" RUNNER_TEMP="$work" \
         bash -eo pipefail "$work/step.sh"
 }
 
@@ -97,7 +97,7 @@ sha=$(git -C "$work/repo" rev-parse HEAD)
 # a slot track, and a second time. A tag runs nothing.
 ci delete feature/login
 assert_exit 0
-assert_stdout_has "shop-preview has no instance of feature/login to drop"
+assert_stdout_has "shop has no instance of feature/login on preview to drop"
 ci push develop
 assert_exit 0
 assert_file_has /var/lib/guarden/registry/shop-staging.toml "deployed_sha = \"$sha\""
@@ -112,15 +112,74 @@ assert_dir_empty /var/lib/guarden/services/shop-preview/instances
 assert_stdout_has "dropped the instance feature/login of shop-preview"
 ci delete feature/login
 assert_exit 0
-assert_stdout_has "has no instance of feature/login to drop"
+assert_stdout_has "shop has no instance of feature/login on preview to drop"
 ci delete develop
 assert_exit 0
-assert_stdout_has "shop-staging has no instance of develop to drop"
+assert_stdout_has "shop has no instance of develop on staging to drop"
 assert_file_exists /var/lib/guarden/registry/shop-staging.toml
 ci_script push tag v1
 assert_stdout_empty
 ci_script delete tag v1
 assert_stdout_empty
+
+# A repository with two apps has one preview per app, and deleting the branch takes
+# both. `shop` and `shop-extra` share a prefix and nothing else.
+for app in web api; do
+    seed "$work/extra/apps/$app/.guarden/service.yml" "project: shop-extra" "units: .guarden/quadlet/"
+    seed "$work/extra/apps/$app/.guarden/quadlet/$app.container" \
+        "[Container]" "Image=docker.io/library/alpine:3.20" "Exec=sleep 3600"
+done
+git -C "$work/extra" init -q
+git -C "$work/extra" add -A
+git -C "$work/extra" -c user.name=ci -c user.email=ci@example.invalid commit -qm one
+run_installed ssh-keygen -q -t ed25519 -N '' -f "$work/extra-key"
+run weedr project add shop-extra --repository https://example.invalid/extra.git \
+    --environments 'develop=staging,*=preview'
+assert_exit 0
+run weedr project grant shop-extra "$(cut -d' ' -f1,2 "$work/extra-key.pub")"
+assert_exit 0
+
+# previews <count> <service>...: how many instances each service has on disk.
+previews() {
+    local want=$1 service
+    shift
+    for service in "$@"; do
+        ls "/var/lib/guarden/services/$service/instances" >"$work/instances"
+        [ "$(wc -l <"$work/instances")" = "$want" ] ||
+            _fail "$service does not have $want previews: $(cat "$work/instances")"
+    done
+}
+ci push develop extra extra-key
+assert_exit 0
+ci push feature/login extra extra-key
+assert_exit 0
+ci push feature/login
+assert_exit 0
+previews 1 shop-preview shop-extra-web-preview shop-extra-api-preview
+ci delete feature/login
+assert_exit 0
+previews 0 shop-preview
+previews 1 shop-extra-web-preview shop-extra-api-preview
+ci push feature/login
+assert_exit 0
+ci delete feature/login extra extra-key
+assert_exit 0
+previews 0 shop-extra-web-preview shop-extra-api-preview
+previews 1 shop-preview
+ci delete feature/login
+assert_exit 0
+
+# A deploy of the branch that has not run yet would bring the preview back.
+seed /var/lib/guarden/queue/late.json "{\"name\": \"late\", \"service\": \"shop-extra-web-preview\",
+    \"project\": \"shop-extra\", \"ref\": \"feature/login\", \"state\": \"queued\"}"
+ci delete feature/login
+assert_exit 0
+ci delete feature/login extra extra-key
+assert_exit 1
+assert_stderr_has "a deploy of feature/login for shop-extra is still queued"
+rm /var/lib/guarden/queue/late.json
+run weedr project revoke shop-extra "$(cut -d' ' -f1,2 "$work/extra-key.pub")"
+assert_exit 0
 
 # A ref the project may not use stays refused.
 run weedr project add narrow --repository https://example.invalid/n.git --environments develop=staging
@@ -192,7 +251,16 @@ assert_stderr_has "line 2 of $keys"
 
 # A line with its options first worked by hand and is not passed by the filter, and
 # a file only root reads passes nothing: a grant repairs both.
-sed 's/^command=\("[^"]*"\),/restrict,command=\1,/' "$work/keys" >"$keys"
+sed 's/^command=\("[^"]*"\),[^ ]*/restrict,command=\1/' "$work/keys" >"$work/by-hand"
+sed 's/^restrict/from="203.0.113.0\/24"/' "$work/by-hand" >"$keys"
+cp "$keys" "$work/narrowed"
+run weedr project grant shop "$(cut -d' ' -f1,2 "$work/key.pub")"
+assert_exit 1
+assert_one_diagnostic "error:"
+assert_stderr_has 'from="203.0.113.0/24"'
+run diff "$work/narrowed" "$keys"
+assert_exit 0
+cp "$work/by-hand" "$keys"
 chmod 0600 "$keys"
 as_hose "$work/key" hose@127.0.0.1 check
 assert_exit 255
@@ -269,6 +337,11 @@ refused() {
 }
 passwd --lock hose
 refused "UsePAM no" "usermod -p '*' hose"
+usermod -p '*' hose
+run soil install --check
+assert_exit 0
+as_hose "$work/key" hose@127.0.0.1 check
+assert_exit 0
 refused "DenyUsers ho*" "DenyUsers"
 refused "AllowGroups root" "AllowGroups"
 refused "DenyGroups hose" "DenyGroups"
