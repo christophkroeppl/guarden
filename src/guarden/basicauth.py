@@ -269,7 +269,56 @@ def owns(service: str, key: str) -> bool:
     return record is not None and record.basicauth
 
 
-def rotate(service: str, key: str, stored: str) -> bool:
+RUNNING_STATES = frozenset({"active", "activating", "reloading", "deactivating"})
+
+
+def decide(service: str, key: str) -> bool:
+    """Whether the edge runs, asked before a rotation changes anything.
+
+    The credential act decides this once, before the blob is written, and
+    hands the answer back to `rotate` — including to the rollback, which
+    starts the edge again if it ran, whatever its state is then. A `show`
+    that fails is an error here, while nothing has been changed yet.
+    """
+    if not owns(service, key):
+        return False
+    edge, units = _edge_units()
+    return _edge_running(edge, units)
+
+
+def _edge_running(edge: str, units: list[str]) -> bool:
+    running = False
+    for unit in units:
+        state = tool.call(
+            ["systemctl", "--user", "--machine", f"{edge}@", "show", unit,
+             "--property=ActiveState", "--value"]
+        )
+        if not state.ok:
+            detail = errors.oneline(state.stderr.strip() or state.stdout.strip())
+            raise errors.GuardenError(
+                f"whether the edge {edge} runs could not be told: {detail}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        if state.stdout.strip() in RUNNING_STATES:
+            running = True
+    return running
+
+
+def _start_edge(edge: str) -> None:
+    from guarden import service as service_mod
+
+    try:
+        service_mod.stop_units(edge)
+        service_mod.start_units(edge)
+    except errors.GuardenError as exc:
+        raise errors.GuardenError(
+            f"the edge {edge} is down: {exc.message}; "
+            f"start it with `weedr service start {edge}`",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+
+
+def rotate(service: str, key: str, stored: str, edge_was_running: bool | None = None) -> bool:
     """Rewrite the service's htpasswd entry from a value that was just planted.
 
     **The edge does not read the blob — it reads the entry.** So a rotation
@@ -285,12 +334,14 @@ def rotate(service: str, key: str, stored: str) -> bool:
     value that was just planted, so the entry and the blob are derived from
     ONE value rather than from two reads of one file.
 
-    **The edge is restarted after the entry is rewritten.** Traefik builds its
-    basic-auth middleware, and reads the users file, when its configuration is
-    loaded, so a rewritten entry alone leaves the old login working and the new
-    one refused. Restarting the edge's active units makes the rotation take
-    effect when the verb returns; a stopped edge is left stopped and reads the
-    entry at its next start.
+    **The edge is restarted after the entry is rewritten, if it was running.**
+    Traefik builds its basic-auth middleware, and reads the users file, when
+    its configuration is loaded, so a rewritten entry alone leaves the old
+    login working and the new one refused. Whether the edge runs is decided
+    once, before anything is changed (`decide`), and the caller hands that
+    answer back here — including to the rollback, which starts the edge again
+    if it ran, whatever its state is then. A stopped edge is left stopped and
+    reads the entry at its next start.
 
     **A service that never carried a login is not this function's business.**
     The flag is the record of the fact, and a service created before the
@@ -305,6 +356,8 @@ def rotate(service: str, key: str, stored: str) -> bool:
     """
     if not owns(service, key):
         return False
+    edge, units = _edge_units()
+    was_running = _edge_running(edge, units) if edge_was_running is None else edge_was_running
     path = host_file(service)
     try:
         write_entry(service, stored)
@@ -314,7 +367,8 @@ def rotate(service: str, key: str, stored: str) -> bool:
             f"{exc.strerror or exc}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from None
-    _restart_edge()
+    if was_running:
+        _start_edge(edge)
     return True
 
 
@@ -333,30 +387,7 @@ def _edge_units() -> tuple[str, list[str]]:
     return "", []
 
 
-def _restart_edge() -> None:
-    edge, units = _edge_units()
-    if not edge:
-        return
-    active = False
-    for unit in units:
-        state = tool.call(
-            ["systemctl", "--user", "--machine", f"{edge}@", "show", unit,
-             "--property=ActiveState", "--value"]
-        )
-        if state.stdout.strip() == "active":
-            active = True
-    if not active:
-        return
-    from guarden import service as service_mod
 
-    try:
-        service_mod.stop_units(edge)
-        service_mod.start_units(edge)
-    except errors.GuardenError as exc:
-        raise errors.GuardenError(
-            f"the edge {edge} could not be restarted: {exc.message}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
 
 
 def restore(record) -> bool:

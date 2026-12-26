@@ -185,20 +185,26 @@ def plant(service: str, key: str, stored: str) -> Path:
     """
     validate_key(key)
     owners = [owner for owner in _owners() if owner.owns(service, key)]
+    decisions = [
+        owner.decide(service, key) if hasattr(owner, "decide") else None for owner in owners
+    ]
     blob = paths.cred_blob(service, key)
     previous = value(service, key) if owners else None
     _write_blob(service, key, stored)
     try:
-        for owner in owners:
-            owner.rotate(service, key, stored)
+        for owner, decision in zip(owners, decisions, strict=True):
+            owner.rotate(service, key, stored, decision)
     except errors.GuardenError as exc:
         undone = _restore_blob(service, key, previous, blob)
+        rollback_note = ""
         if undone and previous is not None:
-            for owner in owners:
+            for owner, decision in zip(owners, decisions, strict=True):
                 try:
-                    owner.rotate(service, key, previous)
-                except errors.GuardenError:
-                    pass
+                    owner.rotate(service, key, previous, decision)
+                except errors.GuardenError as rollback_exc:
+                    rollback_note += (
+                        f"; the rollback could not restore the login: {rollback_exc.message}"
+                    )
         raise errors.GuardenError(
             f"{service}: {key} was not rotated: {exc.message}; the value typed is not on the "
             f"host, and {blob} "
@@ -206,7 +212,8 @@ def plant(service: str, key: str, stored: str) -> Path:
                 "holds the value it held before"
                 if undone
                 else "could NOT be put back, so it holds the value that was typed"
-            ),
+            )
+            + rollback_note,
             errors.HOST_NOT_AS_ASSUMED,
         ) from None
     return blob
