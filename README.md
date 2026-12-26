@@ -213,6 +213,9 @@ firewall:                       # a firewall rule this service ASKS for; it inst
     rule: "-p udp --dport 51820 -j ACCEPT"
 
 schema: .guarden/.env.schema
+
+env:                              # schema keys this app needs as environment variables;
+  - SESSION_SIGNING_KEY           # the others it asks for arrive under /run/secrets/
 ```
 
 Then, on the box:
@@ -435,6 +438,30 @@ of a service's state does not contain its credentials, which is what makes it sa
 roll back automatically. Scoping is the real control, not secrecy: one credential and one
 least-privilege role per declared edge, and rotation is `weedr secret set` followed by a
 restart.
+
+A schema with `KEY=` lines is read as varlock documents it, decorators, defaults and multi-line
+values included. guarden never runs varlock and never evaluates anything, so what varlock would
+compute (`@required=forEnv(...)`, `@sensitive={...}`, a plugin's type) counts as required or
+sensitive. A key that is neither is not delivered at all. What guarden cannot read exactly stops
+the deploy and names the line:
+
+```sh
+# .guarden/.env.schema
+# @import(../../../.env.schema, pick=[DATABASE_URL])
+# @defaultRequired=infer
+# ---
+
+# @sensitive
+SESSION_SIGNING_KEY=
+```
+
+`@import` takes one file inside the repository, by a relative path without links, and `pick` with
+plain key names. Directories, `~`, patterns, tags, `omit`, `enabled`, `allowMissing` and `@disable`
+are refused. An imported file has its own defaults; a decorator on a key beats any default, and the
+importing file beats the imported one.
+
+A schema that holds its keys as comments (`# KEY`, with the annotations below it) is guarden's older
+form. It is still read, without `@import`; there `@type env` does what `env:` does.
 
 ---
 

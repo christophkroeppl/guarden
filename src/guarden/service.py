@@ -38,6 +38,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from guarden import apps as apps_mod
 from guarden import basicauth as basicauth_mod
 from guarden import (
@@ -54,6 +56,7 @@ from guarden import (
     publications,
     registry,
     render,
+    secretschema,
     tool,
     units,
     unitsource,
@@ -531,7 +534,7 @@ def create(
         registry.save(record, root_owner)
 
     if source.kind != "module":
-        with _render_source(directory) as staged:
+        with _render_source(directory, resolved.track.name) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
@@ -1680,7 +1683,7 @@ def _flatten_one_service(
 
 
 @contextmanager
-def _render_source(directory: Path) -> Iterator[Path]:
+def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1693,10 +1696,22 @@ def _render_source(directory: Path) -> Iterator[Path]:
     a second `ingest` whose staging tree has already been removed).
 
     So a source a renderer cannot enter is staged first, exactly as a poke's
-    staging tree has always been: the four inputs `_copy_source` copies,
+    staging tree has always been: the app's inputs, its schema and what that imports,
     root-owned and `0755`, where the renderer is only a reader. Only a source
     under `services/` is staged — a staging tree, a module's shipped source and
     a template are root-owned and readable already.
+
+    `environment` is the track being rendered and not the source's own: `add
+    <x>-staging --from <x>-production` renders the staging manifest, and it is
+    that manifest's schema which has to be here.
+
+    **The stage mirrors the home's layout, and yields the app's directory
+    inside it.** A schema `@import` resolves against the tree the schema sits
+    in, and an app in `apps/web/` importing the tree-root schema reaches
+    outside the app's own `.guarden/` — the one directory this staging used to
+    copy. Mirroring the home keeps every imported file at the relative path the
+    import names, so the confinement the parser applies at the staged path is
+    the confinement it applied in the home.
 
     **The tree belongs to the invocation that staged it and is gone when that
     invocation ends**, because nothing that reads it needs the path to be
@@ -1726,6 +1741,12 @@ def _render_source(directory: Path) -> Iterator[Path]:
         return
     relative = directory.relative_to(paths.SERVICES)
     parent = paths.LIB / "render-source" / relative.parts[0]
+    home = paths.SERVICES / relative.parts[0] / "home"
+    try:
+        app_relative = directory.relative_to(home)
+    except ValueError:
+        home = directory
+        app_relative = Path(".")
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
@@ -1733,13 +1754,13 @@ def _render_source(directory: Path) -> Iterator[Path]:
     try:
         for relative_input in (".guarden", "compose.yaml", *BUILD_INPUTS):
             source = directory / relative_input
-            target = stage / relative_input
+            target = stage / app_relative / relative_input
             if source.is_dir():
                 shutil.copytree(source, target, symlinks=True)
             elif source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
-        for path in [stage, *sorted(stage.rglob("*"))]:
+        for path in sorted(stage.rglob("*")):
             if path.is_symlink():
                 raise errors.GuardenError(
                     f"the render source carries a symlink at {path}, and a staged tree is "
@@ -1747,10 +1768,35 @@ def _render_source(directory: Path) -> Iterator[Path]:
                     f"target",
                     errors.REJECTED_INPUT,
                 )
+        schema = _schema_in(directory, environment)
+        if schema is not None:
+            for source, text in secretschema.sources(schema, root=home).items():
+                target = stage / source.relative_to(home)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(text.encode())
+        for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
-        yield stage
+        yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _schema_in(directory: Path, environment: str | None) -> Path | None:
+    """The schema file the manifest of this render names, if it is there.
+
+    Only the one key is read: a route host may still carry the domain placeholder
+    that the whole parser refuses, and a manifest that is wrong is the renderer's
+    to refuse.
+    """
+    path = _manifest_in(directory, environment)
+    try:
+        document = yaml.safe_load(_read_manifest_text(path))
+    except (errors.GuardenError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    named = manifest_mod._schema(document.get("schema"), path)
+    return directory / named if named and (directory / named).is_file() else None
 
 
 def _ensure_admin_units(uid: int) -> None:
@@ -1858,7 +1904,7 @@ def ensure_volumes(
         root = paths.app_root(home, record.app)
         mp = _manifest_in(root)
         if mp.is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 manifest = manifest_mod.read(staged / mp.relative_to(root))
             break
     if manifest is None:
@@ -2586,7 +2632,7 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 yield staged
             return
     raise errors.GuardenError(

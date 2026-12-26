@@ -14,7 +14,7 @@ impossible, so the top-level check is here even for the keys this ticket does no
 consume.
 
 What this ticket consumes is the whole of it: `project`, `units`, `state`, `bulk`,
-`provides`, `needs`, `ports`, `routes`, `widgets`, `firewall` and `schema`. The volumes are
+`provides`, `needs`, `ports`, `routes`, `widgets`, `firewall`, `schema` and `env`. The volumes are
 what the mutator creates and what the registry records, the project is one of two
 registry fields that may differ, and the remaining blocks are the renderer's
 input — the edges it validates against the registry, the containers it looks up
@@ -57,6 +57,7 @@ TOP_LEVEL_KEYS = {
     "entrypoint",
     "command",
     "ssh",
+    "env",
 }
 
 BLOCK_KEYS = {
@@ -123,6 +124,7 @@ REFUSED_KEYS = {
 }
 
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
@@ -423,6 +425,7 @@ class Manifest:
     ssh: list[SshExposure] = field(default_factory=list)
     firewall: list[RuleRequest] = field(default_factory=list)
     schema: str | None = None
+    env: list[str] = field(default_factory=list)
     scrub: Scrub = field(default_factory=Scrub)
     config_files: list[ConfigFile] = field(default_factory=list)
     entrypoint: list[str] = field(default_factory=list)
@@ -541,6 +544,7 @@ def read(path: Path, domain: str = "") -> Manifest:
         ssh=_ssh(document.get("ssh", []), path),
         firewall=_firewall(document.get("firewall", []), path),
         schema=_schema(document.get("schema"), path),
+        env=_env_list(document.get("env", []), path),
         scrub=_scrub(document.get("scrub"), path),
         config_files=_config_files(document.get("config_files", []), path),
         entrypoint=entrypoint,
@@ -748,6 +752,33 @@ def _volumes(value: Any, key: str, path: Path) -> list[str]:
                 f"the manifest {path}: {key} entry {item!r} must be a name matching "
                 f"{VOLUME_RE.pattern}"
             )
+        out.append(item)
+    return out
+
+
+def _env_list(value: Any, path: Path) -> list[str]:
+    """`env:` entries: the schema keys this application needs as variables.
+
+    A name, never a value: the manifest cannot state a credential, only which
+    of the schema's keys are presented as environment variables instead of
+    files. Whether a name is in the schema is the renderer's question, asked
+    where the two documents meet; the shape is this parser's.
+    """
+    if not isinstance(value, list):
+        raise errors.GuardenError(f"the manifest {path}: env is not a list")
+    out = []
+    seen: set[str] = set()
+    for number, item in enumerate(value, 1):
+        if not isinstance(item, str) or not ENV_KEY_RE.match(item):
+            raise errors.GuardenError(
+                f"the manifest {path}: an env entry {number} must be a key name "
+                f"matching {ENV_KEY_RE.pattern}"
+            )
+        if item in seen:
+            raise errors.GuardenError(
+                f"the manifest {path}: env lists {item!r} twice"
+            )
+        seen.add(item)
         out.append(item)
     return out
 
