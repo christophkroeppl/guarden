@@ -619,10 +619,24 @@ def path_for(service: str) -> Path:
 
 
 def load(service: str) -> Registry | None:
-    """A service's record, or `None` when it has none. Absent is not an error."""
-    document = conf.read_toml(path_for(service))
+    """A service's record, or `None` when it has none. Absent is not an error.
+
+    A file that exists and is empty is a host fault: every writer renames a
+    complete record into place.
+    """
+    target = path_for(service)
+    document = conf.read_toml(target)
     if not document:
-        return None
+        try:
+            empty = target.stat().st_size == 0
+        except FileNotFoundError:
+            empty = False
+        if not empty:
+            return None
+        raise errors.GuardenError(
+            f"{target} is empty, and a registry record is never empty",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     try:
         return Registry.from_document(document)
     except KeyError as exc:

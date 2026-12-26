@@ -21,6 +21,7 @@ from guarden import (
     firewallrules,
     hostprep,
     modules,
+    overrides,
     paths,
     publications,
     registry,
@@ -501,7 +502,7 @@ class RealPrefixRenderTest(unittest.TestCase):
                             service_file.read_text(encoding="utf-8"), "old service\n"
                         )
 
-    def test_a_service_with_no_record_has_no_claim(self) -> None:
+    def test_an_empty_registry_file_is_a_host_fault_in_claims(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             with self._prefix(root):
@@ -520,7 +521,9 @@ class RealPrefixRenderTest(unittest.TestCase):
                     'destination = "edge"\n',
                     encoding="utf-8",
                 )
-                self.assertEqual(tcpslots.claims(config_mod.load()), [])
+                with self.assertRaises(errors.GuardenError) as caught:
+                    tcpslots.claims(config_mod.load())
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
 
     def test_lists_never_read_a_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -656,6 +659,44 @@ class HostFaultInstallTest(unittest.TestCase):
                 sorted(path.name for path in services_dir.iterdir()),
                 ["app-production.conf"],
             )
+
+
+class OverridesValidationTest(unittest.TestCase):
+    def load(self, text):
+        with tempfile.TemporaryDirectory() as directory:
+            services = Path(directory) / "services"
+            target = services / "app-production"
+            target.mkdir(parents=True)
+            (target / "overrides.toml").write_text(text, encoding="utf-8")
+            with mock.patch.object(paths, "ETC_SERVICES", services):
+                return overrides.load("app-production")
+
+    def test_malformed_open_entries_are_host_faults(self) -> None:
+        for entry in ("abc/tcp", "80/xyz", "70000/tcp", ""):
+            with self.subTest(entry=entry):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    self.load(f'[ports]\nopen = ["{entry}"]\n')
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+                self.assertIn("overrides.toml", caught.exception.message)
+                self.assertIn(repr(entry), caught.exception.message)
+
+    def test_valid_open_entries_load(self) -> None:
+        loaded = self.load('[ports]\nopen = ["1/tcp", "65535/udp", "8080/tcp"]\n')
+        self.assertEqual(loaded.open, ["1/tcp", "65535/udp", "8080/tcp"])
+
+
+class EmptyRegistryTest(unittest.TestCase):
+    def test_absent_is_none_and_present_but_empty_is_a_host_fault(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            registry_dir = Path(directory) / "registry"
+            registry_dir.mkdir(parents=True)
+            with mock.patch.object(paths, "REGISTRY", registry_dir):
+                self.assertIsNone(registry.load("app-production"))
+                (registry_dir / "app-production.toml").write_text("", encoding="utf-8")
+                with self.assertRaises(errors.GuardenError) as caught:
+                    registry.load("app-production")
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+                self.assertIn("app-production.toml", caught.exception.message)
 
 
 class HelperFailureTest(unittest.TestCase):

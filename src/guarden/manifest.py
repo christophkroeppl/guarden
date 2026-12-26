@@ -1310,10 +1310,13 @@ def resolve_route_hosts(text: str, path: Path, domain: str) -> str:
 
 def has_domain_placeholder(text: str, path: Path) -> bool:
     yaml = _yaml()
+    loader = yaml.SafeLoader(text)
     try:
-        root = yaml.compose(text)
-    except yaml.YAMLError:
+        root = _checked_node(loader, yaml, f"the manifest {path}")
+    except errors.GuardenError:
         return DOMAIN_PLACEHOLDER in text
+    finally:
+        loader.dispose()
     if root is None:
         return False
     stack = [root]

@@ -212,8 +212,8 @@ def collect(services, tcp_claims) -> list[Grant]:
                 grant = resolve(
                     record, int(number), protocol or "tcp", manifest=loaded.manifest
                 )
-            except (errors.GuardenError, ValueError) as failure:
-                detail = failure.message if isinstance(failure, errors.GuardenError) else failure
+            except errors.GuardenError as failure:
+                detail = failure.message
                 sys.stderr.write(
                     errors.warn(
                         f"{record.service}: the public grant {entry} was not rendered: {detail}"

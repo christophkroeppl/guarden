@@ -72,6 +72,16 @@ class YamlExpansionTest(unittest.TestCase):
             document = compose.document(path)
         self.assertEqual(document["services"]["web"]["image"], "example:latest")
 
+    def test_has_domain_placeholder_survives_unparseable_text(self) -> None:
+        started = time.monotonic()
+        self.assertFalse(manifest.has_domain_placeholder("[" * 5000, Path("x")))
+        self.assertTrue(
+            manifest.has_domain_placeholder(
+                "[" * 5000 + manifest.DOMAIN_PLACEHOLDER, Path("x")
+            )
+        )
+        self.assertLess(time.monotonic() - started, 10)
+
     def test_a_manifest_that_is_not_utf8_is_exit_2(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "service.yml"
