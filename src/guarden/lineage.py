@@ -146,11 +146,12 @@ def snapshot_all(now: str) -> list[str]:
     """
     lines: list[str] = []
     for name in registry.names():
-        record = registry.load(name)
-        if record is None:
-            continue
-        lines.extend(snapshot(record, now))
-        _save(record)
+        with conf.lock(f"record-{name}"):
+            record = registry.load(name)
+            if record is None:
+                continue
+            lines.extend(snapshot(record, now))
+            _save(record)
     return lines
 
 
@@ -237,7 +238,7 @@ def fork(resolved, source: Source, now: str) -> list[str]:
     finally:
         for item in wanted:
             pins.remove(item)
-    _record_seed(resolved, target, plan)
+    _record_seed(resolved, plan)
     lines.insert(0, f"forked {resolved.name} from {source.service}")
     return lines
 
@@ -527,7 +528,7 @@ def _snapshots_subvolume(volume: Path) -> None:
     os.chmod(directory, SNAPSHOTS_MODE)
 
 
-def _record_seed(resolved, target, plan: list[Plan]) -> None:
+def _record_seed(resolved, plan: list[Plan]) -> None:
     """Step 7: the seed, per state volume, from the source it was cloned from.
 
     The snapshot is the **source's** — that is the one that has to survive, and
@@ -541,16 +542,19 @@ def _record_seed(resolved, target, plan: list[Plan]) -> None:
         if entry.number
     }
     escaped = resolved.escaped_ref
-    if escaped:
-        instance = target.instances.get(escaped)
-        if instance is None:
-            raise errors.GuardenError(
-                f"{resolved.name} has no instance {resolved.ref!r}", errors.HOST_NOT_AS_ASSUMED
-            )
-        instance.seed = seed
-    else:
-        target.seed = seed
-    _save(target)
+    with conf.lock(f"record-{resolved.name}"):
+        target = _target_of(resolved)
+        if escaped:
+            instance = target.instances.get(escaped)
+            if instance is None:
+                raise errors.GuardenError(
+                    f"{resolved.name} has no instance {resolved.ref!r}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            instance.seed = seed
+        else:
+            target.seed = seed
+        _save(target)
 
 
 def _swap_lines(resolved, plan: list[Plan]) -> list[str]:
@@ -593,7 +597,7 @@ def seed_instance(resolved, now: str) -> list[str]:
         live = paths.volume(resolved.name, volume.kind, volume.name, resolved.escaped_ref)
         _remove_tree(live)
         volumes.create_bulk(resolved.name, volume.name, owner, resolved.escaped_ref)
-    _record_seed(resolved, target, plan)
+    _record_seed(resolved, plan)
     return [
         f"forked {resolved.name}/{resolved.ref} from {source.service}",
         *_swap_lines(resolved, plan),
@@ -669,33 +673,35 @@ def immutable(snapshot: ids.SnapshotId, reason: str) -> str:
     second is refused rather than overwriting the first record, which would make
     `mutable` clear a snapshot nobody asked about.
     """
-    record = _for(snapshot)
-    subvolume = _the_subvolume(snapshot)
-    if snapshot.volume in record.immutable:
-        raise errors.GuardenError(
-            f"the {snapshot.volume} volume of {snapshot.service} is already immutable, "
-            f"recorded as {record.immutable[snapshot.volume]!r}; the record is one per volume, "
-            f"so a second escalation would make the first unfindable",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _escalate(subvolume)
-    record.immutable[snapshot.volume] = reason
-    _save(record)
+    with conf.lock(f"record-{snapshot.service}"):
+        record = _for(snapshot)
+        subvolume = _the_subvolume(snapshot)
+        if snapshot.volume in record.immutable:
+            raise errors.GuardenError(
+                f"the {snapshot.volume} volume of {snapshot.service} is already immutable, "
+                f"recorded as {record.immutable[snapshot.volume]!r}; the record is one per "
+                f"volume, so a second escalation would make the first unfindable",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        _escalate(subvolume)
+        record.immutable[snapshot.volume] = reason
+        _save(record)
     return f"immutable {snapshot}: {reason}"
 
 
 def mutable(snapshot: ids.SnapshotId) -> str:
     """Clear the flag and the record together, for the same reason."""
-    record = _for(snapshot)
-    if snapshot.volume not in record.immutable:
-        raise errors.GuardenError(
-            f"{snapshot} is not recorded as immutable in {paths.registry(snapshot.service)}; "
-            f"the flag and the record always agree, so there is nothing to clear",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _withdraw(_the_subvolume(snapshot))
-    del record.immutable[snapshot.volume]
-    _save(record)
+    with conf.lock(f"record-{snapshot.service}"):
+        record = _for(snapshot)
+        if snapshot.volume not in record.immutable:
+            raise errors.GuardenError(
+                f"{snapshot} is not recorded as immutable in {paths.registry(snapshot.service)}; "
+                f"the flag and the record always agree, so there is nothing to clear",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        _withdraw(_the_subvolume(snapshot))
+        record.immutable.pop(snapshot.volume, None)
+        _save(record)
     return f"mutable {snapshot}"
 
 

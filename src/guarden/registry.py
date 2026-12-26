@@ -368,6 +368,7 @@ class Registry:
     source_hash: str | None = None
     publication: dict[str, int] = field(default_factory=dict)
     edges: dict[str, dict] = field(default_factory=dict)
+    urls: dict[str, dict] = field(default_factory=dict)
     provides: list[str] = field(default_factory=list)
     route_hosts: dict[str, str] = field(default_factory=dict)
     route_destinations: dict[str, str] = field(default_factory=dict)
@@ -452,6 +453,8 @@ class Registry:
             document["publication"] = dict(self.publication)
         if self.edges:
             document["edges"] = {name: dict(edge) for name, edge in self.edges.items()}
+        if self.urls:
+            document["urls"] = {key: dict(claim) for key, claim in self.urls.items()}
         if self.provides:
             document["provides"] = {"kinds": list(self.provides)}
         if self.route_hosts:
@@ -545,6 +548,7 @@ class Registry:
             owner_units=_owner_units(document),
             publication=dict(publication),
             edges={name: dict(edge or {}) for name, edge in (document.get("edges") or {}).items()},
+            urls={key: dict(claim or {}) for key, claim in (document.get("urls") or {}).items()},
             provides=list(provides),
             route_hosts=dict(document.get("route_hosts") or {}),
             route_destinations=dict(document.get("route_destinations") or {}),

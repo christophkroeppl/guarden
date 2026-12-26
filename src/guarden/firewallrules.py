@@ -33,7 +33,7 @@ def open_rule(service: str, name: str) -> int:
     names.validate(name, "firewall rule name")
     entry = firewall.requested_rule(record, name)
 
-    with conf.lock("overrides"):
+    with conf.lock(f"record-{service}", "overrides"):
         granted = overrides_mod.load(service)
         already = name in granted.firewall
         if not already:
@@ -57,7 +57,7 @@ def close_rule(service: str, name: str) -> int:
     _record(service)
     names.validate(name, "firewall rule name")
 
-    with conf.lock("overrides"):
+    with conf.lock(f"record-{service}", "overrides"):
         granted = overrides_mod.load(service)
         held = name in granted.firewall
         if held:

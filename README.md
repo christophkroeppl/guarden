@@ -195,6 +195,7 @@ needs:
     as: db
     port: 5432
     auth: database
+    url: [DATABASE_URL]             # optional: the whole connection URL, under these names
 
 routes:
   - container: web                  # routes and widgets name a container in this service

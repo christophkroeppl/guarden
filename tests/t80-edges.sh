@@ -461,10 +461,13 @@ assert_file_has "/etc/guarden/firewall/services/pgdual-staging.conf" \
                                                                               
 stage_config guarden-providers.toml
 stage_poke postgres 9f2c1ab
-stage_poke needful-providers 9f2c1ab
+# The same service's next commit: only its edges name logical providers now.
+mkdir -p "$GUARDEN_PREFIX/var/lib/guarden/staging/needful/9f2c1ac"
+cp -r "$GUARDEN_ROOT/fixtures/projects/needful-providers/." \
+    "$GUARDEN_PREFIX/var/lib/guarden/staging/needful/9f2c1ac/"
 run weedr service ingest postgres-staging --from poke postgres@9f2c1ab
 assert_exit 0
-run weedr service ingest needful-staging --from poke needful-providers@9f2c1ab
+run weedr service ingest needful-staging --from poke needful@9f2c1ac
 assert_exit 0
 
 # The edge is keyed by the CONCRETE name, not the logical one.
@@ -481,7 +484,7 @@ assert_file_has "$needful_render/units/needful.pod" "AddHost=postgres-staging:10
 # The same logical name in production resolves to the concrete production name.
 run weedr service ingest postgres-production --from poke postgres@9f2c1ab
 assert_exit 0
-run weedr service ingest needful-production --from poke needful-providers@9f2c1ab
+run weedr service ingest needful-production --from poke needful@9f2c1ac
 assert_exit 0
 
 prod_home=/var/lib/guarden/services/needful-production/home
