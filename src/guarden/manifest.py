@@ -1745,6 +1745,7 @@ def combine(documents: list[Manifest], root: Path) -> Manifest:
         widgets=[entry for doc in documents for entry in doc.widgets],
         ssh=[entry for doc in documents for entry in doc.ssh],
         firewall=[entry for doc in documents for entry in doc.firewall],
+        env=list(dict.fromkeys(name for doc in documents for name in doc.env)),
         schema=schema_path,
         scrub=Scrub(),
     )
@@ -1829,6 +1830,8 @@ def _dump(document: Manifest) -> str:
             {"name": entry.name, "chain": entry.chain, "rule": entry.rule}
             for entry in document.firewall
         ]
+    if document.env:
+        out["env"] = list(document.env)
     if document.schema:
         out["schema"] = document.schema
     return yaml.safe_dump(out, default_flow_style=False, sort_keys=False)
