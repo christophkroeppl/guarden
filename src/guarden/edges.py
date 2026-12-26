@@ -33,7 +33,6 @@ ENGINE = "postgres"
 PSQL_USER = "postgres"
 MIN_VERSION = 100000
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
-ENGINE_TIMEOUT = 60
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
 
@@ -513,6 +512,29 @@ def release_urls(record: registry.Registry, ref: str, kept: Iterable[str] = ()) 
     return changed
 
 
+def follow_publications(record: registry.Registry) -> bool:
+    """Point each recorded `url:` edge at what its provider publishes now; whether one moved.
+
+    The registry says which edges there are. The consumer's own manifest is not
+    asked: the service can write it, and only an ingest may grant an edge.
+    """
+    changed = False
+    for key in {claim["edge"] for claim in record.urls.values()}:
+        entry, provider = record.edges[key], registry.load(provider_of(key))
+        container = _serving(provider, entry["port"]) if provider else None
+        publication = provider.publication.get(container) if container else None
+        if publication is not None and entry["publications"] != [publication]:
+            entry["publications"] = [publication]
+            changed = True
+    return changed
+
+
+def recorded_ports(record: registry.Registry) -> dict[str, str]:
+    """The `<AS>_PORT` line of each recorded `url:` edge, by its variable."""
+    recorded = [record.edges[claim["edge"]] for claim in record.urls.values()]
+    return {f"{entry['as'].upper()}_PORT": str(entry["publications"][0]) for entry in recorded}
+
+
 def compose_urls(record: registry.Registry) -> None:
     """Plant every connection URL from the recorded edge and the planted password.
 
@@ -685,20 +707,7 @@ def provision(consumer: str, provider: registry.Registry, container: str,
 
 
 def _ask(name: str, argv: list[str], stdin: str | None = None) -> tool.Result:
-    """One call to the provider's engine. The caller holds the record lock, so an
-    engine that never answers must not hold it with it.
-
-    `timeout` rather than Python's own: that one kills `runuser` alone, and the
-    client it started would live on.
-    """
-    bounded = ["timeout", "--kill-after=5", str(ENGINE_TIMEOUT), *argv]
-    answered = tool.call(bounded, stdin=stdin, cwd=SERVICE_CWD)
-    if answered.returncode in (124, 137):
-        raise errors.GuardenError(
-            f"{name}: podman or {ENGINE} did not answer within {ENGINE_TIMEOUT} s, or was killed",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return answered
+    return tool.call(argv, stdin=stdin, cwd=SERVICE_CWD, bounded=f"{name}: podman or {ENGINE}")
 
 
 def provision_pending(record: registry.Registry) -> list[str]:

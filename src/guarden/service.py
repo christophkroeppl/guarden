@@ -1141,58 +1141,43 @@ def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
         return ""
 
 
-def converge_edges(name: str, config, escaped_ref: str | None = None) -> list[str]:
+def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
     """The consumer's edges, made ready for a start: each `url:` edge follows a provider
-    that moved, and each database edge gets the role its ingest could not create.
+    whose publication moved, and each database edge gets the role its ingest could not
+    create.
 
-    A slot's edge is installed again and its units rendered from its own home. The
-    home of an instance's service holds whichever ref was deployed last, so an
-    instance is not rendered here: its URL and its firewall accept follow the
-    provider, and its own next ingest renders the variables beside them.
+    An instance's own variables stay as they are, because the edge record is per
+    service: its URL and its firewall accept follow, and its next ingest renders the rest.
     """
     with conf.lock(f"record-{name}"):
         record = registry.load(name)
         if record is None:
             return []
-        document = None if escaped_ref else _moved_manifest(name, record, config)
-        moved, warnings = document is not None, []
-        if document is not None:
-            warnings = edges.install(record, document, config)
-            _save_urls(record, document, "")
-        elif escaped_ref and _follow_publications(record):
-            moved = True
+        moved = edges.follow_publications(record)
+        if moved:
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
-        warnings += edges.provision_pending(record)
-    if document is not None:
-        with _unit_source(name, record) as source:
-            units.install(source, name)
+        if not escaped_ref:
+            _follow_ports(name, record)
+        warnings = edges.provision_pending(record)
     if moved:
         publications._filter_set(name)
     return warnings
 
 
-def _moved_manifest(name: str, record, config) -> manifest_mod.Manifest | None:
-    """A slot's installed manifest when one of its `url:` edges has moved."""
-    path = paths.manifest_in_home(name, record.app)
-    if not record.urls or not path.is_file():
-        return None
-    document = manifest_mod.read(path)
-    if not edges.moved(record, document, config, _installed_environment(name)):
-        return None
-    return document
-
-
-def _follow_publications(record) -> bool:
-    changed = False
-    for key in {claim["edge"] for claim in record.urls.values()}:
-        entry, provider = record.edges[key], registry.load(edges.provider_of(key))
-        container = edges._serving(provider, entry["port"]) if provider else None
-        publication = provider.publication.get(container) if container else None
-        if publication is not None and entry["publications"] != [publication]:
-            entry["publications"] = [publication]
-            changed = True
-    return changed
+def _follow_ports(name: str, record) -> None:
+    """The recorded ports in the slot's environment file, and no other line of it."""
+    ports = edges.recorded_ports(record)
+    installed = _installed_environment(name)
+    lines = []
+    for line in installed.split("\n"):
+        variable = line.partition("=")[0]
+        lines.append(f"{variable}={ports[variable]}" if variable in ports else line)
+    if "\n".join(lines) == installed:
+        return
+    path, owner = units_dir(name) / render.ENV_FILE, units.owner_of(record)
+    units.own_directory(path.parent, owner, paths.service_home(name))
+    conf.write_file(path, "\n".join(lines), TREE_MODE, owner)
 
 
 def _deployed_hash(record, escaped_ref: str | None) -> str:

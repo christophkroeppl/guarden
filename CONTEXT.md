@@ -164,7 +164,8 @@ The one value an `auth: database` edge with `url: [DATABASE_URL, ...]` hands its
 **derived secret**: the mutator composes it from the edge's own `<AS>_PASSWORD` and plants it as
 `<AS>_URL`, or `<AS>_<NAME>_URL` when `databases:` names the one database it may have. Nobody plants
 it by hand, and an ingest or a start composes it again when the password or the provider's
-publication has changed. A preview follows a changed provider only at its next ingest. Previews share
+publication has changed. Another provider, or anything else the manifest
+asks for, is followed only by an ingest: a start goes by the registry alone. Previews share
 the credential, so one whose edge dials another provider than its siblings' needs another `as:`; the
 last preview to go takes the credential along. A preview holds its claim from the ingest that
 registers it, also when its render or start then fails, until it is ingested again or removed. A name

@@ -281,6 +281,7 @@ def drop(service: str, key: str) -> None:
             result = tool.call(
                 tool.runuser_as(service, "podman", "secret", "rm", "--ignore", key),
                 cwd=_service_cwd(service),
+                bounded=f"podman of {service}",
             )
             if not result.ok:
                 sys.stderr.write(errors.warn(
@@ -294,12 +295,13 @@ def store(service: str, key: str) -> bool:
     stored = value(service, key)
     if stored is None:
         return False
-    where = _service_cwd(service)
-    tool.call(tool.runuser_as(service, "podman", "secret", "rm", key), cwd=where)
+    where, podman = _service_cwd(service), f"podman of {service}"
+    tool.call(tool.runuser_as(service, "podman", "secret", "rm", key), cwd=where, bounded=podman)
     tool.run(
         tool.runuser_as(service, "podman", "secret", "create", key, "-"),
         stdin=stored,
         cwd=where,
+        bounded=podman,
     )
     return True
 

@@ -363,12 +363,56 @@ class PlantTest(unittest.TestCase):
         held = self.install(self.preview(record(service="app-preview"), "one"), entry(), ref="one")
         self.providers["app-preview"] = held
         with mock.patch.object(service.publications, "_filter_set") as filtered:
-            service.converge_edges("app-preview", SimpleNamespace(), "one")
+            service.converge_edges("app-preview", "one")
             filtered.assert_not_called()
             self.providers[PROVIDER].publication["db"] = 20002
-            service.converge_edges("app-preview", SimpleNamespace(), "one")
+            service.converge_edges("app-preview", "one")
             filtered.assert_called_once()
         self.assertIn(":20002/", self.store["DB_URL"])
+
+    def start_from_home(self, held, *needs, installed):
+        """A slot's start with these `needs:` in its home; the environment file after it."""
+        self.providers[CONSUMER] = held
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(service.paths, "manifest_in_home",
+                               return_value=Path(directory) / "service.yml"), \
+             mock.patch.object(service, "units_dir", return_value=Path(directory)), \
+             mock.patch.object(service.paths, "service_home", return_value=Path(directory)), \
+             mock.patch.object(service.units, "owner_of",
+                               return_value=(os.getuid(), os.getgid())), \
+             mock.patch.object(service.units, "install") as rendered, \
+             mock.patch.object(service.publications, "_filter_set") as self.filtered:
+            (Path(directory) / "service.yml").write_text(manifest._dump(parse(*needs)))
+            environment = Path(directory) / render.ENV_FILE
+            environment.write_text(installed)
+            service.converge_edges(CONSUMER)
+            self.assertEqual(rendered.call_count, 0, "rendered from the home")
+            return environment.read_text()
+
+    def test_a_start_grants_nothing_the_home_asks_for(self):
+        held = self.install(record(), entry())
+        before, store = held.to_document(), dict(self.store)
+        edges.provision.reset_mock()
+        try:
+            self.start_from_home(
+                held, entry(databases=["stolen"], url=["OTHER_URL"]),
+                entry(**{"as": "extra", "url": ["EXTRA_URL"]}), installed=self.installed(held))
+        finally:
+            self.assertEqual(held.to_document(), before)
+            self.assertEqual(self.store, store)
+        self.assertEqual([call.args[4] for call in edges.provision.call_args_list], [()])
+        self.filtered.assert_not_called()
+
+    def test_a_slots_start_follows_the_publication(self):
+        held = self.install(record(), entry())
+        installed = "A=1\n" + self.installed(held) + "OTHER_DB_PORT=20001\n"
+        self.providers[PROVIDER].publication["db"] = 20002
+        after = self.start_from_home(held, entry(), installed=installed)
+        self.assertEqual(after, installed.replace("\nDB_PORT=20001", "\nDB_PORT=20002"))
+        self.assertIn(":20002/", self.store["DB_URL"])
+        self.assertEqual(self.saved["edges"], held.to_document()["edges"])
+        self.filtered.assert_called_once()
+        self.assertFalse(edges.moved(held, parse(entry()), SimpleNamespace(), after))
 
     def test_two_previews_with_different_databases_keep_their_own_url(self):
         held = self.preview(record(service="app-preview"), "one")
@@ -487,7 +531,7 @@ class ProvisionTest(unittest.TestCase):
             self.assertNotIn("a\n", caught.exception.message)
 
     def test_an_engine_that_never_answers_is_one_error(self):
-        with mock.patch.object(edges, "ENGINE_TIMEOUT", 1), \
+        with mock.patch.object(edges.tool, "ANSWER_LIMIT", 1), \
              mock.patch.object(edges.tool, "runuser_as",
                                return_value=["sh", "-c", "sleep 20 & wait"]), \
              self.assertRaises(errors.GuardenError) as caught:
@@ -591,6 +635,25 @@ class DropTest(unittest.TestCase):
         self.assertTrue(said.startswith("warning: "), said)
         self.assertEqual(said.count("\n"), 1)
         self.assertIn("DB_URL", said)
+
+
+class StoreTest(unittest.TestCase):
+    def test_a_podman_that_never_answers_is_one_error(self):
+        credentials = edges.credentials
+        for name, verb in (("drop", credentials.drop), ("store", credentials.store)):
+            with self.subTest(verb=name), tempfile.TemporaryDirectory() as home, \
+                 mock.patch.object(credentials.tool, "ANSWER_LIMIT", 1), \
+                 mock.patch.object(credentials.conf, "lock"), \
+                 mock.patch.object(credentials, "value", return_value="v"), \
+                 mock.patch.object(credentials.paths, "cred_blob", return_value=Path(home) / "x"), \
+                 mock.patch.object(credentials.paths, "service_home", return_value=Path(home)), \
+                 mock.patch.object(credentials.tool, "runuser_as",
+                                   return_value=["sh", "-c", "sleep 20 & wait"]), \
+                 self.assertRaises(errors.GuardenError) as caught:
+                verb(CONSUMER, "DB_URL")
+            self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+            self.assertIn(CONSUMER, caught.exception.message)
+            self.assertNotIn("\n", caught.exception.message)
 
 
 class LinkTest(unittest.TestCase):

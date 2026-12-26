@@ -1282,7 +1282,7 @@ def _start(args) -> int:
         )
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
     service.ensure_volumes(resolved.name, record, resolved.track, resolved.escaped_ref)
-    for warning in service.converge_edges(resolved.name, config, resolved.escaped_ref):
+    for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
@@ -1404,7 +1404,7 @@ def _restart(args) -> int:
         )
     _refuse_unplanted(resolved.name, verdict)
     service.stop_units(resolved.name, resolved.escaped_ref)
-    for warning in service.converge_edges(resolved.name, config, resolved.escaped_ref):
+    for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:

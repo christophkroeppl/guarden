@@ -30,6 +30,8 @@ from guarden import errors, paths
 
 log = logging.getLogger("guarden")
 
+ANSWER_LIMIT = 60
+
 
 @dataclass(frozen=True)
 class Result:
@@ -44,11 +46,19 @@ class Result:
 
 
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-         cwd: str | Path | None = None) -> Result:
+         cwd: str | Path | None = None, bounded: str = "") -> Result:
+    """Run a tool and hand back what it answered.
+
+    `bounded` names what is asked, for a call made while a lock is held: one that
+    does not answer in `ANSWER_LIMIT` seconds is exit `1` instead of a lock nobody
+    gets. coreutils' `timeout` and not `subprocess`' own: that one kills `runuser`
+    alone, and the command it started would live on.
+    """
     log.debug("ran: %s", " ".join(argv))
+    limit = ["timeout", "--kill-after=5", str(ANSWER_LIMIT)] if bounded else []
     try:
         finished = subprocess.run(
-            list(argv),
+            [*limit, *argv],
             input=stdin,
             capture_output=True,
             text=True,
@@ -60,11 +70,16 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
         raise errors.GuardenError(
             f"{argv[0]} printed output that is not UTF-8: {errors.oneline(str(exc))}"
         ) from None
+    if bounded and finished.returncode in (124, 137):
+        raise errors.GuardenError(
+            f"{bounded} did not answer within {ANSWER_LIMIT} s, or was killed",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     return Result(tuple(argv), finished.returncode, finished.stdout, finished.stderr)
 
 
 def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-        cwd: str | Path | None = None) -> Result:
+        cwd: str | Path | None = None, bounded: str = "") -> Result:
     """Run a tool whose success the caller assumes. A failure is exit `1`.
 
     `stdin` is for the one tool that takes a value on a pipe rather than an
@@ -76,7 +91,7 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
     directory, and it is a directory the child's own uid can enter — see
     `credentials.materialise`, which is why it exists.
     """
-    result = call(argv, stdin=stdin, cwd=cwd)
+    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded)
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip()
         raise errors.GuardenError(
