@@ -38,6 +38,11 @@ def install(c):
     c.check("alias derived, lanes=1, three tracks",
             'alias = "10.0.2.2"' in cfg and "lanes = 1" in cfg
             and cfg.count("[[environments]]") == 3, ev(cfg))
+    rc, out, err = c.vm.run(
+        "cat /proc/sys/net/ipv4/ip_unprivileged_port_start "
+        "/proc/sys/net/ipv6/conf/all/disable_ipv6", timeout=60)
+    c.check("ip_unprivileged_port_start is exactly 1024, IPv6 disabled reads 1",
+            rc == 0 and out.split() == ["1024", "1"], f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["swapon", "--show", "--bytes"], timeout=60)
     swap_match = re.search(r"^/\S+\s+file\s+(\d+)", out, re.M)
     c.check("swapfile active capped at 1GiB by config",
