@@ -2051,20 +2051,6 @@ def _c_unescape_at(text: str, index: int) -> tuple[str, int]:
     raise ValueError(f"unknown escape \\{nxt}")
 
 
-def _c_unescape(text: str) -> str:
-    out: list[str] = []
-    index = 0
-    while index < len(text):
-        if text[index] == "\\":
-            decoded, consumed = _c_unescape_at(text, index)
-            out.append(decoded)
-            index += consumed
-        else:
-            out.append(text[index])
-            index += 1
-    return "".join(out)
-
-
 def _quadlet_words(value: str) -> list[str]:
     """One value split the way quadlet splits it: whitespace separates,
     single and double quotes group, backslash C-unescapes."""
@@ -2136,8 +2122,9 @@ def _refuse_shifting_lines(lines: list[str]) -> None:
     `${domain}` substitution and `format_line` quoting — because those
     are what the generator reads. `Exec=` is the container's own command
     line and is exempt. `${…}` is substituted, never dropped; `$$` is a
-    literal dollar. A `$` embedded in the middle of a word is not
-    expanded by systemd and stays accepted.
+    literal dollar. Quadlet strips the `"` around a single value and
+    unescapes nothing in it, so it is judged as written. A `$` embedded in
+    the middle of a word is not expanded by systemd and stays accepted.
     """
     for line in lines:
         key, separator, value = line.partition("=")
@@ -2147,7 +2134,7 @@ def _refuse_shifting_lines(lines: list[str]) -> None:
             if key in WORD_SPLIT_KEYS:
                 words = _quadlet_words(value)
             else:
-                words = [_c_unescape(value.strip().strip('"'))]
+                words = [value.strip().strip('"')]
         except ValueError as exc:
             raise errors.GuardenError(
                 f"the unit source: [Container] {line!r} carries an escape "
