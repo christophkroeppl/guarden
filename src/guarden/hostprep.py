@@ -647,9 +647,16 @@ def finish_for(phase: str) -> Callable[[], None] | None:
     of it: a reload before the phase writes its units reloads the state that
     existed before, and the units just written stay unread.
     """
+    if phase == "install":
+        return _finish_install
     if phase in UNIT_PHASES:
         return _reload_system_manager
     return None
+
+
+def _finish_install() -> None:
+    _reload_system_manager()
+    ssh.reload_poke_sshd()
 
 
 def _reload_system_manager() -> None:

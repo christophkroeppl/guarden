@@ -110,8 +110,13 @@ ci delete feature/login
 assert_exit 0
 assert_dir_empty /var/lib/guarden/services/shop-preview/instances
 assert_stdout_has "dropped the instance feature/login of shop-preview"
+# With nothing left to drop, the drop still takes away a route that was left behind.
+stale=/var/lib/guarden/edge/dynamic/gone-preview.yml
+install -d -o guarden -g guarden /var/lib/guarden/edge "${stale%/*}"
+seed "$stale" "http: {}"
 ci delete feature/login
 assert_exit 0
+assert_file_missing "$stale"
 assert_stdout_has "shop has no instance of feature/login on preview to drop"
 ci delete develop
 assert_exit 0
@@ -166,8 +171,20 @@ ci delete feature/login extra extra-key
 assert_exit 0
 previews 0 shop-extra-web-preview shop-extra-api-preview
 previews 1 shop-preview
+
+# The preview goes between the moment the drop lists it and the moment it removes it.
+deploying='/run/guarden/locks/deploy-shop-preview-feature\x2flogin.lock'
+waiter="-> FLOCK .*:$(stat -c %i "$deploying") "
+flock -o "$deploying" timeout 120 bash -c \
+    'touch "$1/held"; until grep -q -e "$2" /proc/locks; do sleep 0.1; done
+     weedr service remove shop-preview/feature/login' - "$work" "$waiter" >"$work/first-drop" 2>&1 &
+first=$!
+until [ -e "$work/held" ]; do sleep 0.1; done
 ci delete feature/login
 assert_exit 0
+assert_stdout_has "the instance feature/login of shop-preview was already gone"
+wait "$first" || _fail "the first drop failed: $(cat "$work/first-drop")"
+previews 0 shop-preview
 
 # A deploy of the branch that has not run yet would bring the preview back.
 seed /var/lib/guarden/queue/late.json "{\"name\": \"late\", \"service\": \"shop-extra-web-preview\",
@@ -225,6 +242,8 @@ assert_stderr_has "Permission denied (publickey)."
 # runs inside sshd or with the one command the shell allows.
 cp "$keys" "$work/keys"
 cut -d' ' -f1,2 "$work/bare.pub" >>"$keys"
+run_installed ssh-keygen -q -t ed25519 -N '' -f "$work/more"
+sed "s|,no-pty .*|,no-pty,environment=\"A=1\" $(cut -d' ' -f1,2 "$work/more.pub")|" "$work/keys" >>"$keys"
 sed -i '/^Subsystem/d' /etc/ssh/sshd_config
 seed /etc/ssh/sshd_config.d/70-sftp.conf "Subsystem sftp internal-sftp"
 systemctl reload ssh
@@ -232,6 +251,8 @@ as_hose "$work/bare" hose@127.0.0.1 "$forced check"
 assert_exit 255
 assert_stderr_has "Permission denied"
 as_hose "$work/bare" -s hose@127.0.0.1 sftp
+assert_exit 255
+as_hose "$work/more" hose@127.0.0.1 check
 assert_exit 255
 run runuser -u hose -- "$shell" -c "$forced"
 assert_exit 1
@@ -248,6 +269,7 @@ run soil install --apply
 assert_exit 0
 assert_one_diagnostic "warning:"
 assert_stderr_has "line 2 of $keys"
+assert_stderr_has "line 3 of $keys"
 
 # A line with its options first worked by hand and is not passed by the filter, and
 # a file only root reads passes nothing: a grant repairs both.
@@ -273,7 +295,7 @@ chmod 0600 "$keys"
 run soil install --check
 assert_exit 1
 assert_one_diagnostic "error:"
-assert_stderr_has "$keys is 0644"
+assert_stderr_has "$keys must be 0644 and root's, so sshd can read the poke keys (it is 0600"
 run soil install --apply
 assert_exit 0
 assert_stderr_empty
@@ -297,8 +319,8 @@ seed /etc/ssh/sshd_config.d/60-by-hand.conf "Match User hose" \
 rm "$fragment"
 run soil install --check
 assert_exit 1
-assert_stderr_has "the login shell of hose"
-assert_stderr_has "$fragment is in place"
+assert_stderr_has "the login shell of hose must be $shell (it is /usr/local/sbin/by-hand)"
+assert_stderr_has "$fragment must be as guarden writes it (it is missing or changed)"
 
 # A configuration sshd refuses is never put in place, and the running one stays.
 seed /etc/ssh/sshd_config.d/90-broken.conf "NoSuchKeyword yes"
@@ -318,9 +340,24 @@ as_hose "$work/key" -tt hose@127.0.0.1
 assert_exit 255
 assert_stderr_has "PTY allocation request failed"
 
+# An install killed between writing the file and the reload left an sshd that never
+# read it. Every check of the file is green, and the next install still repairs it.
+cp -p "$fragment" "$work/fragment"
+rm "$fragment" /etc/ssh/sshd_config.d/60-by-hand.conf
+systemctl restart ssh
+cp -p "$work/fragment" "$fragment"
+as_hose "$work/key" hose@127.0.0.1 check
+assert_exit 255
+run soil install --apply
+assert_exit 0
+assert_stderr_empty
+as_hose "$work/key" hose@127.0.0.1 check
+assert_exit 0
+
 # --- the operator's own login rules are reported and never overridden --------
 
-# refused <directive line> <what the report says>: the check and the grant say it.
+# refused <directive line> <what the report says> [exit of a login from here]: the check
+# and the grant say it.
 refused() {
     seed /etc/ssh/sshd_config.d/05-admin.conf "$1"
     systemctl reload ssh
@@ -333,10 +370,17 @@ refused() {
     assert_one_diagnostic "warning:"
     assert_stderr_has "$2"
     as_hose "$work/key" hose@127.0.0.1 check
-    assert_exit 255
+    assert_exit "${3:-255}"
 }
 passwd --lock hose
 refused "UsePAM no" "usermod -p '*' hose"
+# What cannot be read is a warning of the grant and never the end of it.
+mv /etc/shadow "$work/shadow"
+run weedr project grant shop "$(cut -d' ' -f1,2 "$work/key.pub")"
+mv "$work/shadow" /etc/shadow
+assert_exit 0
+assert_one_diagnostic "warning:"
+assert_stderr_has "/etc/shadow must be readable (No such file or directory)"
 usermod -p '*' hose
 run soil install --check
 assert_exit 0
@@ -346,11 +390,12 @@ refused "DenyUsers ho*" "DenyUsers"
 refused "AllowGroups root" "AllowGroups"
 refused "DenyGroups hose" "DenyGroups"
 refused "AllowUsers root" "add \`hose\` to it"
-seed /etc/ssh/sshd_config.d/05-admin.conf "AllowUsers root hose@127.0.0.0/8"
+# A rule for some addresses only is reported too, although a login from here works.
+refused "AllowUsers root hose@127.0.0.0/8" "only from 127.0.0.0/8" 0
+refused "DenyUsers hose@203.0.113.0/24" "(it does from 203.0.113.0/24)" 0
+seed /etc/ssh/sshd_config.d/05-admin.conf "AllowUsers root hose"
 systemctl reload ssh
 run soil install --check
-assert_exit 0
-as_hose "$work/key" hose@127.0.0.1 check
 assert_exit 0
 
 # An sshd that cannot be asked is never a pass.

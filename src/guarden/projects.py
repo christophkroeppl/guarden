@@ -38,17 +38,16 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from guarden import conf, errors, names, paths, ssh, users
+from guarden.ssh import HOSE_USER, OPTIONS, forced_command
 
 PROJECTS_D = paths.ETC_GUARDEN / "projects.d"
 KEYS = paths.ETC / "ssh" / "authorized_keys.d" / "hose"
 CONFIG_MODE = 0o444
 KEYS_MODE = 0o644
 STAGING_MODE = 0o2750
-HOSE_USER = "hose"
 GUARDEN_GROUP = "guarden"
 KEY_TYPE = "ssh-ed25519"
 ADDED_TAG = "guarden-added-"
-OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"
 REQUIRED_OPTIONS = tuple(OPTIONS.split(","))
 
 DEFAULT_ENVIRONMENTS = {
@@ -376,7 +375,8 @@ def _options(line: str) -> list[str]:
 
     Splitting on `,` alone splits a forced command's own words, and the value
     has to come back whole or the project name in it is a fragment. The list ends
-    at the first unquoted space, where the key type starts."""
+    at the first unquoted space, where the key type starts. A `\\"` never ends a quote,
+    whatever stands before it: sshd does not count backslashes either."""
     out: list[str] = []
     current = ""
     quoted = False
@@ -443,10 +443,6 @@ def key_projects() -> dict[str, str]:
     return found
 
 
-def forced_command(project: str) -> str:
-    return f'command="{paths.BIN / "hose"} --project {project}",{OPTIONS}'
-
-
 def grant(project_name: str, pubkey: str) -> str:
     get(project_name)
     kind, blob = _decode(pubkey, "the argument")
@@ -511,9 +507,9 @@ def _refuse_narrowed(project_name: str, blob: str) -> None:
         if limits:
             raise errors.GuardenError(
                 f"{KEYS} holds this key in a line limited by {', '.join(limits)}, which "
-                f"sshd ignores because the line does not start with the forced command; "
-                f"begin it with `{forced_command(project_name)},{','.join(limits)}`, or take "
-                f"the line out and grant again",
+                f"sshd ignores because it is not as `weedr project grant` writes it; a grant "
+                f"cannot keep the limit, so take the line out and grant again if the key may "
+                f"log in without it",
                 errors.HOST_NOT_AS_ASSUMED,
             )
 
