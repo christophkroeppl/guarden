@@ -168,6 +168,24 @@ def _port_number(grant: str) -> int:
     return int(grant.split("/", 1)[0])
 
 
+def _port_grants(table: dict, where: str) -> list[str]:
+    entries = _string_list(table, "open", PORT_KEYS, where)
+    for entry in entries:
+        number, separator, protocol = entry.partition("/")
+        if (
+            not separator
+            or not (number.isascii() and number.isdigit())
+            or not 1 <= int(number) <= 65535
+            or protocol not in ("tcp", "udp")
+        ):
+            raise errors.GuardenError(
+                f"{where}: [ports] open entry {entry!r} is not PORT/PROTO with a port "
+                f"between 1 and 65535 and protocol tcp or udp",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+    return entries
+
+
 def _string_list(table: dict, key: str, allowed: set[str], where: str) -> list[str]:
     value = table.get(key, [])
     if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
@@ -307,7 +325,7 @@ def load(service: str) -> Overrides:
             )
 
     return Overrides(
-        open=_string_list(ports, "open", PORT_KEYS, f"{where} [ports]"),
+        open=_port_grants(ports, f"{where} [ports]"),
         keep_last=_int(retention, "keep_last", f"{where} [retention]"),
         free_limit=_float(retention, "free_limit", f"{where} [retention]"),
         weekly=_int(retention, "weekly", f"{where} [retention]"),

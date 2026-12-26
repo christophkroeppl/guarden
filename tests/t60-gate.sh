@@ -27,7 +27,7 @@ VALUE=a-real-value-not-an-example
 
 stage_quadlet()
 {
-    local project=qapp ref=9f2c1ab
+    local project=quadlet-app ref=9f2c1ab
     local staged=$GUARDEN_PREFIX/var/lib/guarden/staging/$project/$ref
     mkdir -p "$staged/.guarden/quadlet" "$staged/.guarden/widgets"
     cp "$GUARDEN_ROOT/fixtures/projects/quadlet-app/.guarden/.env.schema" \
@@ -127,9 +127,9 @@ assert_exit 0
 
 # Two services, one project, two tracks. The gate is per SERVICE and not per
 # instance, and the track is what makes it two outcomes rather than one.
-run weedr service ingest qapp-production --from poke qapp@9f2c1ab
+run weedr service ingest qapp-production --from poke quadlet-app@9f2c1ab
 assert_exit 0
-run weedr service ingest qapp-staging --from poke qapp@9f2c1ab
+run weedr service ingest qapp-staging --from poke quadlet-app@9f2c1ab
 assert_exit 0
 
 registry=$GUARDEN_PREFIX/var/lib/guarden/registry
@@ -317,12 +317,12 @@ assert_json secrets.0.source '"generated"'
 # cannot produce. No extra key is what `[generated]` staying free of `LOG_LEVEL`
 # already claimed, and it is repeated here because the claim is now about the
 # second run rather than about the first.
-run weedr service ingest qapp-staging --from poke qapp@9f2c1ab
+run weedr service ingest qapp-staging --from poke quadlet-app@9f2c1ab
 assert_exit 0
 assert_stdout_has "converged"
 before=$(sha256sum "$GUARDEN_PREFIX/etc/guarden/creds/qapp-staging/SESSION_SIGNING_KEY.cred" \
     | cut -d' ' -f1)
-run weedr service ingest qapp-staging --from poke qapp@9f2c1ab
+run weedr service ingest qapp-staging --from poke quadlet-app@9f2c1ab
 assert_exit 0
 assert_stdout_has "converged"
 after=$(sha256sum "$GUARDEN_PREFIX/etc/guarden/creds/qapp-staging/SESSION_SIGNING_KEY.cred" \

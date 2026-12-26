@@ -8,9 +8,10 @@ and edges, and is re-derived on demand by `firewall.sync` / `weedr firewall
 sync` (and incrementally by `weedr`'s `_filter_set`).  The two are therefore
 deliberately independent: a firewall render failure cannot undo or fail an
 allocation that has already been persisted, and `weedr firewall sync` can
-repair a drifted ruleset without re-allocating anything.  `_filter_set` is
-wrapped so that a render failure is reported and swallowed rather than
-propagating into the allocating operation.
+repair a drifted ruleset without re-allocating anything.  `weedr`'s
+`_filter_set` does that sync itself (this module cannot import `firewall`
+without a cycle) and wraps it so that a render failure is reported and
+swallowed rather than propagating into the allocating operation.
 
 spec 7.2 and 7.4: one loopback namespace, one publication per container, and
 the allocation persisted in the registry so it is stable across regenerations
@@ -120,38 +121,6 @@ def claim_host(base_host: str, prefix: str, holders: dict[str, str], service: st
             errors.HOST_NOT_AS_ASSUMED,
         )
     return full
-
-
-def _filter_set(name: str) -> None:
-    """Re-render the uid-matched firewall filter set for one service.
-
-    Publication allocation is persisted in the registry before this runs and is
-    independent of it: a firewall render failure must not undo or fail an
-    allocation that already succeeded.  The render is therefore best-effort —
-    errors are reported to stderr and swallowed.
-
-    The firewall and registry modules are imported lazily: `firewall` imports
-    this module, so a top-level import here would cycle.
-    """
-    import sys
-
-    from guarden import config as config_mod
-    from guarden import firewall, registry
-
-    record = registry.load(name)
-    if record is None:
-        return
-    if (
-        not (record.publication or record.edges)
-        and not firewall.unit_installed()
-        and not firewall.SERVICES_CONF.exists()
-    ):
-        return
-    try:
-        firewall.print_diff(firewall.install(config_mod.load()))
-        firewall.load_set()
-    except Exception as exc:
-        sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
 
 
 def host_holders(records, config=None) -> dict[str, str]:

@@ -57,7 +57,7 @@ def _manifest_route(service: str, label: str):
 
 def open_route(service: str, label: str, entrypoint: str) -> int:
     names.validate(service)
-    record, route, _document = _manifest_route(service, label)
+    record, route, document = _manifest_route(service, label)
     config = config_mod.load()
     pool = tcpslots.slots_by_entrypoint(config)
     if entrypoint not in pool:
@@ -125,7 +125,7 @@ def open_route(service: str, label: str, entrypoint: str) -> int:
         for entry in granted.open:
             number, _, _protocol = entry.partition("/")
             try:
-                container = firewall.requested_container(record, int(number))
+                container = firewall.requested_container(record, int(number), document)
             except (errors.GuardenError, ValueError):
                 continue
             if container == route.container:

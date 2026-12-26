@@ -472,6 +472,50 @@ def listing(config) -> dict[str, list[str]]:
     }
 
 
+def enabled_modules(enabled) -> list[Module]:
+    """The named modules, read. A module that cannot be read is exit `1`:
+    the module files are guarden's own installation, not caller input."""
+    modules: list[Module] = []
+    for name in enabled:
+        try:
+            modules.append(read(str(name)))
+        except errors.GuardenError as failure:
+            raise errors.GuardenError(failure.message, errors.HOST_NOT_AS_ASSUMED) from failure
+    return modules
+
+
+def module_ingress(enabled, records) -> list[tuple[int, str, int]]:
+    """The named modules' declared ingress, each with the publication it lands on.
+
+    `(port, protocol, publication)`, in declaration order. The publication is
+    read from the service's registry rather than assumed, because it is
+    allocated from `ingress.publication_range` and no number in this design is
+    fixed; the registry key is the **entrypoint**, so `80/tcp` and `443/tcp`
+    land on two different entrypoints' publications and only `443/udp` shares
+    `443/tcp`'s. `records` maps a service name to its record or `None`.
+
+    A module whose service is not installed yet contributes nothing, which is
+    what "a fresh host has no ingress" means, and a declared entrypoint with
+    no allocated publication yet is the same case: the edge is being created
+    and the nat rules arrive with the next converge.
+    """
+    found: list[tuple[int, str, int]] = []
+    for module in enabled_modules(enabled):
+        for entry in module.services:
+            if not entry.ingress:
+                continue
+            record = records(entry.name)
+            if record is None:
+                continue
+            for value in entry.ingress:
+                endpoint, _, number = value.partition(":")
+                port, _, protocol = number.partition("/")
+                publication = record.publication.get(endpoint.strip())
+                if publication is not None:
+                    found.append((int(port), protocol, int(publication)))
+    return found
+
+
 @dataclass(frozen=True)
 class TcpSlot:
     """One entrypoint in an edge module's TCP slot pool."""
@@ -494,11 +538,8 @@ def tcp_slots(config) -> list[TcpSlot]:
     seen: dict[str, int] = {}
     plain_names: set[str] = set()
     plain_ports: set[int] = set()
-    for name in config.modules:
-        try:
-            module = read(name)
-        except errors.GuardenError:
-            continue
+    for module in enabled_modules(config.modules):
+        name = module.name
         for entry in module.services:
             for endpoint, port, _protocol in module.ingress_for(entry.name):
                 plain_names.add(endpoint)
