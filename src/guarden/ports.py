@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sys
 
-from guarden import conf, errors, firewall, names, registry, tcpslots
+from guarden import conf, errors, firewall, names, paths, registry, tcpslots
+from guarden import manifest as manifest_mod
 from guarden import overrides as overrides_mod
 
 
@@ -44,14 +45,22 @@ def open_port(service: str, argument: str) -> int:
             errors.REJECTED_INPUT,
         )
     _requested(record, number)
-    container = firewall.requested_container(record, number)
-    if protocol == "tcp" and firewall.is_tcp_container(record, container):
+    path = paths.manifest_in_home(record.service, record.app)
+    if not path.is_file():
+        raise errors.GuardenError(
+            f"{record.service} has no manifest in its home at {path}, so the container behind "
+            f"a requested port cannot be resolved",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    manifest = manifest_mod.read(path)
+    container = firewall.requested_container(record, number, manifest)
+    if protocol == "tcp" and firewall.is_tcp_container(record, container, manifest):
         raise errors.GuardenError(
             f"{service} carries the container {container!r} as a TCP route, and a direct "
             f"grant would bypass Traefik; use `weedr tcp open {service} <label> <entrypoint>`",
             errors.REJECTED_INPUT,
         )
-    grant = firewall.resolve(record, number, protocol)
+    grant = firewall.resolve(record, number, protocol, manifest)
     entry = grant.selector
 
     with conf.lock("overrides"):

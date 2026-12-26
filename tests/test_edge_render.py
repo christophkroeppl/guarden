@@ -307,11 +307,11 @@ class OriginAllowlistRenderTest(unittest.TestCase):
         with (
             mock.patch.object(firewall, "_cloudflare_ranges", return_value=["104.16.0.0/13"]),
             mock.patch(
-                "guarden.hostprep.module_ingress",
-                return_value=[("edge", "tcp", "20006"), ("edge", "tcp", "20007")],
+                "guarden.modules.module_ingress",
+                return_value=[(80, "tcp", 20006), (443, "tcp", 20007)],
             ),
         ):
-            body, _ = firewall.render(self.config("cloudflare"), [])
+            body, _ = firewall.render(self.config("cloudflare"), [], [], [])
         jump = body.index("jump guarden-edge-in")
         first_accept = body.index("dport 20006 jump ACCEPT")
         self.assertLess(jump, first_accept)
@@ -320,9 +320,9 @@ class OriginAllowlistRenderTest(unittest.TestCase):
 
     def test_off_renders_no_allowlist_chain(self) -> None:
         with mock.patch(
-            "guarden.hostprep.module_ingress", return_value=[("edge", "tcp", "20006")]
+            "guarden.modules.module_ingress", return_value=[(80, "tcp", 20006)]
         ):
-            body, _ = firewall.render(self.config("off"), [])
+            body, _ = firewall.render(self.config("off"), [], [], [])
         self.assertNotIn("guarden-edge-in", body)
 
 

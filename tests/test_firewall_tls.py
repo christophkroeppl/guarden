@@ -120,18 +120,20 @@ class FirewallTlsFixture(unittest.TestCase):
             mock.patch.object(
                 firewall,
                 "tunnel_publications",
-                side_effect=lambda record: (
-                    {"homepage"} if record.service == "homepage-production" else set()
+                side_effect=lambda loaded, **_kw: (
+                    {"homepage"} if loaded.record.service == "homepage-production" else set()
                 ),
             ),
             mock.patch.object(firewall, "tcp_route_containers", return_value=set()),
             mock.patch.object(firewall, "consumer_uids", return_value={}),
             mock.patch.object(firewall.edgeconf, "read_marker", return_value=None),
-            mock.patch("guarden.hostprep.module_ingress", return_value=[]),
+            mock.patch("guarden.modules.module_ingress", return_value=[]),
         ):
             stderr = io.StringIO()
             with redirect_stderr(stderr):
-                body, services = firewall.render(config, [])
+                body, services = firewall.render(
+                    config, [], firewall._load_services(), []
+                )
         return body, services, stderr.getvalue()
 
     def test_connector_uids_are_only_the_cloudflared_service(self) -> None:
@@ -141,10 +143,15 @@ class FirewallTlsFixture(unittest.TestCase):
                 firewall.modules_mod, "read", side_effect=lambda name: self.modules[name]
             ),
             mock.patch.object(
+                firewall.registry, "names", return_value=sorted(records)
+            ),
+            mock.patch.object(
                 firewall.registry, "load", side_effect=lambda name: records.get(name)
             ),
         ):
-            self.assertEqual(firewall.tunnel_connector_uids(config), {1200})
+            self.assertEqual(
+                firewall.tunnel_connector_uids(config, firewall._load_services()), {1200}
+            )
 
     def test_a_disabled_cloudflared_module_emits_no_nat_output(self) -> None:
         config, records = self.patch_host(modules=("gate-traefik", "homepage"))
@@ -156,7 +163,7 @@ class FirewallTlsFixture(unittest.TestCase):
                 firewall.registry, "load", side_effect=lambda name: records.get(name)
             ),
         ):
-            self.assertEqual(firewall.tunnel_connector_uids(config), set())
+            self.assertEqual(firewall.tunnel_connector_uids(config, []), set())
         body, _services, _stderr = self.render(config, records)
         self.assertNotIn("table nat\nchain OUTPUT", body)
         self.assertNotIn(
