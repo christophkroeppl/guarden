@@ -710,7 +710,11 @@ class RenderSourceTest(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         lib = Path(directory.name)
         self.home = lib / "services" / "shop-web-production" / "home"
-        for name, value in (("LIB", lib), ("SERVICES", lib / "services")):
+        for name, value in (
+            ("LIB", lib),
+            ("RENDER_SOURCE", lib / "render-source"),
+            ("SERVICES", lib / "services"),
+        ):
             patch = mock.patch.object(paths, name, value)
             patch.start()
             self.addCleanup(patch.stop)
