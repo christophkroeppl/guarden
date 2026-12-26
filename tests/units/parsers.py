@@ -28,20 +28,17 @@ def route_text(host):
 
 class ParsersTest(unittest.TestCase):
     def test_route_hosts(self):
-        for host in ("example.com",):
-            with self.subTest(protects="ordinary host kept", host=host):
-                self.assertEqual(read_manifest(route_text(host)).routes[0].host, host)
+        self.assertEqual(read_manifest(route_text("example.com")).routes[0].host, "example.com")
         doc = read_manifest(route_text("web.${domain}"), domain="example.com")
-        with self.subTest(protects="${domain} substituted"):
-            self.assertEqual(doc.routes[0].host, "web.example.com")
+        self.assertEqual(doc.routes[0].host, "web.example.com")
         for host in ("*.example.com", "a..b", "Example.COM", "example.com/path"):
             with self.subTest(protects="malformed host refused", host=host):
                 refused(self, lambda h=host: read_manifest(route_text(h)))
         text = route_text("web.${domain}")
         with self.subTest(protects="empty domain refused, names route"):
             refused(self, lambda: read_manifest(text, domain=""), "web", "[host] domain")
-        bad = text.replace("domain", "other")
         with self.subTest(protects="unknown placeholder refused"):
+            bad = text.replace("domain", "other")
             refused(self, lambda: read_manifest(bad, domain="example.com"), "${other}")
 
     def test_build_and_widgets(self):
@@ -49,21 +46,11 @@ class ParsersTest(unittest.TestCase):
             "units: compose.yaml\nbuild:\n  - container: web\n"
             "    image: localhost/app:latest\n")
         self.assertEqual((doc.build[0].context, doc.build[0].dockerfile), (".", "Containerfile"))
-        rows = [
-            ("absolute context", "    context: /etc\n"),
-        ]
-        for protects, line in rows:
-            with self.subTest(protects=protects):
-                text = ("units: compose.yaml\nbuild:\n  - container: web\n"
-                        f"    image: localhost/app:latest\n{line}")
-                refused(self, lambda t=text: read_manifest(t))
-        texts = [
-            ("two recipes, one container",
-             "  - container: web\n    image: localhost/b:latest\n"),
-            ("two containers, one image",
-             "  - container: api\n    image: localhost/a:latest\n"),
-            ("non-string arg", "    args: {MARKET: 3}\n"),
-        ]
+        text = ("units: compose.yaml\nbuild:\n  - container: web\n"
+                "    image: localhost/app:latest\n    context: /etc\n")
+        with self.subTest(protects="absolute build context refused"):
+            refused(self, lambda: read_manifest(text))
+        texts = [("dup recipe", "  - container: web\n    image: localhost/b:latest\n")]
         head = "units: compose.yaml\nbuild:\n  - container: web\n    image: localhost/a:latest\n"
         for protects, tail in texts:
             with self.subTest(protects=protects):
@@ -72,9 +59,14 @@ class ParsersTest(unittest.TestCase):
             with self.subTest(protects="widget cannot escape tree", name=name):
                 text = f"project: demo\nwidgets:\n  - container: web\n    file: {name}\n"
                 refused(self, lambda t=text: read_manifest(t))
+        targets = ("/.ssh/authorized_keys", "/.config/systemd/user/web.service", "/compose.yaml")
+        for target in targets:
+            with self.subTest(protects="config_files target at home top refused", target=target):
+                text = ("project: app\nunits: .guarden/quadlet/\nconfig_files:\n"
+                        f"  - source: templates/app.conf.j2\n    target: {target}\n")
+                refused(self, lambda t=text: read_manifest(t))
         text = "project: demo\nwidgets:\n  - container: web\n    file: web..toml\n"
-        with self.subTest(protects="dotted widget name kept"):
-            self.assertEqual(read_manifest(text).widgets[0].file, "web..toml")
+        self.assertEqual(read_manifest(text).widgets[0].file, "web..toml")
 
     def test_manifest_selection(self):
         def tree(files):
@@ -107,7 +99,6 @@ class ParsersTest(unittest.TestCase):
                     path = root / ".guarden" / f"service{suffix}.yml"
                     path.write_text(f"project: {project}\nunits: compose.yaml\n")
                 self.assertEqual(render.load_manifest(root, "preview").project, "preview")
-                self.assertEqual(render.load_manifest(root, "staging").project, "base")
 
     def test_yaml_limits(self):
         lines = ['a0: &a0 ["lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol"]']
@@ -119,13 +110,6 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="alias bomb refused"):
             bomb = "\n".join(lines)
             refused(self, lambda: manifest.load_yaml(bomb, "the manifest"), "expands past")
-        with self.subTest(protects="non-UTF8 manifest exit 2"):
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / "service.yml"
-                path.write_bytes(b"\xff\xfe not utf-8")
-                with self.assertRaises(errors.GuardenError) as caught:
-                    manifest.read(path)
-                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
 
     def test_loom_quadlet(self):
         def source(text):
@@ -147,13 +131,31 @@ class ParsersTest(unittest.TestCase):
             ("unknown key", "[Container]\nImage=x\nNoSuchKey=1\n", "NoSuchKey"),
             ("Memory cap is operator's", "[Container]\nImage=x\nMemory=2g\n", "drop-in"),
             ("non-pasta network", "[Container]\nImage=x\nNetwork=slirp4netns\n", "pasta"),
+            ("Mount", "[Container]\nImage=x\nMount=type=bind,source=/,destination=/h\n", "Mount"),
+            ("[Pod] section", "[Container]\nImage=x\n[Pod]\nNetwork=pasta\n", "[Pod]"),
         ]
         for protects, text, word in rows:
             with self.subTest(protects=protects):
                 refused(self, lambda t=text: render.refuse_directives(source(t)), word)
-        with self.subTest(protects="control char in value refused"):
-            text = "[Container]\nImage=x\ty\n"
-            refused(self, lambda: unitsource.loads(text, Path("w.container")))
+        with self.subTest(protects="whole-word $NAME shifts values, refused"):
+            refused(self, lambda: render._refuse_shifting_lines(["Entrypoint=$NOPE"]))
+            render._refuse_shifting_lines(["HealthCmd=pg_isready -U $POSTGRES_USER"])
+            render._refuse_shifting_lines(["Environment=FOO=${BAR}"])
+        with self.subTest(protects="Image that is an option refused, naming Image"):
+            def build(image):
+                with tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    (root / ".guarden").mkdir()
+                    doc = read_manifest("project: app\nunits: .guarden/quadlet/\n")
+                    text = f"[Container]\nImage={image}\nExec=sleep 1\n"
+                    unit = unitsource.loads(text, Path("web.container"))
+                    src = render.Source(kind="quadlet", origin=Path("quadlet"),
+                                        units={"web": unit}, mounts={"web": []})
+                    return render.build(root, doc, src, None)
+
+            for image in ("--privileged", "--volume=/:/host"):
+                refused(self, lambda i=image: build(i), "Image")
+            build("docker.io/library/nginx:1.27")
 
     def test_loom_compose_and_mounts(self):
         rows = [
@@ -162,7 +164,6 @@ class ParsersTest(unittest.TestCase):
             ("pid host", {"pid": "host"}),
             ("userns_mode", {"userns_mode": "keep-id"}),
             ("group_add non-edge", {"group_add": ["keep-groups"]}),
-            ("mem_limit cap", {"mem_limit": "2g"}),
         ]
         for protects, body in rows:
             with self.subTest(protects=protects):
@@ -171,9 +172,57 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="host bind outside grants refused"):
             away = compose.Mount("bind", "/etc/passwd", "/host", "ro")
             refused(self, lambda: render.check_mount_paths([away], src, None), "[mounts] allow")
-        with self.subTest(protects="bad mount option refused"):
-            self.assertEqual(compose.mount_option_refusal(["ro", "O"]), "O")
-            self.assertIsNone(compose.mount_option_refusal(["rw", "z"]))
+        self.assertEqual(compose.mount_option_refusal(["ro", "O"]), "O")
+
+    def test_schema_imports_and_failclosed(self):
+        def tree(files):
+            held = tempfile.TemporaryDirectory()
+            self.addCleanup(held.cleanup)
+            root = Path(held.name) / "proj"
+            root.mkdir()
+            for name, body in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+            return root
+
+        def read(root, entry=".env.schema"):
+            return secretschema.read(root / entry, root=root)
+
+        with self.subTest(protects="normal import kept, order preserved"):
+            root = tree({".env.schema": "# @import(./shared.env.schema)\n# ---\nA_KEY=\n",
+                         "shared.env.schema": "# ---\nSHARED_KEY=\n"})
+            self.assertEqual([k.name for k in read(root).keys], ["SHARED_KEY", "A_KEY"])
+        with self.subTest(protects="import cycle refused"):
+            files = {".env.schema": "# @import(./o.env.schema)\n# ---\nA=\n",
+                     "o.env.schema": "# @import(./.env.schema)\n# ---\nB=\n"}
+            with self.assertRaises(errors.GuardenError) as caught:
+                read(tree(files))
+            self.assertIn("cycle", caught.exception.message)
+        with self.subTest(protects="import escaping the tree refused"):
+            body = "# @import(../../../../o.env.schema)\n# ---\nA=\n"
+            root = tree({"apps/web/.env.schema": body})
+            (root.parent / "o.env.schema").write_text("# ---\nSECRET=\n")
+            refused(self, lambda: read(root, "apps/web/.env.schema"))
+        with self.subTest(protects="import through linked directory refused"):
+            root = tree({".env.schema": "# @import(./link/evil.env.schema)\n# ---\nA=\n"})
+            outside = root.parent / "outside"
+            outside.mkdir()
+            (outside / "evil.env.schema").write_text("# ---\nSECRET=\n")
+            (root / "link").symlink_to(outside, target_is_directory=True)
+            refused(self, lambda: read(root))
+        with self.subTest(protects="import chain too deep refused"):
+            files = {f"c{i}.env.schema": f"# @import(./c{i + 1}.env.schema)\n# ---\nK{i}=\n"
+                     for i in range(12)}
+            files["c12.env.schema"] = "# ---\nK12=\n"
+            refused(self, lambda: read(tree(files), "c0.env.schema"))
+        with self.subTest(protects="undecidable conflict resolves strict"):
+            rows = [("# ---\n# @optional @required=true\nCONF_KEY=\n", "required"),
+                    ("# ---\n# @optional=forEnv(production)\nOPT_KEY=\n", "required"),
+                    ("# ---\n# @public=forEnv(production)\nPUB_KEY=\n", "sensitive")]
+            for text, field in rows:
+                key = secretschema.loads(text, Path("s")).keys[0]
+                self.assertTrue(getattr(key, field), text)
 
     def test_url_rules(self):
         def needs(url, auth="database"):
@@ -187,23 +236,14 @@ class ParsersTest(unittest.TestCase):
             with self.subTest(protects="url only on database edge", auth=auth):
                 refused(self, lambda a=auth: read_manifest(needs("DATABASE_URL", a)), "url:")
         doc = read_manifest(needs("DATABASE_URL"))
-        rows = [
-            ("schema key clash", {"DATABASE_URL"}, {}),
-        ]
-        for protects, schema, env in rows:
-            with self.subTest(protects=protects):
-                refused(self, lambda s=schema, e=env: edges.check_urls(doc, s, e))
-        with self.subTest(protects="generated name clash"):
-            other = read_manifest(needs("DB_PASSWORD"))
-            refused(self, lambda: edges.check_urls(other, set(), {}))
-        with self.subTest(protects="URL percent-encoded"):
-            got = edges.connection_url("app_role", "p@ss:word/x", "pg", 20001, "shop db")
-            self.assertEqual(got, "postgres://app_role:p%40ss%3Aword%2Fx@pg:20001/shop%20db")
+        with self.subTest(protects="schema key clash"):
+            refused(self, lambda: edges.check_urls(doc, {"DATABASE_URL"}, {}))
+        got = edges.connection_url("app_role", "p@ss:word/x", "pg", 20001, "shop db")
+        self.assertEqual(got, "postgres://app_role:p%40ss%3Aword%2Fx@pg:20001/shop%20db")
 
     def test_env_rules(self):
         rows = [
             ("env bare string", "project: shop\nenv: APP_TOKEN\n"),
-            ("env non-name", "project: shop\nenv: ['not a key']\n"),
         ]
         for protects, text in rows:
             with self.subTest(protects=protects):

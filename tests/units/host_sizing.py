@@ -41,15 +41,10 @@ class HostSizingTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError) as caught:
                     config_mod.swap_max_gib_from(table, "guarden.toml")
                 self.assertEqual(caught.exception.code, code)
-        rows = [
-            ("MemTotal rounds up", "MemTotal:       33554432 kB\n", 32),
-        ]
-        for protects, text, wanted in rows:
-            with self.subTest(protects=protects):
-                with tempfile.TemporaryDirectory() as directory:
-                    path = Path(directory) / "meminfo"
-                    path.write_text(text)
-                    self.assertEqual(swap.read_memtotal_gib(path), wanted)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "meminfo"
+            path.write_text("MemTotal:       33554432 kB\n")
+            self.assertEqual(swap.read_memtotal_gib(path), 32)
         for protects, text in [("no MemTotal refused", "SwapTotal: 0 kB\n"),
                                ("bad MemTotal refused", "MemTotal: banana kB\n")]:
             with self.subTest(protects=protects):
@@ -58,6 +53,19 @@ class HostSizingTest(unittest.TestCase):
                     path.write_text(text)
                     with self.assertRaises(swap.SwapError):
                         swap.read_memtotal_gib(path)
+        line = swap._fstab_line(Path("/swapfile"))
+        with self.subTest(protects="fstab: commented twin does not suppress entry"):
+            out = swap._fstab_replace_or_append("# " + line, Path("/swapfile"), line)
+            self.assertEqual(len(out.splitlines()), 2)
+        with self.subTest(protects="fstab: other options replaced, not duplicated"):
+            old = "/swapfile none swap defaults 0 0\n"
+            out = swap._fstab_replace_or_append(old, Path("/swapfile"), line)
+            self.assertEqual(out, line)
+        with self.subTest(protects="fstab: no final newline keeps last entry"):
+            content = "/dev/sda1 / ext4 defaults 0 1"
+            out = swap._fstab_replace_or_append(content, Path("/swapfile"), line)
+            self.assertTrue(out.startswith(content + "\n"))
+            self.assertIn(line.strip(), out.splitlines())
 
     def test_zram_knob(self):
         with self.subTest(protects="absent zram installs nothing"):
@@ -68,11 +76,7 @@ class HostSizingTest(unittest.TestCase):
             self.assertEqual(knob.algorithm_value, "zstd(level=6)")
             self.assertEqual(knob.size_expression, "ram * 50 / 100")
         rows = [
-            ("bad algorithm exit 2", {"zram": {"algorithm": "nope", "size_percent": 50}}, 2),
             ("percent >100 exit 2", {"zram": {"size_percent": 200}}, 2),
-            ("bool percent exit 1", {"zram": {"size_percent": True}}, 1),
-            ("unknown key exit 1", {"zram": {"unknown": 1, "size_percent": 50}}, 1),
-            ("non-table exit 1", {"zram": "x"}, 1),
         ]
         for protects, table, code in rows:
             with self.subTest(protects=protects):

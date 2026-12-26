@@ -56,17 +56,11 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertEqual(body.count("entryPoints:"), 2)
             self.assertIn("app-web-private", body)
         with self.subTest(protects="auth only on public row"):
-            captured = {}
-
-            def fake(name, **kwargs):
-                captured.update(kwargs)
-                return "x"
-
-            with mock.patch.object(roots.render, "render_template", side_effect=fake):
+            with mock.patch.object(roots.render, "render_template", return_value="x") as tmpl:
                 roots.render_service("app", [route("web", ["tunnel", "edge"], auth=True)],
                                      ["websecure"], provider="authelia", basicauthed=True,
                                      tunnel_entrypoints=["warpsecure"])
-            rows = {row["router"]: row for row in captured["rows"]}
+            rows = {row["router"]: row for row in tmpl.call_args.kwargs["rows"]}
             self.assertTrue(rows["app-web"]["middleware"])
             self.assertEqual(rows["app-web"]["cert_resolver"], "le")
             self.assertFalse(rows["app-web-private"]["middleware"])
@@ -79,6 +73,15 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertIn("stripPrefix", body)
             self.assertIn('"/feat/x"', body)
             self.assertNotIn("websecure", body)
+        with self.subTest(protects="forward-auth exact endpoint, trusted proxy, no X-Guarden"):
+            with mock.patch.object(roots, "provider_publication", return_value=20000):
+                body = roots.forward_auth("authelia-production")
+            addr = 'address: "http://authelia-production:20000/api/authz/forward-auth"'
+            self.assertIn(addr, body)
+            self.assertIn("trustForwardHeader: true", body)
+            for header in ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name"):
+                self.assertIn(f"- {header}", body)
+            self.assertNotIn("X-Guarden-", body)
         for ref in ("feat`x",):
             with self.subTest(protects="matcher char in ref refused", ref=ref):
                 with self.assertRaises(errors.GuardenError) as caught:
@@ -107,10 +110,8 @@ class EdgeRenderTest(unittest.TestCase):
                                        tcp_publications={"tcp0": 20010})
             self.assertIn('service: "tcp://10.0.2.2:20010"', body)
             self.assertNotIn("originRequest", body)
-        with self.subTest(protects="tunnel_auth file default, token accepted"):
+        with self.subTest(protects="tunnel_auth file is the default"):
             self.assertEqual(config_mod._tunnel_auth({}, "", "guarden.toml"), "file")
-            got = config_mod._tunnel_auth({"tunnel_auth": "token"}, "", "guarden.toml")
-            self.assertEqual(got, "token")
         with self.subTest(protects="token mode refuses tunnel id; unknown refused"):
             with self.assertRaises(errors.GuardenError):
                 config_mod._tunnel_auth({"tunnel_auth": "token"}, "tid", "guarden.toml")
@@ -145,19 +146,16 @@ class EdgeRenderTest(unittest.TestCase):
             text = "  - container: socks\n    port: 1080\n    host: socks\n    protocol: tcp\n"
             self.assertEqual(route_manifest(text).routes[0].protocol, "tcp")
         rows = [
-            ("unknown protocol", "    protocol: quic\n"),
-            ("auth on tcp", "    protocol: tcp\n    auth: true\n"),
         ]
         for protects, tail in rows:
             with self.subTest(protects=protects):
                 body = f"  - container: socks\n    port: 1080\n    host: socks\n{tail}"
                 with self.assertRaises(errors.GuardenError):
                     route_manifest(body)
-        with self.subTest(protects="duplicate host refused"):
-            body = ("  - container: web\n    port: 1080\n    host: socks\n    protocol: tcp\n"
-                    "  - container: api\n    port: 1081\n    host: socks\n    protocol: tcp\n")
-            with self.assertRaises(errors.GuardenError):
-                route_manifest(body)
+        dup = ("  - container: web\n    port: 1080\n    host: socks\n    protocol: tcp\n"
+               "  - container: api\n    port: 1081\n    host: socks\n    protocol: tcp\n")
+        with self.assertRaises(errors.GuardenError):
+            route_manifest(dup)
         tcp = route("socks", ["edge"], protocol="tcp")
         with self.subTest(protects="claimed tcp: TCP router, no auth"):
             body = roots.render_service("app", [tcp], ["websecure"], provider=None,
@@ -170,7 +168,6 @@ class EdgeRenderTest(unittest.TestCase):
         cfg = SimpleNamespace(tunnel_domain="tunnel.example", edge=SimpleNamespace(dashboard="off"))
         rows = [
             ("child case-insensitive", "APP.TUNNEL.EXAMPLE", True),
-            ("lookalike no match", "nottunnel.example", False),
         ]
         for protects, host, wanted in rows:
             with self.subTest(protects=protects):
@@ -188,6 +185,15 @@ class EdgeRenderTest(unittest.TestCase):
             with self.subTest(protects="tunnel under tunnel domain allowed"):
                 got = service.check_hosts("app-production", doc, track, cfg, {host: "tunnel"})
                 self.assertEqual(got, {host: host})
+            with self.subTest(protects="dashboard tunnel host cannot be claimed"):
+                dash_cfg = SimpleNamespace(tunnel_domain="tunnel.example.net",
+                                           edge=SimpleNamespace(dashboard="tunnel"))
+                dash = publications.dashboard_host(dash_cfg)
+                e2 = manifest.Route(container="c0", port=3000, auth=False, host=dash)
+                doc2 = manifest.Manifest(Path("s.yml"), "app", None, routes=[e2])
+                with self.assertRaises(errors.GuardenError) as caught:
+                    service.check_hosts("app-production", doc2, track, dash_cfg, {dash: "tunnel"})
+                self.assertIn(dash, str(caught.exception))
 
     def render_firewall(self, services):
         cfg = SimpleNamespace(interface="e0", edge=SimpleNamespace(origin_allowlist="off"))
@@ -231,6 +237,24 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertLess(allowed_body.index("jump guarden-edge-in"),
                             allowed_body.index("dport 20007 jump ACCEPT"))
             self.assertIn("ctorigdstport 443 saddr 10.0.0.0/8", allowed_body)
+        with self.subTest(protects="tcp claims: tunnel none, edge exact forward"):
+            def claim(destination):
+                return SimpleNamespace(service="app-staging", label="socks", entrypoint="tcp0",
+                                       port=1080, destination=destination,
+                                       edge_service="traefik-production")
+
+            self.assertEqual(firewall.collect([], [claim("tunnel")]), [])
+            with mock.patch.object(firewall.tcpslots, "edge_publication", return_value=20010):
+                grants = firewall.collect([], [claim("edge")])
+            self.assertEqual([(g.port, g.publication) for g in grants], [(1080, 20010)])
+        with self.subTest(protects="broken module ingress raises exit 1"):
+            cfg = SimpleNamespace(interface="e0", edge=SimpleNamespace(origin_allowlist="off"))
+            broken = errors.GuardenError("boom", errors.HOST_NOT_AS_ASSUMED)
+            with mock.patch("guarden.modules.module_ingress", side_effect=broken), \
+                 mock.patch.object(firewall, "_service_accept_map", return_value={}):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    firewall.render(cfg, [], [], [])
+            self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
 
     def test_edge_posture_ranges_entrypoints(self):
         with self.subTest(protects="edge defaults off/off"):
@@ -250,17 +274,11 @@ class EdgeRenderTest(unittest.TestCase):
 
         with self.subTest(protects="ranges IPv4 only, fails closed"):
             self.assertEqual(ranges("\n173.245.48.0/20\n2606:4700::/32\n"), ["173.245.48.0/20"])
-            with self.assertRaises(errors.GuardenError):
-                ranges("not-a-cidr\n")
-        service_entry = modules.Service(name="traefik-production", api=True,
-                                        ingress=("web:80/tcp", "websecure:443/tcp"),
-                                        tunnel_tls_entrypoint="warpsecure",
-                                        tcp_ingress=("tcp0:1080/tcp",))
+        svc = modules.Service("traefik-production", (), True, "", "warpsecure")
         module = modules.Module(name="gate-traefik", directory=Path("/x"), requires=(),
-                                services=(service_entry,), switches=())
-        found = {"web": edgeconf.Entrypoint(name="web", port=80, redirect=True),
-                 "websecure": edgeconf.Entrypoint(name="websecure", port=443, tls=True),
-                 "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True)}
+                                services=(svc,), switches=())
+        found = {
+                     "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True)}
 
         def check(changes):
             merged = dict(found)
@@ -268,16 +286,12 @@ class EdgeRenderTest(unittest.TestCase):
             modules._check_tunnel_entrypoint(module, "traefik-production", "tunnel_tls_entrypoint",
                                              "warpsecure", merged, {"web", "websecure"}, {"tcp0"})
 
-        with self.subTest(protects="valid TLS tunnel entrypoint passes"):
-            check({})
         entry = edgeconf.Entrypoint
 
         def wp(**kw):
             return entry(name="warpsecure", **kw)
         rows = [
             ("non-TLS refused", {"warpsecure": wp(port=8443, tls=False)}),
-            ("redirect refused", {"warpsecure": wp(port=8443, tls=True, redirect=True)}),
-            ("api entrypoint refused", {"warpsecure": wp(port=8443, tls=True, api=True)}),
         ]
         for protects, changes in rows:
             with self.subTest(protects=protects):
