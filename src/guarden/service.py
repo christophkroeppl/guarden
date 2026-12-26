@@ -37,6 +37,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import yaml
+
 from guarden import apps as apps_mod
 from guarden import basicauth as basicauth_mod
 from guarden import (
@@ -467,7 +469,7 @@ def _create(
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
     _check_url_names(manifest, [one.root for one in shipped] if one_service else [directory],
-                     documents if one_service else [manifest])
+                     documents if one_service else [manifest], resolved.track.name)
     if existing is not None:
         edges.check_claims(existing, manifest, config, resolved.escaped_ref or "")
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
@@ -615,7 +617,7 @@ def _create(
     _save_urls(record, manifest, resolved.escaped_ref or "")
 
     def install() -> list[str]:
-        with _render_source(directory) as staged:
+        with _render_source(directory, resolved.track.name) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
@@ -1107,14 +1109,14 @@ def _project_from(source: Source) -> str:
 
 
 def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
-                     documents: list[manifest_mod.Manifest]) -> None:
+                     documents: list[manifest_mod.Manifest], environment: str) -> None:
     """The render's refusal of a taken `url:` name, made before anything is created."""
     if not any(edge.url for edge in manifest.needs):
         return
     schema: set[str] = set()
-    environment: dict[str, set[str]] = {}
+    variables: dict[str, set[str]] = {}
     for root, document in zip(roots, documents, strict=True):
-        with _render_source(root) as staged:
+        with _render_source(root, environment) as staged:
             inputs = [staged / ".guarden", staged / "compose.yaml"]
             inputs += [staged / document.schema] if document.schema else []
             for source in inputs:
@@ -1124,8 +1126,8 @@ def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
             if document.schema:
                 schema |= {key.name for key in secretschema.read(staged / document.schema).keys}
             for container, declared in render.declared_environment(staged).items():
-                environment.setdefault(container, set()).update(declared)
-    edges.check_urls(manifest, schema, environment)
+                variables.setdefault(container, set()).update(declared)
+    edges.check_urls(manifest, schema, variables)
 
 
 def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
@@ -1824,7 +1826,7 @@ def _refuse_links(paths_read: Iterable[Path]) -> None:
 
 
 @contextmanager
-def _render_source(directory: Path) -> Iterator[Path]:
+def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1837,10 +1839,22 @@ def _render_source(directory: Path) -> Iterator[Path]:
     a second `ingest` whose staging tree has already been removed).
 
     So a source a renderer cannot enter is staged first, exactly as a poke's
-    staging tree has always been: the four inputs `_copy_source` copies,
+    staging tree has always been: the app's inputs, its schema and what that imports,
     root-owned and `0755`, where the renderer is only a reader. Only a source
     under `services/` is staged — a staging tree, a module's shipped source and
     a template are root-owned and readable already.
+
+    `environment` is the track being rendered and not the source's own: `add
+    <x>-staging --from <x>-production` renders the staging manifest, and it is
+    that manifest's schema which has to be here.
+
+    **The stage mirrors the home's layout, and yields the app's directory
+    inside it.** A schema `@import` resolves against the tree the schema sits
+    in, and an app in `apps/web/` importing the tree-root schema reaches
+    outside the app's own `.guarden/` — the one directory this staging used to
+    copy. Mirroring the home keeps every imported file at the relative path the
+    import names, so the confinement the parser applies at the staged path is
+    the confinement it applied in the home.
 
     **The tree belongs to the invocation that staged it and is gone when that
     invocation ends**, because nothing that reads it needs the path to be
@@ -1870,22 +1884,54 @@ def _render_source(directory: Path) -> Iterator[Path]:
         return
     relative = directory.relative_to(paths.SERVICES)
     parent = paths.RENDER_SOURCE / relative.parts[0]
+    home = paths.SERVICES / relative.parts[0] / "home"
+    try:
+        app_relative = directory.relative_to(home)
+    except ValueError:
+        home = directory
+        app_relative = Path(".")
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
     stage = Path(tempfile.mkdtemp(prefix=f"{os.getpid()}-", dir=parent))
     try:
+        (stage / app_relative).mkdir(parents=True, exist_ok=True)
         present = servicetree.names(directory)
         for relative_input in (".guarden", "compose.yaml", *map(str, BUILD_INPUTS)):
             if relative_input in present:
-                servicetree.copy(directory / relative_input, stage / relative_input, (0, 0))
-        staged = [stage, *sorted(stage.rglob("*"))]
-        _refuse_links(staged)
-        for path in staged:
+                servicetree.copy(
+                    directory / relative_input, stage / app_relative / relative_input, (0, 0)
+                )
+        _refuse_links([stage, *sorted(stage.rglob("*"))])
+        schema = _schema_in(directory, environment)
+        if schema is not None:
+            for source, text in secretschema.sources(schema, root=home).items():
+                target = stage / source.relative_to(home)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(text.encode())
+        for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
-        yield stage
+        yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _schema_in(directory: Path, environment: str | None) -> Path | None:
+    """The schema file the manifest of this render names, if it is there.
+
+    Only the one key is read: a route host may still carry the domain placeholder
+    that the whole parser refuses, and a manifest that is wrong is the renderer's
+    to refuse.
+    """
+    path = _manifest_in(directory, environment)
+    try:
+        document = yaml.safe_load(_read_manifest_text(path))
+    except (errors.GuardenError, UnicodeDecodeError, yaml.YAMLError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    named = manifest_mod._schema(document.get("schema"), path)
+    return directory / named if named and (directory / named).is_file() else None
 
 
 def _ensure_admin_units(uid: int) -> None:
@@ -1993,7 +2039,7 @@ def ensure_volumes(
         root = paths.app_root(home, record.app)
         mp = _manifest_in(root)
         if mp.is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 manifest = manifest_mod.read(staged / mp.relative_to(root))
             break
     if manifest is None:
@@ -2721,7 +2767,7 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root) as staged:
+            with _render_source(root, record.environment) as staged:
                 yield staged
             return
     raise errors.GuardenError(

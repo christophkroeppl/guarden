@@ -193,7 +193,9 @@ def schema_for(service: str, app: str = "") -> secretschema.Schema:
     manifest = manifest_mod.read(manifest_path)
     if not manifest.schema:
         return secretschema.Schema(path=ABSENT)
-    return secretschema.read(paths.app_home(service, app) / manifest.schema)
+    return secretschema.read(
+        paths.app_home(service, app) / manifest.schema, root=paths.service_home(service)
+    )
 
 
 def mint_generated(entry: registry.Registry, schema: secretschema.Schema, now: str,

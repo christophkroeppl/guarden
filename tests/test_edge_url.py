@@ -151,7 +151,7 @@ class NamesTest(unittest.TestCase):
                     f"[Container]\nImage=x\nEnvironment={variable}=1\n")
             document = parse(entry())
             with self.assertRaises(errors.GuardenError) as caught:
-                service._check_url_names(document, roots, [document, document])
+                service._check_url_names(document, roots, [document, document], "staging")
             self.assertIn("'web'", caught.exception.message)
 
     def test_a_bare_name_is_seen_by_the_render_too(self):
@@ -858,7 +858,7 @@ class LinkTest(unittest.TestCase):
                 path.symlink_to(target if where == "quadlet" else target / "web.container")
                 document = parse(entry(), schema=".guarden/.env.schema")
                 with self.assertRaises(errors.GuardenError) as caught:
-                    service._check_url_names(document, [root], [document])
+                    service._check_url_names(document, [root], [document], "staging")
                 self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
                 self.assertIn(str(path), caught.exception.message)
                 self.assertNotIn("root-only-content", caught.exception.message)
