@@ -970,7 +970,7 @@ def _cleanup_unit() -> str:
     reports failed with every configuration attempted. The lock is the reason
     the unit exists at all: spec 8.5, snapper takes none that `snapper
     modify` participates in and its cleaner reuses one reference to the
-    snapshot list across all three passes.
+    snapshot list across its passes.
     """
     return "\n".join(
         [
