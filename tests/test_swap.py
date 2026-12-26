@@ -914,6 +914,24 @@ class SoilApplySwapTest(unittest.TestCase):
         self.assertEqual(rc, soil_mod.EXIT_NOT_CONVERGED)
         self.assertIn("refusing to overwrite", stderr.getvalue())
 
+    def test_converge_oserror_is_reported_not_raised(self):
+        def fail():
+            raise OSError(13, "Permission denied", "/var/lib/guarden/staging/solo")
+
+        item = h.Item(
+            "every per-project staging directory is hose:guarden 2750",
+            lambda: False,
+            fail,
+        )
+        with (
+            mock.patch.object(soil_mod.hostprep, "prepare_for", return_value=None),
+            mock.patch.object(soil_mod.hostprep, "items_for", return_value=[item]),
+            redirect_stderr(io.StringIO()) as stderr,
+        ):
+            rc = soil_mod._apply(["install"])
+        self.assertEqual(rc, soil_mod.EXIT_NOT_CONVERGED)
+        self.assertIn("cannot read /var/lib/guarden/staging/solo", stderr.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

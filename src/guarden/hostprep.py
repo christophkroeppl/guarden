@@ -48,6 +48,7 @@ from guarden import (
     overrides,
     packagelist,
     paths,
+    projects,
     registry,
     sudoers,
     swap,
@@ -1769,7 +1770,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
 
     def _verify_and_raise() -> None:
         if not _verify_ssh_accept_position():
-            h.error("apply-time verification failed: 00-ssh.conf position check failed")
             from guarden import errors
             raise errors.GuardenError(
                 "apply-time verification failed: 00-ssh.conf position check failed",
@@ -2628,6 +2628,14 @@ def install_items(
             "as guarden can read a pin",
             lambda: _overrides_moded(OVERRIDES_MODE, "root", PROGRAM_GROUP),
             lambda: _converge_overrides_mode(OVERRIDES_MODE, "root", PROGRAM_GROUP),
+        ),
+        Item(
+            f"every per-project staging directory is "
+            f"{projects.HOSE_USER}:{projects.GUARDEN_GROUP} "
+            f"{projects.STAGING_MODE:04o}, so a poke's tree is readable by "
+            f"guarden alone",
+            projects.staging_converged,
+            projects.converge_staging,
         ),
         Item("guarden's programs are installed root-owned", _programs_installed,
              _install_programs),
