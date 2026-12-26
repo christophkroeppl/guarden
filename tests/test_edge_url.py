@@ -621,6 +621,69 @@ class RecordLockTest(unittest.TestCase):
             service.create_service(SimpleNamespace(name=CONSUMER), None, NOW, "postgres")
         self.assertIn("already has a registry entry", caught.exception.message)
 
+    def test_a_purge_and_an_ingest_do_not_share_the_tree(self):
+        from guarden import weedr
+
+        resolved = SimpleNamespace(name=CONSUMER, ref=None, track=SimpleNamespace(gated=False))
+        held = record(volumes={"data": registry.Volume(name="data", kind="state")})
+        with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
+             mock.patch.object(weedr.names, "resolve", return_value=resolved), \
+             mock.patch.object(weedr.registry, "load", return_value=held), \
+             mock.patch.object(weedr.units, "owner_of", return_value=(1, 1)), \
+             mock.patch.object(weedr.sys, "stdin") as stdin, \
+             mock.patch.object(weedr.volumes, "refuse_planted"), \
+             mock.patch.object(weedr.volumes, "delete_config",
+                               side_effect=self.assert_held()) as deleted, \
+             mock.patch.object(weedr.servicetree, "remove", side_effect=self.assert_held()), \
+             contextlib.redirect_stdout(io.StringIO()):
+            stdin.isatty.return_value = True
+            weedr._purge(SimpleNamespace(name=CONSUMER))
+        deleted.assert_called_once()
+
+    def test_a_start_makes_a_volume_under_the_lock(self):
+        from guarden import weedr
+
+        resolved = SimpleNamespace(name=CONSUMER, ref=None, escaped_ref=None,
+                                   track=SimpleNamespace(gated=False))
+        verdict = gate.Verdict(state=gate.NOT_REQUIRED, reason=None)
+        passed = errors.GuardenError("made")
+
+        def ensure(*args):
+            self.assertIn(f"record-{CONSUMER}", self.held)
+            raise passed
+
+        with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
+             mock.patch.object(weedr.names, "resolve", return_value=resolved), \
+             mock.patch.object(weedr.registry, "load", return_value=record()), \
+             mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+             mock.patch.object(weedr, "_refuse_slot_start"), \
+             mock.patch.object(gate, "write"), \
+             mock.patch.object(service, "units_of", return_value=["web.container"]), \
+             mock.patch.object(service, "refuse_legacy_volumes"), \
+             mock.patch.object(service, "ensure_volumes", side_effect=ensure), \
+             self.assertRaises(errors.GuardenError) as caught:
+            weedr._start(SimpleNamespace(name=CONSUMER))
+        self.assertIs(caught.exception, passed)
+
+    def test_a_start_makes_no_volume_for_a_preview_removed_meanwhile(self):
+        from guarden import weedr
+
+        resolved = SimpleNamespace(name=CONSUMER, ref="one", escaped_ref="one",
+                                   track=SimpleNamespace(gated=False, kind="instance"))
+        verdict = gate.Verdict(state=gate.NOT_REQUIRED, reason=None)
+        with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
+             mock.patch.object(weedr.names, "resolve", return_value=resolved), \
+             mock.patch.object(weedr.registry, "load", return_value=record()), \
+             mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+             mock.patch.object(gate, "write"), \
+             mock.patch.object(service, "units_of", return_value=["web.container"]), \
+             mock.patch.object(service, "refuse_legacy_volumes"), \
+             mock.patch.object(service, "ensure_volumes",
+                               side_effect=AssertionError("made")), \
+             self.assertRaises(errors.GuardenError) as caught:
+            weedr._start(SimpleNamespace(name=CONSUMER))
+        self.assertIn("has no instance 'one'", caught.exception.message)
+
     def test_an_immutable_flag_and_its_record_are_one_hold(self):
         held = record()
         snapshot = lineage.ids.SnapshotId(CONSUMER, "data", 3)
@@ -660,8 +723,8 @@ class InstalledEnvironmentTest(unittest.TestCase):
                 os.close(writer)
 
     def test_a_link_above_the_file_is_neither_read_nor_written_through(self):
-        for planted in ("before the read", "after the read"):
-            with self.subTest(planted), tempfile.TemporaryDirectory() as directory:
+        for late in (False, True):
+            with self.subTest(late=late), tempfile.TemporaryDirectory() as directory:
                 services, outside = Path(directory) / "services", Path(directory) / "outside"
                 unit_dir = services / CONSUMER / "systemd"
                 unit_dir.mkdir(parents=True)
@@ -673,7 +736,7 @@ class InstalledEnvironmentTest(unittest.TestCase):
                     place.rename(place.with_name("kept"))
                     place.symlink_to(target)
 
-                def ports(held, late=planted.startswith("after"), plant=plant):
+                def ports(held, late=late, plant=plant):
                     if late:
                         read = service._installed_environment
 

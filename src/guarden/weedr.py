@@ -43,6 +43,7 @@ from guarden import (
     overrides,
     paths,
     ports,
+    previews,
     projects,
     publications,
     reconcile,
@@ -1135,14 +1136,8 @@ def _remove(args) -> int:
     return 0
 
 
-def _purge(args) -> int:
-    config = config_mod.load()
-    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    if resolved.ref:
-        raise errors.GuardenError(
-            f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
-            f"the service's data, so purging one would destroy it"
-        )
+def _purge_volumes(resolved) -> None:
+    """The caller holds the record lock, so no ingest walks the tree meanwhile."""
     record = registry.load(resolved.name)
     if record is None:
         raise errors.GuardenError(
@@ -1167,6 +1162,18 @@ def _purge(args) -> int:
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, volume.name, owner)
         servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
+
+
+def _purge(args) -> int:
+    config = config_mod.load()
+    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    if resolved.ref:
+        raise errors.GuardenError(
+            f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
+            f"the service's data, so purging one would destroy it"
+        )
+    with conf.lock(f"record-{resolved.name}"):
+        _purge_volumes(resolved)
     sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
     return 0
 
@@ -1300,7 +1307,11 @@ def _start(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
-    service.ensure_volumes(resolved.name, record, resolved.track, resolved.escaped_ref)
+    with conf.lock(f"record-{resolved.name}"):
+        current = _record_for(resolved.name)
+        if resolved.ref:
+            previews.instance_of(resolved, current)
+        service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
