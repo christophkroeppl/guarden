@@ -1,6 +1,6 @@
 # A consumer that declares the LOGICAL name `postgres`. The providers table
 # resolves it to the concrete per-environment name at ingest time.
-project: needful-providers
+project: needful
 units: .guarden/quadlet/
 needs:
   - service: postgres

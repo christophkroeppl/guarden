@@ -30,6 +30,8 @@ from guarden import errors, paths
 
 log = logging.getLogger("guarden")
 
+ANSWER_LIMIT = 60
+
 
 @dataclass(frozen=True)
 class Result:
@@ -43,29 +45,52 @@ class Result:
         return self.returncode == 0
 
 
+def _unanswered(asked: str) -> errors.GuardenError:
+    return errors.GuardenError(
+        f"{asked} did not answer within {ANSWER_LIMIT} s, or was killed",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-         cwd: str | Path | None = None, pass_fds: tuple[int, ...] = ()) -> Result:
+         cwd: str | Path | None = None, bounded: str = "",
+         pass_fds: tuple[int, ...] = ()) -> Result:
+    """Run a tool and hand back what it answered.
+
+    `bounded` names what is asked, for a call made while a lock is held: one that
+    does not answer in `ANSWER_LIMIT` seconds is exit `1` instead of a lock nobody
+    gets. coreutils' `timeout` and not `subprocess`' own: that one kills `runuser`
+    alone, and the command it started would live on. `subprocess`' own comes after it,
+    for a child that left the process group and still holds the output open.
+    """
     log.debug("ran: %s", " ".join(argv))
+    limit = ["timeout", "--kill-after=5", str(ANSWER_LIMIT)] if bounded else []
     try:
         finished = subprocess.run(
-            list(argv),
+            [*limit, *argv],
             input=stdin,
             capture_output=True,
             text=True,
             encoding="utf-8",
             check=False,
             cwd=cwd,
+            timeout=ANSWER_LIMIT + 15 if bounded else None,
             pass_fds=pass_fds,
         )
+    except subprocess.TimeoutExpired:
+        raise _unanswered(bounded) from None
     except UnicodeDecodeError as exc:
         raise errors.GuardenError(
             f"{argv[0]} printed output that is not UTF-8: {errors.oneline(str(exc))}"
         ) from None
+    if bounded and finished.returncode in (124, 137, -9):
+        raise _unanswered(bounded)
     return Result(tuple(argv), finished.returncode, finished.stdout, finished.stderr)
 
 
 def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-        cwd: str | Path | None = None, pass_fds: tuple[int, ...] = ()) -> Result:
+        cwd: str | Path | None = None, bounded: str = "",
+        pass_fds: tuple[int, ...] = ()) -> Result:
     """Run a tool whose success the caller assumes. A failure is exit `1`.
 
     `stdin` is for the one tool that takes a value on a pipe rather than an
@@ -79,7 +104,7 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
 
     `pass_fds` is for a tool given a `/proc/self/fd/<n>` path (`servicetree`).
     """
-    result = call(argv, stdin=stdin, cwd=cwd, pass_fds=pass_fds)
+    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded, pass_fds=pass_fds)
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip()
         raise errors.GuardenError(

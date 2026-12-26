@@ -43,6 +43,7 @@ from guarden import (
     overrides,
     paths,
     ports,
+    previews,
     projects,
     publications,
     reconcile,
@@ -1154,14 +1155,8 @@ def _remove(args) -> int:
     return 0
 
 
-def _purge(args) -> int:
-    config = config_mod.load()
-    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    if resolved.ref:
-        raise errors.GuardenError(
-            f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
-            f"the service's data, so purging one would destroy it"
-        )
+def _purge_volumes(resolved) -> None:
+    """The caller holds the record lock, so no ingest walks the tree meanwhile."""
     record = registry.load(resolved.name)
     if record is None:
         raise errors.GuardenError(
@@ -1186,6 +1181,18 @@ def _purge(args) -> int:
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, volume.name, owner)
         servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
+
+
+def _purge(args) -> int:
+    config = config_mod.load()
+    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    if resolved.ref:
+        raise errors.GuardenError(
+            f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
+            f"the service's data, so purging one would destroy it"
+        )
+    with conf.lock(f"record-{resolved.name}"):
+        _purge_volumes(resolved)
     sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
     return 0
 
@@ -1206,16 +1213,21 @@ def _record_for(name: str):
     return record
 
 
-def _plant_tail(name: str, keys) -> str:
+def _plant_tail(name: str, verdict: gate.Verdict) -> str:
     """The sentence that tells an operator what to plant, or nothing to plant.
 
     One command per key, because `weedr secret set` takes one key and a comma-joined
-    list would be a command that does not parse.
+    list would be a command that does not parse. A composed credential is guarden's
+    to write, so it is the start that restores it.
     """
-    if not keys:
-        return ""
-    commands = " then ".join(f"`weedr secret set {name} {key}`" for key in keys)
-    return f"; {commands} plants it, and this verb re-checks"
+    tail = ""
+    if verdict.unsatisfied:
+        commands = " then ".join(
+            f"`weedr secret set {name} {key}`" for key in verdict.unsatisfied)
+        tail = f"; {commands} plants it, and this verb re-checks"
+    if verdict.uncomposed:
+        tail += f"; `weedr service start {name}` composes {', '.join(verdict.uncomposed)} again"
+    return tail
 
 
 def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
@@ -1225,12 +1237,12 @@ def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
     not in the state the request assumed and the answer is exit `1` (spec 1.2, §6.6).
     One line, and it names every key and the command that plants each.
     """
-    if not verdict.unsatisfied:
+    if not verdict.unsatisfied and not verdict.uncomposed:
         return
-    keys = ", ".join(verdict.unsatisfied)
+    keys = ", ".join([*verdict.unsatisfied, *verdict.uncomposed])
     raise errors.GuardenError(
         f"{name} cannot start: the unit asks for {keys} and no value is planted for it"
-        f"{_plant_tail(name, verdict.unsatisfied)}",
+        f"{_plant_tail(name, verdict)}",
         errors.HOST_NOT_AS_ASSUMED,
     )
 
@@ -1253,7 +1265,8 @@ def _gate(args) -> int:
     record = _record_for(resolved.name)
     now = _now()
     verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now
+        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
+        edges.url_keys(record),
     )
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
@@ -1261,11 +1274,28 @@ def _gate(args) -> int:
     if verdict.state == gate.BLOCKED:
         raise errors.GuardenError(
             f"{resolved.name} is on the gated track {resolved.track.name!r} and cannot start: "
-            f"{verdict.reason}{_plant_tail(resolved.name, verdict.unsatisfied)}",
+            f"{verdict.reason}{_plant_tail(resolved.name, verdict)}",
             errors.HOST_NOT_AS_ASSUMED,
         )
     sys.stdout.write(f"{resolved.name} gate {verdict.state}\n")
     return 0
+
+
+def _start_verdict(resolved, record, now: str) -> gate.Verdict:
+    """The gate's answer for a start, asked again once a missing URL is composed: the
+    record and the planted password are all that takes."""
+    def ask() -> gate.Verdict:
+        return gate.evaluate(
+            resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
+            now, edges.url_keys(record),
+        )
+
+    verdict = ask()
+    if not verdict.uncomposed:
+        return verdict
+    with conf.lock(f"record-{resolved.name}"):
+        edges.compose_urls(_record_for(resolved.name))
+    return ask()
 
 
 def _start(args) -> int:
@@ -1275,16 +1305,14 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     record = _record_for(resolved.name)
     now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now
-    )
+    verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
-            f"{_plant_tail(resolved.name, verdict.unsatisfied)}",
+            f"{_plant_tail(resolved.name, verdict)}",
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_slot_start(resolved, record)
@@ -1298,8 +1326,12 @@ def _start(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
-    service.ensure_volumes(resolved.name, record, resolved.track, resolved.escaped_ref)
-    for warning in edges.provision_pending(record):
+    with conf.lock(f"record-{resolved.name}"):
+        current = _record_for(resolved.name)
+        if resolved.ref:
+            previews.instance_of(resolved, current)
+        service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
+    for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
@@ -1385,21 +1417,19 @@ def _restart(args) -> int:
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now
-    )
+    verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
-            f"{_plant_tail(resolved.name, verdict.unsatisfied)}",
+            f"{_plant_tail(resolved.name, verdict)}",
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_unplanted(resolved.name, verdict)
     service.stop_units(resolved.name, resolved.escaped_ref)
-    for warning in edges.provision_pending(record):
+    for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:
@@ -1733,7 +1763,7 @@ def _invalidate_owner(name: str, references: list[str]) -> None:
     untouched image keeps that pair — and the probe's plan then asks for the
     rebuilt one alone.
     """
-    with conf.lock("registry"):
+    with conf.lock(f"record-{name}", "registry"):
         record = registry.load(name)
         if record is None:
             return
@@ -1768,22 +1798,43 @@ def _commit(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     if args.sha and not resolved.escaped_ref:
-        record.deployed_sha = args.sha
-        with conf.lock("registry"):
+        with conf.lock(f"record-{resolved.name}", "registry"):
+            record = _record_for(resolved.name)
+            record.deployed_sha = args.sha
             registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
     return 0
+
+
+def _refuse_composed(record, key: str) -> None:
+    derived = edges.url_keys(record)
+    if key in derived:
+        raise errors.GuardenError(
+            f"{key} of {record.service} is composed by guarden from {derived[key]} and the "
+            f"edge's publication, so a value set here would be replaced; set {derived[key]} "
+            f"instead"
+        )
 
 
 def _secret_set(args) -> int:
     key = credentials.validate_key(args.key)
     names.validate(args.name)
-    _record_for(args.name)
+    _refuse_composed(_record_for(args.name), key)
     stored = credentials.prompt(f"{args.name} {key}")
     if not stored:
         raise errors.GuardenError(
             f"nothing was typed for {key} of {args.name}, so there is nothing to encrypt"
         )
-    blob = credentials.plant(args.name, key, stored)
+    with conf.lock(f"record-{args.name}", "creds"):
+        record = _record_for(args.name)
+        _refuse_composed(record, key)
+        if key in edges.password_keys(record) and edges.unquotable(stored):
+            raise errors.GuardenError(
+                f"{key} of {args.name} is a database password, and what was typed has a line "
+                f"break or a NUL in it"
+            )
+        blob = credentials.plant(args.name, key, stored)
+        if key in edges.url_keys(record).values():
+            edges.compose_held(record)
     sys.stdout.write(f"planted {key} of {args.name} in {blob}\n")
     credentials.ask_materialiser(args.name, key, blob)
     return 0
@@ -1795,6 +1846,7 @@ def _secret_list(args) -> int:
     record = _record_for(args.name)
     schema = gate.schema_for(args.name, record.app)
     declared = {key.name: key for key in schema.keys}
+    derived = edges.url_keys(record)
     wanted = list(dict.fromkeys([*declared, *credentials.keys(args.name)]))
     secrets = []
     for key_name in sorted(wanted):
@@ -1809,7 +1861,11 @@ def _secret_list(args) -> int:
             {
                 "name": key_name,
                 "set": stored is not None,
-                "source": "generated" if key_name in record.generated else "planted",
+                "source": (
+                    "derived" if key_name in derived
+                    else "generated" if key_name in record.generated
+                    else "planted"
+                ),
                 "example": is_example,
             }
         )
@@ -1916,15 +1972,16 @@ def _snapshot(args) -> int:
             )
         config = config_mod.load()
         resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-        record = registry.load(resolved.name)
-        if record is None:
-            raise errors.GuardenError(
-                f"{resolved.name} has no registry entry, so there is nothing to snapshot",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        lines = lineage.snapshot(record, now)
-        with conf.lock("registry"):
-            registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+        with conf.lock(f"record-{resolved.name}"):
+            record = registry.load(resolved.name)
+            if record is None:
+                raise errors.GuardenError(
+                    f"{resolved.name} has no registry entry, so there is nothing to snapshot",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            lines = lineage.snapshot(record, now)
+            with conf.lock("registry"):
+                registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
     for line in lines:
         sys.stdout.write(f"{line}\n")
     return 0
@@ -2960,6 +3017,14 @@ def _write_exposure(config, record, track, value: str | None) -> str:
     slice is the *next render*'s (ticket 294): this verb changes one record and
     nothing a repository owns.
     """
+    with conf.lock(f"record-{record.service}"):
+        _save_exposure(config, registry.load(record.service) or record, track, value)
+    firewall.print_diff(firewall.install(config))
+    firewall.load_set()
+    return _sync_routes()
+
+
+def _save_exposure(config, record, track, value: str | None) -> None:
     record.exposure = value
     granted = overrides.load(record.service)
     record.route_destinations = exposure.destinations(
@@ -2988,9 +3053,6 @@ def _write_exposure(config, record, track, value: str | None) -> str:
         )
     with conf.lock("registry"):
         registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
-    firewall.print_diff(firewall.install(config))
-    firewall.load_set()
-    return _sync_routes()
 
 
 def _expose_set(args) -> int:
