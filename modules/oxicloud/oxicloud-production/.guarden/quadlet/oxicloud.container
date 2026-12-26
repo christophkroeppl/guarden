@@ -2,14 +2,12 @@
 # `weedr service create <name> --template oxicloud` copies this file into the
 # service's own quadlet directory, `0640` under the service uid.
 #
-# **A template declares nothing guarden reads** (spec 4): no `state:` and no
-# `bulk:`, no `ports:`, no `schema:`. So guarden creates no subvolume and no
-# snapper configuration, allocates no publication and writes no firewall rule
-# — the `PublishPort=` below binds loopback only and is reachable from this
-# box until a manifest declares a route and an admin grants it. The store is a
-# named podman volume in the service's own store (podman's, not a guarden
-# subvolume); a template declares no `state:`, so the state volume arrives with
-# the first manifest that comes in through `weedr service add`.
+# **This module's manifest declares the volume** (spec 4): `oxicloud-data`
+# is a `state:` volume — a guarden subvolume with its own snapper
+# configuration, mounted here by name and rewritten by the renderer to the
+# subvolume's payload path. (A service made from the template alone keeps
+# its data in podman's named volume of the same name until a manifest
+# declares it; declaring it later refuses until the data is copied across.)
 #
 # A consumer such as bases-mcp dials this service over its loopback
 # publication once a manifest declares a route and an admin grants it. The
@@ -41,11 +39,9 @@ Image=docker.io/diocrafts/oxicloud:latest
 # it — the publication it is reached on is the one an edge (or bases-mcp)
 # dials.
 PublishPort=127.0.0.1:8086:8086
-# The store's data directory: the files OxiCloud serves over WebDAV. A named
-# podman volume, so it is podman's and not a guarden subvolume — a template
-# declares no `state:`, so guarden creates no subvolume and no snapper
-# configuration for it. The state volume arrives with the first manifest that
-# comes in through `weedr service add`.
+# The store's data directory: the files OxiCloud serves over WebDAV. The
+# manifest declares `oxicloud-data` as `state:`, so this mounts the guarden
+# subvolume (snapshotted), not a podman named volume.
 Volume=oxicloud-data:/app/storage
 # The vendor's own credentials, which the container reads to start. These are
 # the service's credentials and not an edge's — the edge's value is minted by
