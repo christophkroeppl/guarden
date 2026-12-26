@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # A scenario exposes STEPS=[(name, fn)]; fn(s) records with s.check() and stops with s.must().
 import argparse
+import hashlib
 import importlib.util
 import io
 import os
@@ -146,6 +147,10 @@ def push_tree(vm):
         print(f"error: cannot tar src: {dec(done.stderr)}", file=sys.stderr)
         return False
     for dest in (f"{VM_REPO}/src", "/usr/lib/guarden/lib"):
+        rc, out, err = vm.run(f"rm -rf {dest} && mkdir -p {dest}", timeout=120)
+        if rc != 0:
+            print(f"error: clear {dest} rc={rc}: {out} {err}", file=sys.stderr)
+            return False
         rc, out, err = vm.run(["tar", "-xf", "-", "-C", dest], input=done.stdout, timeout=300)
         if rc != 0:
             print(f"error: push src to {dest} rc={rc}: {out} {err}", file=sys.stderr)
@@ -175,8 +180,9 @@ def main(argv=None):
     if args.from_step and not any(args.from_step in n for n, _ in steps):
         print(f"error: --from {args.from_step!r} matches no step", file=sys.stderr)
         return 2
-    slug = "".join(ch for ch in ROOT.name if ch.isalnum())
-    name = args.vm or f"scen-{slug}-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
+    slug = "".join(ch for ch in ROOT.name if ch.isascii() and ch.isalnum())
+    tag = f"{slug}-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]}"
+    name = args.vm or f"scen-{tag}-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
     if len(name) > 63:
         print(f"error: VM name {name!r} exceeds 63 characters", file=sys.stderr)
         return 2

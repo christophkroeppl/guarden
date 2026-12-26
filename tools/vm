@@ -662,14 +662,16 @@ def cmd_destroy(root: Path) -> int:
         if path.exists():
             path.unlink()
     slug = re.sub(r"[^A-Za-z0-9]", "", root.name)
+    tag = f"{slug}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
+    golden_env = os.environ.get("GUARDEN_LXC_GOLDEN") or GOLDEN
     listed = lxc("list", "-f", "csv", "-c", "n", check=False)
     if listed.returncode != 0:
         die(f"cannot list LXD instances to sweep this worktree's machines: "
             f"{(listed.stderr or listed.stdout).strip()}")
     for name in listed.stdout.split():
-        if name in protected_names(root) or name == GOLDEN:
+        if name in protected_names(root) or name == golden_env:
             continue
-        if re.fullmatch(rf"guarden-run-{slug}-\d+", name) or name.startswith(f"scen-{slug}-"):
+        if re.fullmatch(rf"guarden-run-{tag}-\d+", name) or name.startswith(f"scen-{tag}-"):
             lxc("delete", "--force", name)
     return 0
 

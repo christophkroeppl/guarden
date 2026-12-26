@@ -63,7 +63,8 @@ set -uo pipefail
 LXC=${GUARDEN_LXC:-/snap/bin/lxc}
 GOLDEN=${GUARDEN_LXC_GOLDEN:-guarden-golden}
 REPO=${GUARDEN_LXC_REPO:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
-RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run-$(basename "$REPO" | tr -cd 'A-Za-z0-9')-$$}
+REPO_HASH=$(printf %s "$(readlink -f "$REPO")" | sha256sum | cut -c1-8)
+RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run-$(basename "$REPO" | tr -cd 'A-Za-z0-9')-$REPO_HASH-$$}
 RUNNER_ROOT_SIZE=${GUARDEN_LXC_RUNNER_ROOT_SIZE:-20GiB}
 RUNNER_MEMORY=${GUARDEN_LXC_RUNNER_MEMORY:-6GiB}
 SNAPSHOT=${GUARDEN_LXC_SNAPSHOT:-base}
