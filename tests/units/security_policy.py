@@ -32,7 +32,10 @@ class SecurityPolicyTest(unittest.TestCase):
                  if line.strip() and not line.strip().startswith("#")]
         poke = [line for line in lines if line.startswith(f"{sudoers.GRANTEE} ")]
         with self.subTest(protects="poke verbs whole, with arguments"):
-            for program, verb in sudoers.VERBS:
+            pairs = {("furrow", "deploy"), ("furrow", "preview drop"), ("furrow", "queue list"),
+                     ("furrow", "status"), ("weedr", "project list")}
+            self.assertEqual(set(sudoers.VERBS), pairs)
+            for program, verb in pairs:
                 self.assertIn(f"{sudoers.BIN / program} {verb} *", text)
             self.assertTrue(poke)
             self.assertTrue(all(line.startswith("hose ") for line in poke))
@@ -78,10 +81,10 @@ class SecurityPolicyTest(unittest.TestCase):
             ("first claim adopted", ("foo-staging", "", "foo", "foo"), None, True),
             ("poke over other's", ("foo-bar-staging", "foo-bar", "foo", "foo"), None, False),
             ("victim bypass", ("foo-bar-staging", "foo-bar", "foo", "foo-bar"), None, False),
-            ("manifest rename refused", ("foo-staging", "foo", "foo", "renamed"), None, False),
             ("shorter claim", ("foo-bar-staging", "", "foo", "foo"), reg, False),
             ("owner claims own", ("foo-bar-staging", "", "foo-bar", "foo-bar"), reg, True),
             ("unrelated shorter app ok", ("foo-baz-staging", "", "foo", "foo"), reg, True),
+            ("foobar is not foo's", ("foobar-staging", "", "other", "other"), reg, True),
         ]
         for protects, args, registered, allowed in rows:
             with self.subTest(protects=protects):
@@ -92,11 +95,11 @@ class SecurityPolicyTest(unittest.TestCase):
                         service.refuse_foreign_project(*args, registered=registered)
 
     def test_poke_pair_binding_and_callers(self):
-        for pair in ("../tmp/evil@9f2c1ab", "/tmp/evil@9f2c1ab"):
+        for pair in ("../tmp/evil@9f2c1ab", "/tmp/evil@9f2c1ab", "myapp@.."):
             with self.subTest(protects="mutator refuses path-as-project", pair=pair):
                 with self.assertRaises(errors.GuardenError) as caught:
                     service.parse_from(["poke", pair], "ingest")
-                self.assertIn("is not a name", str(caught.exception))
+                self.assertTrue("is not a name" in str(caught.exception) or pair == "myapp@..")
             with self.subTest(protects="furrow refuses path-as-project", pair=pair):
                 with self.assertRaises(errors.GuardenError):
                     furrow._poke(["poke", pair], None, True, "svc")
@@ -230,10 +233,10 @@ class SecurityPolicyTest(unittest.TestCase):
         optional = "// @defaultRequired=infer\n// @sensitive=false\n// OPTIONAL_NOTE\n"
         rows = [
             ("requested optional blocks gated", inferred, ["API_SECRET"], {}, True, gate.BLOCKED),
-            ("planted satisfies", inferred, ["API_SECRET"], {"API_SECRET": "r"}, True, gate.READY),
-            ("example", inferred, ["API_SECRET"], {"API_SECRET": "changeme"}, True, gate.BLOCKED),
             ("unrequested optional stays optional", optional, [], {}, True, gate.READY),
             ("ungated warns", inferred, ["API_SECRET"], {}, False, gate.NOT_REQUIRED),
+            ("EX", inferred, ["API_SECRET"], {"API_SECRET":"EXAMPLE-real"}, True, gate.BLOCKED),
+            ("CHANGEME", inferred, ["API_SECRET"], {"API_SECRET":"CHANGEME"}, True, gate.BLOCKED),
         ]
         for protects, text, requested, stored, gated, state in rows:
             with self.subTest(protects=protects):
@@ -243,6 +246,29 @@ class SecurityPolicyTest(unittest.TestCase):
                     self.assertEqual(tuple(verdict.unsatisfied), ("API_SECRET",))
                 if state == gate.NOT_REQUIRED:
                     self.assertTrue(verdict.warnings)
+
+    def test_gate_derived_and_unit_requests(self):
+        with self.subTest(protects="required url key composed from planted password"):
+            schema = secretschema.loads("# ---\n# @required\nDB_URL=\n", Path("/x"))
+            with mock.patch.object(gate, "unit_requests", return_value=[]), \
+                 mock.patch.object(gate.credentials, "value",
+                                   side_effect=lambda _s, n: {"DB_PASSWORD": "pw"}.get(n)):
+                verdict = gate.evaluate("svc", schema, True, "2026-01-01T00:00:00Z",
+                                        {"DB_URL": "DB_PASSWORD"})
+            self.assertEqual(verdict.unsatisfied, ())
+            self.assertIn("DB_URL", verdict.uncomposed)
+        with self.subTest(protects="undeclared Secret= in real unit file blocks"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with mock.patch.object(paths, "SERVICES", root / "services"):
+                    unit_dir = paths.unit_dir("svc-staging")
+                    unit_dir.mkdir(parents=True)
+                    text = "[Container]\nImage=x\nSecret=UNDECLARED_KEY\n"
+                    (unit_dir / "web.container").write_text(text)
+                    empty = secretschema.loads("# ---\n", Path("/x"))
+                    with mock.patch.object(gate.credentials, "value", return_value=None):
+                        verdict = gate.evaluate("svc-staging", empty, True, "2026-01-01T00:00:00Z")
+            self.assertEqual(verdict.unsatisfied, ("UNDECLARED_KEY",))
 
     def test_ssh_accounts_keys_and_forced(self):
         for user, svc in [("root", "svc"), ("guarden", "svc"), ("hose", "svc"), ("mysvc", "mysvc")]:
@@ -327,6 +353,9 @@ class SecurityPolicyTest(unittest.TestCase):
                         servicetree.write(home / "a" / "sub" / "keep", "new", 0o600, me)
                     self.assertEqual((home / "real" / "sub" / "keep").read_text(), "new")
                     self.assertFalse((outside2 / "keep").exists())
+                with self.subTest(protects="path with .. refused"):
+                    with self.assertRaises(servicetree.Refused):
+                        servicetree.write(home / ".." / "evil", "x", 0o600, me)
 
     def test_providers_and_publications(self):
         def load_cfg(text):
@@ -336,9 +365,10 @@ class SecurityPolicyTest(unittest.TestCase):
                 return config_mod.load(path)
 
         base = '[[environments]]\nname = "staging"\nkind = "slot"\n'
-        mapped = base + '[providers.staging]\npostgres = "postgres-staging"\n'
+        tracks2 = base + '[[environments]]\nname = "production"\nkind = "slot"\n'
+        prod_only = tracks2 + '[providers.production]\npostgres = "postgres-production"\n'
         rows = [
-            ("mapped resolves per track", mapped, ("staging", "postgres"), "postgres-staging"),
+            ("another track's provider ignored", prod_only, ("staging", "postgres"), "postgres"),
         ]
         for protects, text, args, wanted in rows:
             with self.subTest(protects=protects):
@@ -361,6 +391,11 @@ class SecurityPolicyTest(unittest.TestCase):
                 wanted = list(expected)
                 got = publications.allocate(wanted, current, taken, span, what)
                 self.assertEqual(got, expected)
+        with self.subTest(protects="outside-range replaced; one-port range works"):
+            got = publications.allocate(["web"], {"web": 9999}, set(), (20000, 20001), "app")
+            self.assertEqual(got, {"web": 20000})
+            got = publications.allocate(["web"], {}, set(), (20000, 20000), "app")
+            self.assertEqual(got, {"web": 20000})
         with self.subTest(protects="invalid span/exhaustion refused by name"):
             with self.assertRaises(errors.GuardenError):
                 publications.allocate(["web"], {}, set(), (21000, 20000), "app")

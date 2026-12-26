@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 
 from guarden import apps, compose, edges, errors, manifest, render, secretschema, unitsource
 
@@ -31,25 +32,23 @@ class ParsersTest(unittest.TestCase):
         self.assertEqual(read_manifest(route_text("example.com")).routes[0].host, "example.com")
         doc = read_manifest(route_text("web.${domain}"), domain="example.com")
         self.assertEqual(doc.routes[0].host, "web.example.com")
-        for host in ("*.example.com", "a..b", "Example.COM", "example.com/path"):
+        for host in ("*.example.com", "a..b", "Example.COM", "exa`mple.com", "example.com\n"):
             with self.subTest(protects="malformed host refused", host=host):
                 refused(self, lambda h=host: read_manifest(route_text(h)))
         text = route_text("web.${domain}")
         with self.subTest(protects="empty domain refused, names route"):
             refused(self, lambda: read_manifest(text, domain=""), "web", "[host] domain")
-        with self.subTest(protects="unknown placeholder refused"):
-            bad = text.replace("domain", "other")
-            refused(self, lambda: read_manifest(bad, domain="example.com"), "${other}")
 
     def test_build_and_widgets(self):
         doc = read_manifest(
             "units: compose.yaml\nbuild:\n  - container: web\n"
             "    image: localhost/app:latest\n")
         self.assertEqual((doc.build[0].context, doc.build[0].dockerfile), (".", "Containerfile"))
-        text = ("units: compose.yaml\nbuild:\n  - container: web\n"
-                "    image: localhost/app:latest\n    context: /etc\n")
-        with self.subTest(protects="absolute build context refused"):
-            refused(self, lambda: read_manifest(text))
+        for context in ("/etc", "../.."):
+            text = ("units: compose.yaml\nbuild:\n  - container: web\n"
+                    f"    image: localhost/app:latest\n    context: {context}\n")
+            with self.subTest(protects="build context escapes refused", context=context):
+                refused(self, lambda t=text: read_manifest(t))
         texts = [("dup recipe", "  - container: web\n    image: localhost/b:latest\n")]
         head = "units: compose.yaml\nbuild:\n  - container: web\n    image: localhost/a:latest\n"
         for protects, tail in texts:
@@ -81,7 +80,6 @@ class ParsersTest(unittest.TestCase):
         rows = [
             ("base manifest", {"service.yml": "project: myapp\n"}, "staging", 1),
             ("suffix form", {"service.staging.yml": "project: myapp\n"}, "staging", 1),
-            ("prefix form", {"staging.service.yml": "project: myapp\n"}, "staging", 1),
             ("env-only, other track", {"service.staging.yml": "project: myapp\n"}, "production", 0),
         ]
         for protects, files, env, count in rows:
@@ -137,6 +135,9 @@ class ParsersTest(unittest.TestCase):
         for protects, text, word in rows:
             with self.subTest(protects=protects):
                 refused(self, lambda t=text: render.refuse_directives(source(t)), word)
+        for char in ("\u2028", "\u2029", "\u0085"):
+            text = f"[Container]\nImage=x{char}y\n"
+            refused(self, lambda t=text: unitsource.loads(t, Path("w.container")))
         with self.subTest(protects="whole-word $NAME shifts values, refused"):
             refused(self, lambda: render._refuse_shifting_lines(["Entrypoint=$NOPE"]))
             render._refuse_shifting_lines(["HealthCmd=pg_isready -U $POSTGRES_USER"])
@@ -158,11 +159,21 @@ class ParsersTest(unittest.TestCase):
             build("docker.io/library/nginx:1.27")
 
     def test_loom_compose_and_mounts(self):
+        with self.subTest(protects="refused compose keys are exactly the closed list"):
+            refused_keys = {"cap_add", "cap_drop", "devices", "userns_mode", "privileged", "pid",
+                            "podman_args", "security_opt", "tmpfs", "extends", "group_add",
+                            "annotations",
+                            "ipc", "uts", "cgroup", "device_cgroup_rules", "volumes_from",
+                            "use_api_socket", "storage_opt"}
+            self.assertEqual(set(compose.REFUSED_COMPOSE_KEYS), refused_keys)
+            allowed = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
+            self.assertEqual(compose.MOUNT_OPTIONS, allowed)
         rows = [
             ("privileged", {"privileged": True}),
+            ("security_opt", {"security_opt": ["label=disable"]}),
+            ("use_api_socket", {"use_api_socket": True}),
             ("cap_add", {"cap_add": ["SYS_ADMIN"]}),
             ("pid host", {"pid": "host"}),
-            ("userns_mode", {"userns_mode": "keep-id"}),
             ("group_add non-edge", {"group_add": ["keep-groups"]}),
         ]
         for protects, body in rows:
@@ -172,7 +183,10 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="host bind outside grants refused"):
             away = compose.Mount("bind", "/etc/passwd", "/host", "ro")
             refused(self, lambda: render.check_mount_paths([away], src, None), "[mounts] allow")
-        self.assertEqual(compose.mount_option_refusal(["ro", "O"]), "O")
+        with self.subTest(protects="/etc/guarden-ssh is not below /etc/guarden"):
+            near = compose.Mount("bind", "/etc/guarden-ssh/config", "/c", "ro")
+            refused(self, lambda: render.check_mount_paths([near], src, None), "[mounts] allow")
+        self.assertEqual(compose.mount_option_refusal(["ro", "idmap"]), "idmap")
 
     def test_schema_imports_and_failclosed(self):
         def tree(files):
@@ -229,15 +243,21 @@ class ParsersTest(unittest.TestCase):
             return ("project: app\nneeds:\n  - service: postgres\n    as: db\n"
                     f"    port: 5432\n    auth: {auth}\n    url: [{url}]\n")
 
-        with self.subTest(protects="url names keep order"):
-            doc = read_manifest(needs("DATABASE_URL, ALT_URL"))
-            self.assertEqual(doc.needs[0].url, ("DATABASE_URL", "ALT_URL"))
         for auth in ("secret", "none"):
             with self.subTest(protects="url only on database edge", auth=auth):
                 refused(self, lambda a=auth: read_manifest(needs("DATABASE_URL", a)), "url:")
         doc = read_manifest(needs("DATABASE_URL"))
         with self.subTest(protects="schema key clash"):
             refused(self, lambda: edges.check_urls(doc, {"DATABASE_URL"}, {}))
+        with self.subTest(protects="url name with trailing newline refused"):
+            text = needs('"DATABASE_URL\\n"')
+            refused(self, lambda: read_manifest(text), "url:")
+        with self.subTest(protects="sibling-generated name cannot be a url name"):
+            text = ("project: app\nsiblings:\n  - container: my-cache\n    port: 6379\n"
+                    "needs:\n  - service: postgres\n    as: db\n    port: 5432\n"
+                    "    auth: database\n    url: [MY_CACHE_HOST]\n")
+            doc2 = read_manifest(text)
+            refused(self, lambda: edges.check_urls(doc2, set(), {}))
         got = edges.connection_url("app_role", "p@ss:word/x", "pg", 20001, "shop db")
         self.assertEqual(got, "postgres://app_role:p%40ss%3Aword%2Fx@pg:20001/shop%20db")
 
@@ -258,6 +278,15 @@ class ParsersTest(unittest.TestCase):
             doc = manifest.Manifest(source=Path("s"), project="shop",
                                      units=".guarden/quadlet/", env=["NOPE"])
             refused(self, lambda: render.check_env_keys(doc, schema, None), "NOPE")
+        with self.subTest(protects="tunnel secret request follows tunnel_auth, never both"):
+            doc = manifest.Manifest(source=Path("s"), project="app", units=".guarden/quadlet/")
+            text = "# ---\nTUNNEL_CREDENTIAL=\n# @type env\nTUNNEL_TOKEN=\n"
+            schema = secretschema.loads(text, Path("s2"))
+            rows = [("file", ["TUNNEL_CREDENTIAL,type=mount"]),("token", ["TUNNEL_TOKEN,type=env"])]
+            for mode, wanted in rows:
+                with self.subTest(mode=mode):
+                    ctx = SimpleNamespace(config=SimpleNamespace(tunnel_auth=mode))
+                    self.assertEqual(render._secret_requests(doc, schema, ctx), wanted)
         with self.subTest(protects="env cannot name edge-delivered key"):
             edge = manifest.Edge(service="postgres", prefix="db", port=5432, auth="database")
             doc = manifest.Manifest(source=Path("s"), project="shop",

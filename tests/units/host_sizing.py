@@ -14,6 +14,7 @@ class HostSizingTest(unittest.TestCase):
     def test_swap_sizing_cap_and_memtotal(self):
         rows = [
             ("<=64GiB: double", 64, 128),
+            ("65-128GiB: 1:1", 65, 65),
             ("65-128GiB: 1:1", 128, 128),
             (">128GiB: half up", 129, 65),
             (">128GiB: half up", 201, 101),
@@ -43,8 +44,8 @@ class HostSizingTest(unittest.TestCase):
                 self.assertEqual(caught.exception.code, code)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "meminfo"
-            path.write_text("MemTotal:       33554432 kB\n")
-            self.assertEqual(swap.read_memtotal_gib(path), 32)
+            path.write_text("MemTotal:       34603009 kB\n")
+            self.assertEqual(swap.read_memtotal_gib(path), 34)
         for protects, text in [("no MemTotal refused", "SwapTotal: 0 kB\n"),
                                ("bad MemTotal refused", "MemTotal: banana kB\n")]:
             with self.subTest(protects=protects):

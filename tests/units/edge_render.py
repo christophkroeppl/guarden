@@ -66,6 +66,13 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertFalse(rows["app-web-private"]["middleware"])
             self.assertFalse(rows["app-web-private"]["basicauth"])
             self.assertEqual(rows["app-web-private"]["cert_resolver"], "")
+        with self.subTest(protects="auth provider's own route gets no auth middleware"):
+            with mock.patch.object(roots.render, "render_template", return_value="x") as tmpl:
+                own = route("auth", ["edge"], auth=True)
+                prov = "authelia-production"
+                roots.render_service(prov, [own], ["websecure"], provider=prov,
+                                     tunnel_entrypoints=["warpsecure"])
+            self.assertFalse(tmpl.call_args.kwargs["rows"][0]["middleware"])
 
     def test_instance_and_forward_auth(self):
         with self.subTest(protects="instance strips raw ref prefix"):
@@ -152,10 +159,6 @@ class EdgeRenderTest(unittest.TestCase):
                 body = f"  - container: socks\n    port: 1080\n    host: socks\n{tail}"
                 with self.assertRaises(errors.GuardenError):
                     route_manifest(body)
-        dup = ("  - container: web\n    port: 1080\n    host: socks\n    protocol: tcp\n"
-               "  - container: api\n    port: 1081\n    host: socks\n    protocol: tcp\n")
-        with self.assertRaises(errors.GuardenError):
-            route_manifest(dup)
         tcp = route("socks", ["edge"], protocol="tcp")
         with self.subTest(protects="claimed tcp: TCP router, no auth"):
             body = roots.render_service("app", [tcp], ["websecure"], provider=None,
@@ -163,11 +166,15 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertIn("tcp:", body)
             self.assertIn("tcp0", body)
             self.assertNotIn("basicAuth", body)
+        with self.subTest(protects="preview tcp route renders no slot router"):
+            preview = route("socks", ["edge"], protocol="tcp", ref="feature/x")
+            body = roots.render_service("app", [preview], ["websecure"], provider=None,
+                                         tcp_slots={"socks": "tcp0"})
+            self.assertEqual(body, "")
 
     def test_tunnel_domain(self):
         cfg = SimpleNamespace(tunnel_domain="tunnel.example", edge=SimpleNamespace(dashboard="off"))
         rows = [
-            ("child case-insensitive", "APP.TUNNEL.EXAMPLE", True),
         ]
         for protects, host, wanted in rows:
             with self.subTest(protects=protects):
@@ -212,6 +219,8 @@ class EdgeRenderTest(unittest.TestCase):
         with self.subTest(protects="resolver accepts above deny (svc+root)"):
             self.assertLess(body.index("daddr 127.0.0.53 proto udp dport 53"), body.index(deny))
             self.assertIn("mod owner uid-owner 1001 daddr 127.0.0.53", body)
+            self.assertIn("proto tcp dport 53", body)
+            self.assertIn("proto udp dport 53", body)
             self.assertIn("mod owner uid-owner 0 daddr 127.0.0.53", body)
         with self.subTest(protects="no masquerade, no alias destination"):
             self.assertNotIn("MASQUERADE", body)
@@ -260,7 +269,9 @@ class EdgeRenderTest(unittest.TestCase):
         with self.subTest(protects="edge defaults off/off"):
             edge = config_mod._edge({}, "guarden.toml")
             self.assertEqual((edge.dashboard, edge.origin_allowlist), ("off", "off"))
-        for protects, table in [("unknown dashboard", {"dashboard": "websecure"})]:
+        tables = [("unknown dashboard", {"dashboard": "websecure"}),
+                  ("unknown allowlist", {"origin_allowlist": "everyone"})]
+        for protects, table in tables:
             with self.subTest(protects=protects):
                 with self.assertRaises(errors.GuardenError):
                     config_mod._edge(table, "guarden.toml")

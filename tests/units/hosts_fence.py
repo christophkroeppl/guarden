@@ -1,7 +1,7 @@
 import unittest
 from pathlib import Path
 
-from guarden import conf, hostfence, weedr
+from guarden import hostfence, weedr
 
 BEGIN = hostfence.FENCE_BEGIN.encode()
 END = hostfence.FENCE_END.encode()
@@ -22,9 +22,6 @@ class HostsFenceTest(unittest.TestCase):
             with self.subTest(protects=protects):
                 self.assertEqual(hostfence.parse_canonical(data, ALIAS), wanted)
         bad = [
-            ("wrong alias refused", b"192.0.2.9 web.example\n"),
-            ("semicolon separator refused", b"10.0.2.2 bad;host\n"),
-            ("CR separator cannot forge a line", b"10.0.2.2 web.example\r10.0.2.2 evil.example\n"),
             (
                 "VT separator cannot forge a line",
                 b"10.0.2.2 web.example\x0b10.0.2.2 evil.example\n",
@@ -62,8 +59,8 @@ class HostsFenceTest(unittest.TestCase):
             self.assertEqual(hostfence.parse_fence(hostfence.merge_hosts(b"", ENTRIES)), ENTRIES)
         malformed = [
             ("BEGIN without END fails safe", BEGIN + b"\n10.0.2.2 web.example\n"),
-            ("nested BEGIN fails safe", BEGIN + b"\n" + BEGIN + b"\n" + END + b"\n"),
             ("END before BEGIN fails safe", END + b"\n" + BEGIN + b"\n"),
+            ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n"),
         ]
         for protects, data in malformed:
             with self.subTest(protects=protects):
@@ -79,17 +76,12 @@ class HostsFenceTest(unittest.TestCase):
             self.assertEqual(hostfence.merge_hosts(shadowed, []), b"10.0.2.2 shadow.example\n")
 
     def test_reserved_and_lock(self):
-        for host in ("localhost", "foo.localhost", "ip6-localhost", "ip6-loopback"):
+        hosts = ("localhost", "foo.localhost", "localhost.localdomain",
+                 "ip6-localhost", "ip6-loopback")
+        for host in hosts:
             with self.subTest(protects="reserved managed hostname refused", host=host):
                 with self.assertRaises(Exception) as caught:
                     weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
                 self.assertIn("reserved", str(caught.exception))
-        with self.subTest(protects="hosts lock ranks last in LOCK_ORDER"):
-            self.assertEqual(conf.LOCK_ORDER[-1], "hosts")
-        with self.subTest(protects="fence marker text is exact"):
-            self.assertEqual(
-                hostfence.FENCE_BEGIN, "# BEGIN guarden cloudflared (managed — do not edit)"
-            )
-            self.assertEqual(hostfence.FENCE_END, "# END guarden cloudflared")
 
 

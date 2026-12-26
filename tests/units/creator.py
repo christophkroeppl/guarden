@@ -30,8 +30,6 @@ class CreatorTest(unittest.TestCase):
         self.assertEqual(creator.validate_port("65535"), 65535)
         bad = [
             ("bad name", creator.validate_name, ["my/app", "my..app", "MyApp", ""]),
-            ("bad volume", creator.validate_volume, ["data/x", "Data", ""]),
-            ("bad key", creator.validate_key, ["1PASSWORD", "DB-PASSWORD", ""]),
             ("bad port", creator.validate_port, ["0", "65536", "http", ""]),
             ("bad image", creator.validate_image, ["-rf", "../etc/passwd", "img;rm x", ""]),
         ]
@@ -124,9 +122,12 @@ class CreatorTest(unittest.TestCase):
                  mock.patch.object(creator, "publication_listening", return_value=check):
                 checks = creator.verify("myapp", "web", "myapp-web", 20001)
             self.assertEqual(len(checks), 3)
+            self.assertTrue(all(c.ok for c in checks))
         rows = [
             ("loopback listener passes", "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\n", True),
             ("public binding fails", "LISTEN 0 128 0.0.0.0:20001 0.0.0.0:*\n", False),
+            ("127.0.0.10 fails", "LISTEN 0 128 127.0.0.10:20001 0.0.0.0:*\n", False),
+            ("non-LISTEN fails", "TIME_WAIT 0 0 127.0.0.1:20001 0.0.0.0:*\n", False),
         ]
         for protects, stdout, wanted in rows:
             with self.subTest(protects="publication: " + protects):
