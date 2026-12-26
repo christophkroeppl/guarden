@@ -65,19 +65,24 @@ class HostsFenceTest(unittest.TestCase):
             self.assertEqual(hostfence.parse_fence(merged), ENTRIES)
             self.assertEqual(hostfence.merge_hosts(merged, []), bare)
         malformed = [
-            ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n"),
-            ("nested BEGIN fails safe", BEGIN + b"\n" + BEGIN + b"\n" + END + b"\n"),
-            ("unclosed BEGIN fails safe", BEGIN + b"\n10.0.2.2 web.example\n"),
-            ("END without BEGIN fails safe", END + b"\n"),
-            ("END before BEGIN fails safe", END + b"\n" + BEGIN + b"\n"),
-            ("comment inside fence fails safe", BEGIN + b"\n# inside\n" + END + b"\n"),
+            ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n",
+             "not alone on its line"),
+            ("nested BEGIN fails safe", BEGIN + b"\n" + BEGIN + b"\n" + END + b"\n",
+             "more than one"),
+            ("unclosed BEGIN fails safe", BEGIN + b"\n10.0.2.2 web.example\n", "unclosed"),
+            ("END without BEGIN fails safe", END + b"\n", "without a BEGIN"),
+            ("END before BEGIN fails safe", END + b"\n" + BEGIN + b"\n", "before the BEGIN"),
+            ("comment inside fence fails safe", BEGIN + b"\n# inside\n" + END + b"\n",
+             "not an entry"),
         ]
-        for protects, data in malformed:
+        for protects, data, word in malformed:
             with self.subTest(protects=protects):
-                with self.assertRaises(hostfence.HostsError):
+                with self.assertRaises(hostfence.HostsError) as caught:
                     hostfence.parse_fence(data)
-                with self.assertRaises(hostfence.HostsError):
+                self.assertIn(word, str(caught.exception))
+                with self.assertRaises(hostfence.HostsError) as caught:
                     hostfence.merge_hosts(data, ENTRIES)
+                self.assertIn(word, str(caught.exception))
         with self.subTest(protects="fence_matches and operator shadow reported"):
             shadowed = hostfence.merge_hosts(b"10.0.2.2 shadow.example\n", ENTRIES)
             self.assertTrue(hostfence.fence_matches(shadowed, ENTRIES))

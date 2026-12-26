@@ -243,7 +243,7 @@ class EdgeRenderTest(unittest.TestCase):
                 self.assertIn(dash, str(caught.exception))
 
     def render_firewall(self, services):
-        c = SimpleNamespace(interface="", modules=(), edge=SimpleNamespace(origin_allowlist="off"))
+        c = SimpleNamespace(interface="e0", modules=(), edge=SimpleNamespace(origin_allowlist="off"))
         with mock.patch("guarden.modules.module_ingress", return_value=[]), \
              mock.patch.object(firewall, "_service_accept_map", return_value={}):
             return firewall.render(c, [], services, [])[0]
@@ -298,7 +298,8 @@ class EdgeRenderTest(unittest.TestCase):
                 grants = firewall.collect([], [claim("edge")])
             self.assertEqual([(g.port, g.publication) for g in grants], [(1080, 20010)])
         with self.subTest(protects="broken module ingress raises exit 1"):
-            cfg = SimpleNamespace(interface="e0", edge=SimpleNamespace(origin_allowlist="off"))
+            cfg = SimpleNamespace(interface="e0", modules=(),
+                                  edge=SimpleNamespace(origin_allowlist="off"))
             broken = errors.GuardenError("boom", errors.HOST_NOT_AS_ASSUMED)
             with mock.patch("guarden.modules.module_ingress", side_effect=broken), \
                  mock.patch.object(firewall, "_service_accept_map", return_value={}):
@@ -337,11 +338,13 @@ class EdgeRenderTest(unittest.TestCase):
                  "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True),
                  "tcp0": edgeconf.Entrypoint(name="tcp0", port=1080, tls=True)}
 
-        def check(changes, endpoint="warpsecure"):
+        def check(changes, endpoint="warpsecure", plain=None):
             merged = dict(found)
             merged.update(changes)
             modules._check_tunnel_entrypoint(module, "traefik-production", "tunnel_tls_entrypoint",
-                                             endpoint, merged, {"web", "websecure"}, {"tcp0"})
+                                             endpoint, merged,
+                                             set(plain) if plain is not None else {"web", "websecure"},
+                                             {"tcp0"})
 
         entry = edgeconf.Entrypoint
 
@@ -359,11 +362,13 @@ class EdgeRenderTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError):
                     check(changes)
         with self.subTest(protects="websecure cannot be the tunnel endpoint"):
-            with self.assertRaises(errors.GuardenError):
-                check({}, "websecure")
+            with self.assertRaises(errors.GuardenError) as caught:
+                check({}, "websecure", plain={"web"})
+            self.assertIn("public entrypoint", str(caught.exception))
         with self.subTest(protects="tcp slot cannot be the tunnel endpoint"):
-            with self.assertRaises(errors.GuardenError):
+            with self.assertRaises(errors.GuardenError) as caught:
                 check({}, "tcp0")
+            self.assertIn("tcp_ingress", str(caught.exception))
 
     def test_control_surface_and_expose_document(self):
         def registry_record(**changes):

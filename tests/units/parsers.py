@@ -77,7 +77,7 @@ class ParsersTest(unittest.TestCase):
 
         rows = [
             ("base manifest", {"service.yml": "project: myapp\n"}, "staging", 1),
-            ("env file wins over base", {"service.yml": "project: baseproj\n",
+            ("load_manifest picks env file", {"service.yml": "project: baseproj\n",
              "service.staging.yml": "project: envproj\n"}, "staging", 1),
             ("suffix form", {"service.staging.yml": "project: myapp\n"}, "staging", 1),
             ("env-only, other track", {"service.staging.yml": "project: myapp\n"}, "production", 0),
@@ -146,7 +146,7 @@ class ParsersTest(unittest.TestCase):
             refused(self, lambda: render._refuse_shifting_lines(["Entrypoint=$NOPE"]))
             render._refuse_shifting_lines(["HealthCmd=pg_isready -U $POSTGRES_USER"])
             render._refuse_shifting_lines(["Environment=FOO=${BAR}"])
-        with self.subTest(protects="Image that is an option refused, naming Image"):
+        with self.subTest(protects="bad image reference refused"):
             def build(image):
                 with tempfile.TemporaryDirectory() as directory:
                     root = Path(directory)
@@ -158,8 +158,8 @@ class ParsersTest(unittest.TestCase):
                                         units={"web": unit}, mounts={"web": []})
                     return render.build(root, doc, src, None)
 
-            for image in ("--privileged", "--volume=/:/host"):
-                refused(self, lambda i=image: build(i), "Image")
+            for image in ("--privileged", "--volume=/:/host", "img;rm"):
+                refused(self, lambda i=image: build(i), "not an image reference")
             build("docker.io/library/nginx:1.27")
 
     def test_loom_compose_and_mounts(self):

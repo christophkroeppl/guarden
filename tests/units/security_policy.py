@@ -106,11 +106,12 @@ class SecurityPolicyTest(unittest.TestCase):
         ]
         for protects, args, registered, allowed in rows:
             with self.subTest(protects=protects):
-                if allowed:
-                    service.refuse_foreign_project(*args, registered=registered)
-                else:
-                    with self.assertRaises(errors.GuardenError):
+                with mock.patch.object(service.projects, "load", return_value=[]):
+                    if allowed:
                         service.refuse_foreign_project(*args, registered=registered)
+                    else:
+                        with self.assertRaises(errors.GuardenError):
+                            service.refuse_foreign_project(*args, registered=registered)
 
     def test_poke_pair_binding_and_callers(self):
         pairs = [("../tmp/evil@9f2c1ab", "is not a name"), ("/tmp/evil@9f2c1ab", "is not a name"),

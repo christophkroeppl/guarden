@@ -62,7 +62,8 @@ ci: lint unit test
 # run the Python unit tests (tests/units/*.py and the old tests/test_*.py)
 unit:
     @py=python3; [ ! -x .venv/bin/python ] || py=.venv/bin/python; export PYTHONPATH=src; \
-        "$py" -m unittest discover -s tests/units -p '*.py' -v && "$py" -m unittest discover -s tests -p 'test_*.py' -v
+        rc=0; "$py" -m unittest discover -s tests/units -p '*.py' -v || rc=1; \
+        "$py" -m unittest discover -s tests -p 'test_*.py' -v || rc=1; exit $rc
 
 # throw the machine away and run the golden VM (minutes, manual)
 golden-vm:
