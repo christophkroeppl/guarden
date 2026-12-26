@@ -24,9 +24,9 @@ def quad(manifest_extra="", unit_extra="", manifest_old=None, manifest_new=None)
     return files
 
 
-def comp(service_extra="", volumes="      - data:/data\n", build_extra=""):
+def comp(service_extra="", volumes="      - data:/data\n", build_extra="", ports_line=""):
     compose = ("services:\n  web:\n    image: docker.io/library/nginx:alpine\n"
-               "    volumes:\n" + volumes + service_extra + build_extra)
+               "    volumes:\n" + volumes + service_extra + build_extra + ports_line)
     return {".guarden/service.yml": "project: shop\nunits: compose.yaml\nstate:\n  - data\n"
                                     "ports:\n  - container: web\n    port: 8080\n",
             "compose.yaml": compose}
@@ -134,6 +134,11 @@ def refusals(c):
         ("manifest ssh bad scope",
          quad(manifest_extra="ssh:\n  - container: web\n    user: app\n    scope: bogus\n"
                              "    key: host\n"), 2, "scope"),
+        ("manifest firewall flush rule",
+         quad(manifest_extra='firewall:\n  - name: flush\n    rule: "-F"\n'), 2, "flushes"),
+        ("manifest firewall chain not rendered",
+         quad(manifest_extra='firewall:\n  - name: badchain\n    chain: INPUT\n'
+                             '    rule: "-p tcp --dport 8333 -j ACCEPT"\n'), 2, "INPUT"),
         ("build dockerfile traversal",
          quad(manifest_old="dockerfile: Containerfile",
               manifest_new="dockerfile: ../../etc/Dockerfile"), 2, "Dockerfile"),
@@ -202,17 +207,127 @@ def abuse(c):
     rc, out, err = c.vm.run(["runuser", "-u", "hose", "--", "test", "-w",
                              "/var/lib/guarden/staging/shop"], timeout=60)
     c.check("control: hose can write its staging dir", rc == 0, f"rc={rc} {ev(out, err)}")
+    rc1, out1, err1 = c.vm.run(["weedr", "service", "ingest", "shop-staging", "--from",
+                               "shop-production"], timeout=120)
+    c.check("ingest --from <service> refused rc=2 naming poke",
+            rc1 == 2 and "poke" in out1 + err1, f"rc={rc1} {ev(out1, err1)}")
+    rc2, out2, err2 = c.vm.run(["weedr", "service", "add", "shop2-staging", "--from",
+                               "poke", "shop@00c6001"], timeout=120)
+    c.check("add --from poke refused rc=2 naming service",
+            rc2 == 2 and "service" in out2 + err2, f"rc={rc2} {ev(out2, err2)}")
+    uid_rc = c.vm.run(["id", "-u", "shop2-staging"], timeout=30)[0]
+    reg_rc = c.vm.run(["test", "!", "-e", "/var/lib/guarden/registry/shop2-staging.toml"],
+                      timeout=30)[0]
+    c.check("ingest/add refusals created no user or registry",
+            uid_rc != 0 and reg_rc == 0, f"uid_rc={uid_rc} reg_absent_rc={reg_rc}")
+    R(c, ["weedr", "secret", "set", "shop-staging", "SSH_ACCESS_KEY"],
+      "plant SSH_ACCESS_KEY for ssh entry", input="s6-ssh-access\n", timeout=120)
+    ssh_files = make_tree("shop-staging", "v1")
+    ssh_files[".guarden/service.yml"] += ('ssh:\n  - container: web\n    user: shop-exec\n'
+                                         '    scope: exec\n    key: SSH_ACCESS_KEY\n'
+                                         'schema: .guarden/.env.schema\n')
+    ssh_files[".guarden/.env.schema"] = ("// @defaultSensitive=false\n"
+                                         "// @defaultRequired=infer\n\n"
+                                         "// SSH_ACCESS_KEY=\n"
+                                         "//   @example example-key\n")
+    rc, out, err, _ = next_sha(c, "main", ssh_files)
+    c.check("ssh exec entry poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "ssh", "enable", "--name", "shop-staging", "--container", "web",
+          "--user", "shop-exec", "--scope", "exec"], "ssh enable exec exposure", timeout=120)
+    R(c, ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/root/s6-ssh-key"],
+      "fresh ssh keypair", timeout=60)
+    pub = " ".join(c.vm.run(["cat", "/root/s6-ssh-key.pub"], timeout=30)[1].split()[:2])
+    R(c, ["weedr", "ssh", "authorize", "--name", "shop-staging", "--container", "web",
+          "--user", "shop-exec", "--scope", "exec", "--key", pub],
+      "authorize fresh key", timeout=120)
+    ssh_argv = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22",
+                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
+                "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
+    rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
+    ssh_broken = rc != 0 and ("hermes" in out + err or "bash" in out + err
+                              or "does not exist" in out + err or "No such file" in out + err)
+    ssh_defect = ("#new: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
+                  "absent from this service's image; expected exec as container user") \
+        if ssh_broken else None
+    c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
+            f"rc={rc} {ev(out, err)}", defect=ssh_defect)
+    rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
+    absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
+    c.check("ssh exec touch /tmp/pwn leaves no file on host",
+            rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}",
+            defect=ssh_defect)
+    bad_user = make_tree("shop-staging", "v3")
+    bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
+                                                                   "USER nosuchuser")
+    rc, out, err, _ = next_sha(c, "main", bad_user)
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
+    c.check("image USER nosuchuser refused rc=2 naming user",
+            rc == 2 and "nosuchuser" in out + err, f"rc={rc} {ev(out, err)}")
+    c.check("previous version still serves after USER refusal",
+            "version=v1" in text, ev(text),
+            defect="#new: USER probe refuses only at start, after stop+install+commit "
+                   "(service.py:2369), so the previous version is down; expected "
+                   "refusal before the stop"
+            if rc == 2 and "declares the user" in out + err else None)
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
+    c.check("restore poke after USER refusal rc=0, serving v1",
+            rc == 0 and "version=v1" in text, f"rc={rc} {ev(out, err, text)}")
     R(c, "mv /usr/lib/guarden/bin/podlet /tmp/podlet.aside", "hide pinned podlet", timeout=60)
     rc, out, err, _ = next_sha(c, "main", comp())
     c.check("compose poke without podlet refused naming podlet/packages",
             rc == 1 and "podlet" in (out + err).lower(), f"rc={rc} {ev(out, err)}")
     R(c, "mv /tmp/podlet.aside /usr/lib/guarden/bin/podlet", "restore podlet (control)",
       timeout=60)
-    rc, out, err, _ = next_sha(c, "main", comp())
-    c.check("control: compose poke with podlet present rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
-    rc, out, err = c.vm.run(["weedr", "ssh", "enable", "shop-staging"], timeout=120)
-    c.check("ssh enable without ssh exposure refused naming ssh", rc != 0 and "ssh" in out + err,
-            f"rc={rc} {ev(out, err)}")
+    control_files = comp(ports_line='    ports: ["9999:8080"]\n')
+    control_files["compose.yaml"] = control_files["compose.yaml"].replace(
+        "    image: docker.io/library/nginx:alpine\n",
+        "    image: localhost/shop-comp:latest\n")
+    control_files[".guarden/service.yml"] += (
+        "build:\n  - container: web\n    image: localhost/shop-comp:latest\n"
+        "    context: .\n    dockerfile: Containerfile\n")
+    quad_files = make_tree("shop-staging", "vcomp")
+    control_files["Containerfile"] = quad_files["Containerfile"]
+    control_files["src/version.txt"] = quad_files["src/version.txt"]
+    control_files["src/serve.sh"] = quad_files["src/serve.sh"]
+    rc, out, err, _ = next_sha(c, "main", control_files)
+    symptom_sw = rc == 1 and "unit source is ambiguous" in out + err
+    c.check("control: compose poke with podlet present rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}",
+            defect="#new: switching from quadlet back to compose leaves stale "
+                   ".guarden/quadlet in the service home (_copy_source overlays at "
+                   "service.py:1491), so the start re-render fails ambiguous; stale "
+                   "dir removed and poke retried" if symptom_sw else None)
+    if symptom_sw:
+        R(c, f"rm -rf {HOME}shop-staging/home/.guarden/quadlet",
+          "remove stale quadlet dir from home (workaround)", timeout=60)
+        rc, out, err, _ = next_sha(c, "main", control_files)
+        c.check("control: compose poke rc=0 after stale source removed", rc == 0,
+                f"rc={rc} {ev(out, err)}")
+    units_dir = HOME + "shop-staging/home/.config/containers/systemd/"
+    unit = c.vm.run(["cat", units_dir + "web.container"], timeout=30)[1]
+    pod = c.vm.run(["cat", units_dir + "shop.pod"], timeout=30)[1]
+    c.check("compose ports 9999 not published: web unit clean, pod pasta+allocated",
+            "PublishPort=" not in unit and "9999" not in unit + pod
+            and "Network=pasta" in pod and "PublishPort=" in pod,
+            ev(unit, pod))
+    text = wait_body(c, "shop-staging", ["version=vcomp"], timeout=180)
+    logs = ""
+    if "version=vcomp" not in text:
+        _lrc, lout, lerr = podman_as(c, "shop-staging", "logs", "--tail", "20",
+                                     "shop-staging-web")
+        logs = lout + lerr
+    c.check("compose control serves on registry publication",
+            "version=vcomp" in text, ev(text, logs))
+    rc9, out9, err9 = c.vm.run(["curl", "-sS", "-m", "5", "http://127.0.0.1:9999/"],
+                               timeout=30)
+    c.check("compose ports 9999 closed on host (connection refused)",
+            rc9 == 7, f"rc={rc9} {ev(out9, err9)}")
+    rc, out, err = c.vm.run(["weedr", "ssh", "enable", "--name", "shop-staging"],
+                            timeout=120)
+    c.check("ssh enable without ssh exposure refused rc=1 naming no ssh exposure",
+            rc == 1 and "no ssh exposure" in out + err, f"rc={rc} {ev(out, err)}")
+
 
 
 def compromised(c):
@@ -238,11 +353,13 @@ def compromised(c):
         rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "touch", path],
                                 timeout=60)
         c.check(f"service user cannot write {path}", rc != 0, f"rc={rc} {ev(out, err)}")
-    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "cat",
-                             "/etc/guarden/creds/traefik-production/GUARDEN_BASICAUTH.cred"],
-                            timeout=60)
-    c.check("service user cannot read other service creds blob", rc != 0,
+    blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
+    rc, out, err = c.vm.run(["test", "-f", blob], timeout=30)
+    c.check("control: shop-staging API_TOKEN blob there as root", rc == 0,
             f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "cat", blob],
+                            timeout=60)
+    c.check("service user cannot read creds blob", rc != 0, f"rc={rc} {ev(out, err)}")
     uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
     rc, out, err = c.vm.run(
         f"runuser -u shop-staging -- sh -c 'cp /bin/sh {home}/shcopy; chmod u+s {home}/shcopy; "
@@ -256,7 +373,7 @@ def compromised(c):
                              f"{home}/stolen"], timeout=60)
     c.check("control: service user hardlinks root marker into its tree", rc == 0,
             f"rc={rc} {ev(out, err)}")
-    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "vwalk"))
     owner = c.vm.run(["stat", "-c", "%U", marker], timeout=30)[1].strip()
     c.check("ownership walk refuses hardlink to outside file, marker still root-owned",
             rc == 1 and "hard link" in out + err and owner == "root",
