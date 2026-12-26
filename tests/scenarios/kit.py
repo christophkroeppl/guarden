@@ -126,20 +126,24 @@ def cat(c, path):
 
 
 def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worker=False,
-              project="shop", broken_manifest=False, template_root=False):
+              project="shop", broken_manifest=False, template_root=False, config=True):
     home = f"/var/lib/guarden/services/{svc}/home"
     web = ["[Unit]", "Description=shop web", "", "[Container]", f"Image={IMAGE}",
-           "Volume=data:/data", "Volume=chainstate:/bulk", f"Volume={home}/etc/app:/etc/app:ro"]
+           "Volume=data:/data", "Volume=chainstate:/bulk"]
+    if config:
+        web.append(f"Volume={home}/etc/app:/etc/app:ro")
     if plain is not None:
         web.append(f"Environment=PLAIN={plain}")
     man = ["project: " + project, "units: .guarden/quadlet/", "state:", "  - data",
            "bulk:", "  - chainstate", "build:", "  - container: web",
            f"    image: {IMAGE}", "    context: .",
-           "    dockerfile: Containerfile", "config_files:",
-           "  - source: " + ("templates/app.conf.j2" if template_root
-                             else ".guarden/templates/app.conf.j2"),
-           "    target: /etc/app/app.conf",
+           "    dockerfile: Containerfile",
            "ports:", "  - container: web", "    port: 8080"]
+    if config:
+        man += ["config_files:",
+                "  - source: " + ("templates/app.conf.j2" if template_root
+                                  else ".guarden/templates/app.conf.j2"),
+                "    target: /etc/app/app.conf"]
     if db or token:
         man.append("schema: .guarden/.env.schema")
     if broken_manifest:
