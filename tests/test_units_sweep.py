@@ -70,6 +70,11 @@ class SweepHarness(unittest.TestCase):
         for patch in reversed(self.patches):
             self.addCleanup(patch.stop)
 
+    def _install_instance_units(self, ref: str, stems: list[str]) -> None:
+        directory = self.service_home / ref / ".config" / "containers" / "systemd"
+        for stem in stems:
+            self._write_unit(directory, stem)
+
     def _write_unit(self, directory: Path, name: str, container: str = "") -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{name}.container"
@@ -161,6 +166,9 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns",
             "cloudflared-production-cloudflared-dns",
         )
+        self._install_instance_units(
+            "alpha", ["cloudflared-production", "cloudflared-dns"]
+        )
         calls = self._run_sweep(instances={"alpha": object()})
         self.assertTrue(retired_mirror.exists())
         self.assertFalse(stale.exists())
@@ -191,6 +199,8 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns",
             "cloudflared-production-cloudflared-dns",
         )
+        for ref in refs:
+            self._install_instance_units(ref, ["cloudflared-production"])
         calls = self._run_sweep(instances={ref: object() for ref in refs})
         self.assertFalse(stale.exists())
         for name in mirrors:
@@ -208,6 +218,8 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns-alpha",
             "cloudflared-production-cloudflared-dns",
         )
+        self._install_instance_units("alpha", ["cloudflared-production"])
+        self._install_instance_units("x-alpha", ["cloudflared-production"])
         self._run_sweep(
             ref="alpha",
             instances={"alpha": object(), "x-alpha": object()},
