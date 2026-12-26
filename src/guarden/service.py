@@ -1157,7 +1157,13 @@ def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
             _follow_ports(name, record)
         warnings = edges.provision_pending(record)
     if moved:
-        publications._filter_set(name)
+        try:
+            firewall_mod.sync()
+            firewall_mod.load_set()
+        except errors.GuardenError as exc:
+            warnings.append(
+                errors.warn(f"{name}: the firewall does not follow the moved port yet: {exc}")
+            )
     return warnings
 
 

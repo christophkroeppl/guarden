@@ -362,7 +362,8 @@ class PlantTest(unittest.TestCase):
     def test_an_instances_start_follows_the_publication(self):
         held = self.install(self.preview(record(service="app-preview"), "one"), entry(), ref="one")
         self.providers["app-preview"] = held
-        with mock.patch.object(service.publications, "_filter_set") as filtered:
+        with mock.patch.object(service.firewall_mod, "sync"), \
+             mock.patch.object(service.firewall_mod, "load_set") as filtered:
             service.converge_edges("app-preview", "one")
             filtered.assert_not_called()
             self.providers[PROVIDER].publication["db"] = 20002
@@ -382,7 +383,8 @@ class PlantTest(unittest.TestCase):
              mock.patch.object(service.units, "owner_of",
                                return_value=(os.getuid(), os.getgid())), \
              mock.patch.object(service.units, "install") as rendered, \
-             mock.patch.object(service.publications, "_filter_set") as self.filtered:
+             mock.patch.object(service.firewall_mod, "sync"), \
+             mock.patch.object(service.firewall_mod, "load_set") as self.filtered:
             (Path(directory) / "service.yml").write_text(manifest._dump(parse(*needs)))
             environment = Path(directory) / render.ENV_FILE
             environment.write_text(installed)
