@@ -152,11 +152,18 @@ class EdgeRenderTest(unittest.TestCase):
         with self.subTest(protects="tcp parses/dumps, http default"):
             text = "  - container: socks\n    port: 1080\n    host: socks\n    protocol: tcp\n"
             self.assertEqual(route_manifest(text).routes[0].protocol, "tcp")
-        rows = [
+            plain = "  - container: web\n    port: 3000\n    host: web\n"
+            self.assertEqual(route_manifest(plain).routes[0].protocol, "http")
+        bodies = [
+            ("tcp with auth refused", "  - container: socks\n    port: 1080\n"
+             "    host: socks\n    protocol: tcp\n    auth: true\n"),
+            ("http+tcp one container", "  - container: web\n    port: 3000\n    host: web\n"
+             "  - container: web\n    port: 3000\n    host: socks\n    protocol: tcp\n"),
+            ("two ports one container", "  - container: web\n    port: 3000\n    host: web\n"
+             "  - container: web\n    port: 3001\n    host: web2\n"),
         ]
-        for protects, tail in rows:
+        for protects, body in bodies:
             with self.subTest(protects=protects):
-                body = f"  - container: socks\n    port: 1080\n    host: socks\n{tail}"
                 with self.assertRaises(errors.GuardenError):
                     route_manifest(body)
         tcp = route("socks", ["edge"], protocol="tcp")
@@ -175,6 +182,8 @@ class EdgeRenderTest(unittest.TestCase):
     def test_tunnel_domain(self):
         cfg = SimpleNamespace(tunnel_domain="tunnel.example", edge=SimpleNamespace(dashboard="off"))
         rows = [
+            ("exact domain matches", "tunnel.example", True),
+            ("evil- prefix is not below", "evil-tunnel.example", False),
         ]
         for protects, host, wanted in rows:
             with self.subTest(protects=protects):
@@ -285,6 +294,8 @@ class EdgeRenderTest(unittest.TestCase):
 
         with self.subTest(protects="ranges IPv4 only, fails closed"):
             self.assertEqual(ranges("\n173.245.48.0/20\n2606:4700::/32\n"), ["173.245.48.0/20"])
+            with self.assertRaises(errors.GuardenError):
+                ranges("2606:4700::/32\n")
         svc = modules.Service("traefik-production", (), True, "", "warpsecure")
         module = modules.Module(name="gate-traefik", directory=Path("/x"), requires=(),
                                 services=(svc,), switches=())

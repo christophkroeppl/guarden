@@ -49,11 +49,9 @@ class ParsersTest(unittest.TestCase):
                     f"    image: localhost/app:latest\n    context: {context}\n")
             with self.subTest(protects="build context escapes refused", context=context):
                 refused(self, lambda t=text: read_manifest(t))
-        texts = [("dup recipe", "  - container: web\n    image: localhost/b:latest\n")]
         head = "units: compose.yaml\nbuild:\n  - container: web\n    image: localhost/a:latest\n"
-        for protects, tail in texts:
-            with self.subTest(protects=protects):
-                refused(self, lambda t=head + tail: read_manifest(t))
+        text = head + "  - container: web\n    image: localhost/b:latest\n"
+        refused(self, lambda: read_manifest(text))
         for name in ("/etc/guarden/guarden.toml", "../../etc/guarden/guarden.toml"):
             with self.subTest(protects="widget cannot escape tree", name=name):
                 text = f"project: demo\nwidgets:\n  - container: web\n    file: {name}\n"
@@ -85,7 +83,7 @@ class ParsersTest(unittest.TestCase):
         for protects, files, env, count in rows:
             with self.subTest(protects=protects):
                 merged = {"service.yml": "project: myapp\n", **files}
-                if env == "production":
+                if env == "production" or "service.yml" not in files:
                     merged = files
                 found = apps.discover(tree(merged), env)
                 self.assertEqual(len(found), count)
@@ -213,6 +211,7 @@ class ParsersTest(unittest.TestCase):
             with self.assertRaises(errors.GuardenError) as caught:
                 read(tree(files))
             self.assertIn("cycle", caught.exception.message)
+            self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
         with self.subTest(protects="import escaping the tree refused"):
             body = "# @import(../../../../o.env.schema)\n# ---\nA=\n"
             root = tree({"apps/web/.env.schema": body})
@@ -248,7 +247,7 @@ class ParsersTest(unittest.TestCase):
                 refused(self, lambda a=auth: read_manifest(needs("DATABASE_URL", a)), "url:")
         doc = read_manifest(needs("DATABASE_URL"))
         with self.subTest(protects="schema key clash"):
-            refused(self, lambda: edges.check_urls(doc, {"DATABASE_URL"}, {}))
+            refused(self, lambda: edges.check_urls(doc, {"DATABASE_URL"}, {}), "schema declares")
         with self.subTest(protects="url name with trailing newline refused"):
             text = needs('"DATABASE_URL\\n"')
             refused(self, lambda: read_manifest(text), "url:")
@@ -263,11 +262,12 @@ class ParsersTest(unittest.TestCase):
 
     def test_env_rules(self):
         rows = [
-            ("env bare string", "project: shop\nenv: APP_TOKEN\n"),
+            ("env bare string refused", "project: shop\nenv: APP_TOKEN\n", "not a list"),
+            ("env non-name refused", "project: shop\nenv: ['not a key']\n", "key name"),
         ]
-        for protects, text in rows:
+        for protects, text, word in rows:
             with self.subTest(protects=protects):
-                refused(self, lambda t=text: read_manifest(t))
+                refused(self, lambda t=text: read_manifest(t), word)
         schema = secretschema.loads("# ---\nAPP_TOKEN=\nROOT_SECRET=\n", Path("s"))
         with self.subTest(protects="env renders type=env, rest mount"):
             doc = manifest.Manifest(source=Path("s"), project="shop",

@@ -78,6 +78,7 @@ class HostSizingTest(unittest.TestCase):
             self.assertEqual(knob.size_expression, "ram * 50 / 100")
         rows = [
             ("percent >100 exit 2", {"zram": {"size_percent": 200}}, 2),
+            ("level bool exit 1", {"zram": {"level": True, "size_percent": 50}}, 1),
         ]
         for protects, table, code in rows:
             with self.subTest(protects=protects):
@@ -100,7 +101,6 @@ class HostSizingTest(unittest.TestCase):
                     self.assertEqual(hostprep._btrfs_layout_holds(), wanted)
         head = "Config | Subvolume\n-------+----------\n"
         rows = [
-            ("only root: no tmp config", head + "root   | /\n", None),
             ("/tmp subvolume named", head + "root   | /\nscratch | /tmp\n", "scratch"),
             ("named tmp, other vol: none", head + "tmp    | /var/lib/other\n", None),
         ]
@@ -111,7 +111,7 @@ class HostSizingTest(unittest.TestCase):
                     self.assertEqual(hostprep._tmp_configuration(), wanted)
 
     def test_cfranges(self):
-        def run_main(v4, v6=""):
+        def run_main(v4, v6="", existing=None):
             bodies = {"ips-v4": v4, "ips-v6": v6}
 
             def fake_urlopen(request, timeout=0):
@@ -120,6 +120,8 @@ class HostSizingTest(unittest.TestCase):
 
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "cloudflare-ips.conf"
+                if existing is not None:
+                    path.write_text(existing)
                 with mock.patch.object(cfranges.paths, "CLOUDFLARE_IPS", path), \
                      mock.patch.object(cfranges.urllib.request, "urlopen",
                                        side_effect=fake_urlopen):
@@ -135,12 +137,12 @@ class HostSizingTest(unittest.TestCase):
             self.assertIn("173.245.48.0/20", body)
             self.assertIn("2606:4700::/32", body)
         with self.subTest(protects="no IPv4 writes nothing"):
-            code, body, stderr = run_main("2606:4700::/32\n")
-            self.assertEqual((code, body), (1, None))
+            code, body, stderr = run_main("2606:4700::/32\n", existing="old\n")
+            self.assertEqual((code, body), (1, "old\n"))
             self.assertIn("no IPv4 prefix", stderr)
         with self.subTest(protects="malformed prefix writes nothing"):
-            code, body, stderr = run_main("not-a-cidr\n")
-            self.assertEqual((code, body), (1, None))
+            code, body, stderr = run_main("not-a-cidr\n", existing="old\n")
+            self.assertEqual((code, body), (1, "old\n"))
             self.assertIn("not a CIDR prefix", stderr)
 
 

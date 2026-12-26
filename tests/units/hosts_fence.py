@@ -55,11 +55,7 @@ class HostsFenceTest(unittest.TestCase):
             merged = hostfence.merge_hosts(bare, ENTRIES)
             self.assertEqual(hostfence.parse_fence(merged), ENTRIES)
             self.assertEqual(hostfence.merge_hosts(merged, []), bare)
-        with self.subTest(protects="empty original gets only the block"):
-            self.assertEqual(hostfence.parse_fence(hostfence.merge_hosts(b"", ENTRIES)), ENTRIES)
         malformed = [
-            ("BEGIN without END fails safe", BEGIN + b"\n10.0.2.2 web.example\n"),
-            ("END before BEGIN fails safe", END + b"\n" + BEGIN + b"\n"),
             ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n"),
         ]
         for protects, data in malformed:

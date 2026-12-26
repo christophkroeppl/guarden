@@ -55,8 +55,7 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="second hop: hose only, one absolute mutator line"):
             self.assertEqual({line.split()[0] for line in poke}, {"hose"})
             mutator = [line for line in lines if line.startswith("guarden ")]
-            self.assertEqual(len(mutator), 1)
-            self.assertIn(f"NOPASSWD: {sudoers.BIN / 'weedr'}", mutator[0])
+            self.assertEqual(mutator, [f"guarden ALL=(root) NOPASSWD: {sudoers.BIN / 'weedr'}"])
             for line in lines:
                 self.assertTrue(line.split("NOPASSWD: ", 1)[1].startswith("/"), line)
         with self.subTest(protects="guarden caller: ingest yes, purge no; admin purge yes"):
@@ -67,6 +66,20 @@ class SecurityPolicyTest(unittest.TestCase):
                 with self.subTest(verb=verb, sudo_uid=sudo_uid):
                     with mock.patch.dict(os.environ, {"SUDO_UID": sudo_uid}, clear=True), \
                          mock.patch.object(os, "geteuid", return_value=0), \
+                         mock.patch("pwd.getpwnam", return_value=pw):
+                        if allowed:
+                            weedr._guarden_may(verb)
+                        else:
+                            with self.assertRaises(errors.GuardenError):
+                                weedr._guarden_may(verb)
+        with self.subTest(protects="non-root: guarden allowlist only, others refused"):
+            pw = SimpleNamespace(pw_uid=997)
+            rows = [(997, "weedr service ingest", True), (997, "weedr service purge", False),
+                    (998, "weedr service ingest", False)]
+            for euid, verb, allowed in rows:
+                with self.subTest(euid=euid, verb=verb):
+                    with mock.patch.dict(os.environ, {}, clear=True), \
+                         mock.patch.object(os, "geteuid", return_value=euid), \
                          mock.patch("pwd.getpwnam", return_value=pw):
                         if allowed:
                             weedr._guarden_may(verb)
@@ -145,6 +158,8 @@ class SecurityPolicyTest(unittest.TestCase):
     def test_hose_client_words(self):
         rows = [
             ("forced verb not overridden", ["check", "develop"], "poke x y", ["check", "develop"]),
+            ("client parsed", [], "poke dev sha", ["poke", "dev", "sha"]),
+            ("proj kept out", ["--project", "mine"], "--project x poke y", ["--project", "mine"]),
         ]
         for protects, forced, client, wanted in rows:
             with self.subTest(protects=protects):
