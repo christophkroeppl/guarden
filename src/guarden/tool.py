@@ -45,6 +45,13 @@ class Result:
         return self.returncode == 0
 
 
+def _unanswered(asked: str) -> errors.GuardenError:
+    return errors.GuardenError(
+        f"{asked} did not answer within {ANSWER_LIMIT} s, or was killed",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
          cwd: str | Path | None = None, bounded: str = "") -> Result:
     """Run a tool and hand back what it answered.
@@ -52,7 +59,8 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
     `bounded` names what is asked, for a call made while a lock is held: one that
     does not answer in `ANSWER_LIMIT` seconds is exit `1` instead of a lock nobody
     gets. coreutils' `timeout` and not `subprocess`' own: that one kills `runuser`
-    alone, and the command it started would live on.
+    alone, and the command it started would live on. `subprocess`' own comes after it,
+    for a child that left the process group and still holds the output open.
     """
     log.debug("ran: %s", " ".join(argv))
     limit = ["timeout", "--kill-after=5", str(ANSWER_LIMIT)] if bounded else []
@@ -65,16 +73,16 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
             encoding="utf-8",
             check=False,
             cwd=cwd,
+            timeout=ANSWER_LIMIT + 15 if bounded else None,
         )
+    except subprocess.TimeoutExpired:
+        raise _unanswered(bounded) from None
     except UnicodeDecodeError as exc:
         raise errors.GuardenError(
             f"{argv[0]} printed output that is not UTF-8: {errors.oneline(str(exc))}"
         ) from None
-    if bounded and finished.returncode in (124, 137):
-        raise errors.GuardenError(
-            f"{bounded} did not answer within {ANSWER_LIMIT} s, or was killed",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
+    if bounded and finished.returncode in (124, 137, -9):
+        raise _unanswered(bounded)
     return Result(tuple(argv), finished.returncode, finished.stdout, finished.stderr)
 
 
