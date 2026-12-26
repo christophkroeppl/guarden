@@ -229,6 +229,11 @@ def read_marker() -> str | None:
         text = MARKER.read_text(encoding="utf-8")
     except FileNotFoundError:
         return None
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(
+            f"{MARKER} could not be read: {errors.oneline(str(exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
     except OSError as exc:
         raise errors.GuardenError(
             f"{MARKER} could not be read: {exc.strerror}", errors.HOST_NOT_AS_ASSUMED

@@ -116,7 +116,7 @@ assert_file_has "$registry/postgres-staging.toml" 'kinds = ["db", "secret"]'
 # poke's own repository content, staged where the mutator resolves it from.
 stage_qapp() {
     local sha=$1
-    local staged=/var/lib/guarden/staging/qapp/$sha
+    local staged=/var/lib/guarden/staging/quadlet-app/$sha
     mkdir -p "$staged/.guarden/quadlet" "$staged/.guarden/widgets"
     cp "$GUARDEN_ROOT/fixtures/projects/quadlet-app/.guarden/service.yml" \
        "$staged/.guarden/service.yml"
@@ -138,10 +138,10 @@ stage_qapp 8a1d2f0
 printf '%s\n' 'build:' '  - container: web' \
     '    image: localhost/qapp-web:latest' \
     '    context: .' '    dockerfile: Containerfile' >> \
-    /var/lib/guarden/staging/qapp/8a1d2f0/.guarden/service.yml
+    /var/lib/guarden/staging/quadlet-app/8a1d2f0/.guarden/service.yml
 sed -i 's|^Image=.*|Image=localhost/qapp-web:latest|' \
-    /var/lib/guarden/staging/qapp/8a1d2f0/.guarden/quadlet/web.container
-seed "/var/lib/guarden/staging/qapp/8a1d2f0/Containerfile" \
+    /var/lib/guarden/staging/quadlet-app/8a1d2f0/.guarden/quadlet/web.container
+seed "/var/lib/guarden/staging/quadlet-app/8a1d2f0/Containerfile" \
     "FROM scratch" "COPY not-here /not-here"
 
 # --- step zero: the poke creates the service, and the mutator is the verb -----
@@ -150,7 +150,7 @@ seed "/var/lib/guarden/staging/qapp/8a1d2f0/Containerfile" \
 # brings it into being — a verb with no flag on it that could grant a port,
 # because the grant is the separate verb `weedr port open` and `furrow` may not
 # run it.
-run furrow deploy qapp-production --from poke qapp@9f2c1ab
+run furrow deploy qapp-production --from poke quadlet-app@9f2c1ab
 assert_exit 0
 assert_passwd qapp-production
 assert_file_exists "$registry/qapp-production.toml"
@@ -222,7 +222,7 @@ assert_json in_flight 0
 # over the poke tree — fails the way a broken Dockerfile does, and what is
 # under test here is the branch that failure takes.
 before=$(sha256sum "$registry/qapp-production.toml" | cut -d' ' -f1)
-run furrow deploy qapp-production --from poke qapp@8a1d2f0
+run furrow deploy qapp-production --from poke quadlet-app@8a1d2f0
 assert_exit 1
 assert_one_diagnostic "error:"
 assert_stderr_has "build"
@@ -255,7 +255,7 @@ assert_stdout_has "8a1d2f0"
 # The next request runs: a failure retires its own request and takes nothing
 # else with it. This one is the same commit again on another track, so it is a
 # second request and not a second build of the first.
-run furrow deploy qapp-staging --from poke qapp@8a1d2f0
+run furrow deploy qapp-staging --from poke quadlet-app@8a1d2f0
 assert_exit 1
 assert_passwd qapp-staging
 # Inside `if` because `grep -c` exits 1 on no match and `set -euo pipefail` is
@@ -308,7 +308,7 @@ assert_stdout_has "on /run type tmpfs"
 # ref, and the ref in the request file and in the deploy lock is the escaped
 # form: a raw one may contain a `/`, and a file named after one is a path that
 # does not exist.
-run furrow deploy qapp-preview/feature/login --from poke qapp@9f2c1ab
+run furrow deploy qapp-preview/feature/login --from poke quadlet-app@9f2c1ab
 # The assertion ticket 302 asks for, and the one that would have caught ticket
 # 295: before its fix every preview deploy died on this step with
 # "has no unit to start", because the mutator never passed the instance's ref to
@@ -360,11 +360,11 @@ assert_file_exists "/run/guarden/locks/deploy-qapp-preview-feature\\x2flogin.loc
 # Both of these name a staged tree that exists and a service that may exist, so
 # neither refusal is about the tree: each is the track saying what a name may
 # carry, which is rejected input and exit 2.
-run furrow deploy qapp-preview --from poke qapp@9f2c1ab
+run furrow deploy qapp-preview --from poke quadlet-app@9f2c1ab
 assert_exit 2
 assert_stderr_has "instance"
 assert_file_missing /run/guarden/locks/deploy-qapp-preview.lock
-run furrow deploy qapp-production/feature-login --from poke qapp@9f2c1ab
+run furrow deploy qapp-production/feature-login --from poke quadlet-app@9f2c1ab
 assert_exit 2
 assert_stderr_has "slot"
 assert_file_missing /run/guarden/locks/deploy-qapp-production-feature-login.lock

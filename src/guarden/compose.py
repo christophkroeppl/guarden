@@ -32,6 +32,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from guarden import errors, paths
+from guarden import manifest as manifest_mod
 
 COMPOSE_REL = Path("compose.yaml")
 
@@ -184,35 +185,17 @@ class Translation:
     text: str
 
 
-def yaml_module():
-    try:
-        import yaml
-    except ImportError:  # pragma: no cover - the same diagnostic as the manifest's
-        raise errors.GuardenError(
-            "python3-yaml is not importable; it is the distribution's package, "
-            "installed by `soil packages`",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    return yaml
-
-
 def document(path: Path) -> dict[str, Any]:
-    """`safe_load` only. A repository is a stranger's document (spec 4)."""
-    yaml = yaml_module()
+    """A repository is a stranger's document (spec 4)."""
     try:
-        text = path.read_text(encoding="utf-8")
+        raw = path.read_bytes()
     except FileNotFoundError:
         raise errors.GuardenError(f"the unit source {path} does not exist") from None
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise errors.GuardenError(
             f"the unit source {path} could not be read: {getattr(exc, 'strerror', exc)}"
         ) from exc
-    try:
-        loaded = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise errors.GuardenError(
-            f"the unit source {path} is not valid YAML: {errors.oneline(str(exc))}"
-        ) from exc
+    loaded = manifest_mod.load_yaml(raw, f"the unit source {path}")
     if loaded is None:
         loaded = {}
     if not isinstance(loaded, dict):
