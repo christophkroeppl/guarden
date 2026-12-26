@@ -68,7 +68,7 @@ other.
 suite's result is not a function of that, so a src-only change could leave
 every inherited green standing over code nothing had re-run. A key that misses
 is worse than a key that hits too often, so what a suite executes is in and
-what it only quotes — `docs/` — is out.
+what it only quotes is out.
 
 **A file's execute bit is in its row.** The tools under `tools/` are exec'd
 rather than read, so the same bytes without the execute bit is a different
@@ -88,8 +88,8 @@ doc-assertion suite reads documents, and without this its green would be
 inherited over an edited document — the same stale pass ticket 309 fixed for the
 package, with a different tree. The name is per suite rather than universal
 because a document is read by the suite that asserts on it and by nothing else:
-`docs/` stays out of every key, and a doc enters the key of the one suite that
-names it.
+no document is in every key, and a document enters the key of the one suite
+that names it.
 
 Usage:
 
@@ -125,9 +125,9 @@ UNIVERSAL_TREES = ("fixtures", "modules", "packages", "tools", "examples", "src/
 SUITE_FILE = re.compile(r"t[0-9].*\.sh")
 
 # A suite may name the tree it reads, and the name is a line in the suite
-# itself: `# reads: docs/sysadmin.md README.md`. **The claim is per suite,
+# itself: `# reads: README.md AGENTS.md`. **The claim is per suite,
 # because a doc is read by the suite that asserts on it and by nothing else** —
-# `docs/` is out of every key (a doc-only change must invalidate no cached
+# no document is in every key (a doc-only change must invalidate no cached
 # green), and a suite that reads a doc is the one whose result changes when
 # that doc does. Without this, a doc-assertion suite's green would be
 # inherited over an edited document, which is the failure ticket 309 fixed for

@@ -49,8 +49,9 @@ _Avoid_: network, namespace (when you mean the pod), group, stack, subnet, clust
 
 **project**:
 A repository. The thing you promote through tracks. Its name is the manifest's `project` field,
-defaulting to the project the `--from` source belongs to. It is not the same thing as the
-workload and the two may differ.
+defaulting to the project the `--from` source belongs to. In a poke the manifest's `project`
+must be the project the poke key belongs to, and a poke that names another is refused. It is
+not the same thing as the workload and the two may differ.
 _Avoid_: repo, service (when you mean the repository)
 
 **workload**:
@@ -84,7 +85,7 @@ _Avoid_: ref, slot, sandbox
 **unit**:
 A systemd unit. Rootless quadlet generates one per container; a declared volume is not a
 unit of its own, and the container's unit carries a `Volume=` line naming the path the
-mutator made (spec §6.3).
+mutator made.
 _Avoid_: container, unit file (when you mean one container's unit)
 
 **publication**:
@@ -179,7 +180,7 @@ subvolume after a fork**: a bulk volume is never cloned from a live volume, beca
 an instant is not reproducible afterwards and two targets that quietly disagreed would be worse
 than two empty ones. It is a subvolume on every path, the fork included — never a plain
 directory. A container mounts it from the subvolume itself: the unit carries a `Volume=` line
-naming that path, and there is no `.volume` unit (spec §6.3). Size is not what makes a
+naming that path, and there is no `.volume` unit. Size is not what makes a
 volume bulk: a two-terabyte media library is a state volume, because a film somebody deleted has
 to come back. The point of the second word is that "never snapshotted" is a name rather than a
 flag somebody forgets.

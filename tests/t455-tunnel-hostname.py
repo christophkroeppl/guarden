@@ -62,7 +62,9 @@ def main() -> int:
         for rule in found or []:
             service = rule.get("service")
             check(
-                isinstance(service, str) and service.startswith("https://") and service.endswith(":443"),
+                isinstance(service, str)
+                and service.startswith("https://")
+                and service.endswith(":443"),
                 f"the rule for {wanted!r} dials {service!r}, not https://<ingress.alias>:443",
             )
             origin = rule.get("originRequest") or {}

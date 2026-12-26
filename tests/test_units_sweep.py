@@ -128,7 +128,6 @@ class SweepHarness(unittest.TestCase):
                 "cloudflared-production",
                 ref,
                 record,
-                self.root / "render",
                 rendered,
                 [],
             )
@@ -339,7 +338,6 @@ class SweepHarness(unittest.TestCase):
                 "cloudflared-production",
                 None,
                 record,
-                self.root / "render",
                 {"cloudflared-production.container"},
                 [],
             )

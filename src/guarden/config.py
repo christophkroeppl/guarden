@@ -264,7 +264,7 @@ def load(path: Any = None) -> Config:
         sys.stderr.write(
             errors.warn(
                 f"{where_file}: the [cloudflare] table is no longer used and will be refused "
-                f"after the next release; remove it (docs/sysadmin.md)"
+                f"after the next release; remove it"
             )
             + "\n"
         )

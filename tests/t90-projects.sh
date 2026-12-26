@@ -7,8 +7,8 @@
 # not own.** The verb bodies are in `guarden/projects.py` and the four lines the
 # program needs are the import and the six `HANDLERS` entries; until they are
 # in, every verb below answers "weedr project … is not implemented" with exit
-# 1 and the first assertion is the failure. That is recorded in
-# `docs/tickets/90-gitops.md` rather than worked around, because a test that
+# 1 and the first assertion is the failure. That is recorded in the ticket
+# rather than worked around, because a test that
 # passes without the dispatch is a test that passes whatever it is about.
 #
 # `GUARDEN_PREFIX=/` and the machine's own identity databases: the staging
