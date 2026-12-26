@@ -591,7 +591,7 @@ def _preview_drop(args) -> int:
     resolved = names.resolve(
         target, list(config_mod.load().tracks), allow_default=False
     )
-    with conf.lock(_deploy_lock(resolved)):
+    with conf.lock(resolved.deploy_lock):
         _weedr("remove", target, f"dropping the preview instance {target}")
         _sync_roots()
     sys.stdout.write(f"dropped the instance {args.ref} of {args.name}\n")
@@ -852,20 +852,6 @@ def _require_granted_project(project: str) -> None:
     )
 
 
-def _deploy_lock(resolved: names.Resolved) -> str:
-    """`deploy-<service>`, or `deploy-<service>-<escaped-ref>` for one instance.
-
-    One deploy of one service holds this from its first step to its last, so two
-    deploys of the same service cannot interleave their unit writes while
-    different services proceed in parallel. An instance takes its own because a
-    `kind = "instance"` track deploys every instance separately, and one lock
-    per service would serialise the whole track's previews behind each other.
-    """
-    if resolved.escaped_ref:
-        return f"deploy-{resolved.name}-{resolved.escaped_ref}"
-    return f"deploy-{resolved.name}"
-
-
 def _deploy(entry: dict) -> int:
     """One deploy, in the spec's order, and the exit code it earned.
 
@@ -884,7 +870,7 @@ def _deploy(entry: dict) -> int:
         resolved.name if not resolved.ref else f"{resolved.name}/{resolved.ref}"
     )
     try:
-        with conf.lock(_deploy_lock(resolved)):
+        with conf.lock(resolved.deploy_lock):
             return _sequence(entry, resolved, target)
     except errors.GuardenError as failure:
         entry["outcome"] = failure.code
