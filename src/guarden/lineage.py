@@ -130,7 +130,7 @@ def snapshot(record, now: str) -> list[str]:
             continue
         with volumes.holding_volume(record.service, volume.name):
             snapper.create(config, f"guarden routine {now}", ROUTINE)
-            number = snapper.newest_number(config)
+            number = snapper.newest_number(config, _present(record.service, volume.name))
         if number is None:
             raise errors.GuardenError(
                 f"snapper took a snapshot of {config} and will not list it, so the number "
@@ -228,7 +228,8 @@ def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
     """The locks one fork or rollback holds, and the call that stops the units.
 
     A block that fails after it stopped them has them started again, once the records
-    are free: a start probes images and writes the record itself.
+    are free: a start probes images and writes the record itself. Units are never
+    started on volumes of two different instants.
     """
     stopped = False
 
@@ -241,10 +242,20 @@ def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
         try:
             with _records(resolved.name, *sources):
                 yield stop
-        except BaseException:
-            if stopped:
+        except BaseException as failure:
+            if stopped and not _is_mixed(failure):
                 _start_again(resolved)
             raise
+
+
+class _Mixed(errors.GuardenError):
+    """An exchange that could not be taken back, so old and new volumes are live together."""
+
+
+def _is_mixed(failure: BaseException | None) -> bool:
+    while failure is not None and not isinstance(failure, _Mixed):
+        failure = failure.__context__
+    return failure is not None
 
 
 def _records(*services: str):
@@ -271,7 +282,8 @@ def fork(resolved, source: Source, now: str) -> list[str]:
         wanted = _ids(plan)
         try:
             for item in wanted:
-                pins.write(item, f"held for a fork of {resolved.name}")
+                with volumes.holding_volume(item.service, item.volume):
+                    pins.write(item, f"held for a fork of {resolved.name}")
             _swap(resolved, target, plan, now, stop, fork=True)
         finally:
             for item in wanted:
@@ -336,14 +348,13 @@ def _plan(
             continue
         entry.source_service = source.service
         recorded = seed.get(volume.name)
-        if source.when is not None:
-            entry.number = snapper.newest_at_or_before(
-                config, moment, _present(source.service, volume.name)
-            )
-        else:
-            with volumes.holding_volume(source.service, volume.name):
+        present = _present(source.service, volume.name)
+        with volumes.holding_volume(source.service, volume.name):
+            if source.when is not None:
+                entry.number = snapper.newest_at_or_before(config, moment, present)
+            else:
                 entry.number = _newest_or_take(
-                    config, recorded, source.service, now, _present(source.service, volume.name)
+                    config, recorded, source.service, volume.name, now, present
                 )
         plan.append(entry)
     return plan
@@ -354,7 +365,7 @@ def _present(service_name: str, volume: str) -> Callable[[int], bool]:
 
 
 def _newest_or_take(
-    config: str, recorded, source: str, now: str, present: Callable[[int], bool]
+    config: str, recorded, source: str, volume: str, now: str, present: Callable[[int], bool]
 ) -> int | None:
     """The source's newest snapshot, taking one first when it is not fresh enough.
 
@@ -372,7 +383,7 @@ def _newest_or_take(
     stale = (
         recorded is not None
         and recorded.service == source
-        and recorded.volume == config.rsplit("-", 1)[-1]
+        and recorded.volume == volume
     )
     if newest is not None and (not stale or newest > recorded.number):
         return newest
@@ -460,6 +471,7 @@ def _swap(
             stop()
         holder = _seeded(target, escaped)
         before = holder.seed
+        replaced = None
         if fork:
             holder.seed = _seed_of(plan)
             _save(target)
@@ -470,7 +482,7 @@ def _swap(
                     [(shop / key, path) for key, path in live.items()], _stamp(now)
                 )
         except BaseException:
-            if fork:
+            if fork and replaced is None:
                 holder.seed = before
                 _save(target)
             raise
@@ -501,8 +513,9 @@ def _exchange(pairs: list[tuple[Path, Path]], stamp: str) -> list[Path]:
             except errors.GuardenError as exc:
                 stuck.append(f"{target} could not be moved back to {source} ({exc})")
         if stuck:
-            raise errors.GuardenError(
-                f"{failure}; and {'; '.join(stuck)}", errors.HOST_NOT_AS_ASSUMED
+            raise _Mixed(
+                f"{failure}; and {'; '.join(stuck)}; no unit is started on these volumes",
+                errors.HOST_NOT_AS_ASSUMED,
             ) from failure
         raise
     return [aside for _, aside in asides]
@@ -621,15 +634,17 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
         plan = []
         for volume in state:
             config = volume.config or paths.snapper_config(resolved.name, volume.name)
+            with volumes.holding_volume(resolved.name, volume.name):
+                number = snapper.newest_at_or_before(
+                    config, when, _present(resolved.name, volume.name)
+                )
             plan.append(
                 Plan(
                     volume=volume.name,
                     config=config,
                     available=True,
                     source_service=resolved.name,
-                    number=snapper.newest_at_or_before(
-                        config, when, _present(resolved.name, volume.name)
-                    ),
+                    number=number,
                 )
             )
         _swap(resolved, target, plan, now, stop)

@@ -367,12 +367,12 @@ def snapshot(snapshot_id: ids.SnapshotId, as_name: str, tracks) -> list[str]:
             )
             servicetree.make_directory(target.parent, source.owner)
             servicetree.move(made, target)
-    data = paths.payload_at(target, volume.kind)
-    try:
-        _run_container(source, container, image, mount, unit, data)
-    except BaseException:
-        volumes.discard(target)
-        raise
+        data = paths.payload_at(target, volume.kind)
+        try:
+            _run_container(source, container, image, mount, unit, data)
+        except BaseException:
+            volumes.discard(target)
+            raise
     return [
         f"cloned {snapshot_id} into {target}",
         f"started the container {container} in {source.name}'s own store, serving {mount}",

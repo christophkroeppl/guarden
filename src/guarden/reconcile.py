@@ -129,7 +129,7 @@ def _add(wants: list[pins.Want], states: dict[str, Configuration]) -> list[str]:
             continue
         if want.number in state.marked():
             continue
-        if state.entries and want.number not in state.numbers():
+        if want.number not in state.numbers():
             _warn(
                 f"the configuration {want.config} holds no snapshot {want.number}, so "
                 f"{want.snapshot} is not marked"

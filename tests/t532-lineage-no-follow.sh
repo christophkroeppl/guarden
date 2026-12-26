@@ -216,6 +216,78 @@ check "loop: the volume was never lost" holds "$file" "data of $prod"
 run weedr service fork "$svc"
 check "loop: a fork works once it stops" succeeded
 
+# --- a snapshot selected by a time ----------------------------------------------
+
+moment=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+plant "$prod" "$source/data/.snapshots" "$markers/data/.snapshots"
+run weedr service fork "$svc" --from "$prod@2001-01-01T00:00:00Z"
+check "time: a link in the snapshots' place is refused before the list is read" refused \
+    "$source/data/.snapshots"
+unplant "$source/data/.snapshots"
+swap="mv '$source/data/.snapshots' '$source/data/.snapshots.kept' && ln -s '$markers' '$source/data/.snapshots'"
+before list "$prod" "$swap" "$GUARDEN_FIXTURES/swap-list" service fork "$svc" --from "$prod@$moment"
+check "time: a swap while the list is read does not turn it aside" succeeded
+check "time: the swap could not be made" failed_swap "$GUARDEN_FIXTURES/swap-list"
+
+# --- an exchange that cannot be taken back --------------------------------------
+
+# flagging <pattern> <path> <weedr args...>: the volume or directory at <path> cannot be
+# changed from the moment a rename to <pattern> was made. {} is what was renamed. Each
+# start of a unit is noted.
+flagger='
+import fnmatch, subprocess, sys
+from guarden import servicetree, tool, weedr
+pattern, path, log = sys.argv[1:4]
+move, call = servicetree.move, tool.call
+def flag(source, target):
+    done = move(source, target)
+    if fnmatch.fnmatch(str(target), pattern):
+        subprocess.run(["chattr", "+i", path.replace("{}", str(target))], check=True)
+    return done
+def note(command, *args, **kwargs):
+    if "start" in command:
+        with open(log, "a") as out:
+            print(*command, file=out)
+    return call(command, *args, **kwargs)
+servicetree.move, tool.call = flag, note
+sys.argv = ["weedr", *sys.argv[4:]]
+raise SystemExit(weedr.main())
+'
+starts=$GUARDEN_FIXTURES/starts
+flagging() {
+    local pattern=$1 path=$2
+    shift 2
+    : >"$starts"
+    run python3 -c "$flagger" "$pattern" "$path" "$starts" "$@"
+}
+seed_of() {
+    python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["seed"])' \
+        "/var/lib/guarden/registry/$svc.toml"
+}
+
+find "$tree/state" "$tree/bulk" -mindepth 1 -maxdepth 1 -name '*.replaced.*' -exec rm -rf {} +
+before_seed=$(seed_of)
+chattr +i "$tree/bulk/scratch"
+flagging "/no-such-rename" "{}" service fork "$svc"
+check "stuck: a fork that is taken back starts the units again" test -s "$starts"
+flagging "$tree/state/data.replaced.*" "{}" service fork "$svc"
+chattr -i "$tree/bulk/scratch"
+aside=$(find "$tree/state" -maxdepth 1 -name 'data.replaced.*' -print -quit)
+check "stuck: a volume that cannot be moved back is named" refused "${aside:-no volume is aside}"
+check "stuck: and no unit is started" test ! -s "$starts"
+check "stuck: and the seed is the old one" test "$(seed_of)" = "$before_seed"
+chattr -i "$aside"
+mv "$aside" "$tree/state/data"
+
+flagging "$tree/bulk/scratch" "$tree/bulk" service fork "$svc"
+chattr -i "$tree/bulk"
+check "unsealed: a tree that cannot be given back is exit 1" test "$GUARDEN_EXIT" = 1
+check "unsealed: and is named" holds "$GUARDEN_STDERR" "error: $tree/bulk could not be given back"
+check "unsealed: and the seed is that of the new volumes" test "$(seed_of)" != "$before_seed"
+run weedr service fork "$svc"
+check "unsealed: and the next fork works" succeeded
+check "unsealed: and gives the tree back" owned_by "$tree/bulk" "$svc"
+
 # --- snapshot and rollback ------------------------------------------------------
 
 plant "$svc" "$tree/state" "$source"
@@ -259,6 +331,8 @@ check "seed: and what it replaced is gone" \
 run weedr service snapshot "$svc"
 assert_exit 0
 number=$(numbers "$tree/state/data" | tail -n 1)
+check "snapshot: the number recorded is one on the disk" \
+    grep -qE "^snapshots = $number\$" "/var/lib/guarden/registry/$svc.toml"
 flagged() { [ "$(lsattr -d "$1" | cut -c5)" = i ]; }
 other=$source/data/.snapshots/1/snapshot
 plant "$svc" "$tree/state/data/.snapshots" "$source/data/.snapshots"
@@ -296,6 +370,9 @@ unplant "$tree/state"
 
 run weedr clone snapshot "$svc:data@$number" --as copy
 check "clone: a container that cannot run leaves no clone" missing "$tree/clones/copy"
+before run root "flock -n '/run/guarden/locks/record-$svc.lock' true" \
+    "$GUARDEN_FIXTURES/clone-lock" clone snapshot "$svc:data@$number" --as copy
+check "clone: the record is held until the container runs" failed_swap "$GUARDEN_FIXTURES/clone-lock"
 rm -rf "$tree/clones"
 as_service "$svc" ln -s "$markers" "$tree/clones"
 run weedr clone snapshot "$svc:data@$number" --as copy
