@@ -51,8 +51,9 @@ _Avoid_: network, namespace (when you mean the pod), group, stack, subnet, clust
 
 **project**:
 A repository. The thing you promote through tracks. Its name is the manifest's `project` field,
-defaulting to the project the `--from` source belongs to. It is not the same thing as the
-workload and the two may differ.
+defaulting to the project the `--from` source belongs to. In a poke the manifest's `project`
+must be the project the poke key belongs to, and a poke that names another is refused. It is
+not the same thing as the workload and the two may differ.
 _Avoid_: repo, service (when you mean the repository)
 
 **workload**:
