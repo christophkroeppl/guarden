@@ -99,8 +99,10 @@ routed_uid=$(id -u routed-staging)
 edge_uid=$(id -u traefik-production)
 wants_dir=/var/lib/guarden/services/routed-staging/home/.config/systemd/user/default.target.wants
 assert_link "$wants_dir/web.service" "/run/user/$routed_uid/systemd/generator/web.service"
-assert_link "$wants_dir/routed.service" "/run/user/$routed_uid/systemd/generator/routed.service"
-[ ! -e "$wants_dir/web" ] || _fail "default.target.wants/web exists: the old self-loop link"
+[ -e "$wants_dir/web.service" ] || _fail "web.service autostart link target does not exist"
+[ ! -L "$wants_dir/routed-pod.service" ] || _fail "pod unit linked for boot; containers pull it in"
+[ ! -L "$wants_dir/routed.service" ] || _fail "pod stem linked for boot under the wrong name"
+[ ! -L "$wants_dir/web" ] || _fail "default.target.wants/web exists: the old self-loop link"
 
 run systemctl stop "user@$routed_uid.service"
 assert_exit 0
@@ -116,19 +118,40 @@ for _ in $(seq 1 30); do
     [ "$(cat "$GUARDEN_STDOUT")" = "active" ] && break
     sleep 2
 done
-assert_stdout_has "active"
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want active"
 for _ in $(seq 1 30); do
     run systemctl --user --machine traefik-production@ is-active traefik.service
     [ "$(cat "$GUARDEN_STDOUT")" = "active" ] && break
     sleep 2
 done
-assert_stdout_has "active"
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "traefik.service is $(cat "$GUARDEN_STDOUT") after manager restart, want active"
 for _ in $(seq 1 15); do
     code=$(dial "$minted")
     [ "$code" = "200" ] && break
     sleep 2
 done
 [ "$code" = "200" ] || _fail "minted login dialled $code after manager restart, want 200"
+
+# --- item 1 upgrade: links an older start wrote wrong are repaired ---------
+
+rm -f "$wants_dir/web.service"
+ln -s web "$wants_dir/web"
+[ -L "$wants_dir/web" ] || _fail "could not plant the old self-loop link"
+run soil install --apply
+assert_exit 0
+assert_link "$wants_dir/web.service" "/run/user/$routed_uid/systemd/generator/web.service"
+[ -e "$wants_dir/web.service" ] || _fail "repaired web.service link target does not exist"
+[ ! -L "$wants_dir/web" ] || _fail "old self-loop link survived the upgrade repair"
+run systemctl stop "user@$routed_uid.service"
+assert_exit 0
+run systemctl start "user@$routed_uid.service"
+assert_exit 0
+for _ in $(seq 1 30); do
+    run systemctl --user --machine routed-staging@ is-active web.service
+    [ "$(cat "$GUARDEN_STDOUT")" = "active" ] && break
+    sleep 2
+done
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want active"
 
 # --- item 2: rotation takes effect at the edge -----------------------------
 
@@ -153,6 +176,139 @@ done
 [ "$code" = "200" ] || _fail "rotated login dialled $code after rotation, want 200"
 code=$(dial "$minted")
 [ "$code" = "401" ] || _fail "old login dialled $code after rotation, want 401"
+
+# --- item 1: stop means a reboot does not bring it back --------------------
+
+run weedr service stop routed-staging
+assert_exit 0
+[ ! -L "$wants_dir/web.service" ] || _fail "stop left the web autostart link behind"
+run systemctl stop "user@$routed_uid.service"
+assert_exit 0
+run systemctl start "user@$routed_uid.service"
+assert_exit 0
+sleep 5
+run systemctl --user --machine routed-staging@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ]     || _fail "web.service is $(cat "$GUARDEN_STDOUT") after stop + manager restart, want inactive"
+run weedr service start routed-staging
+assert_exit 0
+[ -e "$wants_dir/web.service" ] || _fail "restarting did not recreate the web autostart link"
+
+# --- item 1: a dropped preview takes its links with it ---------------------
+
+stage_poke routed prev533
+run weedr service ingest routed-preview/feat --from poke routed@prev533
+assert_exit 0
+run weedr service start routed-preview/feat
+assert_exit 0
+prev_wants=/var/lib/guarden/services/routed-preview/home/.config/systemd/user/default.target.wants
+[ -e "$prev_wants/web-feat.service" ] || _fail "preview instance has no autostart link"
+run weedr service remove routed-preview/feat
+assert_exit 0
+[ ! -e "$prev_wants/web-feat.service" ] && [ ! -L "$prev_wants/web-feat.service" ]     || _fail "dropped preview left its autostart link behind"
+[ ! -L "$prev_wants/web-feat" ] || _fail "dropped preview left a suffix-less link behind"
+
+# --- item 1: a closed gate unlinks, so a reboot cannot start it ------------
+
+stage_poke routed gate533
+prod_staged=$GUARDEN_PREFIX/var/lib/guarden/staging/routed/gate533
+seed "$prod_staged/.guarden/.env.schema" "// @defaultSensitive=false" "// @defaultRequired=infer" "" "// DB_PASSWORD=changeme" "//   @required" "//   @sensitive" "//   @example changeme"
+printf '\nschema: .guarden/.env.schema\n' >>"$prod_staged/.guarden/service.yml"
+run weedr service ingest routed-production --from poke routed@gate533
+assert_exit 0
+run weedr secret set routed-production DB_PASSWORD <<<"real-gate-pw-t533"
+assert_exit 0
+run weedr service start routed-production
+assert_exit 0
+prod_wants=/var/lib/guarden/services/routed-production/home/.config/systemd/user/default.target.wants
+[ -e "$prod_wants/web.service" ] || _fail "started gated service has no autostart link"
+run weedr secret set routed-production DB_PASSWORD <<<"changeme"
+assert_exit 0
+run weedr service gate routed-production
+assert_exit 1
+assert_stderr_has "cannot start"
+[ ! -L "$prod_wants/web.service" ] || _fail "gate-blocked service kept its autostart link"
+prod_uid=$(id -u routed-production)
+run systemctl stop "user@$prod_uid.service"
+assert_exit 0
+run systemctl start "user@$prod_uid.service"
+assert_exit 0
+sleep 5
+run systemctl --user --machine routed-production@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ]     || _fail "gate-blocked web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want inactive"
+
+# --- item 2: a failed edge start in a rotation rolls back to the old login -
+
+mkdir -p "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d"
+seed "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d/90-t533-failonce.conf" "[Service]" "ExecStartPre=/bin/sh -c 'test -e /tmp/t533-failonce || { touch /tmp/t533-failonce; exit 1; }'"
+run systemctl --user --machine traefik-production@ daemon-reload
+assert_exit 0
+run weedr secret set routed-staging GUARDEN_BASICAUTH <<<"third-pw-t533"
+assert_exit 1
+assert_stderr_has "is down"
+assert_stderr_has "weedr service start traefik-production"
+rolled_back=$(systemd-creds decrypt --with-key=host /etc/guarden/creds/routed-staging/GUARDEN_BASICAUTH.cred)
+[ "$rolled_back" = "rotated-login-t533" ] || _fail "blob after failed rotation is '$rolled_back', want rotated-login-t533"
+expected_old=$(python3 -c "
+import base64, hashlib, sys
+print('{SHA}' + base64.b64encode(hashlib.sha1(sys.argv[1].encode()).digest()).decode())
+" "rotated-login-t533")
+entry=$(cat /var/lib/guarden/edge/basicauth/routed-staging.htpasswd)
+[ "$entry" = "routed-staging:$expected_old" ] || _fail "htpasswd entry after rollback is '$entry', want the old login"
+run systemctl --user --machine traefik-production@ is-active traefik.service
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "traefik.service is $(cat "$GUARDEN_STDOUT") after failed rotation, want active"
+for _ in $(seq 1 15); do
+    code=$(dial "rotated-login-t533")
+    [ "$code" = "200" ] && break
+    sleep 2
+done
+[ "$code" = "200" ] || _fail "old login dialled $code after failed rotation, want 200"
+code=$(dial "third-pw-t533")
+[ "$code" = "401" ] || _fail "typed login dialled $code after failed rotation, want 401"
+rm -f "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d/90-t533-failonce.conf" /tmp/t533-failonce
+run systemctl --user --machine traefik-production@ daemon-reload
+assert_exit 0
+
+# --- item 4b: newly declared volume over a podman named volume refuses -----
+
+mkdir -p "$GUARDEN_PREFIX/var/lib/guarden/staging/legacy/legacy533"
+cp -r "$GUARDEN_ROOT/fixtures/projects/routed/." "$GUARDEN_PREFIX/var/lib/guarden/staging/legacy/legacy533/"
+legacy_staged=$GUARDEN_PREFIX/var/lib/guarden/staging/legacy/legacy533
+sed -i 's/^project: routed/project: legacy/' "$legacy_staged/.guarden/service.yml"
+sed -i 's/host: web/host: legacy/' "$legacy_staged/.guarden/service.yml"
+printf '\nstate:\n  - legacydata\n' >>"$legacy_staged/.guarden/service.yml"
+sed -i '/^\[Container\]/a Volume=legacydata:/data' "$legacy_staged/.guarden/quadlet/web.container"
+run weedr service ingest legacy-staging --from poke legacy@legacy533
+assert_exit 0
+run weedr service start legacy-staging
+assert_exit 0
+run weedr service stop legacy-staging
+assert_exit 0
+legacy_uid=$(id -u legacy-staging)
+legacy_home=/var/lib/guarden/services/legacy-staging/home
+run_in "$legacy_home" runuser -u legacy-staging -- env HOME="$legacy_home" XDG_RUNTIME_DIR="/run/user/$legacy_uid" podman volume create legacydata
+assert_exit 0
+run_in "$legacy_home" runuser -u legacy-staging -- env HOME="$legacy_home" XDG_RUNTIME_DIR="/run/user/$legacy_uid" podman volume inspect -f '{{.Mountpoint}}' legacydata
+mountpoint=$(cat "$GUARDEN_STDOUT")
+printf 'legacy-data\n' >"$mountpoint/marker"
+awk '/^\[state\.legacydata\]/{skip=1; next} /^\[/{skip=0} !skip' \
+    /var/lib/guarden/registry/legacy-staging.toml > /tmp/legacy-registry.toml
+cp /tmp/legacy-registry.toml /var/lib/guarden/registry/legacy-staging.toml
+run btrfs subvolume delete /var/lib/guarden/services/legacy-staging/state/legacydata/.snapshots
+assert_exit 0
+run btrfs subvolume delete /var/lib/guarden/services/legacy-staging/state/legacydata
+assert_exit 0
+reg_before=$(sha256sum /var/lib/guarden/registry/legacy-staging.toml | cut -d' ' -f1)
+run weedr service ingest legacy-staging --from poke legacy@legacy533
+assert_exit 2
+assert_stderr_has "legacydata"
+assert_stderr_has "copy the data"
+assert_stderr_has "/var/lib/guarden/services/legacy-staging/state/legacydata"
+reg_after=$(sha256sum /var/lib/guarden/registry/legacy-staging.toml | cut -d' ' -f1)
+[ "$reg_before" = "$reg_after" ] || _fail "refused ingest changed the registry"
+assert_file_missing /var/lib/guarden/services/legacy-staging/state/legacydata
+assert_file_has "$mountpoint/marker" "legacy-data"
+run rm -f /etc/snapper/configs/legacy-staging-legacydata
+assert_exit 0
 
 # --- item 3: stakes pin as the guarden user --------------------------------
 
@@ -186,11 +342,19 @@ assert_snapshot_marked myapp-staging-data 1 yes
 
 # --- item 5: cleanup unit attempts every config and reports failure --------
 #
-# `snapper cleanup space` segfaults (139) in this snapper on a qgroup-less
-# filesystem, qgroups enabled or not (measured). The unit must still clean
-# every other configuration and algorithm, and must end failed rather than
-# success. Timeline cleanup needs no quota, so reaping is observable there:
-# staging's daily limit is 0-0 and root's is 0-7 by the shipped tracks.
+# The space pass is gone (snapper cleanup space segfaults, 139, in measured
+# setups), so a healthy host's run succeeds. A broken configuration fails the
+# unit but does not stop the rest: the loop continues to the last config and
+# exits nonzero. Timeline cleanup needs no quota, so reaping is observable
+# there; staging's daily limit is 0-0 and root's is 0-7 by the shipped tracks,
+# with every bucket set to 0-0 here so today-only snapshots are reapable.
+
+tl_count() {
+    snapper --machine-readable json -c "$1" list | python3 -c "
+import json,sys
+doc=json.load(sys.stdin)['$1']
+print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))"
+}
 
 for cfg in myapp-staging-data root; do
     snapper -c "$cfg" set-config TIMELINE_MIN_AGE=0
@@ -205,40 +369,51 @@ done
 for i in 1 2 3 4 5 6 7 8 9; do
     snapper -c root create --cleanup-algorithm timeline --description "t533 reap probe" >/dev/null 2>&1 || true
 done
-before_staging=$(snapper --machine-readable json -c myapp-staging-data list | python3 -c "
-import json,sys
-doc=json.load(sys.stdin)['myapp-staging-data']
-print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))")
-before_root=$(snapper --machine-readable json -c root list | python3 -c "
-import json,sys
-doc=json.load(sys.stdin)['root']
-print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))")
+before_staging=$(tl_count myapp-staging-data)
+before_root=$(tl_count root)
 [ "$before_staging" -ge 6 ] || _fail "staging timeline setup made $before_staging snapshots"
 [ "$before_root" -ge 9 ] || _fail "root timeline setup made $before_root snapshots"
 
 sleep 3
-since=$(date '+%Y-%m-%d %H:%M:%S')
+since=$(date -d '10 minutes ago' '+%Y-%m-%d %H:%M:%S')
 run systemctl start guarden-snapper-cleanup.service
-assert_exit 1
+assert_exit 0
 run journalctl -u guarden-snapper-cleanup.service --since "$since" --no-pager
-assert_stdout_has "myapp-staging-data timeline"
-assert_stdout_has "root timeline"
-run systemctl show guarden-snapper-cleanup.service -p Result --value
-assert_stdout_has "exit-code"
-
-after_staging=$(snapper --machine-readable json -c myapp-staging-data list | python3 -c "
-import json,sys
-doc=json.load(sys.stdin)['myapp-staging-data']
-print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))")
-after_root=$(snapper --machine-readable json -c root list | python3 -c "
-import json,sys
-doc=json.load(sys.stdin)['root']
-print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))")
+assert_stdout_has "guarden-snapper-cleanup: myapp-staging-data"
+assert_stdout_has "guarden-snapper-cleanup: root"
+after_staging=$(tl_count myapp-staging-data)
+after_root=$(tl_count root)
 [ "$after_staging" -lt "$before_staging" ] \
     || _fail "staging timeline snapshots $before_staging -> $after_staging: cleanup did not run"
 [ "$after_root" -lt "$before_root" ] \
-    || _fail "root timeline snapshots $before_root -> $after_root: cleanup stopped at the first config"
+    || _fail "root timeline snapshots $before_root -> $after_root: cleanup did not run"
 
+# Break myapp-staging-data's subvolume (a plain directory where snapper
+# expects a subvolume): its cleanups now fail, and the unit must still clean
+# root's snapshots and report failure.
+run mv /var/lib/guarden/services/myapp-staging/state/data /var/lib/guarden/services/myapp-staging/state/data.aside
+assert_exit 0
+run mkdir /var/lib/guarden/services/myapp-staging/state/data
+assert_exit 0
+for i in 1 2 3 4 5 6; do
+    snapper -c root create --cleanup-algorithm timeline --description "t533 reap probe 2" >/dev/null 2>&1 || true
+done
+before_root=$(tl_count root)
+sleep 3
+since=$(date -d '10 minutes ago' '+%Y-%m-%d %H:%M:%S')
+run systemctl start guarden-snapper-cleanup.service
+assert_exit 1
+run journalctl -u guarden-snapper-cleanup.service --since "$since" --no-pager
+assert_stdout_has "guarden-snapper-cleanup: myapp-staging-data"
+assert_stdout_has "guarden-snapper-cleanup: root"
+run systemctl show guarden-snapper-cleanup.service -p Result --value
+assert_stdout_has "exit-code"
+after_root=$(tl_count root)
+[ "$after_root" -lt "$before_root" ] \
+    || _fail "root timeline snapshots $before_root -> $after_root: cleanup stopped at the broken config"
+
+run rmdir /var/lib/guarden/services/myapp-staging/state/data
+run mv /var/lib/guarden/services/myapp-staging/state/data.aside /var/lib/guarden/services/myapp-staging/state/data
 snapper -c root set-config TIMELINE_LIMIT_DAILY=0-7
 snapper -c root set-config TIMELINE_LIMIT_WEEKLY=0-4
 snapper -c root set-config TIMELINE_LIMIT_MONTHLY=0-6
