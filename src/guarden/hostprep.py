@@ -51,7 +51,7 @@ from guarden import (
     paths,
     projects,
     registry,
-    servicetree,
+    service,
     ssh,
     sudoers,
     swap,
@@ -2567,93 +2567,6 @@ def _converge_config_mode() -> None:
         h.error(f"{path} could not be set to 0640: {exc.strerror}")
 
 
-def _autostart_expected(name: str) -> dict[str, str]:
-    owner = users.service_owner(name)
-    generator = f"/run/user/{owner[0]}/systemd/generator"
-    home = paths.service_home(name)
-    quadlet = home / ".config" / "containers" / "systemd"
-    user_dir = home / ".config" / "systemd" / "user"
-
-    def active(unit: str) -> bool:
-        return h.run("systemctl", "--user", "--machine", f"{name}@",
-                     "is-active", unit).line == "active"
-
-    expected: dict[str, str] = {}
-    for entry in servicetree.names(quadlet):
-        if entry.endswith(".container"):
-            unit = f"{entry[: -len('.container')]}.service"
-            if active(unit):
-                expected[unit] = f"{generator}/{unit}"
-    for entry in servicetree.names(user_dir):
-        if entry.endswith(".path") and active(entry):
-            expected[entry] = str(user_dir / entry)
-    return expected
-
-
-def _autostart_known(name: str) -> set[str]:
-    home = paths.service_home(name)
-    quadlet = home / ".config" / "containers" / "systemd"
-    user_dir = home / ".config" / "systemd" / "user"
-    known: set[str] = set()
-    for entry in servicetree.names(quadlet):
-        for suffix in (".container", ".pod"):
-            if entry.endswith(suffix):
-                stem = entry[: -len(suffix)]
-                known |= {stem, f"{stem}.service", f"{stem}-pod.service"}
-    known.update(
-        entry for entry in servicetree.names(user_dir) if entry.endswith(".path"))
-    return known
-
-
-def _autostart_actual(name: str) -> dict[str, str]:
-    owner = users.service_owner(name)
-    generator = f"/run/user/{owner[0]}/systemd/generator"
-    wants_dir = paths.service_home(name) / ".config" / "systemd" / "user" / "default.target.wants"
-    known = _autostart_known(name)
-    actual: dict[str, str] = {}
-    for entry_name in servicetree.names(wants_dir):
-        entry = wants_dir / entry_name
-        if not entry.is_symlink():
-            continue
-        raw = os.readlink(entry)
-        resolved = raw if os.path.isabs(raw) else os.path.normpath(
-            os.path.join(str(wants_dir), raw))
-        if resolved == str(entry) or resolved.startswith(generator + "/") \
-                or entry_name in known:
-            actual[entry_name] = resolved
-    return actual
-
-
-def _autostart_links_right() -> bool:
-    for name in registry.names():
-        try:
-            expected = _autostart_expected(name)
-        except errors.GuardenError:
-            continue
-        if _autostart_actual(name) != expected:
-            return False
-    return True
-
-
-def _repair_autostart_links() -> None:
-    for name in registry.names():
-        try:
-            owner = users.service_owner(name)
-        except errors.GuardenError:
-            continue
-        expected = _autostart_expected(name)
-        wants_dir = (
-            paths.service_home(name) / ".config" / "systemd" / "user" / "default.target.wants"
-        )
-        servicetree.make_directory(wants_dir, owner)
-        servicetree.own(wants_dir, owner)
-        for link_name in list(_autostart_actual(name)):
-            if link_name not in expected:
-                servicetree.remove(wants_dir / link_name)
-        for unit, target in expected.items():
-            servicetree.link(wants_dir / unit, target, owner)
-
-
 def _enabled_modules() -> list[str]:
     """The modules `[modules] enabled` currently records, in file order."""
     enabled = h.read_config(h.config_path()).get("modules", {}).get("enabled", [])
@@ -2777,10 +2690,10 @@ def install_items(
             _converge_config_mode,
         ),
         Item(
-            "the autostart links of each running service are right, so an "
-            "upgrade repairs links an older start wrote wrong",
-            _autostart_links_right,
-            _repair_autostart_links,
+            "old autostart self-links are repaired or removed, so an upgrade "
+            "fixes links an older start wrote wrong",
+            lambda: all(service.autostart_links_right(name) for name in registry.names()),
+            lambda: [service.autostart_repair(name) for name in registry.names()],
         ),
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
