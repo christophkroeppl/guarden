@@ -48,13 +48,7 @@ stage_podlet_release
 run soil packages --apply
 assert_not_rejected
 run soil install --apply
-# Exit 1 for one specific reason: the programs and module definitions items
-# still report drift after applying from a checkout in this harness (the
-# same two lines `t20-install` meets on an unchanged tree). The apply has
-# installed them; the items' own comparison is what does not converge here.
-assert_exit 1
-assert_stderr_has "guarden's programs are installed root-owned"
-assert_stderr_has "guarden's module definitions are installed"
+assert_exit 0
 
 # podman is the machine the build runs on: its absence is the name of a
 # failure, not a failure mode of the verb.
