@@ -384,5 +384,5 @@ def _boolean(value: str, path: Path, number: int) -> bool:
     if lowered in ("false", "no"):
         return False
     raise errors.GuardenError(
-        f"{path}:{number}: the annotation is {value!r}, which is neither true nor false"
+        f"{path}:{number}: the annotation is neither true nor false"
     )

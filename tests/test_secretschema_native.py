@@ -35,6 +35,11 @@ def loads(text: str, name: str = "probe"):
 
 
 class NativeFormTest(unittest.TestCase):
+    def test_a_bad_comment_annotation_is_refused_without_its_value(self) -> None:
+        with self.assertRaises(errors.GuardenError) as caught:
+            loads("// A\n// @required=hunter2\n")
+        self.assertNotIn("hunter2", str(caught.exception))
+
     def test_native_declarations_with_mixed_decorators(self) -> None:
         schema = loads(
             "# @defaultSensitive=false\n"
