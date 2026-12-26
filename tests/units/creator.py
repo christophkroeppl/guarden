@@ -30,6 +30,9 @@ class CreatorTest(unittest.TestCase):
         self.assertEqual(creator.validate_port("65535"), 65535)
         bad = [
             ("bad name", creator.validate_name, ["my/app", "my..app", "MyApp", ""]),
+            ("bad volume", creator.validate_volume, ["data/x", "Data"]),
+            ("bad key", creator.validate_key, ["1PASSWORD", "DB-PASSWORD"]),
+            ("bad image", creator.validate_image, ["-rf", "../etc/passwd", "img;rm x"]),
             ("bad port", creator.validate_port, ["0", "65536", "http", ""]),
         ]
         for protects, fn, values in bad:

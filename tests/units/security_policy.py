@@ -79,10 +79,12 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="non-root: guarden allowlist only, others refused"):
             pw = SimpleNamespace(pw_uid=997)
             rows = [(997, "weedr service ingest", True), (997, "weedr service purge", False),
-                    (998, "weedr service ingest", False)]
+                    (998, "weedr service ingest", False), (0, "weedr service purge", True),
+                    (0, "weedr service ingest", True)]
             for euid, verb, allowed in rows:
+                env = {"SUDO_UID": "998"} if euid == 0 else {}
                 with self.subTest(euid=euid, verb=verb):
-                    with mock.patch.dict(os.environ, {}, clear=True), \
+                    with mock.patch.dict(os.environ, env, clear=True), \
                          mock.patch.object(os, "geteuid", return_value=euid), \
                          mock.patch("pwd.getpwnam", return_value=pw):
                         if allowed:
@@ -112,11 +114,13 @@ class SecurityPolicyTest(unittest.TestCase):
                         service.refuse_foreign_project(*args, registered=registered)
 
     def test_poke_pair_binding_and_callers(self):
-        for pair in ("../tmp/evil@9f2c1ab", "/tmp/evil@9f2c1ab", "myapp@.."):
+        pairs = [("../tmp/evil@9f2c1ab", "is not a name"), ("/tmp/evil@9f2c1ab", "is not a name"),
+                 ("myapp@..", "is not that")]
+        for pair, fragment in pairs:
             with self.subTest(protects="mutator refuses path-as-project", pair=pair):
                 with self.assertRaises(errors.GuardenError) as caught:
                     service.parse_from(["poke", pair], "ingest")
-                self.assertTrue("is not a name" in str(caught.exception) or pair == "myapp@..")
+                self.assertIn(fragment, str(caught.exception))
             with self.subTest(protects="furrow refuses path-as-project", pair=pair):
                 with self.assertRaises(errors.GuardenError):
                     furrow._poke(["poke", pair], None, True, "svc")

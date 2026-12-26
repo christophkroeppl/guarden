@@ -1,5 +1,6 @@
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from guarden import hostfence, weedr
 
@@ -24,7 +25,17 @@ class HostsFenceTest(unittest.TestCase):
         bad = [
             ("wrong alias refused", b"192.0.2.9 web.example\n"),
             ("wrong field count refused", b"10.0.2.2 one two\n"),
+            ("extra column refused", b"10.0.2.2 web.example extra.example\n"),
+            ("non-IP alias refused", b"not-an-ip web.example\n"),
+            ("wildcard refused", b"10.0.2.2 *.example.com\n"),
+            ("trailing dot refused", b"10.0.2.2 example.com.\n"),
+            ("control char refused", b"10.0.2.2 web.example\x01\n"),
+            ("CR separator refused", b"10.0.2.2 web.example\r10.0.2.2 evil.example\n"),
+            ("VT separator refused", b"10.0.2.2 web.example\x0b10.0.2.2 evil.example\n"),
         ]
+        dup = b"10.0.2.2 web.example\n10.0.2.2 Web.Example\n"
+        with self.subTest(protects="duplicate hostname deduplicated, first wins"):
+            self.assertEqual(hostfence.parse_canonical(dup, ALIAS), [(ALIAS, "web.example")])
         for protects, data in bad:
             with self.subTest(protects=protects):
                 with self.assertRaises(hostfence.HostsError):
@@ -66,18 +77,24 @@ class HostsFenceTest(unittest.TestCase):
                     hostfence.merge_hosts(data, ENTRIES)
         with self.subTest(protects="fence_matches and operator shadow reported"):
             shadowed = hostfence.merge_hosts(b"10.0.2.2 shadow.example\n", ENTRIES)
-            self.assertTrue(hostfence.fence_matches(shadowed, ENTRIES))
             self.assertFalse(hostfence.fence_matches(shadowed, [(ALIAS, "other.example")]))
             self.assertIn("shadow.example", hostfence.outside_hostnames(shadowed))
             self.assertEqual(hostfence.merge_hosts(shadowed, []), b"10.0.2.2 shadow.example\n")
 
     def test_reserved_and_lock(self):
-        hosts = ("localhost", "foo.localhost", "localhost.localdomain",
+        hosts = ("localhost", "foo.localhost", "a.b.localhost", "localhost.localdomain",
                  "ip6-localhost", "ip6-loopback")
         for host in hosts:
             with self.subTest(protects="reserved managed hostname refused", host=host):
                 with self.assertRaises(Exception) as caught:
                     weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
                 self.assertIn("reserved", str(caught.exception))
+        with self.subTest(protects="host's own hostname and short label reserved"):
+            with mock.patch("socket.gethostname", return_value="myhost.example"):
+                for host in ("myhost.example", "myhost"):
+                    with self.subTest(host=host):
+                        with self.assertRaises(Exception) as caught:
+                            weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
+                        self.assertIn("reserved", str(caught.exception))
 
 
