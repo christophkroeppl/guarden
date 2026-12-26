@@ -70,7 +70,13 @@ def http(c):
     return out if rc == 0 else f"error rc={rc} curl {port}: {ev(err, out)}"
 
 def wait_http(c, needle, timeout=180):
-    return c.wait_for(lambda: http(c) if needle in http(c) else None, timeout=timeout) or http(c)
+    seen = {}
+
+    def probe():
+        seen["body"] = http(c)
+        return seen["body"] if needle in seen["body"] else None
+
+    return c.wait_for(probe, timeout=timeout) or seen.get("body") or http(c)
 
 def pin_marked(c, number):
     rc, out, err = c.vm.run(["snapper", "--machine-readable", "json", "--config",
@@ -240,9 +246,13 @@ def after_reboot(c):
     rc, names, err = c.vm.run(f"runuser -u {SVC} -- env HOME={HOME}/home "
                               f"XDG_RUNTIME_DIR=/run/user/{uid} podman ps "
                               f"--format {{{{.Names}}}}", timeout=120)
-    symptom24 = rc == 0 and f"{SVC}-web" not in names
+    unit_ac = c.vm.run(["systemctl", "--user", "--machine", f"{SVC}@", "is-active",
+                        "web.service"], timeout=60)
+    symptom24 = (rc == 0 and f"{SVC}-web" not in names
+                 and unit_ac[1].strip() != "active")
     c.check("service answers v2 after reboot unaided (#24)", "version=v2" in text,
-            f"{ev(text)} containers={ev(names, err)}",
+            f"{ev(text)} containers={ev(names, err)} "
+            f"unit_active_rc={unit_ac[0]} out={unit_ac[1].strip()!r}",
             defect="#24: service unit enabled but container absent after reboot"
             if symptom24 else None)
     rc, out, err = c.vm.run("iptables-legacy-save 2>/dev/null || iptables-save", timeout=120)
