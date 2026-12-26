@@ -7,7 +7,7 @@ import time
 import kit
 from kit import HOST_TOML, cat, ev, local_run, poke, reg, tree, wait_body
 
-R, setup_host, grant_project = kit.R, kit.setup_host, kit.grant_project
+R, setup_host = kit.R, kit.setup_host
 HOME = "/var/lib/guarden/services/"
 SHOP, TUN, TCP, PROT = "shop-staging", "tunapp-staging", "tcpapp-staging", "protapp-staging"
 EDGE = "traefik-production"
@@ -232,15 +232,17 @@ def edge_http(c):
                               f"staging.web:80:{c.vm.addr}", "http://staging.web/"], timeout=60)
     after = nat_count(c, 80, ep["web"])
     first = out.splitlines()[0] if out.splitlines() else ""
+    code301 = first.split()[1] if len(first.split()) > 1 else ""
     c.check("off-box http reaches edge via PREROUTING DNAT (counter moves), 301 to https",
-            rc == 0 and "301" in first and "https://staging.web/" in out
+            rc == 0 and code301 == "301" and "https://staging.web/" in out
             and after > before, f"rc={rc} dnat80 {before}->{after} {ev(out, err)}")
     rc, out, err = local_run(["curl", "-s", "-i", "-m", "12", "--resolve",
                               f"nosuchhost.invalid:80:{c.vm.addr}", "http://nosuchhost.invalid/"],
                              timeout=60)
     first2 = out.splitlines()[0] if out.splitlines() else ""
+    code301b = first2.split()[1] if len(first2.split()) > 1 else ""
     c.check("unclaimed host on http entrypoint redirects to its own name (no route match claimed)",
-            "301" in first2 and "https://nosuchhost.invalid/" in out, ev(out, err))
+            code301b == "301" and "https://nosuchhost.invalid/" in out, ev(out, err))
 
 
 def tls(c):
@@ -260,14 +262,20 @@ def tls(c):
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{SHOP}.yml")
     unit = cat(c, f"{HOME}{EDGE}/home/.config/containers/systemd/traefik.container")
     nat = cat(c, "/etc/guarden/firewall/20-ingress-nat.conf")
-    c.check("websecure router carries ACME resolver, no warpsecure in public file; http3 wired",
+    http3_supported = "nghttp3" in local_run(["curl", "--version"], timeout=30)[1]
+    c.check("websecure router carries ACME resolver, no warpsecure in public file"
+            + ("; http3 wired" if http3_supported else ""),
             "certResolver: le" in dyn and "warpsecure" not in dyn
             and "--entrypoints.websecure.http3" in unit
             and "proto udp dport 443 DNAT" in nat, ev(dyn, unit, nat))
-    rc3, out3, err3 = local_run(["curl", "--http3-only", "-sk", "-m", "8", "--resolve",
-                                 f"staging.web:443:{c.vm.addr}", "https://staging.web/"],
-                                timeout=60)
-    print(f"http3 attempt rc={rc3}: {ev(out3, err3)}", flush=True)
+    if http3_supported:
+        rc3, out3, err3 = local_run(
+            ["curl", "--http3-only", "-sk", "-o", "/dev/null", "-w", "%{http_code}",
+             "-m", "12", "--resolve", f"staging.web:443:{c.vm.addr}",
+             "https://staging.web/"], timeout=60)
+        c.check("http3 probe reaches websecure route without creds (401)",
+                rc3 == 0 and out3.strip() == "401", f"rc={rc3} code={out3.strip()} "
+                f"{ev(err3)}")
 
 
 def tunnel(c):
@@ -314,11 +322,23 @@ def tunnel(c):
     arc, aout, aerr = c.vm.run("printf '10.0.2.2 junk.invalid\\n' >> "
                                "/var/lib/guarden/tunnel/hosts", timeout=30)
     c.must(arc == 0, f"append junk tunnel host rc={arc}: {ev(aout, aerr)}")
+    conn_before = conn_ts()
     roots_sync(c, "hosts-only roots sync")
-    time.sleep(2)
+    stable_from = [None]
+
+    def stable():
+        if stable_from[0] is None:
+            stable_from[0] = time.time()
+        if ts() == settled and conn_ts() == conn_before \
+                and time.time() - stable_from[0] >= 10:
+            return settled
+        return None
+
+    seen_stable = c.wait_for(stable, timeout=60)
     c.check("identical/hosts-only sync does not trigger connector restart",
-            ts() == settled,
-            f"settled={settled} now={ts()} connector_ts={conn_ts()}")
+            seen_stable is not None and ts() == settled and conn_ts() == conn_before,
+            f"settled={settled} now={ts()} connector_before={conn_before} "
+            f"connector_now={conn_ts()}")
     tconf = cat(c, "/var/lib/guarden/tunnel/config.yml")
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{TUN}.yml")
     tunpub = pubs(c, TUN)["web"]
@@ -385,7 +405,13 @@ def tunnel(c):
             and "alice@example.com" in pol.get("include_emails", []), f"{ev(out, err)} {pol}")
     if issued:
         R(c, ["weedr", "share", "revoke", issued.group(1)], "share revoke", timeout=120)
-    c.check("share issue/revoke left ssh guard byte-identical", guard() == ssh_before, "")
+    guard_after = guard()
+    guard_diff = ([f"+{ln}" for ln in guard_after.splitlines()
+                   if ln not in ssh_before.splitlines()]
+                  + [f"-{ln}" for ln in ssh_before.splitlines()
+                     if ln not in guard_after.splitlines()])
+    c.check("share issue/revoke left ssh guard byte-identical",
+            guard_after == ssh_before, f"changed={guard_diff[:6]}")
     slice_text = cat(c, f"/var/lib/guarden/shared/{SHOP}/routes.toml")
     c.check("edge app keeps edge posture after tunnel promotion beside it",
             'destination = "edge"' in slice_text, ev(slice_text))
@@ -412,15 +438,21 @@ def auth(c):
     c.check("rotation rewrites htpasswd entry to new value, one line",
             entry2 == f"{SHOP}:{sha1_entry('s4-rotated-pw')}" and "rotated" not in entry2, entry2)
 
+    seen_new = {}
+
     def new_works():
-        return client_code(c, "staging.web", creds=f"{SHOP}:s4-rotated-pw") == "200"
+        seen_new["code"] = client_code(c, "staging.web", creds=f"{SHOP}:s4-rotated-pw")
+        return seen_new["code"] == "200"
+
     ok = c.wait_for(new_works, timeout=90)
     old_code = client_code(c, "staging.web", creds=f"{SHOP}:{pw}")
-    c.check("rotated login works at edge, old login 401",
-            bool(ok) and old_code == "401", f"new_ok={ident(ok)} old_code={old_code}",
+    c.check("rotated login works at edge",
+            bool(ok), f"new_code={seen_new.get('code')} old_code={old_code}",
             defect="rotated basic-auth login is rejected at the edge although blob and "
                    "htpasswd entry agree on the new value (see report)"
             if not ok else None)
+    c.check("old login refused after rotation", old_code == "401",
+            f"old_code={old_code}")
     R(c, ["weedr", "basicauth", "off", SHOP], "basicauth off", timeout=120)
     roots_sync(c, "roots sync after basicauth off")
     ok = c.wait_for(lambda: client_code(c, "staging.web") == "200", timeout=90)
@@ -434,7 +466,7 @@ def auth(c):
     R(c, ["weedr", "basicauth", "on", SHOP], "basicauth back on", timeout=120)
     roots_sync(c, "roots sync after basicauth on")
     c.check("basicauth restored: no-creds 401 again",
-            c.wait_for(lambda: client_code(c, "staging.web") == "401", timeout=90) is not None, "")
+            bool(c.wait_for(lambda: client_code(c, "staging.web") == "401", timeout=90)), "")
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{PROT}.yml")
     authfile = cat(c, "/var/lib/guarden/edge/dynamic/_guarden-forward-auth.yml")
     code, body, _ = client(c, "staging.web.example.com")
@@ -458,8 +490,9 @@ def tcp(c):
     ep = pubs(c, EDGE)
     slot = ep.get("tcp0")
     app = pubs(c, TCP)["web"]
+    c.must(slot, f"edge registry allocates no tcp0 slot publication: {ev(reg(c, EDGE))}")
     rc, out, err = local_run(["curl", "-s", "-m", "6", f"http://{c.vm.addr}:1080/"], timeout=60)
-    c.check("unclaimed slot port from client refused", rc != 0 and slot,
+    c.check("unclaimed slot port from client refused (curl 28, firewall drops)", rc == 28,
             f"rc={rc} slotpub={slot} {ev(out, err)}")
     R(c, ["weedr", "tcp", "open", TCP, "socks", "tcp0"], "tcp claim tcp0", timeout=300)
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
@@ -479,7 +512,8 @@ def tcp(c):
             "tcp:" in dyn and "tcp0" in dyn and "HostSNI" in dyn
             and f"{TCP}:{app}" in dyn and "Host(`" not in dyn, ev(dyn))
     rc, out, err = local_run(["curl", "-s", "-m", "6", f"http://{c.vm.addr}:1081/"], timeout=60)
-    c.check("second slot stays unclaimed and refused", rc != 0, f"rc={rc} {ev(out, err)}")
+    c.check("second slot stays unclaimed and refused (curl 28)", rc == 28,
+            f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "port", "open", TCP, "8080/tcp"], timeout=120)
     c.check("direct port grant on tcp-routed container refused rc=2",
             rc == 2, f"rc={rc} {ev(out, err)}")
@@ -489,8 +523,8 @@ def port_grant(c):
     pub = pubs(c, SHOP)["web"]
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     rc, out, err = local_run(["curl", "-s", "-m", "6", f"http://{c.vm.addr}:8333/"], timeout=60)
-    c.check("pending port request installs nothing: client refused, no DNAT",
-            rc != 0 and "dport 8333 DNAT" not in conf, f"rc={rc} {ev(out, err)}")
+    c.check("pending port request installs nothing: client refused (curl 28), no DNAT",
+            rc == 28 and "dport 8333 DNAT" not in conf, f"rc={rc} {ev(out, err)}")
     thread, box = kit.spawn(lambda: next_poke(c, "main", shop_tree("v2g")))
     rc, out, err = c.vm.run(["weedr", "port", "open", SHOP, "8333/tcp"], timeout=300)
     poke_result = kit.finish_thread(c, thread, box, 900, "concurrent deploy")
@@ -500,7 +534,9 @@ def port_grant(c):
     c.check("port open during concurrent deploy survives: grant and retention seed present",
             rc == 0 and poke_rc == 0 and "8333" in overrides and "keep_last" in overrides
             and f"dport 8333 DNAT to 127.0.0.1:{pub}" in conf,
-            f"open_rc={rc} poke_rc={poke_rc} {ev(out, err)} {ev(overrides)}")
+            f"open_rc={rc} poke_rc={poke_rc} {ev(out, err)} "
+            f"poke={ev(poke_result[1], poke_result[2]) if poke_result else 'none'} "
+            f"{ev(overrides)}")
     code, body, _ = client(c, "bogus.invalid", port=8333)
     c.check("granted port dials service directly bypassing edge (bogus host still 200)",
             code == "200" and "version=v2g" in body, f"code={code} {ev(body)}")
@@ -570,18 +606,20 @@ def isolation(c):
     rc, out, err = exec_sh([], "wget -qO- http://127.0.0.1:8333/")
     c.check("control: container reaches own service on pod port", rc == 0 and "version=v2g" in out,
             f"rc={rc} {ev(out, err)}")
-    rc, out, err = exec_sh([], "timeout 6 wget -qO- http://127.0.0.1:22/")
-    c.check("container cannot dial host sshd on loopback", rc != 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = exec_sh([], "wget -T 5 -qO- http://10.0.2.2:22/")
+    c.check("container cannot dial host sshd via gateway (dropped, wget timed out)",
+            rc == 1 and "timed out" in out + err, f"rc={rc} {ev(out, err)}")
     tunpub = pubs(c, TUN)["web"]
-    rc, out, err = exec_sh([], f"timeout 6 wget -qO- http://127.0.0.1:{tunpub}/")
-    c.check("container cannot dial other service publication directly", rc != 0,
+    rc, out, err = exec_sh([], f"wget -T 5 -qO- http://10.0.2.2:{tunpub}/")
+    c.check("container cannot dial other service publication directly (timed out)",
+            rc == 1 and "timed out" in out + err,
             f"rc={rc} tunpub={tunpub} {ev(out, err)}")
     rc, out, err = exec_sh([], "wget -qO- http://example.com/ | head -c 200")
-    c.check("container DNS works (example.com fetched)", rc == 0 and "Example" in out,
+    c.check("container DNS works (example.com fetched)", rc == 0 and "Example Domain" in out,
             f"rc={rc} {ev(out, err)}")
     rc, out, err = exec_sh(["-u", "0"], "wget -qO- http://example.com/ | head -c 200")
-    c.check("uid 0 in container resolves (stub accept)", rc == 0 and "Example" in out,
-            f"rc={rc} {ev(out, err)}")
+    c.check("uid 0 in container resolves (stub accept)",
+            rc == 0 and "Example Domain" in out, f"rc={rc} {ev(out, err)}")
     uid = c.vm.run(["id", "-u", SHOP], timeout=30)[1].strip()
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     c.check("stub resolver accepts udp+tcp rendered for shop uid above deny",
@@ -639,7 +677,8 @@ def reboot(c):
                                 f"staging.web:80:{c.vm.addr}", "http://staging.web/"], timeout=60)
         first = out.splitlines()[0] if out.splitlines() else ""
         seen_http.update(rc=rc, first=first)
-        return "301" in first
+        parts = first.split()
+        return len(parts) > 1 and parts[1] == "301"
 
     def tcp_ok():
         rc, out, _ = local_run(["curl", "-s", "-m", "10", f"http://{c.vm.addr}:1080/"], timeout=60)
