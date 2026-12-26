@@ -67,8 +67,6 @@ from guarden import snapshotid as ids
 ROUTINE = "timeline"
 ON_DEMAND = "number"
 
-SNAPSHOTS_MODE = 0o750
-
 
 @dataclass
 class Plan:
@@ -550,7 +548,7 @@ def _clone(entry: Plan, place: Path, owner: tuple[int, int]) -> None:
     volumes.clone(entry.source_service, entry.volume, entry.number, place, owner)
     snapshots = place / paths.SNAPSHOTS
     servicetree.remove(snapshots)
-    servicetree.create_subvolume(snapshots, (0, 0), SNAPSHOTS_MODE)
+    servicetree.create_subvolume(snapshots, (0, 0), snapper.SNAPSHOTS_MODE)
     payload = place / paths.DATA
     servicetree.make_directory(payload, owner)
     volumes.own(payload, owner)

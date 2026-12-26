@@ -231,6 +231,19 @@ def is_directory(path: Path) -> bool:
 
 
 @_one_line
+def is_regular(path: Path) -> bool:
+    """Whether a regular file is there, asked without following anything."""
+    if ".." in path.parts:
+        return False
+    try:
+        with _parent(path) as (parent, name):
+            info = _stat(parent, name)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return info is not None and stat.S_ISREG(info.st_mode)
+
+
+@_one_line
 def names(path: Path) -> list[str]:
     """A directory's entries, sorted; none when there is no directory there."""
     if not is_directory(path):

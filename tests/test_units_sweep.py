@@ -1,4 +1,4 @@
-"""Stale module-unit sweep and no-checkout installed-file manifest behavior."""
+"""Stale-unit sweep and no-checkout installed-file manifest behavior."""
 
 from __future__ import annotations
 
@@ -70,6 +70,11 @@ class SweepHarness(unittest.TestCase):
         for patch in reversed(self.patches):
             self.addCleanup(patch.stop)
 
+    def _install_instance_units(self, ref: str, stems: list[str]) -> None:
+        directory = self.service_home / ref / ".config" / "containers" / "systemd"
+        for stem in stems:
+            self._write_unit(directory, stem)
+
     def _write_unit(self, directory: Path, name: str, container: str = "") -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"{name}.container"
@@ -123,12 +128,12 @@ class SweepHarness(unittest.TestCase):
                 side_effect=lambda service, *argv: [str(part) for part in argv],
             ),
         ):
-            units._sweep_stale_module_units(
-                self.source,
+            units._sweep_stale_units(
                 "cloudflared-production",
                 ref,
                 record,
                 rendered,
+                set(),
                 [],
             )
         return calls
@@ -161,8 +166,11 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns",
             "cloudflared-production-cloudflared-dns",
         )
+        self._install_instance_units(
+            "alpha", ["cloudflared-production", "cloudflared-dns"]
+        )
         calls = self._run_sweep(instances={"alpha": object()})
-        self.assertFalse(retired_mirror.exists())
+        self.assertTrue(retired_mirror.exists())
         self.assertFalse(stale.exists())
         self.assertTrue(current_mirror.exists())
         stops = [call for call in calls if "systemctl" in call and "stop" in call]
@@ -177,17 +185,7 @@ class SweepHarness(unittest.TestCase):
             ),
             stops,
         )
-        self.assertIn(
-            (
-                "systemctl",
-                "--user",
-                "--machine",
-                "cloudflared-production@",
-                "stop",
-                "cloudflared-dns-alpha.service",
-            ),
-            stops,
-        )
+        self.assertFalse(any("cloudflared-dns-alpha.service" in call for call in stops))
         self.assertFalse(any("cloudflared-production-alpha.service" in call for call in stops))
 
     def test_base_render_preserves_all_current_instance_mirrors(self) -> None:
@@ -201,6 +199,8 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns",
             "cloudflared-production-cloudflared-dns",
         )
+        for ref in refs:
+            self._install_instance_units(ref, ["cloudflared-production"])
         calls = self._run_sweep(instances={ref: object() for ref in refs})
         self.assertFalse(stale.exists())
         for name in mirrors:
@@ -218,6 +218,13 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-dns-alpha",
             "cloudflared-production-cloudflared-dns",
         )
+        self._install_instance_units("alpha", ["cloudflared-production"])
+        self._write_unit(
+            self.service_home / "alpha" / ".config" / "containers" / "systemd",
+            "cloudflared-dns",
+            "cloudflared-production-cloudflared-dns",
+        )
+        self._install_instance_units("x-alpha", ["cloudflared-production"])
         self._run_sweep(
             ref="alpha",
             instances={"alpha": object(), "x-alpha": object()},
@@ -225,6 +232,83 @@ class SweepHarness(unittest.TestCase):
         self.assertTrue(alpha_mirror.exists())
         self.assertTrue(other_mirror.exists())
         self.assertFalse(stale.exists())
+
+    def test_base_unit_ending_in_ref_survives_instance_sweep(self) -> None:
+        base = self._write_unit(self.unit_dir, "worker-api")
+        self._install_instance_units("api", ["cloudflared-production"])
+        mirror = self._write_unit(self.unit_dir, "cloudflared-production-api")
+        calls = self._run_sweep(ref="api", instances={"api": object()})
+        self.assertTrue(base.exists())
+        self.assertTrue(mirror.exists())
+        self.assertFalse(any("worker-api.service" in call for call in calls))
+
+    def test_base_unit_colliding_with_preview_entry_is_refused(self) -> None:
+        self._install_instance_units("api", ["web"])
+        record = SimpleNamespace(uid=1, instances={"api": object()})
+        with self.assertRaises(errors.GuardenError) as caught:
+            units._refuse_collisions(
+                "cloudflared-production", None, record, {"web-api.container"}, set()
+            )
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("web-api", caught.exception.message)
+        self.assertIn("api", caught.exception.message)
+
+    def test_preview_entry_colliding_with_base_unit_is_refused(self) -> None:
+        self._write_unit(self.unit_dir, "web-api")
+        self._install_instance_units("api", ["other"])
+        record = SimpleNamespace(uid=1, instances={"api": object()})
+        with self.assertRaises(errors.GuardenError) as caught:
+            units._refuse_collisions(
+                "cloudflared-production", "api", record, {"web.container"}, set()
+            )
+        self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("web-api", caught.exception.message)
+        self.assertIn("web.container", caught.exception.message)
+
+    def test_base_sweep_leaves_old_source_file_naming_a_preview_entry(self) -> None:
+        self._install_instance_units("alpha", ["cloudflared-production"])
+        source_file = self._write_unit(
+            self.service_home / ".guarden" / "quadlet", "cloudflared-production-alpha"
+        )
+        stale = self._write_unit(self.unit_dir, "cloudflared-dns")
+        calls = self._run_sweep(instances={"alpha": object()})
+        self.assertTrue(source_file.exists())
+        self.assertFalse(stale.exists())
+        self.assertFalse(
+            any("cloudflared-production-alpha.service" in call for call in calls)
+        )
+
+    def test_dropped_unit_does_not_remove_other_instances_mirror(self) -> None:
+        mirror = self._write_unit(self.unit_dir, "web-x-alpha")
+        self._install_instance_units("x-alpha", ["web"])
+        self._install_instance_units("alpha", ["web-x"])
+        self._run_sweep(
+            ref="alpha",
+            instances={"alpha": object(), "x-alpha": object()},
+        )
+        self.assertTrue(mirror.exists())
+
+    def test_stale_mirror_is_removed_before_the_instances_own_file(self) -> None:
+        own = self._write_unit(
+            self.service_home / "alpha" / ".config" / "containers" / "systemd",
+            "cloudflared-dns",
+            "cloudflared-production-cloudflared-dns",
+        )
+        mirror = self._write_unit(
+            self.unit_dir,
+            "cloudflared-dns-alpha",
+            "cloudflared-production-cloudflared-dns",
+        )
+        removed: list[Path] = []
+        real_remove = units.servicetree.remove
+
+        def recording(path):
+            removed.append(path)
+            return real_remove(path)
+
+        with mock.patch.object(units.servicetree, "remove", side_effect=recording):
+            self._run_sweep(ref="alpha", instances={"alpha": object()})
+        self.assertLess(removed.index(mirror), removed.index(own))
 
     def test_instance_render_translates_to_instance_unit_stems(self) -> None:
         ref = "alpha"
@@ -341,12 +425,12 @@ class SweepHarness(unittest.TestCase):
                 side_effect=lambda service, *argv: [str(part) for part in argv],
             ),
         ):
-            units._sweep_stale_module_units(
-                self.source,
+            units._sweep_stale_units(
                 "cloudflared-production",
                 None,
                 record,
                 {"cloudflared-production.container"},
+                set(),
                 [],
             )
         self.assertFalse(any("systemctl" in call and "restart" in call for call in calls))
@@ -359,7 +443,7 @@ class SweepHarness(unittest.TestCase):
         )
         with self.assertRaises(errors.GuardenError) as caught:
             self._run_sweep(ps_results=[_result(ok=False, stderr="podman broken", code=125)])
-        self.assertIn("podman could not verify", caught.exception.message)
+        self.assertIn("podman could not list", caught.exception.message)
         self.assertIn("podman broken", caught.exception.message)
 
 

@@ -36,6 +36,7 @@ from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 LOCK_ORDER = (
     "modules",
     "projects",
+    "render-*",
     "deploy-*",
     "record-*",
     "overrides",
@@ -64,6 +65,8 @@ _held = _Held()
 def _rank(name: str) -> int:
     if name in LOCK_ORDER:
         return LOCK_ORDER.index(name)
+    if name.startswith("render-"):
+        return LOCK_ORDER.index("render-*")
     for family in ("deploy-", "record-"):
         if name.startswith(family):
             return LOCK_ORDER.index(f"{family}*")

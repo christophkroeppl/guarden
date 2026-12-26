@@ -37,6 +37,27 @@ class InstanceAdminDropinTest(unittest.TestCase):
         self.service = "dropin-preview"
         self.ref = "feature/x"
         self.escaped = "feature\\x2fx"
+        self.instance_dir = (
+            self.tmp
+            / "services"
+            / self.service
+            / "home"
+            / self.escaped
+            / ".config"
+            / "containers"
+            / "systemd"
+        )
+        self.instance_dir.mkdir(parents=True)
+        (self.instance_dir / "app.container").write_text(
+            "[Container]\nImage=example\n", encoding="utf-8"
+        )
+        patches = [
+            mock.patch.object(paths, "SERVICES", self.tmp / "services"),
+            mock.patch.object(units, "unit_dir", return_value=self.instance_dir),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def _admin_root(self) -> Path:
         root = self.tmp / "admin" / str(self.uid)

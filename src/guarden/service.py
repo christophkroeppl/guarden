@@ -64,6 +64,7 @@ from guarden import (
     volumes,
 )
 from guarden import config as config_mod
+from guarden import credentials as credentials_mod
 from guarden import firewall as firewall_mod
 from guarden import hosttool as hosttool_mod
 from guarden import manifest as manifest_mod
@@ -497,6 +498,24 @@ def _create(
         if set(_wanted(manifest, source)) != set(existing.publication):
             converged = False
     if check:
+        if not converged and existing is not None:
+            with conf.lock(f"render-{resolved.name}"), _render_source(
+                directory,
+                resolved.track.name,
+                [entry.source for entry in manifest.config_files],
+            ) as staged:
+                if one_service:
+                    _flatten_one_service(
+                        staged, tree, shipped, resolved.track.name, domain=config.domain
+                    )
+                out = units.render_units(staged, resolved.name, resolved.escaped_ref)
+                units._refuse_collisions(
+                    resolved.name,
+                    resolved.escaped_ref,
+                    existing,
+                    {path.name for path in (out / "units").glob("*.container")},
+                    {path.name for path in (out / "units").glob("*.pod")},
+                )
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
         return outcome, None
@@ -525,6 +544,20 @@ def _create(
         [],
     )
     outcome.warnings += label_warnings
+
+    if existing is not None:
+        cleared = False
+        if resolved.escaped_ref:
+            instance = existing.instances.get(resolved.escaped_ref)
+            if instance is not None and instance.source_hash is not None:
+                instance.source_hash = None
+                cleared = True
+        elif existing.source_hash is not None:
+            existing.source_hash = None
+            cleared = True
+        if cleared:
+            with conf.lock("registry"):
+                registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
 
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
     outcome.uid = identity.uid
@@ -561,8 +594,8 @@ def _create(
     if source.kind == "poke" and source.sha and not resolved.escaped_ref:
         record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
-    if source_hash and not resolved.escaped_ref:
-        record.source_hash = source_hash
+    if not resolved.escaped_ref:
+        record.source_hash = None
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
@@ -582,8 +615,8 @@ def _create(
 
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         previews.register(resolved, record, now)
-    if source_hash and resolved.escaped_ref:
-        record.instances[resolved.escaped_ref].source_hash = source_hash
+    if resolved.escaped_ref and resolved.escaped_ref in record.instances:
+        record.instances[resolved.escaped_ref].source_hash = None
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
@@ -614,15 +647,20 @@ def _create(
     )
 
     outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
+    credentials_mod.materialise(resolved.name)
     _save_urls(record, manifest, resolved.escaped_ref or "")
 
     def install() -> list[str]:
-        with _render_source(directory, resolved.track.name) as staged:
+        with _render_source(
+            directory, resolved.track.name, [entry.source for entry in manifest.config_files]
+        ) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
                 )
-            return units.install(staged, resolved.name, resolved.escaped_ref)
+            return units.install(
+                staged, resolved.name, resolved.escaped_ref, source_hash or None
+            )
 
     return outcome, install if source.kind != "module" else None
 
@@ -847,6 +885,7 @@ def create_service(
         )
         _ensure_admin_units(identity.uid)
 
+        credentials_mod.materialise(resolved.name)
         with conf.lock("registry"):
             registry.save(record, root_owner)
 
@@ -1116,7 +1155,9 @@ def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
     schema: set[str] = set()
     variables: dict[str, set[str]] = {}
     for root, document in zip(roots, documents, strict=True):
-        with _render_source(root, environment) as staged:
+        with _render_source(
+            root, environment, [entry.source for entry in document.config_files]
+        ) as staged:
             inputs = [staged / ".guarden", staged / "compose.yaml"]
             inputs += [staged / document.schema] if document.schema else []
             for source in inputs:
@@ -1221,6 +1262,15 @@ def _converged(
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
     if declared != {volume.name: volume.kind for volume in record.volumes.values()}:
+        return False
+    if any(
+        not servicetree.is_directory(
+            paths.volume(record.service, volumes.SUBVOLUME, volume, resolved.escaped_ref)
+            / paths.SNAPSHOTS
+        )
+        or volumes.snapshots_planted(record.service, volume, resolved.escaped_ref)
+        for volume in manifest.state
+    ):
         return False
     return all(
         record.volumes[vol].config == paths.snapper_config(resolved.name, vol, resolved.escaped_ref)
@@ -1880,7 +1930,9 @@ def _refuse_links(paths_read: Iterable[Path]) -> None:
 
 
 @contextmanager
-def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
+def _render_source(
+    directory: Path, environment: str | None, config_files=()
+) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1933,17 +1985,30 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     which is what `_reap_staging` takes over — best effort, and on the terms
     its own docstring states.
     """
-    if paths.SERVICES not in directory.parents:
+    sources = [Path(source) for source in config_files]
+    if paths.SERVICES in directory.parents:
+        relative = directory.relative_to(paths.SERVICES)
+        parent = paths.RENDER_SOURCE / relative.parts[0]
+        home = paths.SERVICES / relative.parts[0] / "home"
+        try:
+            app_relative = directory.relative_to(home)
+        except ValueError:
+            home = directory
+            app_relative = Path(".")
+    elif paths.STAGING in directory.parents:
+        parent = paths.RENDER_SOURCE / "staged"
+        home = secretschema._tree(directory / ".guarden" / "service.yml", None)
+        app_relative = directory.relative_to(home)
+    else:
         yield directory
         return
-    relative = directory.relative_to(paths.SERVICES)
-    parent = paths.RENDER_SOURCE / relative.parts[0]
-    home = paths.SERVICES / relative.parts[0] / "home"
-    try:
-        app_relative = directory.relative_to(home)
-    except ValueError:
-        home = directory
-        app_relative = Path(".")
+    schema_texts: dict[Path, str] = {}
+    schema = _schema_in(directory, environment)
+    if schema is not None:
+        schema_texts = {
+            source.relative_to(home): text
+            for source, text in secretschema.sources(schema, root=home).items()
+        }
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
@@ -1956,13 +2021,22 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)
                 )
+        staged_dirs: set[Path] = set()
+        for source in sources:
+            if source.parent in staged_dirs:
+                continue
+            staged_dirs.add(source.parent)
+            for name in servicetree.names(directory / source.parent):
+                candidate = source.parent / name
+                if servicetree.is_regular(directory / candidate):
+                    servicetree.copy(
+                        directory / candidate, stage / app_relative / candidate, (0, 0)
+                    )
         _refuse_links([stage, *sorted(stage.rglob("*"))])
-        schema = _schema_in(directory, environment)
-        if schema is not None:
-            for source, text in secretschema.sources(schema, root=home).items():
-                target = stage / source.relative_to(home)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(text.encode())
+        for relative_source, text in schema_texts.items():
+            target = stage / relative_source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode())
         for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage / app_relative
@@ -2821,7 +2895,16 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root, record.environment) as staged:
+            try:
+                entries = [
+                    entry.source
+                    for entry in manifest_mod.read(
+                        _manifest_in(root, record.environment)
+                    ).config_files
+                ]
+            except errors.GuardenError:
+                entries = []
+            with _render_source(root, record.environment, entries) as staged:
                 yield staged
             return
     raise errors.GuardenError(
