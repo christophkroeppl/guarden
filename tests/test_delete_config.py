@@ -41,6 +41,14 @@ class DeleteConfigTest(unittest.TestCase):
             volumes.delete_config("shop", "data", (1000, 1000))
         give_back.assert_called_once()
 
+    def test_a_planted_snapshots_does_not_pass_for_snappers_own(self) -> None:
+        with tempfile.TemporaryDirectory() as held:
+            planted = Path(held) / ".snapshots"
+            self.assertFalse(volumes._made_by_snapper(planted))
+            planted.symlink_to("/")
+            self.assertFalse(volumes._made_by_snapper(planted))
+        self.assertTrue(volumes._made_by_snapper(Path("/usr")))
+
 
 if __name__ == "__main__":
     unittest.main()

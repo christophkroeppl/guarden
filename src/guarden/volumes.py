@@ -23,6 +23,7 @@ workload and volume names may both contain `-`.
 
 from __future__ import annotations
 
+import stat
 from dataclasses import dataclass
 
 from guarden import conf, errors, paths, servicetree, snapper, tool
@@ -127,7 +128,7 @@ def create_state(
     if not snapper.configuration_exists(config):
         with servicetree.directory(target) as held:
             tool.run(["snapper", "--config", config, "create-config", str(target)])
-            if not (held / paths.SNAPSHOTS).is_dir():
+            if not _made_by_snapper(held / paths.SNAPSHOTS):
                 raise errors.GuardenError(
                     f"snapper made the configuration {config} somewhere other than {target}: "
                     f"the volume was replaced while it ran",
@@ -137,6 +138,15 @@ def create_state(
         tool.run(["snapper", "--config", config, "set-config", f"{key}={value}"])
     _payload(name, vol, owner, escaped_ref)
     return config
+
+
+def _made_by_snapper(snapshots) -> bool:
+    """The service can put a link or a directory of its own there, never one of root's."""
+    try:
+        info = snapshots.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == 0
 
 
 def _payload(
