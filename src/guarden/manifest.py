@@ -215,7 +215,8 @@ class Build:
     `context` and `dockerfile` are relative to the service's tree; the build
     resolves them inside it and refuses an escape. `args` are the Containerfile's
     build arguments -- the market among them -- because a value baked at build
-    time cannot be changed by the container environment.
+    time cannot be changed by the container environment. A context that is a link, or
+    is reached through one, is refused.
     """
 
     container: str

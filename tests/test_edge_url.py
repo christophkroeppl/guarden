@@ -377,6 +377,7 @@ class PlantTest(unittest.TestCase):
              mock.patch.object(service.paths, "manifest_in_home",
                                return_value=Path(directory) / "service.yml"), \
              mock.patch.object(service, "units_dir", return_value=Path(directory)), \
+             mock.patch.object(service.paths, "SERVICES", Path(directory)), \
              mock.patch.object(service.paths, "service_home", return_value=Path(directory)), \
              mock.patch.object(service.units, "owner_of",
                                return_value=(os.getuid(), os.getgid())), \
@@ -637,6 +638,7 @@ class RecordLockTest(unittest.TestCase):
 class InstalledEnvironmentTest(unittest.TestCase):
     def test_only_a_regular_file_is_read(self):
         with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(service.paths, "SERVICES", Path(directory)), \
              mock.patch.object(service, "units_dir", return_value=Path(directory)):
             path = Path(directory) / render.ENV_FILE
             self.assertEqual(service._installed_environment(CONSUMER), "")
@@ -656,6 +658,43 @@ class InstalledEnvironmentTest(unittest.TestCase):
             finally:
                 signal.alarm(0)
                 os.close(writer)
+
+    def test_a_link_above_the_file_is_neither_read_nor_written_through(self):
+        for planted in ("before the read", "after the read"):
+            with self.subTest(planted), tempfile.TemporaryDirectory() as directory:
+                services, outside = Path(directory) / "services", Path(directory) / "outside"
+                unit_dir = services / CONSUMER / "systemd"
+                unit_dir.mkdir(parents=True)
+                outside.mkdir()
+                for place in (unit_dir, outside):
+                    (place / render.ENV_FILE).write_text("DB_PORT=1\n")
+
+                def plant(place=unit_dir, target=outside):
+                    place.rename(place.with_name("kept"))
+                    place.symlink_to(target)
+
+                def ports(held, late=planted.startswith("after"), plant=plant):
+                    if late:
+                        read = service._installed_environment
+
+                        def reads(name):
+                            text = read(name)
+                            plant()
+                            return text
+                        self.enterContext(
+                            mock.patch.object(service, "_installed_environment", reads))
+                    else:
+                        plant()
+                    return {"DB_PORT": "2"}
+
+                with mock.patch.object(service.paths, "SERVICES", services), \
+                     mock.patch.object(service, "units_dir", return_value=unit_dir), \
+                     mock.patch.object(service.units, "owner_of",
+                                       return_value=(os.getuid(), os.getgid())), \
+                     mock.patch.object(edges, "recorded_ports", side_effect=ports), \
+                     contextlib.suppress(errors.GuardenError):
+                    service._follow_ports(CONSUMER, record())
+                self.assertEqual((outside / render.ENV_FILE).read_text(), "DB_PORT=1\n")
 
 
 class DropTest(unittest.TestCase):

@@ -53,7 +53,8 @@ def _unanswered(asked: str) -> errors.GuardenError:
 
 
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-         cwd: str | Path | None = None, bounded: str = "") -> Result:
+         cwd: str | Path | None = None, bounded: str = "",
+         pass_fds: tuple[int, ...] = ()) -> Result:
     """Run a tool and hand back what it answered.
 
     `bounded` names what is asked, for a call made while a lock is held: one that
@@ -74,6 +75,7 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
             check=False,
             cwd=cwd,
             timeout=ANSWER_LIMIT + 15 if bounded else None,
+            pass_fds=pass_fds,
         )
     except subprocess.TimeoutExpired:
         raise _unanswered(bounded) from None
@@ -87,7 +89,8 @@ def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
 
 
 def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
-        cwd: str | Path | None = None, bounded: str = "") -> Result:
+        cwd: str | Path | None = None, bounded: str = "",
+        pass_fds: tuple[int, ...] = ()) -> Result:
     """Run a tool whose success the caller assumes. A failure is exit `1`.
 
     `stdin` is for the one tool that takes a value on a pipe rather than an
@@ -98,8 +101,10 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
     `cwd` is for the one call whose child must not inherit this process's working
     directory, and it is a directory the child's own uid can enter — see
     `credentials.materialise`, which is why it exists.
+
+    `pass_fds` is for a tool given a `/proc/self/fd/<n>` path (`servicetree`).
     """
-    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded)
+    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded, pass_fds=pass_fds)
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip()
         raise errors.GuardenError(
