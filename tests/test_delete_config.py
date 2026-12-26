@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from unittest import mock
 
-from guarden import conf, paths, snapper, tool, volumes
+from guarden import conf, paths, service, snapper, tool, volumes
 
 
 class DeleteConfigTest(unittest.TestCase):
@@ -63,6 +63,25 @@ class DeleteConfigTest(unittest.TestCase):
         ):
             volumes.create_state("shop", "data", None, (1000, 1000))
         self.assertEqual(seen, [("create-config", True)])
+
+    def test_a_volume_made_at_start_belongs_to_the_service_user(self) -> None:
+        record = mock.Mock(app="", uid=1101, owner_uid=10001, owner_gid=10001)
+        with (
+            tempfile.TemporaryDirectory() as held,
+            mock.patch.object(paths, "LIB", Path(held)),
+            mock.patch.object(paths, "SERVICES", Path(held) / "services"),
+            mock.patch.object(service, "_manifest_in", return_value=Path(__file__)),
+            mock.patch.object(service, "_render_source") as staged,
+            mock.patch.object(service.paths, "app_root", return_value=Path(__file__).parent),
+            mock.patch.object(service.manifest_mod, "read") as read,
+            mock.patch.object(service.units, "owner_of", return_value=(1101, 1101)),
+            mock.patch.object(volumes, "retention_from"),
+            mock.patch.object(volumes, "create_state") as create,
+        ):
+            staged.return_value.__enter__.return_value = Path(held)
+            read.return_value = mock.Mock(state=["data"], bulk=[])
+            service.ensure_volumes("shop", record, mock.Mock())
+        self.assertEqual(create.call_args.args[3], (1101, 1101))
 
 
 if __name__ == "__main__":

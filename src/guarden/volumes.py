@@ -123,9 +123,9 @@ def create_state(
     """
     target = paths.volume(name, SUBVOLUME, vol, escaped_ref)
     config = paths.snapper_config(name, vol, escaped_ref)
-    create_subvolume(target, owner)
     with conf.lock("snapshots"):
         _give_back(target, owner)
+        create_subvolume(target, owner)
         if not snapper.configuration_exists(config):
             with servicetree.sealed(target):
                 tool.run(["snapper", "--config", config, "create-config", str(target)])

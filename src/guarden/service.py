@@ -1854,8 +1854,8 @@ def ensure_volumes(
 
     Idempotent: volumes that already exist are left alone. State volumes get
     btrfs subvolumes + snapper configs; bulk volumes get plain subvolumes.
-    The owner comes from the record's keep-id pair, and retention from the
-    track's defaults.
+    They belong to the service user, and retention comes from the track's
+    defaults.
     """
     homes = [paths.service_home(name)]
     if escaped_ref:
@@ -1872,7 +1872,7 @@ def ensure_volumes(
         return
 
     retention = volumes.retention_from(track, overrides_mod.Overrides())
-    owner = (record.owner_uid or 0, record.owner_gid or 0)
+    owner = units.owner_of(record)
 
     for vol in manifest.state:
         target = paths.volume(name, volumes.SUBVOLUME, vol, escaped_ref)
