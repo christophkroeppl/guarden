@@ -58,9 +58,11 @@ stage_life() {
 }
 
 podman_ps() {
+    local name=$1
     local uid
-    uid=$(id -u "$svc")
-    run_in "$home" runuser -u "$svc" -- env HOME="$home" \
+    uid=$(id -u "$name")
+    run_in "/var/lib/guarden/services/$name/home" runuser -u "$name" -- env \
+        "HOME=/var/lib/guarden/services/$name/home" \
         "XDG_RUNTIME_DIR=/run/user/$uid" \
         podman ps -a --format '{{.Names}} {{.Status}}'
 }
@@ -74,7 +76,7 @@ run weedr service build $svc
 assert_exit 0
 run weedr service start $svc
 assert_exit 0
-podman_ps
+podman_ps $svc
 assert_exit 0
 assert_stdout_has "$svc-web"
 assert_stdout_has "$svc-worker"
@@ -91,7 +93,7 @@ assert_snapshot_count ${svc}-data 1
 run weedr service restart $svc
 assert_exit 0
 assert_file_has "$home/etc/app/app.conf" "mode=cfg1"
-podman_ps
+podman_ps $svc
 assert_stdout_has "$svc-worker"
 
 # #20: the next ingest drops the worker. No stop verb runs first, so the
@@ -101,10 +103,29 @@ stage_life bbbb002 0
 run weedr service ingest $svc --from poke life@bbbb002
 assert_exit 0
 assert_file_missing "$quadlet/worker.container"
-podman_ps
+podman_ps $svc
 assert_exit 0
 assert_stdout_has "$svc-web"
 assert_stdout_lacks "$svc-worker"
+
+# A stale unit that is there — file and running container — is finished by
+# the next ingest of the same tree: stopped and removed from podman before
+# its file goes, web untouched.
+seed "$quadlet/ghost.container" \
+    "[Container]" "Image=localhost/life-web:latest" \
+    "ContainerName=$svc-ghost" "Exec=sleep infinity"
+run systemctl --user --machine ${svc}@ daemon-reload
+assert_exit 0
+run systemctl --user --machine ${svc}@ start ghost
+assert_exit 0
+podman_ps $svc
+assert_stdout_has "$svc-ghost"
+run weedr service ingest $svc --from poke life@bbbb002
+assert_exit 0
+assert_file_missing "$quadlet/ghost.container"
+podman_ps $svc
+assert_stdout_has "$svc-web"
+assert_stdout_lacks "$svc-ghost"
 
 # The removal sets the volume aside, snapshots and all, and stops the user
 # manager (#21, #23).
@@ -126,6 +147,13 @@ assert_file_exists /etc/snapper/configs/${svc}-data
 # has to be in the new store before the first start, and the stale snapper
 # configuration has to be repaired against the new subvolume (#21, #23).
 stage_life cccc003 0
+cp /etc/guarden/creds/$svc/API_TOKEN.cred /tmp/life-api-token.cred.bak
+printf 'not a credential blob\n' > /etc/guarden/creds/$svc/API_TOKEN.cred
+run weedr service ingest $svc --from poke life@cccc003
+assert_exit 1
+assert_stderr_has "API_TOKEN"
+assert_file_missing "/var/lib/guarden/registry/$svc.toml"
+cp /tmp/life-api-token.cred.bak /etc/guarden/creds/$svc/API_TOKEN.cred
 run weedr service ingest $svc --from poke life@cccc003
 assert_exit 0
 new_uid=$(id -u "$svc")
@@ -138,7 +166,7 @@ assert_exit 0
 assert_stdout_has "API_TOKEN"
 run weedr service start $svc
 assert_exit 0
-podman_ps
+podman_ps $svc
 assert_stdout_has "$svc-web"
 assert_stdout_lacks "$svc-worker"
 run weedr service snapshot $svc
@@ -161,6 +189,44 @@ assert_exit 0
 assert_snapshot_count ${svc}-data 1
 assert_dir_exists /var/lib/guarden/life-snapshots-aside/1/snapshot/data
 run weedr service restart $svc
+assert_exit 0
+
+# A container only a preview has is not the base sweep's to stop: the bare
+# preview ingest leaves the instance's extra container and mirror alone.
+prev=life-preview
+prev_home=/var/lib/guarden/services/$prev/home
+stage_prev() {
+    local sha=$1 extra=$2
+    local staged=/var/lib/guarden/staging/life/$sha
+    mkdir -p "$staged/.guarden/quadlet"
+    seed "$staged/.guarden/service.yml" \
+        "project: life" "units: .guarden/quadlet/" "state:" "  - data"
+    seed "$staged/.guarden/quadlet/web.container" \
+        "[Container]" "Image=docker.io/library/alpine:3.20" \
+        "Exec=sleep infinity" "Volume=data:/data"
+    if [ "$extra" = 1 ]; then
+        seed "$staged/.guarden/quadlet/extra.container" \
+            "[Container]" "Image=docker.io/library/alpine:3.20" \
+            "Exec=sleep infinity"
+    fi
+    chmod -R a+rX "$staged"
+}
+stage_prev dddd004 1
+run weedr service ingest ${prev}/r1 --from poke life@dddd004
+assert_exit 0
+run weedr service start ${prev}/r1
+assert_exit 0
+podman_ps $prev
+assert_stdout_has "$prev-extra-7231"
+stage_prev eeee005 0
+run weedr service ingest $prev --from poke life@eeee005
+assert_exit 0
+assert_file_exists "$prev_home/.config/containers/systemd/extra-r1.container"
+podman_ps $prev
+assert_stdout_has "$prev-extra-7231"
+run weedr service remove ${prev}/r1
+assert_exit 0
+run weedr service remove $prev
 assert_exit 0
 
 # And the repaired service purges: volumes and configuration gone (#21).

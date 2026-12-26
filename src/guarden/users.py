@@ -304,7 +304,14 @@ def destroy(name: str, uid: int) -> None:
     takes the process away; `userdel` then does its work.
     """
     tool.run(["loginctl", "disable-linger", name])
-    tool.run(["systemctl", "stop", f"user@{uid}.service"])
+    stopped = tool.call(["systemctl", "stop", f"user@{uid}.service"])
+    if not stopped.ok and stopped.returncode != 5:
+        detail = errors.oneline(stopped.stderr.strip() or stopped.stdout.strip())
+        raise errors.GuardenError(
+            f"{name}: systemctl stop of user@{uid}.service exited {stopped.returncode}"
+            + (f": {detail}" if detail else ""),
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     runtime = _runtime_dir(uid)
     _wait_for(
         lambda: not runtime.exists(),

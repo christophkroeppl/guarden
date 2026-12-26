@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import posixpath
 import re
 import shutil
 import stat
@@ -510,9 +511,19 @@ def _create(
         )
         if source.kind == "poke" and source.sha and not resolved.escaped_ref:
             existing.deployed_sha = source.sha
+        credentials_mod.materialise(resolved.name)
         with conf.lock("registry"):
             registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
-        return outcome, None
+
+        def install() -> list[str]:
+            with _render_source(directory, resolved.track.name) as staged:
+                if one_service:
+                    _flatten_one_service(
+                        staged, tree, shipped, resolved.track.name, domain=config.domain
+                    )
+                return units.install(staged, resolved.name, resolved.escaped_ref)
+
+        return outcome, install if source.kind != "module" else None
 
     fresh = bool(resolved.escaped_ref) and (
         existing is None or resolved.escaped_ref not in existing.instances
@@ -615,8 +626,8 @@ def _create(
     )
 
     outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
-    _save_urls(record, manifest, resolved.escaped_ref or "")
     credentials_mod.materialise(resolved.name)
+    _save_urls(record, manifest, resolved.escaped_ref or "")
 
     def install() -> list[str]:
         with _render_source(directory, resolved.track.name) as staged:
@@ -849,9 +860,9 @@ def create_service(
         )
         _ensure_admin_units(identity.uid)
 
+        credentials_mod.materialise(resolved.name)
         with conf.lock("registry"):
             registry.save(record, root_owner)
-        credentials_mod.materialise(resolved.name)
 
     return outcome
 
@@ -1967,11 +1978,14 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)
                 )
+        staged_templates: list[Path] = []
         for source in _config_file_sources(directory, environment):
-            if (directory / source).is_file():
+            if servicetree.read(directory / source) is not None:
                 servicetree.copy(
                     directory / source, stage / app_relative / source, (0, 0)
                 )
+                staged_templates.append(source)
+        _stage_template_includes(directory, stage / app_relative, staged_templates)
         _refuse_links([stage, *sorted(stage.rglob("*"))])
         schema = _schema_in(directory, environment)
         if schema is not None:
@@ -1984,6 +1998,65 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
         yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _included_template(rel: Path, referenced: str) -> Path | None:
+    if referenced.startswith(("./", "../")) or referenced in (".", ".."):
+        joined = posixpath.normpath(posixpath.join(rel.parent.as_posix(), referenced))
+    else:
+        joined = posixpath.normpath(referenced)
+    if joined.startswith("/") or joined == ".." or joined.startswith("../"):
+        return None
+    return Path(joined)
+
+
+def _stage_template_includes(
+    directory: Path, stage_app: Path, templates: list[Path]
+) -> None:
+    try:
+        import jinja2
+        import jinja2.meta
+    except ImportError:
+        return
+    seen = set(templates)
+    queue = list(templates)
+    while queue:
+        rel = queue.pop(0)
+        body = servicetree.read(directory / rel)
+        if body is None:
+            continue
+        try:
+            parsed = jinja2.Environment().parse(body.decode("utf-8"))
+        except (jinja2.TemplateSyntaxError, UnicodeDecodeError):
+            continue
+        for referenced in jinja2.meta.find_referenced_templates(parsed):
+            if referenced is None:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{directory / rel}: a template is included dynamically, so "
+                        f"what it includes is not staged for the renderer"
+                    )
+                    + "\n"
+                )
+                continue
+            target = _included_template(rel, referenced)
+            if target is None:
+                sys.stderr.write(
+                    errors.warn(
+                        f"{directory / rel}: it includes {referenced!r}, which is "
+                        f"outside the tree, so it is not staged for the renderer"
+                    )
+                    + "\n"
+                )
+                continue
+            if target in seen:
+                continue
+            seen.add(target)
+            if servicetree.read(directory / target) is None:
+                continue
+            if servicetree.read(stage_app / target) is None:
+                servicetree.copy(directory / target, stage_app / target, (0, 0))
+            queue.append(target)
 
 
 def _config_file_sources(directory: Path, environment: str | None) -> list[Path]:
