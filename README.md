@@ -367,7 +367,7 @@ weedr service list --json                # per state volume: totals, marked, old
 furrow deploy myapp-production --from poke myapp@"$(git rev-parse --short HEAD)"
 furrow queue list
 
-hose poke main 9f2c1ab < site.tar.gz   # what a project's CI sends; the project comes
+hose poke main 9f2c1ab < site.tar      # what a project's CI sends; the project comes
                                   # from the key's forced command, not from here
 ```
 

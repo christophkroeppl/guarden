@@ -58,7 +58,7 @@ assert_stdout_has "podman version"
 
 cleanup() {
     purge ctxapp-staging ctxignore-staging ctxboth-staging ctxstore-staging \
-        ctxsrc-production ctxdst-staging
+        ctxsrc-production ctxdst-staging ctxuser-production
 }
 trap cleanup EXIT
 
@@ -302,3 +302,66 @@ assert_file_missing \
 assert_file_has \
     "/var/lib/guarden/services/ctxsrc-production/home/.local/share/containers/storage/secrets/secrets.json" \
     "THE-SECRET-VALUE"
+
+# --- Case 5: a poke's COPYed file stays readable by a non-root USER ----------
+#
+# The tree arrives through `hose`, is copied into the home and then into the
+# build context, and `copy2`/`copytree` preserve modes at both hops. A staged
+# file written `0640` would land in the image root-owned `0640`, unreadable
+# to the container's `USER 1000`. The poke is to production with a required
+# credential unplanted, so the deploy stops at the blocked gate (exit 0)
+# after the build and never starts the scratch container.
+
+run weedr project add ctxuser --repository 'git@github.com:you/ctxuser.git' \
+    --environments 'main=production'
+assert_exit 0
+ssh-keygen -q -t ed25519 -N '' -C ctxuser-ci -f "$GUARDEN_FIXTURES/ctxuser"
+pubkey=$(cat "$GUARDEN_FIXTURES/ctxuser.pub")
+run weedr project grant ctxuser "$pubkey"
+assert_exit 0
+
+ctx_src=$GUARDEN_FIXTURES/ctxuser-tree
+mkdir -p "$ctx_src/.guarden/quadlet"
+seed "$ctx_src/.guarden/service.yml" \
+    "project: ctxuser" \
+    "units: .guarden/quadlet/" \
+    "schema: .guarden/.env.schema"
+seed "$ctx_src/.guarden/.env.schema" \
+    "// @defaultSensitive=false" \
+    "// @defaultRequired=infer" \
+    "" \
+    "// LOG_LEVEL=info"
+seed "$ctx_src/.guarden/quadlet/app.container" \
+    "[Unit]" \
+    "Description=the build context subject" \
+    "" \
+    "[Container]" \
+    "Image=localhost/ctxuser-production:latest" \
+    "BuildContext=."
+seed "$ctx_src/Containerfile" \
+    "FROM scratch" \
+    "COPY data.txt /copied" \
+    "USER 1000"
+seed "$ctx_src/data.txt" "copy-content"
+ctx_tar=$GUARDEN_FIXTURES/ctxuser.tar
+tar -C "$ctx_src" -cf "$ctx_tar" .
+
+run hose --project ctxuser poke main 9f2c1ab <"$ctx_tar"
+assert_exit 0
+assert_file_exists /var/lib/guarden/registry/ctxuser-production.toml
+
+# the premise: the image really carries the non-root user
+run podman_as ctxuser-production image inspect --format '{{.Config.User}}' \
+    "localhost/ctxuser-production:latest"
+assert_exit 0
+assert_stdout_has "1000"
+
+image_lists ctxuser-production
+assert_stdout_has "copied"
+
+# and the COPYed file's mode in the image admits that user: world-readable,
+# on the copied file's own line of the listing and no other file's
+run tar -tvf "/tmp/t317-ctxuser-production.tar"
+assert_exit 0
+grep -qE 'rw-r--r--.*[[:space:]]copied$' "$GUARDEN_STDOUT" \
+    || _fail "the copied file is not world-readable in the image: $(cat "$GUARDEN_STDOUT")"

@@ -377,6 +377,11 @@ def _apply(
         for item in phase_items:
             try:
                 held = item.holds()
+            except errors.GuardenError as exc:
+                if exc.code == errors.REJECTED_INPUT:
+                    return _reject(exc.message)
+                error(exc.message)
+                return EXIT_NOT_CONVERGED
             except OSError as exc:
                 return _unreadable(exc)
             if held:
@@ -396,8 +401,23 @@ def _apply(
                 except swap.SwapError as exc:
                     error(exc.message)
                     return EXIT_NOT_CONVERGED
-                if item.correctable and item.holds():
-                    continue
+                except errors.GuardenError as exc:
+                    if exc.code == errors.REJECTED_INPUT:
+                        return _reject(exc.message)
+                    error(exc.message)
+                    return EXIT_NOT_CONVERGED
+                except OSError as exc:
+                    return _unreadable(exc)
+                try:
+                    if item.correctable and item.holds():
+                        continue
+                except errors.GuardenError as exc:
+                    if exc.code == errors.REJECTED_INPUT:
+                        return _reject(exc.message)
+                    error(exc.message)
+                    return EXIT_NOT_CONVERGED
+                except OSError as exc:
+                    return _unreadable(exc)
             if item.correctable:
                 drift_line(item.what)
                 unmet += 1

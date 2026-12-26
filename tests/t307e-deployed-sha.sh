@@ -29,6 +29,7 @@ project_for() {
         "repository = \"git@github.com:you/$1.git\"" \
         "environments = { $2 }"
     chmod 0444 /etc/guarden/projects.d/"$1".toml
+    install -d -m 2750 -o hose -g guarden "$staging/$1"
 }
 
 tar_tree() {
