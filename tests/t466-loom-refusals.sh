@@ -102,7 +102,7 @@ seed "$project/.guarden/quadlet/web.container" "[Container]" \
 run loom check "$project"
 assert_exit 2
 assert_one_diagnostic "error:"
-assert_stderr_has "[Container] Image="
+assert_stderr_has "Image=--volume=/:/host"
 
 # A systemd specifier in a mount is expanded after the text check that was
 # supposed to judge the source: `%h/...` reads as a named volume here and
