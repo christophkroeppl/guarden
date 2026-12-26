@@ -1337,7 +1337,12 @@ cmd_remove() {
     case "$name" in
         *[!A-Za-z0-9-]*|'') die "invalid runner instance name: $name" ;;
     esac
+    $LXC list >/dev/null 2>&1 || die "cannot reach LXD to remove $name"
     _teardown_named "$name"
+    if _exists "$name"; then
+        printf 'error: %s still exists after remove\n' "$name" >&2
+        exit 1
+    fi
     printf 'removed %s\n' "$name"
 }
 

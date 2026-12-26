@@ -653,15 +653,24 @@ def cmd_shell(root: Path) -> int:
 
 def cmd_destroy(root: Path) -> int:
     instance = read_instance(root)
-    if not instance:
-        return 0
-    if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
-        die(f"refusing to destroy {instance}")
-    if lxc_exists(instance):
-        lxc("delete", "--force", instance)
-    path = root / ".vm" / "instance"
-    if path.exists():
-        path.unlink()
+    if instance:
+        if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
+            die(f"refusing to destroy {instance}")
+        if lxc_exists(instance):
+            lxc("delete", "--force", instance)
+        path = root / ".vm" / "instance"
+        if path.exists():
+            path.unlink()
+    slug = re.sub(r"[^A-Za-z0-9]", "", root.name)
+    listed = lxc("list", "-f", "csv", "-c", "n", check=False)
+    if listed.returncode != 0:
+        die(f"cannot list LXD instances to sweep this worktree's machines: "
+            f"{(listed.stderr or listed.stdout).strip()}")
+    for name in listed.stdout.split():
+        if name in protected_names(root) or name == GOLDEN:
+            continue
+        if re.fullmatch(rf"guarden-run-{slug}-\d+", name) or name.startswith(f"scen-{slug}-"):
+            lxc("delete", "--force", name)
     return 0
 
 
