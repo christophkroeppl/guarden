@@ -31,7 +31,6 @@ import os
 import platform
 import pwd
 import re
-import shlex
 import shutil
 import stat
 import tarfile
@@ -52,6 +51,7 @@ from guarden import (
     paths,
     projects,
     registry,
+    servicetree,
     sudoers,
     swap,
     users,
@@ -947,48 +947,42 @@ def _visible_configurations() -> list[str]:
 
 def _cleanup_unit_holds() -> bool:
     installed = hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service")
-    return installed.is_file() and installed.read_text(encoding="utf-8") == _cleanup_unit(
-        _visible_configurations()
-    )
+    return installed.is_file() and installed.read_text(encoding="utf-8") == _cleanup_unit()
 
 
-def _cleanup_unit(configurations: list[str]) -> str:
-    """One shell loop over every configuration, each cleanup taking the snapshots lock.
+def _cleanup_unit() -> str:
+    """One shell loop over whatever snapper configurations exist at run time.
 
-    A failure in one cleanup (snapper itself can crash, exit 139) does not stop
-    the rest and does not vanish: the loop continues to the last configuration
-    and exits nonzero, so the unit reports failed with every configuration
-    attempted.
-
-    The unit is rendered rather than shipped because the set of configurations
-    is a fact about the host, and a shipped unit would have to name them. The
-    lock is the reason the unit exists at all: spec 8.5, snapper takes none that
-    `snapper modify` participates in and its cleaner reuses one reference to the
+    The list is globbed when the unit runs, not rendered from the host's
+    configurations when the unit is written, so a configuration created
+    later needs no re-render to be cleaned. Each cleanup takes the snapshots
+    lock; a failure in one does not stop the rest and does not vanish — the
+    loop continues to the last configuration and exits nonzero, so the unit
+    reports failed with every configuration attempted. The lock is the reason
+    the unit exists at all: spec 8.5, snapper takes none that `snapper
+    modify` participates in and its cleaner reuses one reference to the
     snapshot list across all three passes.
     """
-    lines = [
-        "[Unit]",
-        "Description=guarden snapshot cleanup",
-        "Documentation=file:///usr/share/doc/guarden/",
-        "Requires=snapperd.service",
-        "After=snapperd.service",
-        "",
-        "[Service]",
-        "Type=oneshot",
-        "Environment=HOME=/root",
-    ]
-    if not configurations:
-        lines.append("# No snapper configuration on this host yet.")
-    else:
-        quoted = " ".join(shlex.quote(name) for name in configurations)
-        lines.append(
-            f"ExecStart=/bin/sh -c 'rc=0; for cfg in {quoted}; do "
-            "for algo in number timeline space; do "
-            "echo \"guarden-snapper-cleanup: $$cfg $$algo\"; "
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=guarden snapshot cleanup",
+            "Documentation=file:///usr/share/doc/guarden/",
+            "Requires=snapperd.service",
+            "After=snapperd.service",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "Environment=HOME=/root",
+            "# No space pass: snapper cleanup space crashes (139) in measured setups.",
+            "ExecStart=/bin/sh -c 'rc=0; for f in /etc/snapper/configs/*; do "
+            "[ -f \"$$f\" ] || continue; cfg=\"$${f##*/}\"; "
+            "echo \"guarden-snapper-cleanup: $$cfg\"; "
+            "for algo in number timeline; do "
             "flock -w 30 /run/guarden/locks/snapshots.lock "
-            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || rc=1; done; done; exit $$rc'"
-        )
-    return "\n".join(lines) + "\n"
+            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || rc=1; done; done; exit $$rc'",
+        ]
+    ) + "\n"
 
 
 def _packaged_cleanup_disabled() -> bool:
@@ -1138,7 +1132,7 @@ def storage_items(family: str | None = None) -> list[Item]:
             lambda: _cleanup_unit_holds(),
             lambda: h.write_file(
                 hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service"),
-                _cleanup_unit(_visible_configurations()),
+                _cleanup_unit(),
                 0o644,
             ),
         ),
@@ -1298,8 +1292,11 @@ def _sysctl_unit(wanted: list[tuple[str, str]]) -> str:
         "Type=oneshot",
         "RemainAfterExit=yes",
     ]
-    for key, value in wanted:
-        lines.append(f"ExecStart=/usr/sbin/sysctl -w {key}={value}")
+    ordered = [(k, v) for k, v in wanted if not k.startswith("net.ipv4.conf.")]
+    ordered += [(k, v) for k, v in wanted if k.startswith("net.ipv4.conf.")]
+    for key, value in ordered:
+        prefix = "-" if key.startswith("net.ipv4.conf.") else ""
+        lines.append(f"ExecStart={prefix}/usr/sbin/sysctl -w {key}={value}")
     lines += ["", "[Install]", "WantedBy=multi-user.target"]
     return "\n".join(lines) + "\n"
 
@@ -2561,6 +2558,93 @@ def _converge_config_mode() -> None:
         h.error(f"{path} could not be set to 0640: {exc.strerror}")
 
 
+def _autostart_expected(name: str) -> dict[str, str]:
+    owner = users.service_owner(name)
+    generator = f"/run/user/{owner[0]}/systemd/generator"
+    home = paths.service_home(name)
+    quadlet = home / ".config" / "containers" / "systemd"
+    user_dir = home / ".config" / "systemd" / "user"
+
+    def active(unit: str) -> bool:
+        return h.run("systemctl", "--user", "--machine", f"{name}@",
+                     "is-active", unit).line == "active"
+
+    expected: dict[str, str] = {}
+    for entry in servicetree.names(quadlet):
+        if entry.endswith(".container"):
+            unit = f"{entry[: -len('.container')]}.service"
+            if active(unit):
+                expected[unit] = f"{generator}/{unit}"
+    for entry in servicetree.names(user_dir):
+        if entry.endswith(".path") and active(entry):
+            expected[entry] = str(user_dir / entry)
+    return expected
+
+
+def _autostart_known(name: str) -> set[str]:
+    home = paths.service_home(name)
+    quadlet = home / ".config" / "containers" / "systemd"
+    user_dir = home / ".config" / "systemd" / "user"
+    known: set[str] = set()
+    for entry in servicetree.names(quadlet):
+        for suffix in (".container", ".pod"):
+            if entry.endswith(suffix):
+                stem = entry[: -len(suffix)]
+                known |= {stem, f"{stem}.service", f"{stem}-pod.service"}
+    known.update(
+        entry for entry in servicetree.names(user_dir) if entry.endswith(".path"))
+    return known
+
+
+def _autostart_actual(name: str) -> dict[str, str]:
+    owner = users.service_owner(name)
+    generator = f"/run/user/{owner[0]}/systemd/generator"
+    wants_dir = paths.service_home(name) / ".config" / "systemd" / "user" / "default.target.wants"
+    known = _autostart_known(name)
+    actual: dict[str, str] = {}
+    for entry_name in servicetree.names(wants_dir):
+        entry = wants_dir / entry_name
+        if not entry.is_symlink():
+            continue
+        raw = os.readlink(entry)
+        resolved = raw if os.path.isabs(raw) else os.path.normpath(
+            os.path.join(str(wants_dir), raw))
+        if resolved == str(entry) or resolved.startswith(generator + "/") \
+                or entry_name in known:
+            actual[entry_name] = resolved
+    return actual
+
+
+def _autostart_links_right() -> bool:
+    for name in registry.names():
+        try:
+            expected = _autostart_expected(name)
+        except errors.GuardenError:
+            continue
+        if _autostart_actual(name) != expected:
+            return False
+    return True
+
+
+def _repair_autostart_links() -> None:
+    for name in registry.names():
+        try:
+            owner = users.service_owner(name)
+        except errors.GuardenError:
+            continue
+        expected = _autostart_expected(name)
+        wants_dir = (
+            paths.service_home(name) / ".config" / "systemd" / "user" / "default.target.wants"
+        )
+        servicetree.make_directory(wants_dir, owner)
+        servicetree.own(wants_dir, owner)
+        for link_name in list(_autostart_actual(name)):
+            if link_name not in expected:
+                servicetree.remove(wants_dir / link_name)
+        for unit, target in expected.items():
+            servicetree.link(wants_dir / unit, target, owner)
+
+
 def _enabled_modules() -> list[str]:
     """The modules `[modules] enabled` currently records, in file order."""
     enabled = h.read_config(h.config_path()).get("modules", {}).get("enabled", [])
@@ -2681,6 +2765,12 @@ def install_items(
             "read it and no service user does",
             _config_moded,
             _converge_config_mode,
+        ),
+        Item(
+            "the autostart links of each running service are right, so an "
+            "upgrade repairs links an older start wrote wrong",
+            _autostart_links_right,
+            _repair_autostart_links,
         ),
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
