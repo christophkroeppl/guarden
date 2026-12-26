@@ -14,9 +14,12 @@ against, so the variable, the rule and the bind cannot disagree.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from urllib.parse import quote
+
 from guarden import apps as apps_mod
+from guarden import conf, credentials, edgeresolve, errors, exposure, paths, registry, tool
 from guarden import config as config_mod
-from guarden import credentials, edgeresolve, errors, exposure, paths, registry, tool
 from guarden import manifest as manifest_mod
 
 AUTH_DATABASE = "database"
@@ -30,7 +33,7 @@ ENGINE = "postgres"
 PSQL_USER = "postgres"
 MIN_VERSION = 100000
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
-VALUE_ALPHABET = "-_"
+ENGINE_TIMEOUT = 60
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
 
@@ -91,6 +94,98 @@ def database_names(consumer: str, databases: tuple[str, ...] = ()) -> tuple[str,
     if not databases:
         return (consumer,)
     return tuple(f"{consumer}-{name}" for name in databases)
+
+
+def variables(consumer: str, edge: manifest_mod.Edge, host: str = "",
+              port: int = 0) -> dict[str, str]:
+    """What the environment file says about one edge."""
+    rows = {f"{edge.variable}_HOST": host, f"{edge.variable}_PORT": str(port)}
+    if edge.auth == AUTH_DATABASE:
+        rows[f"{edge.variable}_USER"] = role_name(consumer)
+        names = database_names(consumer, edge.databases)
+        for database, name in zip(edge.databases or ("",), names, strict=True):
+            rows["_".join(filter(None, (edge.variable, database.upper(), "DATABASE")))] = name
+    return rows
+
+
+def edge_urls(consumer: str, edge: manifest_mod.Edge) -> dict[str, str]:
+    """The credential a `url:` edge's connection URL is planted under, and its database.
+
+    The key carries the database's name the way `<AS>_<NAME>_DATABASE` does: every
+    preview of a service shares one credential store, so two refs that name
+    different databases need two keys.
+    """
+    if not edge.url:
+        return {}
+    key = "_".join([edge.variable, *(name.upper() for name in edge.databases), "URL"])
+    return {key: database_names(consumer, edge.databases)[0]}
+
+
+def wanted_urls(consumer: str, document: manifest_mod.Manifest) -> set[str]:
+    return {key for edge in document.needs for key in edge_urls(consumer, edge)}
+
+
+def url_keys(record: registry.Registry) -> dict[str, str]:
+    """Every composed credential of a service, and the password it is composed from."""
+    return {
+        key: key_of(AUTH_DATABASE, record.edges[claim["edge"]]["as"])
+        for key, claim in record.urls.items()
+    }
+
+
+def password_keys(record: registry.Registry) -> set[str]:
+    return {
+        key_of(AUTH_DATABASE, entry["as"])
+        for entry in record.edges.values()
+        if entry.get("auth") == AUTH_DATABASE and entry.get("as")
+    }
+
+
+def unquotable(password: str) -> bool:
+    return any(char in password for char in "\0\r\n")
+
+
+def connection_url(role: str, password: str, host: str, port: int, database: str) -> str:
+    user, secret, name = (quote(part, safe="") for part in (role, password, database))
+    return f"postgres://{user}:{secret}@{host}:{port}/{name}"
+
+
+def check_urls(document: manifest_mod.Manifest, schema: set[str],
+               environment: dict[str, set[str]]) -> None:
+    """Refuse a `url:` name, or the credential behind it, that something else holds.
+
+    `environment` is what each container of the unit source sets itself. Every
+    container of the service carries every edge, so a name one of them sets is
+    taken for all of them.
+    """
+    taken = {name: f"the environment of the container {container!r} sets it"
+             for container, names in environment.items() for name in names}
+    taken |= {name: "the secret schema declares it" for name in schema}
+    keys: set[str] = set()
+    for edge in document.needs:
+        generated = [*variables("", edge)]
+        if edge.auth != AUTH_NONE:
+            generated.append(credential_key(edge.auth, edge))
+        taken |= {name: f"the edge `as: {edge.prefix}` generates it" for name in generated}
+    taken |= {f"{sibling.variable}_{kind}": f"the sibling {sibling.container!r} generates it"
+              for sibling in document.siblings for kind in ("HOST", "PORT")}
+    for edge in document.needs:
+        for key in edge_urls("", edge):
+            if key in schema or key in keys:
+                raise errors.GuardenError(
+                    f"the manifest {document.source}: the edge `as: {edge.prefix}` has a `url:`, "
+                    f"which guarden plants as the credential {key}, and "
+                    + ("the secret schema declares that key" if key in schema
+                       else "another edge plants that key")
+                )
+            keys.add(key)
+        for name in edge.url:
+            if name in taken:
+                raise errors.GuardenError(
+                    f"the manifest {document.source}: the edge `as: {edge.prefix}` names {name} "
+                    f"in `url:`, and {taken[name]}"
+                )
+            taken[name] = f"the `url:` of the edge `as: {edge.prefix}` names it"
 
 
 def resolve_name(config: config_mod.Config, environment: str, edge: manifest_mod.Edge,
@@ -325,10 +420,41 @@ def _installable(consumer: str, edge, environment: str, config: config_mod.Confi
     return name, provider, container, publication
 
 
+def check_claims(record: registry.Registry, document: manifest_mod.Manifest,
+                 config: config_mod.Config, ref: str) -> None:
+    """Refuse a URL credential another ref holds for another provider.
+
+    The refs of a service share one credential store, so composing it for this one
+    would hand the other a login its own manifest does not name.
+    """
+    for edge in document.needs:
+        name = resolve_name(config, record.environment, edge, record.project)
+        for key in edge_urls(record.service, edge):
+            claim = record.urls.get(key)
+            if claim is None or claim["edge"] == edge_key(name, edge.port, edge.prefix):
+                continue
+            others = [
+                repr(record.instances[held].ref if held in record.instances else held)
+                if held else record.service
+                for held in claim["refs"] if held != ref
+            ]
+            if others:
+                raise errors.GuardenError(
+                    f"{record.service} holds {key} for {claim['edge'].rpartition(':')[0]} on "
+                    f"behalf of {', '.join(others)}, and the edge "
+                    f"`as: {edge.prefix}` dials {name}:{edge.port}: one credential holds one "
+                    f"URL, so give this edge another `as:`"
+                )
+
+
 def install(entry: registry.Registry, document: manifest_mod.Manifest,
-            config: config_mod.Config) -> list[str]:
+            config: config_mod.Config, ref: str = "") -> list[str]:
     """Every `needs:` entry: the publication it dials, its registry record and its
     credential. Mutates `entry.edges` in memory; returns the warnings.
+
+    A `url:` is only claimed here. The caller saves the record before it composes
+    one and after it releases one, so a run that dies leaves a claim without a
+    credential, which the next ingest or removal completes, and never the reverse.
 
     `check` has already refused every edge that cannot be installed, and this asks
     the same question again because its answer is what the record carries: the
@@ -337,6 +463,7 @@ def install(entry: registry.Registry, document: manifest_mod.Manifest,
     running gets a credential planted and its role deferred.
     """
     warnings: list[str] = []
+    wanted: dict[str, dict[str, str]] = {}
     for edge in document.needs:
         if edge.tunnelled:
             name = _tunnelled(entry.service, edge, entry.environment, config)
@@ -360,7 +487,92 @@ def install(entry: registry.Registry, document: manifest_mod.Manifest,
             "databases": list(edge.databases),
             "publications": [publication],
         }
+        for key, database in edge_urls(entry.service, edge).items():
+            wanted[key] = {"edge": edge_key(name, edge.port, edge.prefix), "database": database}
+    for key, claim in wanted.items():
+        refs = entry.urls.get(key, {}).get("refs", [])
+        entry.urls[key] = {**claim, "refs": sorted({*refs, ref})}
     return warnings
+
+
+def release_urls(record: registry.Registry, ref: str, kept: Iterable[str] = ()) -> bool:
+    """Take back what one ref claims, and each URL credential nobody claims any more.
+
+    Whether the record changed; the caller saves it, after the credential is gone.
+    """
+    changed = False
+    for key in sorted(set(record.urls) - set(kept)):
+        claim = record.urls[key]
+        if ref not in claim["refs"]:
+            continue
+        claim["refs"] = [held for held in claim["refs"] if held != ref]
+        if not claim["refs"]:
+            credentials.drop(record.service, key)
+            del record.urls[key]
+        changed = True
+    return changed
+
+
+def compose_urls(record: registry.Registry) -> None:
+    """Plant every connection URL from the recorded edge and the planted password.
+
+    One hold of `creds` covers the password read, the plant and the podman store,
+    so a rotation cannot land between them and a start cannot be handed the URL
+    before last. An edge with no password composes nothing, and the gate names it.
+    """
+    if record.urls:
+        with conf.lock("creds"):
+            compose_held(record)
+
+
+def compose_held(record: registry.Registry) -> None:
+    """`compose_urls` for a caller that holds `creds`."""
+    for key, source in url_keys(record).items():
+        claim = record.urls[key]
+        password = credentials.value(record.service, source)
+        if not password:
+            continue
+        url = connection_url(
+            role_name(record.service), password, provider_of(claim["edge"]),
+            min(record.edges[claim["edge"]]["publications"]), claim["database"],
+        )
+        if credentials.value(record.service, key) != url:
+            credentials.plant(record.service, key, url)
+        credentials.store(record.service, key)
+
+
+def moved(record: registry.Registry, document: manifest_mod.Manifest,
+          config: config_mod.Config, installed: str, ref: str = "") -> bool:
+    """Whether a `url:` edge's installed units or its planted URL are out of date,
+    or this ref still claims a URL its manifest no longer asks for.
+
+    `installed` is the unit directory's own environment file: it is per instance
+    where the edge record is per service, so it answers for the ref being asked
+    about. A provider that cannot be dialled now has not moved; the verbs that
+    need it refuse on their own.
+    """
+    asked = wanted_urls(record.service, document)
+    if any(ref in claim["refs"] for key, claim in record.urls.items() if key not in asked):
+        return True
+    lines = set(installed.splitlines())
+    for edge in document.needs:
+        if not edge.url:
+            continue
+        try:
+            name, _, _, publication = _installable(
+                record.service, edge, record.environment, config, record.project)
+        except errors.GuardenError:
+            continue
+        if not {f"{edge.variable}_HOST={name}", f"{edge.variable}_PORT={publication}"} <= lines:
+            return True
+        password = credentials.value(record.service, credential_key(edge.auth, edge))
+        for key, database in edge_urls(record.service, edge).items():
+            stored = credentials.value(record.service, key)
+            if stored is None or password and stored != connection_url(
+                role_name(record.service), password, name, publication, database
+            ):
+                return True
+    return False
 
 
 def _serving(provider: registry.Registry, port: int) -> str | None:
@@ -446,7 +658,7 @@ def provision(consumer: str, provider: registry.Registry, container: str,
     container_name = f"{provider.service}-{container}"
     podman = tool.runuser_as(provider.service, "podman")
     listing = [*podman, "ps", "--filter", f"name=^{container_name}$", "--format", "{{.Names}}"]
-    running = tool.call(listing, cwd=SERVICE_CWD)
+    running = _ask(container_name, listing)
     if container_name not in running.stdout.split():
         return [
             errors.warn(
@@ -459,9 +671,9 @@ def provision(consumer: str, provider: registry.Registry, container: str,
     psql = [*podman, "exec", "-i", container_name, "psql", "-U", PSQL_USER, "-d", PSQL_USER]
     _check_version(container_name, [*psql, "-Atc", "SHOW server_version_num"])
     _refuse_foreign(container_name, psql, role, names)
-    done = tool.call(
-        [*psql, "-v", "ON_ERROR_STOP=1", "-f", "-"], stdin=_ddl(role, password, names),
-        cwd=SERVICE_CWD,
+    done = _ask(
+        container_name, [*psql, "-v", "ON_ERROR_STOP=1", "-f", "-"],
+        stdin=_ddl(role, password, names),
     )
     if not done.ok:
         raise errors.GuardenError(
@@ -470,6 +682,23 @@ def provision(consumer: str, provider: registry.Registry, container: str,
             errors.HOST_NOT_AS_ASSUMED,
         )
     return []
+
+
+def _ask(name: str, argv: list[str], stdin: str | None = None) -> tool.Result:
+    """One call to the provider's engine. The caller holds the record lock, so an
+    engine that never answers must not hold it with it.
+
+    `timeout` rather than Python's own: that one kills `runuser` alone, and the
+    client it started would live on.
+    """
+    bounded = ["timeout", "--kill-after=5", str(ENGINE_TIMEOUT), *argv]
+    answered = tool.call(bounded, stdin=stdin, cwd=SERVICE_CWD)
+    if answered.returncode in (124, 137):
+        raise errors.GuardenError(
+            f"{name}: podman or {ENGINE} did not answer within {ENGINE_TIMEOUT} s, or was killed",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    return answered
 
 
 def provision_pending(record: registry.Registry) -> list[str]:
@@ -532,6 +761,7 @@ def provision_pending(record: registry.Registry) -> list[str]:
             continue
         databases = tuple(str(name) for name in (entry.get("databases") or ()))
         warnings += provision(record.service, provider, container, password, databases)
+    compose_urls(record)
     return warnings
 
 
@@ -550,7 +780,7 @@ def _refuse_foreign(name: str, psql: list[str], role: str, databases: tuple[str,
         "SELECT datname || ' (owner ' || pg_get_userbyid(datdba) || ')' FROM pg_database "
         f"WHERE datname IN ({listed}) AND pg_get_userbyid(datdba) <> '{role}'"
     )
-    held = tool.call([*psql, "-Atc", query], cwd=SERVICE_CWD)
+    held = _ask(name, [*psql, "-Atc", query])
     if not held.ok:
         raise errors.GuardenError(
             f"{name}: {ENGINE} did not answer which role owns the databases of {role!r}: "
@@ -572,7 +802,7 @@ def _refuse_foreign(name: str, psql: list[str], role: str, databases: tuple[str,
 def _check_version(name: str, argv: list[str]) -> None:
     """The one feature check. Refusing an older server is better than issuing a
     statement whose behaviour is not the one this was written against."""
-    reported = tool.call(argv, cwd=SERVICE_CWD)
+    reported = _ask(name, argv)
     if not reported.ok:
         raise errors.GuardenError(
             f"{name}: {ENGINE} did not answer its version: "
@@ -605,19 +835,20 @@ def _ddl(role: str, password: str, databases: tuple[str, ...]) -> str:
     run inside a transaction block.
 
     The password goes on the pipe rather than in argv, where every process list on the
-    box would show it, and it is interpolated only because a minted value is
-    `[A-Za-z0-9_-]` — the one assumption this function makes about its own input, so it
-    is checked here rather than trusted.
+    box would show it. An operator may have set it, so it is any text on one line. It is
+    an `E''` literal because that one reads a backslash the same way whatever
+    `standard_conforming_strings` says; psql expands no `:variable` inside quotes.
     """
-    if not password or not all(c.isalnum() or c in VALUE_ALPHABET for c in password):
+    if not password or unquotable(password):
         raise errors.GuardenError(
-            f"the minted password for the role {role!r} is not [A-Za-z0-9_-]",
+            f"the password for the role {role!r} is empty or has a line break or a NUL in it",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    literal = password.replace("\\", "\\\\").replace("'", "''")
     lines = [
         f"SELECT 'CREATE ROLE \"{role}\" LOGIN' WHERE NOT EXISTS"
         f" (SELECT 1 FROM pg_roles WHERE rolname = '{role}')\\gexec",
-        f"ALTER ROLE \"{role}\" LOGIN PASSWORD '{password}';",
+        f"ALTER ROLE \"{role}\" LOGIN PASSWORD E'{literal}';",
     ]
     for database in databases:
         lines.append(

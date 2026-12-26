@@ -154,8 +154,21 @@ _Avoid_: disabled service, hold, release
 A value that must not be readable at rest. Encrypted as a systemd credential, materialised
 into the owning service's podman secret store, and injected into a container as a file by
 default; an environment variable only when the application insists. A podman secret's name is
-the variable it becomes.
+the variable it becomes, except for a **connection URL**, whose variables the manifest names.
 _Avoid_: key, token, env var (when you mean the secret's value)
+
+**connection URL**:
+The one value an `auth: database` edge with `url: [DATABASE_URL, ...]` hands its consumer:
+`postgres://<role>:<password>@<provider>:<publication>/<database>`, under every name in the list. A
+**derived secret**: the mutator composes it from the edge's own `<AS>_PASSWORD` and plants it as
+`<AS>_URL`, or `<AS>_<NAME>_URL` when `databases:` names the one database it may have. Nobody plants
+it by hand, and an ingest or a start composes it again when the password or the provider's
+publication has changed. A preview follows a changed provider only at its next ingest. Previews share
+the credential, so one whose edge dials another provider than its siblings' needs another `as:`; the
+last preview to go takes the credential along. A preview holds its claim from the ingest that
+registers it, also when its render or start then fails, until it is ingested again or removed. A name
+that Compose takes from `extends:` or `env_file:` is refused only by the render.
+_Avoid_: DSN, connection string
 
 **manifest**:
 `.guarden/service.yml` at the root of an app, and an app is a directory in a project's tree. The

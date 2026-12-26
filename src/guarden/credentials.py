@@ -269,6 +269,41 @@ def _owners() -> list:
     return [basicauth]
 
 
+def drop(service: str, key: str) -> None:
+    """Take a credential away: its blob, and the podman secret it became.
+
+    `--ignore` is for the secret alone that is already gone; any other failure
+    leaves the value in the store, so it is said.
+    """
+    with conf.lock("creds"):
+        paths.cred_blob(service, key).unlink(missing_ok=True)
+        if paths.service_home(service).is_dir():
+            result = tool.call(
+                tool.runuser_as(service, "podman", "secret", "rm", "--ignore", key),
+                cwd=_service_cwd(service),
+            )
+            if not result.ok:
+                sys.stderr.write(errors.warn(
+                    f"the podman secret {key} of {service} was not removed: "
+                    f"{errors.oneline(result.stderr.strip() or result.stdout.strip())}"
+                ) + "\n")
+
+
+def store(service: str, key: str) -> bool:
+    """Carry one blob into the service's podman store. The caller holds `creds`."""
+    stored = value(service, key)
+    if stored is None:
+        return False
+    where = _service_cwd(service)
+    tool.call(tool.runuser_as(service, "podman", "secret", "rm", key), cwd=where)
+    tool.run(
+        tool.runuser_as(service, "podman", "secret", "create", key, "-"),
+        stdin=stored,
+        cwd=where,
+    )
+    return True
+
+
 def materialise(service: str | None = None) -> list[str]:
     """Turn every blob into a podman secret in its own service's store.
 
@@ -282,26 +317,21 @@ def materialise(service: str | None = None) -> list[str]:
     credential. Podman does not hold it in the clear: its `file` secret driver
     base64-encodes each value into one JSON file under that home, which is one
     `base64 -d` away and is not a boundary. The `0700` on the home is.
+
+    The blob is read and stored under the `creds` lock: the boot unit and a verb
+    may materialise one key at once, and the last to finish must hold the newest
+    blob rather than one it read before the other replaced it.
     """
     done: list[str] = []
     for name, key in _blobs(service):
-        stored = value(name, key)
-        if stored is None:
-            continue
         try:
-            where = _service_cwd(name)
+            _service_cwd(name)
         except errors.GuardenError as exc:
             done.append(f"{name}: skipped ({exc})")
             continue
-        tool.call(
-            tool.runuser_as(name, "podman", "secret", "rm", key), cwd=where
-        )
-        tool.run(
-            tool.runuser_as(name, "podman", "secret", "create", key, "-"),
-            stdin=stored,
-            cwd=where,
-        )
-        done.append(f"{name} {key}")
+        with conf.lock("creds"):
+            if store(name, key):
+                done.append(f"{name} {key}")
     return done
 
 

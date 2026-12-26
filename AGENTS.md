@@ -270,6 +270,11 @@ the spec. The short version:
   while different services proceed in parallel. That is what delivers "a deploy racing another
   deploy leaves half-written units": the queue serialises builds, not deploys, so raising
   `build.lanes` retires build serialisation and never had deploy serialisation to retire.
+- **`record-<service>` bounds the record.** The instances of a service deploy under a lock each and
+  share one registry record, so every verb that reads the record, changes it and saves it holds
+  `record-<service>` from the read to the save. It ranks between `projects` and `overrides`
+  (`conf.LOCK_ORDER`), a deploy's own lock is always taken before it and never inside it, and
+  image builds, unit renders and unit starts stay outside it.
 - **One canonical statement per rule.** The masquerade, the loopback deny and the sudoers
   argument rule each appear in several documents because each was needed in several places, and
   duplication is why a refuted claim survives in a stale copy. A rule is stated once — in the

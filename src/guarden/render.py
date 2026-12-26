@@ -495,6 +495,24 @@ def resolve_unit_source(directory: Path, document: manifest_mod.Manifest) -> Sou
     return _quadlet_source(quadlet_dir, _known_siblings(document))
 
 
+def declared_environment(directory: Path) -> dict[str, set[str]]:
+    """The variables each container of a unit source sets, read without a converter.
+
+    The mutator asks this before it creates anything, and it never runs podlet.
+    """
+    compose_file = directory / compose.COMPOSE_REL
+    if not compose_file.is_file():
+        return {
+            path.stem: _declared_names(unitsource.parse(path))
+            for path in sorted((directory / QUADLET_DIR).glob("*.container"))
+        }
+    declared = compose.services(compose.document(compose_file), compose_file)
+    return {
+        container: {str(entry).partition("=")[0] for entry in body.get("environment") or ()}
+        for container, body in declared.items()
+    }
+
+
 def _known_siblings(document: manifest_mod.Manifest) -> set[str]:
     """The container names the manifest declared under `siblings:`.
 
@@ -640,6 +658,15 @@ def _unit_body(unit: Unit, domain: str = "") -> dict:
     if hosts:
         body["extra_hosts"] = hosts
     return body
+
+
+def _declared_names(unit: Unit, domain: str = "") -> set[str]:
+    """Every variable a unit sets, a bare `Environment=NAME` included."""
+    return {
+        assignment.partition("=")[0]
+        for line in unit.get("Container", "Environment")
+        for assignment in _assignments(_substitute(line, domain))
+    }
 
 
 def _assignments(line: str) -> list[str]:
@@ -1343,6 +1370,12 @@ def build(
 
     schema = secretschema.read(directory / document.schema if document.schema else ABSENT)
     plan.warnings.extend(_image_warnings(source, context))
+    domain = context.config.domain if context else ""
+    edges.check_urls(
+        document,
+        {key.name for key in schema.keys},
+        {name: _declared_names(unit, domain) for name, unit in source.units.items()},
+    )
     containers = source.containers()
     if not containers:
         raise errors.GuardenError(
@@ -1364,7 +1397,6 @@ def build(
     dropins = _dropins(context, source)
     pod_dropin = _pod_dropin(context, pod_entry)
     ports = _publications(document, context)
-    domain = context.config.domain if context else ""
     if context is not None:
         compose.check_siblings(
             {name: _unit_body(unit, domain) for name, unit in source.units.items()},
@@ -1810,6 +1842,8 @@ def _secret_requests(
     a credential the unit actually asks for. **A `via: tunnel` edge is the one
     edge whose plant never happens**: its token is the vendor's, so
     the request is written and nothing satisfies it until an operator plants it.
+    A `url:` list adds one `type=env` request per name for the connection URL the
+    mutator composes; `target=` is the variable, and the value is never seen here.
 
     **There is no `LoadCredentialEncrypted=`**, and a test asserts the absence.
     These units run in the *service user's* user manager, which cannot read the
@@ -1824,6 +1858,12 @@ def _secret_requests(
         f"{edges.credential_key(edge.auth, edge)},type={secretschema.TYPE_MOUNT}"
         for edge in document.needs
         if edge.auth in (edges.AUTH_DATABASE, edges.AUTH_SECRET)
+    )
+    out.extend(
+        f"{key},type={secretschema.TYPE_ENV},target={name}"
+        for edge in document.needs
+        for key in edges.edge_urls("", edge)
+        for name in edge.url
     )
     ordered: list[str] = []
     for line in out:
@@ -1874,21 +1914,9 @@ def _environment_file(
         for logical, concrete, publication in edge_ports:
             if logical != edge.logical:
                 continue
-            rows.append((f"{edge.variable}_HOST", concrete))
-            rows.append((f"{edge.variable}_PORT", str(publication)))
-            if edge.auth != edges.AUTH_DATABASE:
-                continue
-            rows.append((f"{edge.variable}_USER", edges.role_name(consumer)))
-            if edge.databases:
-                for database, name in zip(
-                    edge.databases, edges.database_names(consumer, edge.databases), strict=True
-                ):
-                    rows.append((f"{edge.variable}_{database.upper()}_DATABASE", name))
-            else:
-                rows.append((f"{edge.variable}_DATABASE", edges.role_name(consumer)))
+            rows += edges.variables(consumer, edge, concrete, publication).items()
     for edge, hostname in tunnelled or ():
-        rows.append((f"{edge.variable}_HOST", hostname))
-        rows.append((f"{edge.variable}_PORT", str(manifest_mod.TUNNEL_PORT)))
+        rows += edges.variables(consumer, edge, hostname, manifest_mod.TUNNEL_PORT).items()
     variables = {sibling.container: sibling.variable for sibling in document.siblings}
     for container, host, publication in siblings or ():
         rows.append((f"{variables[container]}_HOST", host))

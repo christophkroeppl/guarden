@@ -26,6 +26,7 @@ edge plants nothing on either track for the same reason.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -47,6 +48,7 @@ class Verdict:
     reason: str | None
     warnings: tuple[str, ...] = ()
     unsatisfied: tuple[str, ...] = ()
+    uncomposed: tuple[str, ...] = ()
 
 
 def unit_requests(service: str) -> list[str]:
@@ -89,8 +91,16 @@ def unit_requests(service: str) -> list[str]:
     return wanted
 
 
-def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -> Verdict:
-    """The verdict for one service, and the lines a caller should print for it."""
+def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str,
+             derived: Mapping[str, str] | None = None) -> Verdict:
+    """The verdict for one service, and the lines a caller should print for it.
+
+    `derived` maps each credential guarden composes to the key it is composed from
+    (`edges.url_keys`). No operator can plant one, so a missing one is reported as
+    its source when that is what is missing, and as uncomposed otherwise.
+    """
+    derived = derived or {}
+    uncomposed: list[str] = []
     blocked: list[str] = []
     declared = {key.name: key for key in schema.keys}
     asked: list[str] = []
@@ -102,12 +112,23 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
     for key in schema.keys:
         if key.name not in asked:
             asked.append(key.name)
+    for name, source in derived.items():
+        wanted = name in requested or (name in declared and declared[name].required)
+        if wanted and credentials.value(service, name) is None:
+            requested.add(source)
+            if source not in asked:
+                asked.append(source)
     unsatisfied: list[str] = []
     for name in asked:
         key = declared.get(name)
         if key is not None and not key.required and name not in requested:
             continue
         stored = credentials.value(service, name)
+        if stored is None and name in derived:
+            if credentials.value(service, derived[name]) is not None:
+                blocked.append(f"{name}, which guarden composes from {derived[name]}, is missing")
+                uncomposed.append(name)
+            continue
         if stored is None:
             blocked.append(f"missing required key: {name}")
             unsatisfied.append(name)
@@ -127,10 +148,12 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str) -
                 for reason in blocked
             ),
             unsatisfied=tuple(unsatisfied),
+            uncomposed=tuple(uncomposed),
         )
     if blocked:
         return Verdict(
-            state=BLOCKED, reason="; ".join(blocked), unsatisfied=tuple(unsatisfied)
+            state=BLOCKED, reason="; ".join(blocked), unsatisfied=tuple(unsatisfied),
+            uncomposed=tuple(uncomposed),
         )
     return Verdict(state=READY, reason=None)
 
@@ -147,8 +170,11 @@ def document(verdict: Verdict, now: str) -> dict:
 def write(entry: registry.Registry, verdict: Verdict, now: str) -> None:
     """Write the verdict, and nothing else, under the registry lock."""
     entry.gate = document(verdict, now)
-    with conf.lock("registry"):
-        registry.save(entry, (0, users.group_id(GUARDEN_GROUP)))
+    with conf.lock(f"record-{entry.service}", "registry"):
+        held = registry.load(entry.service)
+        if held is not None:
+            held.gate = entry.gate
+            registry.save(held, (0, users.group_id(GUARDEN_GROUP)))
 
 
 def schema_for(service: str, app: str = "") -> secretschema.Schema:

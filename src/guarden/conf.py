@@ -35,6 +35,7 @@ from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 LOCK_ORDER = (
     "modules",
     "projects",
+    "record-*",
     "overrides",
     "registry",
     "preview-cap",
@@ -43,6 +44,7 @@ LOCK_ORDER = (
     "ssh",
     "snapshots",
     "swap-fstab",
+    "creds",
     "hosts",
 )
 
@@ -54,6 +56,8 @@ _held: list[tuple[str, int]] = []
 def _rank(name: str) -> int:
     if name in LOCK_ORDER:
         return LOCK_ORDER.index(name)
+    if name.startswith("record-"):
+        return LOCK_ORDER.index("record-*")
     if name.startswith("deploy-"):
         return _DEPLOY
     raise KeyError(f"unknown lock name: {name}")

@@ -78,7 +78,7 @@ def module_source_hash(source: Path) -> str:
 
 def _record_module_source(service: str, source: Path) -> None:
     digest = module_source_hash(source)
-    with conf.lock("registry"):
+    with conf.lock(f"record-{service}", "registry"):
         record = registry.load(service)
         if record is None or record.source_hash == digest:
             return

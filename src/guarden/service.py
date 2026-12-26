@@ -33,7 +33,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -54,6 +54,7 @@ from guarden import (
     publications,
     registry,
     render,
+    secretschema,
     tool,
     units,
     unitsource,
@@ -354,6 +355,25 @@ def _source_label(source: Source) -> tuple[str, list[str]]:
 def create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool = False
 ) -> Outcome:
+    """Create or converge a service, or answer `check` and change nothing.
+
+    The instances of a service share its record, its home and its credentials, and
+    each deploys under a lock of its own. `record-<service>` is what keeps one from
+    saving over another's record: it is held from the read to the last save, and
+    the render, the builds and the starts are outside it.
+    """
+    if check:
+        return _create(resolved, source, config, now, check)[0]
+    with conf.lock(f"record-{resolved.name}"):
+        outcome, install = _create(resolved, source, config, now, check)
+    if install is not None:
+        outcome.notes += install()
+    return outcome
+
+
+def _create(
+    resolved: names.Resolved, source: Source, config, now: str, check: bool
+) -> tuple[Outcome, Callable[[], list[str]] | None]:
     existing = registry.load(resolved.name)
     tree = _deploy_tree(source, resolved.name)
     _refuse_symlinked_manifests(tree)
@@ -385,6 +405,10 @@ def create(
     outcome = Outcome(resolved=resolved, app=app)
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
+    _check_url_names(manifest, [one.root for one in shipped] if one_service else [directory],
+                     documents if one_service else [manifest])
+    if existing is not None:
+        edges.check_claims(existing, manifest, config, resolved.escaped_ref or "")
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
     source_hash = (
@@ -396,6 +420,9 @@ def create(
     _check_volume_owners(manifest, resolved.name, granted)
     converged = existing is not None and _converged(
         existing, resolved, manifest, project, source_hash, hosts, app
+    ) and not edges.moved(
+        existing, manifest, config, _installed_environment(resolved.name, resolved.escaped_ref),
+        resolved.escaped_ref or "",
     )
     # A module's source is guarden's own and unhashed, so a module that grew or
     # dropped an entrypoint would otherwise answer `converged` and never move
@@ -409,7 +436,7 @@ def create(
     if check:
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
-        return outcome
+        return outcome, None
     if converged and existing is not None:
         outcome.converged = True
         outcome.uid = existing.uid
@@ -421,7 +448,7 @@ def create(
             existing.deployed_sha = source.sha
         with conf.lock("registry"):
             registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
-        return outcome
+        return outcome, None
 
     fresh = bool(resolved.escaped_ref) and (
         existing is None or resolved.escaped_ref not in existing.instances
@@ -525,19 +552,29 @@ def create(
         manifest, resolved.name, granted, resolved.escaped_ref
     )
 
-    outcome.warnings += edges.install(record, manifest, config)
+    outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
+    _save_urls(record, manifest, resolved.escaped_ref or "")
 
-    with conf.lock("registry"):
-        registry.save(record, root_owner)
-
-    if source.kind != "module":
+    def install() -> list[str]:
         with _render_source(directory) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
                 )
-            outcome.notes += units.install(staged, resolved.name, resolved.escaped_ref)
-    return outcome
+            return units.install(staged, resolved.name, resolved.escaped_ref)
+
+    return outcome, install if source.kind != "module" else None
+
+
+def _save_urls(record, manifest: manifest_mod.Manifest, ref: str) -> None:
+    """Save the record, then make its URL credentials what it claims (`edges.install`)."""
+    owner = (0, users.group_id(GUARDEN_GROUP))
+    with conf.lock("registry"):
+        registry.save(record, owner)
+    edges.compose_urls(record)
+    if edges.release_urls(record, ref, edges.wanted_urls(record.service, manifest)):
+        with conf.lock("registry"):
+            registry.save(record, owner)
 
 
 def require_template(template_name: str | None) -> Path:
@@ -720,36 +757,38 @@ def create_service(
             errors.REJECTED_INPUT,
         )
 
-    outcome = Outcome(resolved=resolved)
+    with conf.lock(f"record-{resolved.name}"):
+        refuse_existing([resolved.name])
+        outcome = Outcome(resolved=resolved)
 
-    identity = users.ensure(resolved.name, paths.service_home(resolved.name))
-    outcome.uid = identity.uid
-    owner = users.tree_owner(identity)
-    root_owner = (0, users.group_id(GUARDEN_GROUP))
+        identity = users.ensure(resolved.name, paths.service_home(resolved.name))
+        outcome.uid = identity.uid
+        owner = users.tree_owner(identity)
+        root_owner = (0, users.group_id(GUARDEN_GROUP))
 
-    _make_tree(resolved.name, owner, resolved.escaped_ref)
+        _make_tree(resolved.name, owner, resolved.escaped_ref)
 
-    quadlet_dir = units_dir(resolved.name, resolved.escaped_ref)
-    quadlet_dir.mkdir(parents=True, exist_ok=True)
-    for path in sorted(template_dir.rglob("*")):
-        if path.is_file():
-            target = quadlet_dir / path.relative_to(template_dir)
-            units.own_directory(target.parent, owner, paths.service_home(resolved.name))
-            conf.write_file(target, path.read_text(encoding="utf-8"), TREE_MODE, owner)
+        quadlet_dir = units_dir(resolved.name, resolved.escaped_ref)
+        quadlet_dir.mkdir(parents=True, exist_ok=True)
+        for path in sorted(template_dir.rglob("*")):
+            if path.is_file():
+                target = quadlet_dir / path.relative_to(template_dir)
+                units.own_directory(target.parent, owner, paths.service_home(resolved.name))
+                conf.write_file(target, path.read_text(encoding="utf-8"), TREE_MODE, owner)
 
-    record = registry.Registry(
-        service=resolved.name,
-        workload=names.workload_of(resolved.name, resolved.track.name),
-        project="",
-        environment=resolved.track.name,
-        uid=identity.uid,
-        created=now,
-        source=registry.SOURCE_MANUAL,
-    )
-    _ensure_admin_units(identity.uid)
+        record = registry.Registry(
+            service=resolved.name,
+            workload=names.workload_of(resolved.name, resolved.track.name),
+            project="",
+            environment=resolved.track.name,
+            uid=identity.uid,
+            created=now,
+            source=registry.SOURCE_MANUAL,
+        )
+        _ensure_admin_units(identity.uid)
 
-    with conf.lock("registry"):
-        registry.save(record, root_owner)
+        with conf.lock("registry"):
+            registry.save(record, root_owner)
 
     return outcome
 
@@ -1007,6 +1046,93 @@ def _project_from(source: Source) -> str:
             errors.HOST_NOT_AS_ASSUMED,
         )
     return record.project
+
+
+def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
+                     documents: list[manifest_mod.Manifest]) -> None:
+    """The render's refusal of a taken `url:` name, made before anything is created."""
+    if not any(edge.url for edge in manifest.needs):
+        return
+    schema: set[str] = set()
+    environment: dict[str, set[str]] = {}
+    for root, document in zip(roots, documents, strict=True):
+        with _render_source(root) as staged:
+            inputs = [staged / ".guarden", staged / "compose.yaml"]
+            inputs += [staged / document.schema] if document.schema else []
+            for source in inputs:
+                within = [parent for parent in source.parents if staged in parent.parents]
+                _refuse_links([*within, source])
+                _refuse_links(source.rglob("*"))
+            if document.schema:
+                schema |= {key.name for key in secretschema.read(staged / document.schema).keys}
+            for container, declared in render.declared_environment(staged).items():
+                environment.setdefault(container, set()).update(declared)
+    edges.check_urls(manifest, schema, environment)
+
+
+def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
+    path = units_dir(name, escaped_ref) / render.ENV_FILE
+    try:
+        # The home is the service's own, and an open FIFO would hold the record lock.
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, encoding="utf-8") as stream:
+            return stream.read() if stat.S_ISREG(os.fstat(fd).st_mode) else ""
+    except (OSError, UnicodeDecodeError):
+        return ""
+
+
+def converge_edges(name: str, config, escaped_ref: str | None = None) -> list[str]:
+    """The consumer's edges, made ready for a start: each `url:` edge follows a provider
+    that moved, and each database edge gets the role its ingest could not create.
+
+    A slot's edge is installed again and its units rendered from its own home. The
+    home of an instance's service holds whichever ref was deployed last, so an
+    instance is not rendered here: its URL and its firewall accept follow the
+    provider, and its own next ingest renders the variables beside them.
+    """
+    with conf.lock(f"record-{name}"):
+        record = registry.load(name)
+        if record is None:
+            return []
+        document = None if escaped_ref else _moved_manifest(name, record, config)
+        moved, warnings = document is not None, []
+        if document is not None:
+            warnings = edges.install(record, document, config)
+            _save_urls(record, document, "")
+        elif escaped_ref and _follow_publications(record):
+            moved = True
+            with conf.lock("registry"):
+                registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+        warnings += edges.provision_pending(record)
+    if document is not None:
+        with _unit_source(name, record) as source:
+            units.install(source, name)
+    if moved:
+        publications._filter_set(name)
+    return warnings
+
+
+def _moved_manifest(name: str, record, config) -> manifest_mod.Manifest | None:
+    """A slot's installed manifest when one of its `url:` edges has moved."""
+    path = paths.manifest_in_home(name, record.app)
+    if not record.urls or not path.is_file():
+        return None
+    document = manifest_mod.read(path)
+    if not edges.moved(record, document, config, _installed_environment(name)):
+        return None
+    return document
+
+
+def _follow_publications(record) -> bool:
+    changed = False
+    for key in {claim["edge"] for claim in record.urls.values()}:
+        entry, provider = record.edges[key], registry.load(edges.provider_of(key))
+        container = edges._serving(provider, entry["port"]) if provider else None
+        publication = provider.publication.get(container) if container else None
+        if publication is not None and entry["publications"] != [publication]:
+            entry["publications"] = [publication]
+            changed = True
+    return changed
 
 
 def _deployed_hash(record, escaped_ref: str | None) -> str:
@@ -1679,6 +1805,20 @@ def _flatten_one_service(
     manifest_path.write_text(manifest_mod._dump(combined), encoding="utf-8")
 
 
+def _refuse_links(paths_read: Iterable[Path]) -> None:
+    """Refuse a render input that is not a file or a directory of the source's own.
+
+    A refusal names the path alone: what a link points at is not the source's to read.
+    """
+    for path in paths_read:
+        if path.is_symlink() or (path.exists() and not path.is_file() and not path.is_dir()):
+            raise errors.GuardenError(
+                f"the render source carries a symlink or a special file at {path}, and root "
+                f"reads and stages it, so only regular files and directories are accepted",
+                errors.REJECTED_INPUT,
+            )
+
+
 @contextmanager
 def _render_source(directory: Path) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
@@ -1739,14 +1879,9 @@ def _render_source(directory: Path) -> Iterator[Path]:
             elif source.is_file():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(source, target, follow_symlinks=False)
-        for path in [stage, *sorted(stage.rglob("*"))]:
-            if path.is_symlink():
-                raise errors.GuardenError(
-                    f"the render source carries a symlink at {path}, and a staged tree is "
-                    f"copied and owned as root: a link there would make the chmod act on its "
-                    f"target",
-                    errors.REJECTED_INPUT,
-                )
+        staged = [stage, *sorted(stage.rglob("*"))]
+        _refuse_links(staged)
+        for path in staged:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage
     finally:
@@ -1921,7 +2056,7 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
     plan = _owner_plan(name, record, escaped_ref)
     if plan:
         probed = {reference: probe_image(name, record, reference) for reference in plan}
-        with conf.lock("registry"):
+        with conf.lock(f"record-{name}", "registry"):
             current = registry.load(name)
             if current is None:
                 raise errors.GuardenError(
@@ -2681,6 +2816,11 @@ def _unit(name: str, verb: str, unit: str) -> None:
 
 def remove(resolved, config, now: str) -> list[str]:
     """Take a service, or one instance of one, away. Returns the lines to print."""
+    with conf.lock(f"record-{resolved.name}"):
+        return _remove(resolved, now)
+
+
+def _remove(resolved, now: str) -> list[str]:
     record = registry.load(resolved.name)
     if record is None:
         raise errors.GuardenError(
@@ -2732,6 +2872,7 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         os.rename(source, target)
         printed.append(f"moved the {volume.kind} volume {volume.name} to {target}")
 
+    edges.release_urls(record, "")
     users.destroy(resolved.name, record.uid)
     _drop_admin_units(record.uid, printed)
     printed += [

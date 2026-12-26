@@ -22,6 +22,7 @@
 #         as: db
 #         port: 5432
 #         auth: database
+#         url: [DATABASE_URL]   # optional: the whole connection URL
 #
 # Each `needs:` entry mints the consumer its own role and password in the
 # target postgres and renders `<AS>_HOST`/`<AS>_PORT`/`<AS>_USER`/`<AS>_PASSWORD`
