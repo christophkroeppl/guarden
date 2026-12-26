@@ -12,6 +12,7 @@ After=snapperd.service
 
 [Service]
 Type=oneshot
+Environment=HOME=/root
 # The reconciler takes the snapshots key itself — `reconcile.run` holds
 # `conf.lock("snapshots")` across the whole run — so this must not sit behind
 # an `flock(1)` wrapper: a wrapper opens a second file description on the same
