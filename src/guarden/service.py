@@ -499,7 +499,7 @@ def _create(
             converged = False
     if check:
         if not converged and existing is not None:
-            with _render_source(
+            with conf.lock(f"render-{resolved.name}"), _render_source(
                 directory,
                 resolved.track.name,
                 [entry.source for entry in manifest.config_files],
