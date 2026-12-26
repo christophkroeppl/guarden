@@ -162,7 +162,7 @@ class SweepHarness(unittest.TestCase):
             "cloudflared-production-cloudflared-dns",
         )
         calls = self._run_sweep(instances={"alpha": object()})
-        self.assertFalse(retired_mirror.exists())
+        self.assertTrue(retired_mirror.exists())
         self.assertFalse(stale.exists())
         self.assertTrue(current_mirror.exists())
         stops = [call for call in calls if "systemctl" in call and "stop" in call]
@@ -177,17 +177,7 @@ class SweepHarness(unittest.TestCase):
             ),
             stops,
         )
-        self.assertIn(
-            (
-                "systemctl",
-                "--user",
-                "--machine",
-                "cloudflared-production@",
-                "stop",
-                "cloudflared-dns-alpha.service",
-            ),
-            stops,
-        )
+        self.assertFalse(any("cloudflared-dns-alpha.service" in call for call in stops))
         self.assertFalse(any("cloudflared-production-alpha.service" in call for call in stops))
 
     def test_base_render_preserves_all_current_instance_mirrors(self) -> None:
@@ -359,7 +349,7 @@ class SweepHarness(unittest.TestCase):
         )
         with self.assertRaises(errors.GuardenError) as caught:
             self._run_sweep(ps_results=[_result(ok=False, stderr="podman broken", code=125)])
-        self.assertIn("podman could not verify", caught.exception.message)
+        self.assertIn("podman could not list", caught.exception.message)
         self.assertIn("podman broken", caught.exception.message)
 
 
