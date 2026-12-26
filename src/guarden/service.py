@@ -1956,6 +1956,11 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)
                 )
+        for source in _config_file_sources(directory, environment):
+            if (directory / source).is_file():
+                servicetree.copy(
+                    directory / source, stage / app_relative / source, (0, 0)
+                )
         _refuse_links([stage, *sorted(stage.rglob("*"))])
         schema = _schema_in(directory, environment)
         if schema is not None:
@@ -1968,6 +1973,16 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
         yield stage / app_relative
     finally:
         shutil.rmtree(stage, ignore_errors=True)
+
+
+def _config_file_sources(directory: Path, environment: str | None) -> list[Path]:
+    path = _manifest_in(directory, environment)
+    try:
+        document = yaml.safe_load(_read_manifest_text(path))
+        entries = manifest_mod._config_files(document.get("config_files", []), path)
+    except (errors.GuardenError, UnicodeDecodeError, yaml.YAMLError, AttributeError):
+        return []
+    return [Path(entry.source) for entry in entries]
 
 
 def _schema_in(directory: Path, environment: str | None) -> Path | None:

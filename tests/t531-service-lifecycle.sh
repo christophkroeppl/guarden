@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# The service lifecycle around removal: a template outside .guarden, a
+# container dropped from the manifest, and a service removed and re-added
+# (#20, #21, #22, #23). One sequence, because each step is the precondition
+# the next one is about: the worker is running in the pod when it is dropped,
+# the secret is planted before the removal, and the snapshot is taken before
+# the volume is set aside.
+#
+# machine: fresh
+
+. "$(dirname "$0")/lib.sh"
+
+export PATH="$GUARDEN_ROOT/.venv/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export GUARDEN_PREFIX=/
+
+svc=life-staging
+home=/var/lib/guarden/services/$svc/home
+quadlet=$home/.config/containers/systemd
+volume=/var/lib/guarden/services/$svc/state/data
+
+stage_config guarden.toml
+stage_podlet_release
+run soil packages --apply
+assert_not_rejected
+run soil install --apply
+assert_not_rejected
+
+# A poke tree: two quadlet containers in the renderer's pod, a state volume,
+# one required secret, and the config template at the tree root's templates/
+# rather than inside .guarden/ (#22).
+stage_life() {
+    local sha=$1 worker=$2
+    local staged=/var/lib/guarden/staging/life/$sha
+    mkdir -p "$staged/.guarden/quadlet" "$staged/templates"
+    seed "$staged/.guarden/service.yml" \
+        "project: life" "units: .guarden/quadlet/" "state:" "  - data" \
+        "build:" "  - container: web" "    image: localhost/life-web:latest" \
+        "    context: ." "    dockerfile: Containerfile" \
+        "config_files:" "  - source: templates/app.conf.j2" \
+        "    target: /etc/app/app.conf" "schema: .guarden/.env.schema"
+    seed "$staged/Containerfile" \
+        "FROM docker.io/library/alpine:3.20" "USER 10001" \
+        'CMD ["sleep", "infinity"]'
+    seed "$staged/.guarden/quadlet/web.container" \
+        "[Container]" "Image=localhost/life-web:latest" \
+        "Exec=sleep infinity" "Volume=data:/data" \
+        "Volume=$home/etc/app:/etc/app:ro"
+    if [ "$worker" = 1 ]; then
+        seed "$staged/.guarden/quadlet/worker.container" \
+            "[Container]" "Image=localhost/life-web:latest" \
+            "Exec=sleep infinity"
+    fi
+    seed "$staged/templates/app.conf.j2" "mode=cfg1 domain={{ domain }}"
+    seed "$staged/.guarden/.env.schema" \
+        "// @defaultSensitive=false" "// @defaultRequired=infer" "" \
+        "// API_TOKEN=" "//   @sensitive" "//   @example example-token"
+    chmod -R a+rX "$staged"
+}
+
+podman_ps() {
+    local uid
+    uid=$(id -u "$svc")
+    run_in "$home" runuser -u "$svc" -- env HOME="$home" \
+        "XDG_RUNTIME_DIR=/run/user/$uid" \
+        podman ps -a --format '{{.Names}} {{.Status}}'
+}
+
+stage_life aaaa001 1
+run weedr service ingest $svc --from poke life@aaaa001
+assert_exit 0
+run weedr secret set $svc API_TOKEN <<<"token-value-1"
+assert_exit 0
+run weedr service build $svc
+assert_exit 0
+run weedr service start $svc
+assert_exit 0
+podman_ps
+assert_exit 0
+assert_stdout_has "$svc-web"
+assert_stdout_has "$svc-worker"
+assert_file_has "$home/etc/app/app.conf" "mode=cfg1"
+
+printf 'marker-v1\n' >"$volume/data/marker"
+run weedr service snapshot $svc
+assert_exit 0
+assert_snapshot_count ${svc}-data 1
+
+# #22: a restart re-renders from the home, where the template lives at
+# templates/app.conf.j2 — outside .guarden/, compose.yaml and the build inputs
+# the staging copies.
+run weedr service restart $svc
+assert_exit 0
+assert_file_has "$home/etc/app/app.conf" "mode=cfg1"
+podman_ps
+assert_stdout_has "$svc-worker"
+
+# #20: the next ingest drops the worker. No stop verb runs first, so the
+# installer itself has to stop the worker's unit before its file goes, and
+# the web container in the same pod has to keep running.
+stage_life bbbb002 0
+run weedr service ingest $svc --from poke life@bbbb002
+assert_exit 0
+assert_file_missing "$quadlet/worker.container"
+podman_ps
+assert_exit 0
+assert_stdout_has "$svc-web"
+assert_stdout_lacks "$svc-worker"
+
+# The removal sets the volume aside, snapshots and all, and stops the user
+# manager (#21, #23).
+old_uid=$(id -u "$svc")
+run weedr service remove $svc
+assert_exit 0
+assert_stdout_has "removed $svc"
+assert_no_passwd "$svc"
+assert_file_missing "/var/lib/guarden/services/$svc"
+assert_file_missing "/var/lib/guarden/registry/$svc.toml"
+[ ! -e "/run/user/$old_uid" ] || _fail "/run/user/$old_uid survived the removal"
+aside=$(find /var/lib/guarden/removed/$svc -name marker -print -quit)
+assert_file_has "$aside" "marker-v1"
+aside_snap=$(find /var/lib/guarden/removed/$svc -path '*/1/snapshot' -print -quit)
+[ -n "$aside_snap" ] || _fail "the set-aside volume holds no snapshot 1"
+assert_file_exists /etc/snapper/configs/${svc}-data
+
+# The re-add: the new user manager has to answer unaided, the planted secret
+# has to be in the new store before the first start, and the stale snapper
+# configuration has to be repaired against the new subvolume (#21, #23).
+stage_life cccc003 0
+run weedr service ingest $svc --from poke life@cccc003
+assert_exit 0
+new_uid=$(id -u "$svc")
+[ -S "/run/user/$new_uid/bus" ] || _fail "/run/user/$new_uid/bus is not there after the re-add"
+run weedr service build $svc
+assert_exit 0
+run_in "$home" runuser -u "$svc" -- env HOME="$home" \
+    "XDG_RUNTIME_DIR=/run/user/$new_uid" podman secret ls --format '{{.Name}}'
+assert_exit 0
+assert_stdout_has "API_TOKEN"
+run weedr service start $svc
+assert_exit 0
+podman_ps
+assert_stdout_has "$svc-web"
+assert_stdout_lacks "$svc-worker"
+run weedr service snapshot $svc
+assert_exit 0
+assert_snapshot_count ${svc}-data 1
+assert_dir_exists "$volume/.snapshots"
+
+# A host already in the broken state — a converged service whose volume lost
+# its .snapshots — is repaired by the next ingest of the same tree, and the
+# snapshots that were moved aside are left where they are.
+run weedr service stop $svc
+assert_exit 0
+mv "$volume/.snapshots" /var/lib/guarden/life-snapshots-aside
+run weedr service ingest $svc --from poke life@cccc003
+assert_exit 0
+run weedr service start $svc
+assert_exit 0
+run weedr service snapshot $svc
+assert_exit 0
+assert_snapshot_count ${svc}-data 1
+assert_file_exists /var/lib/guarden/life-snapshots-aside/1/snapshot/data/marker
+run weedr service restart $svc
+assert_exit 0
+
+# And the repaired service purges: volumes and configuration gone (#21).
+run script -qec "weedr service purge $svc" /dev/null
+assert_exit 0
+assert_stdout_has "destroyed every volume of $svc"
+assert_file_missing "$volume"
+assert_file_missing /etc/snapper/configs/${svc}-data
