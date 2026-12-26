@@ -92,6 +92,8 @@ class EdgeRenderTest(unittest.TestCase):
         rows = [
             ("a good label beside a bad one", ["api", "nope"], [route("api", ["tunnel"])],
              {"api"}, "not a route"),
+            ("all labels bad: nothing effective", ["nope"], [route("api", ["tunnel"])],
+             set(), "not a route"),
             ("includes edge", ["api"], [route("api", ["tunnel", "edge"])], set(), "includes edge"),
             ("not tunnel route", ["api"], [route("api", ["loopback"])], set(), "tunnel route"),
         ]

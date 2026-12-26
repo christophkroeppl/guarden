@@ -51,6 +51,25 @@ class CreatorTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError):
                     creator.read_secret("myapp", "DB_PASSWORD")
             prompt.assert_not_called()
+        with self.subTest(protects="tty read returns prompt; plant passes it on, tree has none"):
+            sentinel = "sentinel-secret-value"
+            blob = Path("blob")
+            with tempfile.TemporaryDirectory() as directory:
+                tree = Path(directory)
+                creator.write_tree(tree, answers(secrets=[creator.Secret(key="DB_PASSWORD")]))
+                with mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                     mock.patch.object(creator.credentials, "prompt",
+                                       return_value=sentinel) as prompt, \
+                     mock.patch.object(creator.credentials, "plant",
+                                       return_value=blob) as plant, \
+                     mock.patch.object(creator.credentials, "ask_materialiser") as materialise:
+                    self.assertEqual(creator.read_secret("myapp", "DB_PASSWORD"), sentinel)
+                    self.assertEqual(creator.plant_secret("myapp", "DB_PASSWORD"), blob)
+                prompt.assert_called_with("myapp DB_PASSWORD")
+                plant.assert_called_once_with("myapp", "DB_PASSWORD", sentinel)
+                materialise.assert_called_once_with("myapp", "DB_PASSWORD", blob)
+                written = "\n".join(p.read_text() for p in sorted(tree.rglob("*")) if p.is_file())
+                self.assertNotIn(sentinel, written)
 
     def test_tree_and_grant_split(self):
         given = answers(
