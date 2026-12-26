@@ -1342,8 +1342,23 @@ def _start(args) -> int:
     wants_dir = units.user_unit_dir(resolved.name) / "default.target.wants"
     servicetree.make_directory(wants_dir, owner)
     servicetree.own(wants_dir, owner)
-    for unit_path in service.units_of(resolved.name, resolved.escaped_ref):
-        servicetree.link(wants_dir / Path(unit_path).name, unit_path, owner)
+    for stem in service.units_of(resolved.name, resolved.escaped_ref):
+        unit = units.entry_stem(stem, resolved.escaped_ref)
+        servicetree.link(
+            wants_dir / f"{unit}.service",
+            f"/run/user/{owner[0]}/systemd/generator/{unit}.service",
+            owner,
+        )
+    for stem in service.pods_of(resolved.name, resolved.escaped_ref):
+        unit = units.entry_stem(stem, resolved.escaped_ref)
+        servicetree.link(
+            wants_dir / f"{unit}.service",
+            f"/run/user/{owner[0]}/systemd/generator/{unit}.service",
+            owner,
+        )
+    path_dir = units.user_unit_dir(resolved.name, resolved.escaped_ref)
+    for path_unit in sorted(path_dir.glob("*.path")) if path_dir.is_dir() else []:
+        servicetree.link(wants_dir / path_unit.name, str(path_unit), owner)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
