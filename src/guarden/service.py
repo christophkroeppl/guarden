@@ -426,6 +426,9 @@ def create(
         outcome, install = _create(resolved, source, config, now, check)
     if install is not None:
         outcome.notes += install()
+    record = registry.load(resolved.name)
+    if record is not None and _gate_blocked(record):
+        autostart(resolved.name, resolved.escaped_ref, [])
     return outcome
 
 
@@ -2954,12 +2957,11 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
     for vol, kind in declared:
         held = existing.volumes.get(vol)
         if held is not None and held.kind != kind:
-            new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
             old_path = paths.volume(resolved.name, held.kind, vol, resolved.escaped_ref)
             raise errors.GuardenError(
                 f"{resolved.name}: volume {vol} changes kind from {held.kind} at {old_path} "
-                f"to {kind} at {new_path}; copy the data from {old_path} into {new_path} "
-                "first, then change its declaration",
+                f"to {kind}; declare a volume under a new name instead, deploy, and copy the "
+                f"data from {old_path} into it",
                 errors.REJECTED_INPUT,
             )
         if held is not None:
@@ -2972,9 +2974,9 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
             new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
             raise errors.GuardenError(
                 f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
-                f"already holds a named volume {vol} with this service's data there; copy "
-                f"the data out of the podman named volume {vol} into {new_path} first, run "
-                f"`podman volume rm {vol}`, then declare the volume",
+                f"already holds a named volume {vol} with this service's data; save it "
+                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, deploy, and "
+                f"unpack it into {new_path}",
                 errors.REJECTED_INPUT,
             )
         if result.returncode != 1:
@@ -2984,6 +2986,10 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
                 f"told: {detail}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
+
+
+def _gate_blocked(record) -> bool:
+    return bool(record and record.gate and record.gate.get("state") == "blocked")
 
 
 def _identity_stems(name: str, escaped_ref: str | None, record) -> set[str]:
@@ -3035,8 +3041,8 @@ def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None
     """Make this identity's boot links equal `wanted`, and no others.
 
     A unit is linked for boot exactly while guarden wants it to run: `start`
-    links what it started, `stop` links nothing, and a deploy whose gate is
-    closed unlinks what it installed. Containers pull their pod in
+    links what it started, `stop` links nothing, and an ingest or a start whose
+    gate is closed unlinks what is there. Containers pull their pod in
     (`BindsTo=` in the generated unit), so pods are never linked themselves.
     A recorded blocked gate adds no links: the next start that passes the
     gate links them again.
@@ -3052,13 +3058,12 @@ def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None
     """
     owner = users.service_owner(name)
     record = registry.load(name)
-    gate_blocked = bool(record and record.gate and record.gate.get("state") == "blocked")
     wants_dir = units.user_unit_dir(name) / "default.target.wants"
     servicetree.make_directory(wants_dir, owner)
     servicetree.own(wants_dir, owner)
     generator = f"/run/user/{owner[0]}/systemd/generator"
     links: dict[str, str] = {}
-    if not gate_blocked:
+    if not _gate_blocked(record):
         for unit in wanted:
             if unit.endswith(".path"):
                 links[unit] = str(units.user_unit_dir(name, escaped_ref) / unit)
@@ -3079,8 +3084,11 @@ def _active_units(name: str) -> set[str] | None:
     """Every active unit name in this service's manager, or None when the
     manager could not be asked (reported, never guessed)."""
     result = units._systemctl_user(
-        name, "list-units", "--state=active", "--no-legend", "--plain", "--no-pager"
+        name, "list-units", "--state=active,activating,reloading", "--no-legend", "--plain",
+        "--no-pager",
     )
+    if result.returncode == 1 and "Transport endpoint is not connected" in result.stderr:
+        return set()
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
@@ -3095,10 +3103,13 @@ def _active_units(name: str) -> set[str] | None:
 
 
 def running_units(name: str, escaped_ref: str | None = None) -> list[str]:
-    """The full unit names of this identity that are active right now."""
+    """The full unit names of this identity that run, or are about to."""
     active = _active_units(name)
     if active is None:
-        return []
+        raise errors.GuardenError(
+            f"{name}: its user manager does not say which units run, so nothing was stopped",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     running = [
         path_unit
         for path_unit in _user_units(name, ".path", escaped_ref)
@@ -3140,7 +3151,6 @@ def autostart_repair(name: str) -> bool:
         return True
     with conf.lock(f"record-{name}"):
         record = registry.load(name)
-        blocked = bool(record and record.gate and record.gate.get("state") == "blocked")
         active = _active_units(name)
         owner = users.service_owner(name)
         wants_dir = units.user_unit_dir(name) / "default.target.wants"
@@ -3148,7 +3158,7 @@ def autostart_repair(name: str) -> bool:
             servicetree.remove(wants_dir / entry)
         if active is None:
             return False
-        if not blocked:
+        if not _gate_blocked(record):
             generator = f"/run/user/{owner[0]}/systemd/generator"
             for stem in links:
                 unit = stem if stem.endswith(".path") else f"{stem}.service"
@@ -3176,7 +3186,8 @@ def start_units(
     empty unit directory is a failure is a question for the verb that promises a
     start, and `weedr service start` is the only one. `only` (full unit names)
     restricts the start to that subset — the rollback of a failed fork, which
-    must not start units that were not running when it stopped them.
+    must not start units that were not running when it stopped them, and leaves
+    the boot links as they are.
     """
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
     wanted = set(only) if only is not None else None
@@ -3192,7 +3203,8 @@ def start_units(
             continue
         _unit(name, "start", entered)
         started.append(f"{entered}.service")
-    autostart(name, escaped_ref, started)
+    if only is None:
+        autostart(name, escaped_ref, started)
 
 
 def _unit(name: str, verb: str, unit: str) -> None:

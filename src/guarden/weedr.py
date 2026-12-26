@@ -91,7 +91,6 @@ SERVICE = (
     ("gate", "evaluate the credential gate; change nothing else, and take no /<ref>"),
     ("start", "start a service or one instance; re-evaluates the gate"),
     ("stop", "stop a service or one instance"),
-    ("autostart", "remove a service's boot links without stopping it (off)"),
     ("restart", "restart a service or one instance"),
     ("list", "every service, its identity, its ports, its volumes and its instances"),
     ("status", "one service, its unit state, its publications and its snapshots"),
@@ -321,12 +320,8 @@ def build_parser() -> argparse.ArgumentParser:
         ("start", "the service, or one instance"),
         ("stop", "the service, or one instance"),
         ("restart", "the service, or one instance"),
-        ("autostart", "the service, or one instance"),
     ):
         _add_service_name(top["service"]["verbs"][verb], help_text)
-    top["service"]["verbs"]["autostart"].add_argument(
-        "state", choices=["off"], help="off: remove the service's autostart links"
-    )
 
     cli.add_json(top["service"]["verbs"]["list"])
 
@@ -1465,20 +1460,6 @@ def _stop(args) -> int:
     service.stop_units(resolved.name, resolved.escaped_ref)
     service.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
-    return 0
-
-
-def _autostart(args) -> int:
-    """Remove a service's boot links without stopping its units.
-
-    The deploy's blocked-gate branch calls this after installing: the units
-    are on disk and must not come up at a reboot while the gate is closed,
-    but nothing running is stopped for it.
-    """
-    config = config_mod.load()
-    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    service.autostart(resolved.name, resolved.escaped_ref, [])
-    sys.stdout.write(f"autostart off {resolved.name}\n")
     return 0
 
 
@@ -3394,7 +3375,6 @@ HANDLERS = {
     "weedr service gate": _gate,
     "weedr service start": _start,
     "weedr service stop": _stop,
-    "weedr service autostart": _autostart,
     "weedr service restart": _restart,
     "weedr service build": _build,
     "weedr service commit": _commit,

@@ -244,6 +244,12 @@ run systemctl --user --machine routed-production@ is-active web.service
 [ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "blocked start stopped the running web.service ($(cat "$GUARDEN_STDOUT"))"
 prod_uid=$(id -u routed-production)
 
+# A deploy ingests while the gate is closed and starts nothing: the ingest unlinks too.
+ln -s "/run/user/$prod_uid/systemd/generator/web.service" "$prod_wants/web.service"
+run weedr service ingest routed-production --from poke routed@gate533
+assert_exit 0
+[ ! -L "$prod_wants/web.service" ] || _fail "an ingest behind a closed gate kept the web autostart link"
+
 # Upgrade repair on the blocked, still-running service: an old self-link is
 # removed and no correct link is added while the recorded gate is blocked.
 ln -s web "$prod_wants/web"
@@ -343,7 +349,7 @@ reg_before=$(sha256sum /var/lib/guarden/registry/legacy-staging.toml | cut -d' '
 run weedr service ingest legacy-staging --from poke legacy@legacy533
 assert_exit 2
 assert_stderr_has "legacydata"
-assert_stderr_has "copy the data"
+assert_stderr_has "podman volume rm legacydata"
 assert_stderr_has "/var/lib/guarden/services/legacy-staging/state/legacydata"
 reg_after=$(sha256sum /var/lib/guarden/registry/legacy-staging.toml | cut -d' ' -f1)
 [ "$reg_before" = "$reg_after" ] || _fail "refused ingest changed the registry"
@@ -397,6 +403,22 @@ myapp_wants=/var/lib/guarden/services/myapp-staging/home/.config/systemd/user/de
 [ ! -L "$myapp_wants/web" ] || _fail "failed fork left a suffix-less link for the stopped service"
 run chattr -i /var/lib/guarden/registry
 assert_exit 0
+
+# The same failure of a running service puts it back, links included.
+invocation() { systemctl --user --machine myapp-staging@ show web.service -p InvocationID --value; }
+run weedr service start myapp-staging
+assert_exit 0
+invocation_before=$(invocation)
+run chattr +i /var/lib/guarden/registry
+assert_exit 0
+run weedr service fork myapp-staging
+assert_exit 1
+run chattr -i /var/lib/guarden/registry
+assert_exit 0
+run systemctl --user --machine myapp-staging@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "failed fork left the running myapp-staging down"
+[ "$(invocation)" != "$invocation_before" ] || _fail "the fork failed before it stopped anything, so this leg proves nothing"
+[ -L "$myapp_wants/web.service" ] || _fail "failed fork removed the boot link of a running service"
 
 # --- item 5: cleanup unit attempts every config and reports failure --------
 #
