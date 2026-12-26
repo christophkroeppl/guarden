@@ -1,9 +1,19 @@
-import json
 import re
 import tomllib
 
-from kit import R, cat, ev, local_run, make_tree, podman_as, poke, reg, setup_host, snap_entries
-from kit import wait_body
+from kit import (
+    R,
+    cat,
+    ev,
+    local_run,
+    make_tree,
+    podman_as,
+    poke,
+    reg,
+    setup_host,
+    snap_entries,
+    wait_body,
+)
 
 S = {"n": 0}
 ENVS = "main=staging,release=production,*=preview"
