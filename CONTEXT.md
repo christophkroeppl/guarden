@@ -8,7 +8,9 @@ not negotiable mid-change. If a change needs a word that is not here, the change
 **service**:
 One deployed thing on the host, named `<workload>-<environment>`, owning exactly one Linux
 user of the same name, one home, one quadlet unit directory, and any state it declares. A
-service is not a container: a service may run three.
+repository's top-level `.config`, `.local`, `.ssh`, shell start-up files and
+`.docker/config.json` are not copied into the home, so a build from the home does not see
+them. A service is not a container: a service may run three.
 _Avoid_: stack, deployment
 
 **container**:

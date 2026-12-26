@@ -90,6 +90,10 @@ def _host_owned(relative: Path) -> bool:
         return True
     if parts[: len(paths.PODMAN_STORE.parts)] == paths.PODMAN_STORE.parts:
         return True
+    if parts and parts[0] in (".config", ".local", ".ssh"):
+        return True
+    if parts[:2] == (".docker", "config.json"):
+        return True
     return parts[: len(paths.QUADLET.parts[:2])] == paths.QUADLET.parts[:2]
 
 

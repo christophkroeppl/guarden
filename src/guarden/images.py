@@ -36,6 +36,40 @@ COMPOSE_REL = Path("compose.yaml")
 
 REFERENCE = re.compile(rf"^{re.escape(LOCAL_PREFIX)}/([a-z0-9][a-z0-9._-]*):([^/\s]+)$")
 
+REFERENCE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-/:@]*")
+
+REFUSED_TRANSPORTS = (
+    "tarball:",
+    "docker-archive:",
+    "oci-archive:",
+    "oci:",
+    "dir:",
+    "containers-storage:",
+    "docker-daemon:",
+    "ostree:",
+    "sif:",
+)
+
+
+def valid_reference(value: str) -> bool:
+    """Whether `value` is shaped like an image reference and nothing else.
+
+    Quadlet places `Image=` bare in the generated `podman run` line, ahead
+    of the container's command: a value beginning `--` is read by podman as
+    one of its own options, not as an image. The shape is therefore closed:
+    an alphanumeric first character, then only reference characters, no
+    empty or `..` path component. This is the one helper every spelling of
+    an image declaration is asked — a hand-written unit's `Image=`, a
+    translated unit's, and a manifest `build:` entry's — because each of
+    them names the same positional argument.
+    """
+    return bool(
+        REFERENCE_SHAPE.fullmatch(value)
+        and ":/" not in value
+        and not value.startswith(REFUSED_TRANSPORTS)
+        and all(part not in ("", "..") for part in value.split("/"))
+    )
+
 
 def reference_for(service: str) -> str:
     """`localhost/<service>:<tag>`: the image one service builds for itself.

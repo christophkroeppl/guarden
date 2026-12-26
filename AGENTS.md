@@ -179,11 +179,20 @@ version:
   agreed to install, never rule text, and `[mounts] allow` is the only way a host path outside
   the service's own volumes and `/etc/guarden` becomes bind-mountable. The renderer refuses
   every table outside the set, and an entry there is a grant in the same sense a port is.
+  An entry grants the path and what is below it, so it is only ever a path the service
+  cannot write to: a writable granted tree can hold a link out of itself.
   `[groups] add` is how a hardware-transcoding service reaches `/dev/dri`.
 - `loom` refuses `PodmanArgs=`, `--privileged`, `cap_add`, `cap_drop`, `devices`,
-  `network_mode: host`, `pid: host`, `userns_mode`, `Userns=`, `UserNS=`,
-  `network_mode: container:`, and any host-path
-  bind outside the service's own volumes, `/etc/guarden` and `mounts.allow`. A repository cannot
+  `network_mode: host`, `pid:` in any form, `userns_mode`, `Userns=`, `UserNS=`,
+  `network_mode: container:`, `security_opt`, `group_add`/`annotations` outside the
+  shipped edge module, any key outside its per-section allowlist, an `Image=` that
+  is not an image reference (quadlet places it bare in the `podman run` line), a
+  whole-word `$NAME` in a container value (systemd drops it and the next value
+  slides into a podman option's place), a mount option outside `ro`/`rw`/`z`/`Z`,
+  a `%`/`$` in a mount source, target or options, a bind below a declared volume's
+  exact mount source, a bind anywhere outside the service's own volumes,
+  `/etc/guarden` and `mounts.allow`, and a `config_files:` target at the top of
+  the home mirror or naming the unit source. A repository cannot
   bind a host socket, another service's home, or anything else on the machine. These refusals are
   guardrails against accidents; the isolation boundary is the per-service uid and the `0700` on
   its tree. The user-namespace directive is refused as repository input in BOTH of quadlet's

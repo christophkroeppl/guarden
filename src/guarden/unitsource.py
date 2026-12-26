@@ -163,11 +163,32 @@ def loads(text: str, path: Path) -> Unit:
             continue
         if table is None:
             raise _bad(path, number, stripped, "it is a key before any section header")
-        key, separator, value = stripped.partition("=")
-        if not separator or not key.strip():
+        key_raw, separator, value_raw = line.partition("=")
+        if not separator or not key_raw.strip(" \t"):
             raise _bad(path, number, stripped, "it is neither a section header nor `Key=value`")
-        unit.sections[table].setdefault(key.strip(), []).append(value.strip())
+        key = key_raw.strip(" \t")
+        if _has_control(key_raw.strip(" \t")):
+            raise _bad(
+                path,
+                number,
+                stripped,
+                f"the key {key!r} carries a control character, and a unit "
+                "value is one whitespace-separated line at most",
+            )
+        if _has_control(value_raw.strip(" \t")):
+            raise _bad(
+                path,
+                number,
+                stripped,
+                f"the value of {key}= carries a control character, and a unit "
+                "value is one whitespace-separated line at most",
+            )
+        unit.sections[table].setdefault(key, []).append(value_raw.strip(" \t"))
     return unit
+
+
+def _has_control(value: str) -> bool:
+    return any(ord(char) < 32 or ord(char) in (127, 133, 8232, 8233) for char in value)
 
 
 def _bad(path: Path, number: int, line: str, why: str) -> errors.GuardenError:
@@ -175,17 +196,25 @@ def _bad(path: Path, number: int, line: str, why: str) -> errors.GuardenError:
 
 
 def _logical(text: str) -> list[tuple[int, str]]:
-    """Lines with the continuations joined, and the line each one started on."""
+    """Lines with the continuations joined, and the line each one started on.
+
+    Split on `\\n` only: `str.splitlines` also breaks on `\\v`, `\\f`, the
+    file separators, NEL, LS/PS and a lone `\\r`, which would hide those
+    characters from the control check in `loads` by turning each into a
+    line boundary. One trailing `\\r` per line is the CRLF half accepted
+    here; every other such character stays in the line for the check.
+    """
     out: list[tuple[int, str]] = []
     pending = ""
     start = 0
-    for number, raw in enumerate(text.splitlines(), 1):
-        line = raw.rstrip()
+    for number, raw in enumerate(text.split("\n"), 1):
+        line = raw[:-1] if raw.endswith("\r") else raw
         if pending:
-            line = pending + line.lstrip()
+            line = pending + line.lstrip(" \t")
             pending = ""
-        if line.endswith(CONTINUATION):
-            pending = line[:-1].rstrip() + " "
+        trimmed = line.rstrip(" \t")
+        if trimmed.endswith(CONTINUATION):
+            pending = trimmed[:-1].rstrip(" \t") + " "
             start = number
             continue
         out.append((start or number, line))
@@ -232,6 +261,16 @@ def format_line(key: str, value: str, path: Path) -> str:
     argument holding a space is written by quoting *that argument*
     (`Exec=--flag="a b"`), which this leaves alone.
     """
+    if _has_control(value):
+        raise errors.GuardenError(
+            f"{path}: the value of {key}= carries a control character, and a unit "
+            f"value is one whitespace-separated line at most: {value!r}"
+        )
+    if value.endswith("\\"):
+        raise errors.GuardenError(
+            f"{path}: the value of {key}= ends in a backslash, and a unit line "
+            f"ending in one continues onto the next: {value!r}"
+        )
     if " " in value and key not in QUOTABLE:
         raise errors.GuardenError(
             f"{path}: the value of {key}= has a space in it and {key} does not take a "
@@ -253,5 +292,7 @@ def format_line(key: str, value: str, path: Path) -> str:
             )
         return f"{key}={value}"
     if key in QUOTABLE and (" " in value or '"' in value):
+        if key == "Label" and ('"' in value or "'" in value):
+            return f"{key}={value}"
         return f'{key}="{value}"'
     return f"{key}={value}"
