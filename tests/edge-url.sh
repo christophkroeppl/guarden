@@ -124,12 +124,15 @@ connects() {
     _fail "$2 dialled \$$3 and was answered '$who', not '$1@$1-shop'"
 }
 
+# leaks: where $password is written, as typed or as the URL encodes it.
 leaks() {
-    local uid
+    local uid encoded
+    encoded=$(printf %s "$password" \
+        | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read(), safe=""))')
     uid=$(id -u appbox-staging)
-    grep -rlF -- "$password" /etc/guarden "$registry" /var/lib/guarden/shared \
+    grep -rlF -e "$password" -e "$encoded" -- /etc/guarden "$registry" /var/lib/guarden/shared \
         /var/lib/guarden/render /etc/containers "/run/user/$uid/systemd" \
         "$services/appbox-staging/home/.config" "$services/appbox-staging/home/.guarden" \
         2>/dev/null || true
-    journalctl --no-pager -o cat | grep -F -- "$password" || true
+    journalctl --no-pager -o cat | grep -F -e "$password" -e "$encoded" || true
 }

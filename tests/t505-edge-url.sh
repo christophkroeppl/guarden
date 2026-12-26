@@ -59,7 +59,7 @@ case $inspected in *"$password"*) _fail "podman inspect shows the value" ;; esac
 echo "MEASURE: inspect shows: $(printf '%s\n' "$inspected" | grep -c 'DATABASE_URL=' || true) lines naming DATABASE_URL="
 
 # ---------------------------------------------------------------------------
-# It is derived: listed as such, never planted by hand, and restored by an ingest
+# It is derived: listed as such, never planted by hand, and restored by a start
 # ---------------------------------------------------------------------------
 
 run weedr secret list appbox-staging
@@ -71,13 +71,8 @@ assert_stderr_has "set DB_PASSWORD instead"
 
 rm "$creds/appbox-staging/DB_SHOP_URL.cred"
 run weedr service start appbox-staging
-assert_exit 1
-assert_stderr_has "DB_SHOP_URL"
-assert_stderr_has "weedr service ingest"
-assert_stderr_lacks "weedr secret set"
-run weedr service ingest appbox-staging --from poke appbox@aaaaaaa
 assert_exit 0
-[ "$(decrypted appbox-staging DB_SHOP_URL)" = "$url" ] || _fail "the ingest did not compose it again"
+[ "$(decrypted appbox-staging DB_SHOP_URL)" = "$url" ] || _fail "the start did not compose it again"
 
 mv "$creds/appbox-staging/DB_PASSWORD.cred" "$GUARDEN_FIXTURES/held.cred"
 run weedr service start appbox-staging

@@ -1190,13 +1190,16 @@ def _plant_tail(name: str, verdict: gate.Verdict) -> str:
 
     One command per key, because `weedr secret set` takes one key and a comma-joined
     list would be a command that does not parse. A composed credential is guarden's
-    to write, so it is the ingest that restores it.
+    to write, so it is the start that restores it.
     """
-    keys = verdict.unsatisfied
-    if not keys:
-        return "; `weedr service ingest` composes it again" if verdict.uncomposed else ""
-    commands = " then ".join(f"`weedr secret set {name} {key}`" for key in keys)
-    return f"; {commands} plants it, and this verb re-checks"
+    tail = ""
+    if verdict.unsatisfied:
+        commands = " then ".join(
+            f"`weedr secret set {name} {key}`" for key in verdict.unsatisfied)
+        tail = f"; {commands} plants it, and this verb re-checks"
+    if verdict.uncomposed:
+        tail += f"; `weedr service start {name}` composes {', '.join(verdict.uncomposed)} again"
+    return tail
 
 
 def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
@@ -1250,6 +1253,23 @@ def _gate(args) -> int:
     return 0
 
 
+def _start_verdict(resolved, record, now: str) -> gate.Verdict:
+    """The gate's answer for a start, asked again once a missing URL is composed: the
+    record and the planted password are all that takes."""
+    def ask() -> gate.Verdict:
+        return gate.evaluate(
+            resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
+            now, edges.url_keys(record),
+        )
+
+    verdict = ask()
+    if not verdict.uncomposed:
+        return verdict
+    with conf.lock(f"record-{resolved.name}"):
+        edges.compose_urls(_record_for(resolved.name))
+    return ask()
+
+
 def _start(args) -> int:
     """The gate is re-evaluated here every time, so an operator who planted the
     credential and ran this starts the service with no second push (spec 6.6)."""
@@ -1257,10 +1277,7 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     record = _record_for(resolved.name)
     now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
-        edges.url_keys(record),
-    )
+    verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
@@ -1389,10 +1406,7 @@ def _restart(args) -> int:
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
-        edges.url_keys(record),
-    )
+    verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
@@ -1785,15 +1799,20 @@ def _commit(args) -> int:
     return 0
 
 
+def _refuse_composed(record, key: str) -> None:
+    derived = edges.url_keys(record)
+    if key in derived:
+        raise errors.GuardenError(
+            f"{key} of {record.service} is composed by guarden from {derived[key]} and the "
+            f"edge's publication, so a value set here would be replaced; set {derived[key]} "
+            f"instead"
+        )
+
+
 def _secret_set(args) -> int:
     key = credentials.validate_key(args.key)
     names.validate(args.name)
-    derived = edges.url_keys(_record_for(args.name))
-    if key in derived:
-        raise errors.GuardenError(
-            f"{key} of {args.name} is composed by guarden from {derived[key]} and the edge's "
-            f"publication, so a value set here would be replaced; set {derived[key]} instead"
-        )
+    _refuse_composed(_record_for(args.name), key)
     stored = credentials.prompt(f"{args.name} {key}")
     if not stored:
         raise errors.GuardenError(
@@ -1801,6 +1820,7 @@ def _secret_set(args) -> int:
         )
     with conf.lock(f"record-{args.name}", "creds"):
         record = _record_for(args.name)
+        _refuse_composed(record, key)
         if key in edges.password_keys(record) and edges.unquotable(stored):
             raise errors.GuardenError(
                 f"{key} of {args.name} is a database password, and what was typed has a line "

@@ -502,6 +502,49 @@ class PlantTest(unittest.TestCase):
         asked.assert_called_once()
         self.assertIn(":rotated@", self.store["DB_URL"])
 
+    def test_a_url_claimed_while_the_prompt_was_open_is_not_overwritten(self):
+        from guarden import weedr
+
+        def prompt(label):
+            self.providers[CONSUMER] = self.install(record(), entry())
+            return "typed"
+
+        self.providers[CONSUMER] = record()
+        with mock.patch.object(weedr.credentials, "prompt", side_effect=prompt), \
+             mock.patch.object(weedr.credentials, "ask_materialiser"), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             self.assertRaises(errors.GuardenError) as caught:
+            weedr._secret_set(SimpleNamespace(name=CONSUMER, key="DB_URL"))
+        self.assertIn("set DB_PASSWORD instead", caught.exception.message)
+        self.assertTrue(self.store["DB_URL"].startswith("postgres://"))
+
+    def test_a_start_composes_a_missing_url_before_the_gate_asks_for_it(self):
+        from guarden import weedr
+
+        resolved = SimpleNamespace(
+            name=CONSUMER, ref=None, escaped_ref=None, track=SimpleNamespace(gated=True))
+        self.providers[CONSUMER] = self.install(record(), entry())
+        url = self.store["DB_URL"]
+        passed = errors.GuardenError("past the gate")
+        for verb in (weedr._start, weedr._restart):
+            del self.store["DB_URL"]
+            with self.subTest(verb=verb.__name__), \
+                 mock.patch.object(weedr.config_mod, "load",
+                                   return_value=SimpleNamespace(tracks={})), \
+                 mock.patch.object(weedr.names, "resolve", return_value=resolved), \
+                 mock.patch.object(weedr, "_refuse_slot_start"), \
+                 mock.patch.object(gate, "schema_for",
+                                   return_value=secretschema.Schema(path=gate.ABSENT)), \
+                 mock.patch.object(gate, "unit_requests",
+                                   return_value=["DB_PASSWORD", "DB_URL"]), \
+                 mock.patch.object(gate, "write"), \
+                 mock.patch.object(service, "units_of", side_effect=passed), \
+                 mock.patch.object(service, "stop_units", side_effect=passed), \
+                 self.assertRaises(errors.GuardenError) as caught:
+                verb(SimpleNamespace(name=CONSUMER))
+            self.assertEqual(caught.exception.message, passed.message)
+            self.assertEqual(self.store["DB_URL"], url)
+
     def test_the_last_claim_takes_the_url_away(self):
         held = self.install(self.preview(record(service="app-preview"), "one"), entry(), ref="one")
         held = self.install(self.preview(held, "two"), entry(), ref="two")
@@ -656,6 +699,46 @@ class StoreTest(unittest.TestCase):
             self.assertNotIn("\n", caught.exception.message)
 
 
+    def test_one_service_does_not_keep_the_others_from_their_credentials(self):
+        credentials = edges.credentials
+        with tempfile.TemporaryDirectory() as directory:
+            homes = {name: Path(directory) / name for name in ("gone", "hung", "well")}
+            for home in homes.values():
+                home.mkdir()
+
+            def store(name, key):
+                if name == "gone":
+                    homes[name].rmdir()
+                    raise FileNotFoundError(homes[name])
+                if name == "hung":
+                    raise errors.GuardenError("podman of hung did not answer")
+                return True
+
+            with mock.patch.object(credentials, "_blobs", return_value=[
+                     ("gone", "A"), ("hung", "A"), ("hung", "B"), ("well", "A")]), \
+                 mock.patch.object(credentials.conf, "lock"), \
+                 mock.patch.object(credentials.paths, "service_home", side_effect=homes.get), \
+                 mock.patch.object(credentials, "store", side_effect=store) as stored, \
+                 self.assertRaises(errors.GuardenError) as caught:
+                credentials.materialise()
+        self.assertEqual([call.args for call in stored.call_args_list],
+                         [("gone", "A"), ("hung", "A"), ("well", "A")])
+        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+        self.assertEqual(caught.exception.message,
+                         "hung A: podman of hung did not answer")
+
+    def test_a_drop_looks_for_the_home_once(self):
+        credentials = edges.credentials
+        with tempfile.TemporaryDirectory() as home, \
+             mock.patch.object(credentials.conf, "lock"), \
+             mock.patch.object(credentials.paths, "cred_blob", return_value=Path(home) / "x"), \
+             mock.patch.object(credentials.paths, "service_home",
+                               return_value=Path(home)) as asked, \
+             mock.patch.object(credentials.tool, "runuser_as", return_value=["true"]):
+            credentials.drop(CONSUMER, "DB_URL")
+        asked.assert_called_once()
+
+
 class LinkTest(unittest.TestCase):
     def test_a_link_is_refused_and_its_target_is_not_quoted(self):
         for where in ("quadlet/web.container", "quadlet", ".env.schema", "../compose.yaml"):
@@ -750,6 +833,17 @@ class RegistryTest(unittest.TestCase):
         document = {**record().to_document(), "edges": {"a:1:x": None}, "urls": {"X_URL": None}}
         read = registry.Registry.from_document(document)
         self.assertEqual((read.edges, read.urls), ({"a:1:x": {}}, {"X_URL": {}}))
+
+
+class TailTest(unittest.TestCase):
+    def test_both_remedies_are_named(self):
+        from guarden import weedr
+
+        verdict = gate.Verdict(state=gate.BLOCKED, reason="", unsatisfied=("API_KEY",),
+                               uncomposed=("DB_URL",))
+        tail = weedr._plant_tail(CONSUMER, verdict)
+        self.assertIn(f"`weedr secret set {CONSUMER} API_KEY`", tail)
+        self.assertIn(f"`weedr service start {CONSUMER}` composes DB_URL", tail)
 
 
 class GateTest(unittest.TestCase):

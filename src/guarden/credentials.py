@@ -277,10 +277,11 @@ def drop(service: str, key: str) -> None:
     """
     with conf.lock("creds"):
         paths.cred_blob(service, key).unlink(missing_ok=True)
-        if paths.service_home(service).is_dir():
+        home = paths.service_home(service)
+        if home.is_dir():
             result = tool.call(
                 tool.runuser_as(service, "podman", "secret", "rm", "--ignore", key),
-                cwd=_service_cwd(service),
+                cwd=home,
                 bounded=f"podman of {service}",
             )
             if not result.ok:
@@ -323,17 +324,26 @@ def materialise(service: str | None = None) -> list[str]:
     The blob is read and stored under the `creds` lock: the boot unit and a verb
     may materialise one key at once, and the last to finish must hold the newest
     blob rather than one it read before the other replaced it.
+
+    A service that fails is asked no second time, the others still get theirs, and
+    the run is exit `1` at its end. One without a home has no store and is skipped.
     """
     done: list[str] = []
+    failed: dict[str, str] = {}
     for name, key in _blobs(service):
-        try:
-            _service_cwd(name)
-        except errors.GuardenError as exc:
-            done.append(f"{name}: skipped ({exc})")
+        if name in failed:
             continue
-        with conf.lock("creds"):
-            if store(name, key):
-                done.append(f"{name} {key}")
+        try:
+            with conf.lock("creds"):
+                if store(name, key):
+                    done.append(f"{name} {key}")
+        except (errors.GuardenError, OSError) as exc:
+            if paths.service_home(name).is_dir():
+                failed[name] = f"{name} {key}: {exc}"
+            else:
+                done.append(f"{name}: skipped ({exc})")
+    if failed:
+        raise errors.GuardenError("; ".join(failed.values()), errors.HOST_NOT_AS_ASSUMED)
     return done
 
 
