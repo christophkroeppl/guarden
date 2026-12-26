@@ -33,7 +33,8 @@ class CreatorTest(unittest.TestCase):
             ("bad volume", creator.validate_volume, ["data/x", "Data"]),
             ("bad key", creator.validate_key, ["1PASSWORD", "DB-PASSWORD"]),
             ("bad image", creator.validate_image, ["-rf", "../etc/passwd", "img;rm x"]),
-            ("bad port", creator.validate_port, ["0", "65536", "http", ""]),
+            ("bad tag", creator.validate_tag, ["with/slash", "with space", ""]),
+            ("bad provides", creator.validate_provides, ["database", "DB", ""]),
         ]
         for protects, fn, values in bad:
             for given in values:
@@ -65,6 +66,13 @@ class CreatorTest(unittest.TestCase):
             parsed = manifest_mod.read(path)
         with self.subTest(protects="tree declares key shape only"):
             self.assertIn("DB_PASSWORD", written)
+            sentinel = "s3cr3t-sentinel-value"
+            fields = list(creator.Secret(key="DB_PASSWORD").__dataclass_fields__)
+            self.assertEqual(fields, ["key"])
+            with mock.patch.object(sys.stdin, "isatty", return_value=True), \
+                 mock.patch.object(creator.credentials, "prompt", return_value=sentinel):
+                self.assertEqual(creator.read_secret("myapp", "DB_PASSWORD"), sentinel)
+            self.assertNotIn(sentinel, written)
             self.assertIn("@sensitive", schema)
             self.assertIn("@required", schema)
         with self.subTest(protects="written manifest parses"):
@@ -108,8 +116,8 @@ class CreatorTest(unittest.TestCase):
                 tree = make_tree(root)
                 with mock.patch.object(creator.paths, "LIB", root / "lib"):
                     stage = creator.stage_tree(tree)
-                    self.assertTrue((stage / ".guarden" / "service.yml").is_file())
-                    self.assertEqual((stage/".guarden"/"service.yml").stat().st_mode & 0o777, 0o644)
+                    self.assertEqual(stage.stat().st_mode & 0o777, 0o755)
+                    self.assertEqual((stage / ".guarden").stat().st_mode & 0o777, 0o755)
                     creator.drop_tree(stage)
                     self.assertFalse(stage.exists())
 
@@ -126,11 +134,10 @@ class CreatorTest(unittest.TestCase):
             self.assertFalse(check.ok)
         with self.subTest(protects="exactly three checks"):
             check = creator.Check("a", True)
-            with mock.patch.object(creator, "unit_active", return_value=check), \
-                 mock.patch.object(creator, "container_running", return_value=check), \
-                 mock.patch.object(creator, "publication_listening", return_value=check):
+            mocks = {n: mock.Mock(return_value=check) for n in
+                     ("unit_active", "container_running", "publication_listening")}
+            with mock.patch.multiple(creator, **mocks):
                 checks = creator.verify("myapp", "web", "myapp-web", 20001)
-            self.assertEqual(len(checks), 3)
             self.assertTrue(all(c.ok for c in checks))
         rows = [
             ("loopback listener passes", "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\n", True),

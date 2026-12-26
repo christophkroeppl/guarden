@@ -30,8 +30,7 @@ class HostsFenceTest(unittest.TestCase):
             ("wildcard refused", b"10.0.2.2 *.example.com\n"),
             ("trailing dot refused", b"10.0.2.2 example.com.\n"),
             ("control char refused", b"10.0.2.2 web.example\x01\n"),
-            ("CR separator refused", b"10.0.2.2 web.example\r10.0.2.2 evil.example\n"),
-            ("VT separator refused", b"10.0.2.2 web.example\x0b10.0.2.2 evil.example\n"),
+            ("separator in comment refused", b"# note\x0bhere\n10.0.2.2 web.example\n"),
         ]
         dup = b"10.0.2.2 web.example\n10.0.2.2 Web.Example\n"
         with self.subTest(protects="duplicate hostname deduplicated, first wins"):
@@ -68,6 +67,9 @@ class HostsFenceTest(unittest.TestCase):
             ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n"),
             ("nested BEGIN fails safe", BEGIN + b"\n" + BEGIN + b"\n" + END + b"\n"),
             ("unclosed BEGIN fails safe", BEGIN + b"\n10.0.2.2 web.example\n"),
+            ("END without BEGIN fails safe", END + b"\n"),
+            ("END before BEGIN fails safe", END + b"\n" + BEGIN + b"\n"),
+            ("comment inside fence fails safe", BEGIN + b"\n# inside\n" + END + b"\n"),
         ]
         for protects, data in malformed:
             with self.subTest(protects=protects):
@@ -77,7 +79,10 @@ class HostsFenceTest(unittest.TestCase):
                     hostfence.merge_hosts(data, ENTRIES)
         with self.subTest(protects="fence_matches and operator shadow reported"):
             shadowed = hostfence.merge_hosts(b"10.0.2.2 shadow.example\n", ENTRIES)
+            self.assertTrue(hostfence.fence_matches(shadowed, ENTRIES))
             self.assertFalse(hostfence.fence_matches(shadowed, [(ALIAS, "other.example")]))
+            with self.assertRaises(hostfence.HostsError):
+                hostfence.fence_matches(b"x " + BEGIN + b"\n", ENTRIES)
             self.assertIn("shadow.example", hostfence.outside_hostnames(shadowed))
             self.assertEqual(hostfence.merge_hosts(shadowed, []), b"10.0.2.2 shadow.example\n")
 

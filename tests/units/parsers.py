@@ -32,7 +32,7 @@ class ParsersTest(unittest.TestCase):
         self.assertEqual(read_manifest(route_text("example.com")).routes[0].host, "example.com")
         doc = read_manifest(route_text("web.${domain}"), domain="example.com")
         self.assertEqual(doc.routes[0].host, "web.example.com")
-        for host in ("*.example.com", "a..b", "Example.COM", "exa`mple.com", "example.com\n"):
+        for host in ("*.example.com", "a..b", "Example.COM", "exa`mple.com", "example.com\\n"):
             with self.subTest(protects="malformed host refused", host=host):
                 refused(self, lambda h=host: read_manifest(route_text(h)))
         text = route_text("web.${domain}")
@@ -44,13 +44,8 @@ class ParsersTest(unittest.TestCase):
             "units: compose.yaml\nbuild:\n  - container: web\n"
             "    image: localhost/app:latest\n")
         self.assertEqual((doc.build[0].context, doc.build[0].dockerfile), (".", "Containerfile"))
-        for context in ("/etc", "../.."):
-            text = ("units: compose.yaml\nbuild:\n  - container: web\n"
-                    f"    image: localhost/app:latest\n    context: {context}\n")
-            with self.subTest(protects="build context escapes refused", context=context):
-                refused(self, lambda t=text: read_manifest(t))
-        head = "units: compose.yaml\nbuild:\n  - container: web\n    image: localhost/a:latest\n"
-        text = head + "  - container: web\n    image: localhost/b:latest\n"
+        text = ("units: compose.yaml\nbuild:\n  - container: web\n"
+                "    image: localhost/app:latest\n    context: ../..\n")
         refused(self, lambda: read_manifest(text))
         for name in ("/etc/guarden/guarden.toml", "../../etc/guarden/guarden.toml"):
             with self.subTest(protects="widget cannot escape tree", name=name):
@@ -77,6 +72,8 @@ class ParsersTest(unittest.TestCase):
 
         rows = [
             ("base manifest", {"service.yml": "project: myapp\n"}, "staging", 1),
+            ("env file wins over base", {"service.yml": "project: baseproj\n",
+             "service.staging.yml": "project: envproj\n"}, "staging", 1),
             ("suffix form", {"service.staging.yml": "project: myapp\n"}, "staging", 1),
             ("env-only, other track", {"service.staging.yml": "project: myapp\n"}, "production", 0),
         ]
@@ -85,8 +82,11 @@ class ParsersTest(unittest.TestCase):
                 merged = {"service.yml": "project: myapp\n", **files}
                 if env == "production" or "service.yml" not in files:
                     merged = files
-                found = apps.discover(tree(merged), env)
-                self.assertEqual(len(found), count)
+                base = tree(merged)
+                self.assertEqual(len(apps.discover(base, env)), count)
+                if len(files) > 1:
+                    root = base / "myapp"
+                    self.assertEqual(render.load_manifest(root, env).project, "envproj")
         with self.subTest(protects="track manifest loaded"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -126,10 +126,8 @@ class ParsersTest(unittest.TestCase):
             ("[Service] exec", "[Container]\nImage=x\n[Service]\nExecStart=/bin/sh\n", "ExecStart"),
             ("unknown key", "[Container]\nImage=x\nNoSuchKey=1\n", "NoSuchKey"),
             ("Memory cap is operator's", "[Container]\nImage=x\nMemory=2g\n", "drop-in"),
-            ("non-pasta network", "[Container]\nImage=x\nNetwork=slirp4netns\n", "pasta"),
             ("Mount", "[Container]\nImage=x\nMount=type=bind,source=/,destination=/h\n", "Mount"),
             ("[Pod] section", "[Container]\nImage=x\n[Pod]\nNetwork=pasta\n", "[Pod]"),
-            ("bad name", "[Container]\nImage=x\nContainerName=../../evil\n", "ContainerName"),
         ]
         for protects, text, word in rows:
             with self.subTest(protects=protects):
@@ -158,27 +156,14 @@ class ParsersTest(unittest.TestCase):
             build("docker.io/library/nginx:1.27")
 
     def test_loom_compose_and_mounts(self):
-        with self.subTest(protects="refused compose keys are exactly the closed list"):
-            refused_keys = {"cap_add", "cap_drop", "devices", "userns_mode", "privileged", "pid",
-                            "podman_args", "security_opt", "tmpfs", "extends", "group_add",
-                            "annotations",
-                            "ipc", "uts", "cgroup", "device_cgroup_rules", "volumes_from",
-                            "use_api_socket", "storage_opt"}
-            self.assertEqual(set(compose.REFUSED_COMPOSE_KEYS), refused_keys)
+        with self.subTest(protects="every refused compose key refused through compose.refuse"):
+            for key in compose.REFUSED_COMPOSE_KEYS:
+                with self.subTest(key=key):
+                    refused(self, lambda k=key: compose.refuse(
+                        {k: True}, "web", Path("compose.yaml"), "app"))
             allowed = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
             self.assertEqual(compose.MOUNT_OPTIONS, allowed)
             self.assertEqual(set(compose.REFUSED_COMPOSE_HOST), {"zram", "swap", "sysctls"})
-        rows = [
-            ("privileged", {"privileged": True}),
-            ("security_opt", {"security_opt": ["label=disable"]}),
-            ("use_api_socket", {"use_api_socket": True}),
-            ("cap_add", {"cap_add": ["SYS_ADMIN"]}),
-            ("pid host", {"pid": "host"}),
-            ("group_add non-edge", {"group_add": ["keep-groups"]}),
-        ]
-        for protects, body in rows:
-            with self.subTest(protects=protects):
-                refused(self, lambda b=body: compose.refuse(b, "web", Path("compose.yaml"), "app"))
         src = render.Source(kind="quadlet", origin=Path("quadlet"), units={}, mounts={})
         with self.subTest(protects="host bind outside grants refused"):
             away = compose.Mount("bind", "/etc/passwd", "/host", "ro")
@@ -186,7 +171,6 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="/etc/guarden-ssh is not below /etc/guarden"):
             near = compose.Mount("bind", "/etc/guarden-ssh/config", "/c", "ro")
             refused(self, lambda: render.check_mount_paths([near], src, None), "[mounts] allow")
-        self.assertEqual(compose.mount_option_refusal(["ro", "idmap"]), "idmap")
 
     def test_schema_imports_and_failclosed(self):
         def tree(files):

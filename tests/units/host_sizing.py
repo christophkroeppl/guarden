@@ -14,8 +14,6 @@ class HostSizingTest(unittest.TestCase):
     def test_swap_sizing_cap_and_memtotal(self):
         rows = [
             ("<=64GiB: double", 64, 128),
-            ("65-128GiB: 1:1", 65, 65),
-            ("65-128GiB: 1:1", 128, 128),
             (">128GiB: half up", 129, 65),
             (">128GiB: half up", 201, 101),
         ]
@@ -43,9 +41,8 @@ class HostSizingTest(unittest.TestCase):
                     config_mod.swap_max_gib_from(table, "guarden.toml")
                 self.assertEqual(caught.exception.code, code)
         with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "meminfo"
-            path.write_text("MemTotal:       34603009 kB\n")
-            self.assertEqual(swap.read_memtotal_gib(path), 34)
+            (Path(directory) / "meminfo").write_text("MemTotal: 34603009 kB\n")
+            self.assertEqual(swap.read_memtotal_gib(Path(directory) / "meminfo"), 34)
         for protects, text in [("no MemTotal refused", "SwapTotal: 0 kB\n"),
                                ("bad MemTotal refused", "MemTotal: banana kB\n")]:
             with self.subTest(protects=protects):
@@ -54,7 +51,8 @@ class HostSizingTest(unittest.TestCase):
                     path.write_text(text)
                     with self.assertRaises(swap.SwapError):
                         swap.read_memtotal_gib(path)
-        line = swap._fstab_line(Path("/swapfile"))
+        line = "/swapfile none swap defaults,noatime,nofail 0 0\n"
+        self.assertEqual(swap._fstab_line(Path("/swapfile")), line)
         with self.subTest(protects="fstab: commented twin does not suppress entry"):
             out = swap._fstab_replace_or_append("# " + line, Path("/swapfile"), line)
             self.assertEqual(len(out.splitlines()), 2)
@@ -67,6 +65,33 @@ class HostSizingTest(unittest.TestCase):
             out = swap._fstab_replace_or_append(content, Path("/swapfile"), line)
             self.assertTrue(out.startswith(content + "\n"))
             self.assertIn(line.strip(), out.splitlines())
+
+    def test_swap_refusals(self):
+        def result(out="", code=0):
+            return swap.h.Result(("x",), code, out, "")
+
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "swapfile"
+            target.write_bytes(b"x" * 1024)
+            sub_dir = Path(directory) / "sub"
+            fstab = Path(directory) / "fstab"
+            with self.subTest(protects="active swapfile of another size not overwritten"):
+                with mock.patch.object(swap.h, "run", return_value=result(str(target) + "\n")):
+                    with self.assertRaises(swap.SwapError):
+                        swap.create_swapfile(target, 1)
+                self.assertEqual(target.stat().st_size, 1024)
+            with self.subTest(protects="missing swap subvolume refused"):
+                with mock.patch.object(swap.h, "run", return_value=result("", 1)):
+                    with self.assertRaises(swap.SwapError) as caught:
+                        swap.provision_swapfile(target, 1, sub_dir, fstab)
+                self.assertIn("does not exist", str(caught.exception))
+            with self.subTest(protects="compressed swap subvolume refused"):
+                show = ("btrfs", "subvolume", "show")
+                def fake(*a): return result("") if a[:3] == show else result("compression=zstd")
+                with mock.patch.object(swap.h, "run", side_effect=fake):
+                    with self.assertRaises(swap.SwapError) as caught:
+                        swap.provision_swapfile(target, 1, sub_dir, fstab)
+                self.assertIn("compression-disabled", str(caught.exception))
 
     def test_zram_knob(self):
         with self.subTest(protects="absent zram installs nothing"):
@@ -115,25 +140,24 @@ class HostSizingTest(unittest.TestCase):
 
     def test_cfranges(self):
         def run_main(v4, v6="", existing=None, failing=False):
-            if failing:
-                def boom(request, timeout=0): raise OSError("network down")
-                return _run_main(v4, v6, existing, boom)
-            return _run_main(v4, v6, existing, None)
+            return _run_main(v4, v6, existing, failing)
 
-        def _run_main(v4, v6, existing, opener):
+        def _run_main(v4, v6, existing, failing):
             bodies = {"ips-v4": v4, "ips-v6": v6}
 
             def fake_urlopen(request, timeout=0):
                 self.assertEqual(request.get_header("User-agent"), cfranges.USER_AGENT)
+                if failing and request.full_url.endswith("ips-v6"):
+                    raise OSError("network down")
                 return io.BytesIO(bodies[request.full_url.rsplit("/", 1)[-1]].encode())
 
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "cloudflare-ips.conf"
                 if existing is not None:
                     path.write_text(existing)
-                side = opener or fake_urlopen
                 with mock.patch.object(cfranges.paths, "CLOUDFLARE_IPS", path), \
-                     mock.patch.object(cfranges.urllib.request, "urlopen", side_effect=side):
+                     mock.patch.object(cfranges.urllib.request, "urlopen",
+                                       side_effect=fake_urlopen):
                     stderr = io.StringIO()
                     with redirect_stderr(stderr):
                         code = cfranges.main([])

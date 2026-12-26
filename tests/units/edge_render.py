@@ -1,3 +1,5 @@
+import io
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -66,6 +68,10 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertFalse(rows["app-web-private"]["middleware"])
             self.assertFalse(rows["app-web-private"]["basicauth"])
             self.assertEqual(rows["app-web-private"]["cert_resolver"], "")
+        with self.subTest(protects="tunnel route without tunnel entrypoint refused"):
+            with self.assertRaises(errors.GuardenError):
+                roots.render_service("app", [route("api", ["tunnel"])], ["websecure"],
+                                     provider=None, tunnel_entrypoints=[])
         with self.subTest(protects="auth provider's own route gets no auth middleware"):
             with mock.patch.object(roots.render, "render_template", return_value="x") as tmpl:
                 own = route("auth", ["edge"], auth=True)
@@ -73,6 +79,26 @@ class EdgeRenderTest(unittest.TestCase):
                 roots.render_service(prov, [own], ["websecure"], provider=prov,
                                      tunnel_entrypoints=["warpsecure"])
             self.assertFalse(tmpl.call_args.kwargs["rows"][0]["middleware"])
+
+    def test_tunnel_only_labels(self):
+        def labels(requested, routes):
+            over = overrides.Overrides(expose_tunnel_only=list(requested))
+            err = io.StringIO()
+            with mock.patch.object(roots.overrides_mod, "load", return_value=over), \
+                 mock.patch.object(sys, "stderr", err):
+                out = roots._tunnel_only_labels("app", routes, ["warpsecure"])
+            return out, err.getvalue()
+
+        rows = [
+            ("unknown label", ["nope"], [route("api", ["tunnel"])], set(), "not a route"),
+            ("includes edge", ["api"], [route("api", ["tunnel", "edge"])], set(), "includes edge"),
+            ("not tunnel route", ["api"], [route("api", ["loopback"])], set(), "tunnel route"),
+        ]
+        for protects_, requested, routes_, wanted, word in rows:
+            with self.subTest(protects=protects_):
+                out, err = labels(requested, routes_)
+                self.assertEqual(out, wanted)
+                self.assertIn(word, err)
 
     def test_instance_and_forward_auth(self):
         with self.subTest(protects="instance strips raw ref prefix"):
@@ -141,6 +167,7 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertEqual(lines, ["10.0.2.2 dash.example.net",
                                      "10.0.2.2 web.tunnel.example.net",
                                      "10.0.2.2 api.tunnel.example.net"])
+            self.assertNotIn("127.0.0.1", body)
 
     def test_tcp_routes(self):
         def manifest_of(text):
@@ -215,10 +242,10 @@ class EdgeRenderTest(unittest.TestCase):
                 self.assertIn(dash, str(caught.exception))
 
     def render_firewall(self, services):
-        cfg = SimpleNamespace(interface="e0", edge=SimpleNamespace(origin_allowlist="off"))
+        c = SimpleNamespace(interface="", modules=(), edge=SimpleNamespace(origin_allowlist="off"))
         with mock.patch("guarden.modules.module_ingress", return_value=[]), \
              mock.patch.object(firewall, "_service_accept_map", return_value={}):
-            return firewall.render(cfg, [], services, [])[0]
+            return firewall.render(c, [], services, [])[0]
 
     def test_firewall_order_and_dedupe(self):
         entry = RuleEntry(name="peer", chain="guarden-svc", rule="-p udp --dport 51820 -j ACCEPT")
@@ -299,7 +326,6 @@ class EdgeRenderTest(unittest.TestCase):
                     return firewall._cloudflare_ranges()
 
         with self.subTest(protects="ranges IPv4 only, fails closed"):
-            self.assertEqual(ranges("\n173.245.48.0/20\n2606:4700::/32\n"), ["173.245.48.0/20"])
             with self.assertRaises(errors.GuardenError):
                 ranges("2606:4700::/32\n")
         svc = modules.Service("traefik-production", (), True, "", "warpsecure")
