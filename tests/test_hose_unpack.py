@@ -249,6 +249,14 @@ class UnpackTest(unittest.TestCase):
         self.assertEqual(raised.exception.code, errors.REJECTED_INPUT)
         self.assertIn("sparse", raised.exception.message)
 
+    def test_directories_a_name_implies_count_as_entries(self) -> None:
+        with mock.patch.object(hose, "MAX_MEMBERS", 5):
+            self.assertEqual(self.unpack([("a/b/c/f", b"", 0o644)]), 1)
+            with self.assertRaises(errors.GuardenError) as raised:
+                self.unpack([("x/y/z/f", b"", 0o644), ("p/q/f", b"", 0o644)])
+        self.assertEqual(raised.exception.code, errors.REJECTED_INPUT)
+        self.assertIn("member limit", raised.exception.message)
+
     def test_a_sparse_map_is_refused_before_it_is_read(self) -> None:
         body = b"400000\n" + b"0\n1\n" * 400000
         buffer = io.BytesIO()

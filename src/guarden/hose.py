@@ -59,6 +59,8 @@ MAX_HEADER_BYTES = 8 * 1024
 MAX_PAX_RECORDS = 32
 MAX_GLOBAL_HEADERS = 1
 MAX_CONSECUTIVE_EXTENDED_HEADERS = 3
+# The method every header passes through: `frombuf` calls the first where it exists.
+HEADER_HOOK = "_frombuf" if hasattr(tarfile.TarInfo, "_frombuf") else "frombuf"
 HEADER_ALLOWANCE = 128 * 1024 * 1024
 CHUNK_SIZE = 128 * 1024
 
@@ -268,8 +270,8 @@ class _StrictTarInfo(tarfile.TarInfo):
             raise _unreadable_archive(exc) from None
 
     @classmethod
-    def _frombuf(cls, buf, encoding, errors, *, dircheck=True):
-        obj = super()._frombuf(buf, encoding, errors, dircheck=dircheck)
+    def _checked(cls, buf, encoding, errors, **options):
+        obj = getattr(super(), HEADER_HOOK)(buf, encoding, errors, **options)
         cls._check_header(obj)
         return obj
 
@@ -336,6 +338,9 @@ class _StrictTarInfo(tarfile.TarInfo):
             cls.consecutive_extended = 0
 
 
+setattr(_StrictTarInfo, HEADER_HOOK, _StrictTarInfo._checked)
+
+
 def _member_path(target: Path, name: str) -> Path:
     """Where one member lands, and whether that is inside the target at all."""
     if "\x00" in name:
@@ -371,10 +376,28 @@ def _member_path(target: Path, name: str) -> Path:
     return where
 
 
-def _mkdir(root: Path, where: Path) -> None:
+class _Entries:
+    """What the archive makes on disk: one member can name many directories."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def add(self, name: str) -> None:
+        self.count += 1
+        if self.count > MAX_MEMBERS:
+            raise _refuse(
+                name,
+                f"would take the tree over {MAX_MEMBERS} files and directories, "
+                f"the {MAX_MEMBERS} member limit",
+            )
+
+
+def _mkdir(root: Path, where: Path, entries: _Entries, name: str) -> None:
     current = root
     for part in where.relative_to(root).parts:
         current = current / part
+        if not current.is_dir():
+            entries.add(name)
         current.mkdir(exist_ok=True)
         os.chmod(current, TREE_MODE)
 
@@ -487,7 +510,7 @@ class _CountingReader:
         return data
 
 
-def _write_member(archive, member, target: Path, total: int) -> int:
+def _write_member(archive, member, target: Path, total: int, entries: _Entries) -> int:
     where = _member_path(target, member.name)
     if member.issparse():
         raise _refuse(
@@ -501,7 +524,7 @@ def _write_member(archive, member, target: Path, total: int) -> int:
         )
     if member.isdir():
         try:
-            _mkdir(target, where)
+            _mkdir(target, where, entries, member.name)
         except (FileExistsError, NotADirectoryError, IsADirectoryError) as exc:
             raise _refuse(
                 member.name,
@@ -543,7 +566,8 @@ def _write_member(archive, member, target: Path, total: int) -> int:
     if extracted is None:
         raise _refuse(member.name, "carries no data")
     try:
-        _mkdir(target, where.parent)
+        _mkdir(target, where.parent, entries, member.name)
+        entries.add(member.name)
         with open(where, "wb") as out:
             while True:
                 try:
@@ -586,6 +610,7 @@ def _unpack_members(stream, target: Path) -> int:
     written = 0
     members = 0
     total = 0
+    entries = _Entries()
     _StrictTarInfo.extended_headers = 0
     _StrictTarInfo.global_headers = 0
     _StrictTarInfo.consecutive_extended = 0
@@ -609,7 +634,7 @@ def _unpack_members(stream, target: Path) -> int:
                         f"{MAX_MEMBERS} member limit",
                     )
                 archive.members.clear()
-                total = _write_member(archive, member, target, total)
+                total = _write_member(archive, member, target, total, entries)
                 if not member.isdir():
                     written += 1
         except errors.GuardenError:
