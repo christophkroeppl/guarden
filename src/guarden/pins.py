@@ -109,14 +109,16 @@ def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
         if entry.get("name") != snapshot.service:
             continue
         for listed in entry.get("volumes", []):
-            if listed.get("name") == snapshot.volume and listed.get("kind") == paths.STATE:
+            if listed.get("config") == config:
                 counts = listed.get("snapshots")
     numbers = counts.get("numbers") if counts else None
-    if numbers is not None:
-        listed_ok = snapshot.number in numbers
-    else:
-        listed_ok = bool(counts and counts.get("total"))
-    if not listed_ok:
+    if not isinstance(numbers, list):
+        raise errors.GuardenError(
+            f"the configuration {config} could not be read, so whether {snapshot} exists is "
+            f"unknown; `weedr service list` names the services this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if snapshot.number not in numbers:
         raise errors.GuardenError(
             f"there is no snapshot {snapshot} in the configuration {config}; "
             f"`stakes list` names the snapshots this host holds",
