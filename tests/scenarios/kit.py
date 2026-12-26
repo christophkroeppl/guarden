@@ -113,7 +113,7 @@ def cat(c, path):
 
 def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worker=False,
               project="shop", containerfile=None, serve=None, image="localhost/shop-web:latest",
-              broken_manifest=False):
+              broken_manifest=False, template_root=False):
     home = f"/var/lib/guarden/services/{svc}/home"
     web = ["[Unit]", "Description=shop web", "", "[Container]", f"Image={image}",
            "Volume=data:/data", "Volume=chainstate:/bulk", f"Volume={home}/etc/app:/etc/app:ro"]
@@ -123,7 +123,9 @@ def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worke
            "bulk:", "  - chainstate", "build:", "  - container: web",
            f"    image: {image}", "    context: .",
            "    dockerfile: Containerfile", "config_files:",
-           "  - source: .guarden/templates/app.conf.j2", "    target: /etc/app/app.conf",
+           "  - source: " + ("templates/app.conf.j2" if template_root
+                             else ".guarden/templates/app.conf.j2"),
+           "    target: /etc/app/app.conf",
            "ports:", "  - container: web", "    port: 8080"]
     if db or token:
         man.append("schema: .guarden/.env.schema")
@@ -133,7 +135,8 @@ def make_tree(svc, version, plain=None, cfg="cfg1", db=False, token=False, worke
              ".guarden/quadlet/web.container": "\n".join(web) + "\n",
              "Containerfile": containerfile or CONTAINERFILE, "src/version.txt": version + "\n",
              "src/serve.sh": serve or SERVE,
-             ".guarden/templates/app.conf.j2": f"mode={cfg} domain=" + "{{ domain }}\n"}
+             ("templates/app.conf.j2" if template_root else ".guarden/templates/app.conf.j2"):
+                 f"mode={cfg} domain=" + "{{ domain }}\n"}
     if worker:
         files[".guarden/quadlet/worker.container"] = \
             f"[Container]\nImage={image}\nExec=sleep infinity\n"
@@ -189,17 +192,21 @@ def ssh_hose(c, command, port="22"):
     return local_run(argv, timeout=60)
 
 
-def setup_host(c, project="shop", environments="main=staging,release=production",
-               repository="https://example.invalid/shop.git", toml=None):
+def write_host_config(c, toml=None):
     rc, out, err = c.vm.run(SETUP_HEAD + (toml or HOST_TOML) + SETUP_TAIL, timeout=300)
     c.must(rc == 0, f"host config setup rc={rc}: {ev(out, err)}")
-    for phase in ("packages", "install"):
+
+
+def soil_phases(c, phases=("packages", "install")):
+    for phase in phases:
         rc, out, err = c.vm.run("cd /home/ubuntu/guarden && PYTHONPATH=src GUARDEN_PREFIX=/ "
                                 f"python3 -m guarden.soil {phase} --apply", timeout=1200)
         c.check(f"soil {phase} --apply", rc == 0, ev(out, err))
         c.must(rc == 0, f"soil {phase} rc={rc}: {ev(out, err)}")
-    rc, out, err = R(c, ["weedr", "module", "add", "gate-traefik"], timeout=300)
-    c.must(rc == 0 or "already" in out + err, f"module add gate-traefik rc={rc}: {ev(out, err)}")
+
+
+def grant_project(c, project="shop", environments="main=staging,release=production",
+                  repository="https://example.invalid/shop.git"):
     rc, out, err = R(c, ["weedr", "project", "add", project, "--repository", repository,
                          "--environments", environments], timeout=120)
     c.must(rc == 0 or "already" in out + err, f"project add rc={rc}: {ev(out, err)}")
@@ -212,6 +219,10 @@ def setup_host(c, project="shop", environments="main=staging,release=production"
     rc, out, err = R(c, ["weedr", "project", "grant", project, K["pubkey"]], timeout=120)
     c.must(rc == 0 and ("granted" in out or "already" in out),
            f"project grant rc={rc}: {ev(out, err)}")
+    return K["pubkey"]
+
+
+def operator_sshd(c):
     rc, out, err = ssh_hose(c, "check", port="22")
     c.check("ssh poke works out of the box (#18)", rc == 0, ev(out, err),
             defect="#18: hose shell is nologin and sshd has no Match User hose block, so the "
@@ -229,3 +240,13 @@ def setup_host(c, project="shop", environments="main=staging,release=production"
     rc, out, err = ssh_hose(c, "check")
     c.must(rc == 0, f"ssh hose check rc={rc}: {ev(out, err)}")
     return K["pubkey"]
+
+
+def setup_host(c, project="shop", environments="main=staging,release=production",
+               repository="https://example.invalid/shop.git", toml=None):
+    write_host_config(c, toml)
+    soil_phases(c)
+    rc, out, err = R(c, ["weedr", "module", "add", "gate-traefik"], timeout=300)
+    c.must(rc == 0 or "already" in out + err, f"module add gate-traefik rc={rc}: {ev(out, err)}")
+    grant_project(c, project, environments, repository)
+    return operator_sshd(c)

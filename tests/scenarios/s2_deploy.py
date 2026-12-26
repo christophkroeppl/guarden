@@ -87,6 +87,15 @@ def config_change(c):
     c.check("config re-rendered service-owned in home", rc == 0 and ok, ev(out, err))
     text = wait_body(c, "shop-staging", ["config=mode=cfg2"])
     c.check("container serves new config", "config=mode=cfg2" in text, ev(text))
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2",
+                                                    template_root=True))
+    c.check("config template at tree root renders at start (#22)", rc == 0, ev(out, err),
+            defect="#22: _render_source does not stage templates/ outside .guarden, so a "
+                   "start re-render from home fails for the root templates/ layout")
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
+    text = wait_body(c, "shop-staging", ["config=mode=cfg2"], timeout=120)
+    c.check("restored .guarden template layout serves", rc == 0 and "config=mode=cfg2" in text,
+            ev(out, err, text))
 
 
 def plain_var(c):
@@ -206,7 +215,7 @@ def worker_remove(c):
     worker_states = [ln.split()[-1] for ln in out.splitlines() if "worker" in ln]
     c.check("worker unit gone and container not running", rc1 == 0 and rc2 == 0
             and all(s != "running" for s in worker_states), ev(out, err),
-            defect="removing a container from the source prunes its unit but leaves the "
+            defect="#20: removing a container from the source prunes its unit but leaves the "
                    "container running in the pod")
     text = wait_body(c, "shop-staging", ["version=v2"])
     c.check("web still serves after worker removal", "version=v2" in text, ev(text))
@@ -280,6 +289,10 @@ def remove_readd(c):
     c.check("service list names the set-aside copy", rc == 0 and aside_named, ev(out, err))
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     first = (rc, ev(out, err))
+    c.check("first poke after re-add works unaided (#23)", rc == 0, ev(out, err),
+            defect="#23: first poke after re-adding a removed service fails (recreated user's "
+                   "manager not restarted by enable-linger, build sd-bus denied; planted "
+                   "secret not materialised into the new store before start)")
     if rc != 0:
         uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
         c.vm.run(f"loginctl enable-linger shop-staging; systemctl start user@{uid}.service",
@@ -347,7 +360,7 @@ def purge(c):
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in paths)
     destroyed = rc == 0 and "destroyed every volume" in out + err and gone
     c.check("purge destroys volumes and snapper config", destroyed, ev(out, err, snap),
-            defect="purge fails at snapper delete-config after remove+re-add: the reused "
+            defect="#21: purge fails at snapper delete-config after remove+re-add: the reused "
                    "snapper config's recreated subvolume has no .snapshots directory")
     text = wait_body(c, "shop-production", ["version=vprod2"], timeout=90)
     c.check("production untouched by purge", "version=vprod2" in text, ev(text))
