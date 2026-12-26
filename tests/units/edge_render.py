@@ -89,11 +89,14 @@ class EdgeRenderTest(unittest.TestCase):
             for header in ("Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name"):
                 self.assertIn(f"- {header}", body)
             self.assertNotIn("X-Guarden-", body)
-        for ref in ("feat`x",):
+        refs = [("feat`x", "backtick"), ("feat\\x", "backslash"), ('feat"x', "double quote"),
+                ("feat\nx", "control character")]
+        for ref, kind in refs:
             with self.subTest(protects="matcher char in ref refused", ref=ref):
                 with self.assertRaises(errors.GuardenError) as caught:
                     self.render([route("api", ["tunnel"], ref=ref)])
                 self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+                self.assertIn(kind, str(caught.exception))
 
     def tunnel_config(self, **extra):
         base = {"tunnel_domain": "tunnel.example.net", "alias": "10.0.2.2",
@@ -302,14 +305,15 @@ class EdgeRenderTest(unittest.TestCase):
         svc = modules.Service("traefik-production", (), True, "", "warpsecure")
         module = modules.Module(name="gate-traefik", directory=Path("/x"), requires=(),
                                 services=(svc,), switches=())
-        found = {
-                     "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True)}
+        found = {"websecure": edgeconf.Entrypoint(name="websecure", port=443, tls=True),
+                 "warpsecure": edgeconf.Entrypoint(name="warpsecure", port=8443, tls=True),
+                 "tcp0": edgeconf.Entrypoint(name="tcp0", port=1080, tls=True)}
 
-        def check(changes):
+        def check(changes, endpoint="warpsecure"):
             merged = dict(found)
             merged.update(changes)
             modules._check_tunnel_entrypoint(module, "traefik-production", "tunnel_tls_entrypoint",
-                                             "warpsecure", merged, {"web", "websecure"}, {"tcp0"})
+                                             endpoint, merged, {"web", "websecure"}, {"tcp0"})
 
         entry = edgeconf.Entrypoint
 
@@ -317,11 +321,21 @@ class EdgeRenderTest(unittest.TestCase):
             return entry(name="warpsecure", **kw)
         rows = [
             ("non-TLS refused", {"warpsecure": wp(port=8443, tls=False)}),
+            ("redirect refused", {"warpsecure": wp(port=8443, tls=True, redirect=True)}),
+            ("api entrypoint refused", {"warpsecure": wp(port=8443, tls=True, api=True)}),
+            ("port zero refused", {"warpsecure": wp(port=0, tls=True)}),
+            ("duplicate port refused", {"warpsecure": wp(port=443, tls=True)}),
         ]
         for protects, changes in rows:
             with self.subTest(protects=protects):
                 with self.assertRaises(errors.GuardenError):
                     check(changes)
+        with self.subTest(protects="websecure cannot be the tunnel endpoint"):
+            with self.assertRaises(errors.GuardenError):
+                check({}, "websecure")
+        with self.subTest(protects="tcp slot cannot be the tunnel endpoint"):
+            with self.assertRaises(errors.GuardenError):
+                check({}, "tcp0")
 
     def test_control_surface_and_expose_document(self):
         def registry_record(**changes):
@@ -332,11 +346,20 @@ class EdgeRenderTest(unittest.TestCase):
 
         rows = [
             ("flagged is control surface", registry_record(control_surface=True), True),
+            ("plain app is not", registry_record(installed_by=None, control_surface=False), False),
             ("legacy module fails closed", registry_record(installed_by="no-such-module"), True),
         ]
         for protects, rec, wanted in rows:
             with self.subTest(protects=protects):
                 self.assertEqual(registry.is_control_surface(rec), wanted)
+        with self.subTest(protects="readable module, non-API service is not control surface"):
+            svc = modules.Service("homepage-production", (), False)
+            mod = modules.Module(name="homepage", directory=Path("/x"), requires=(),
+                                 services=(svc,), switches=())
+            rec = registry_record(service="homepage-production", installed_by="homepage",
+                                  control_surface=False)
+            with mock.patch("guarden.modules.read", return_value=mod):
+                self.assertFalse(registry.is_control_surface(rec))
         with self.subTest(protects="flag strict bool, round-trips"):
             with self.assertRaises(errors.GuardenError):
                 doc = {"service": "example", "uid": 1000, "control_surface": "yes"}

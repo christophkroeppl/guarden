@@ -2,7 +2,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from guarden import hostfence, weedr
+from guarden import errors, hostfence, weedr
 
 BEGIN = hostfence.FENCE_BEGIN.encode()
 END = hostfence.FENCE_END.encode()
@@ -86,15 +86,17 @@ class HostsFenceTest(unittest.TestCase):
                  "ip6-localhost", "ip6-loopback")
         for host in hosts:
             with self.subTest(protects="reserved managed hostname refused", host=host):
-                with self.assertRaises(Exception) as caught:
+                with self.assertRaises(errors.GuardenError) as caught:
                     weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
                 self.assertIn("reserved", str(caught.exception))
         with self.subTest(protects="host's own hostname and short label reserved"):
             with mock.patch("socket.gethostname", return_value="myhost.example"):
                 for host in ("myhost.example", "myhost"):
                     with self.subTest(host=host):
-                        with self.assertRaises(Exception) as caught:
+                        with self.assertRaises(errors.GuardenError) as caught:
                             weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
+                        self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
                         self.assertIn("reserved", str(caught.exception))
 
 
