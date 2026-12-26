@@ -90,7 +90,8 @@ class EdgeRenderTest(unittest.TestCase):
             return out, err.getvalue()
 
         rows = [
-            ("unknown label", ["nope"], [route("api", ["tunnel"])], set(), "not a route"),
+            ("a good label beside a bad one", ["api", "nope"], [route("api", ["tunnel"])],
+             {"api"}, "not a route"),
             ("includes edge", ["api"], [route("api", ["tunnel", "edge"])], set(), "includes edge"),
             ("not tunnel route", ["api"], [route("api", ["loopback"])], set(), "tunnel route"),
         ]

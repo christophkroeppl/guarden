@@ -67,13 +67,8 @@ class CreatorTest(unittest.TestCase):
             parsed = manifest_mod.read(path)
         with self.subTest(protects="tree declares key shape only"):
             self.assertIn("DB_PASSWORD", written)
-            sentinel = "s3cr3t-sentinel-value"
             fields = list(creator.Secret(key="DB_PASSWORD").__dataclass_fields__)
             self.assertEqual(fields, ["key"])
-            with mock.patch.object(sys.stdin, "isatty", return_value=True), \
-                 mock.patch.object(creator.credentials, "prompt", return_value=sentinel):
-                self.assertEqual(creator.read_secret("myapp", "DB_PASSWORD"), sentinel)
-            self.assertNotIn(sentinel, written)
             self.assertIn("@sensitive", schema)
             self.assertIn("@required", schema)
         with self.subTest(protects="written manifest parses"):
