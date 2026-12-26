@@ -269,7 +269,7 @@ find "$tree/state" "$tree/bulk" -mindepth 1 -maxdepth 1 -name '*.replaced.*' -ex
 before_seed=$(seed_of)
 chattr +i "$tree/bulk/scratch"
 flagging "/no-such-rename" "{}" service fork "$svc"
-check "stuck: a fork that is taken back starts the units again" test -s "$starts"
+check "stuck: a fork that is taken back does not start a service that was not running" test ! -s "$starts"
 flagging "$tree/state/data.replaced.*" "{}" service fork "$svc"
 chattr -i "$tree/bulk/scratch"
 aside=$(find "$tree/state" -maxdepth 1 -name 'data.replaced.*' -print -quit)

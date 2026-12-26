@@ -182,6 +182,7 @@ code=$(dial "$minted")
 run weedr service stop routed-staging
 assert_exit 0
 [ ! -L "$wants_dir/web.service" ] || _fail "stop left the web autostart link behind"
+[ ! -L "$wants_dir/web" ] || _fail "stop left a suffix-less link behind"
 run systemctl stop "user@$routed_uid.service"
 assert_exit 0
 run systemctl start "user@$routed_uid.service"
@@ -202,8 +203,19 @@ run weedr service start routed-preview/feat
 assert_exit 0
 prev_wants=/var/lib/guarden/services/routed-preview/home/.config/systemd/user/default.target.wants
 [ -e "$prev_wants/web-feat.service" ] || _fail "preview instance has no autostart link"
+run weedr service ingest routed-preview/other --from poke routed@prev533
+assert_exit 0
+run weedr service start routed-preview/other
+assert_exit 0
+[ -e "$prev_wants/web-other.service" ] || _fail "second preview instance has no autostart link"
+[ -e "$wants_dir/web.service" ] || _fail "starting a preview removed the base service's link"
+run weedr service start routed-preview/feat
+assert_exit 0
+[ -e "$prev_wants/web-other.service" ] || _fail "starting one preview removed the other's link"
+[ -e "$wants_dir/web.service" ] || _fail "starting a preview removed the base service's link"
 run weedr service remove routed-preview/feat
 assert_exit 0
+[ -e "$prev_wants/web-other.service" ] || _fail "dropping one preview removed the other's link"
 [ ! -e "$prev_wants/web-feat.service" ] && [ ! -L "$prev_wants/web-feat.service" ]     || _fail "dropped preview left its autostart link behind"
 [ ! -L "$prev_wants/web-feat" ] || _fail "dropped preview left a suffix-less link behind"
 
@@ -223,18 +235,45 @@ prod_wants=/var/lib/guarden/services/routed-production/home/.config/systemd/user
 [ -e "$prod_wants/web.service" ] || _fail "started gated service has no autostart link"
 run weedr secret set routed-production DB_PASSWORD <<<"changeme"
 assert_exit 0
-run weedr service gate routed-production
+run weedr service start routed-production
 assert_exit 1
 assert_stderr_has "cannot start"
-[ ! -L "$prod_wants/web.service" ] || _fail "gate-blocked service kept its autostart link"
+[ ! -L "$prod_wants/web.service" ] || _fail "gate-blocked start kept the web autostart link"
+[ ! -L "$prod_wants/web" ] || _fail "gate-blocked start left a suffix-less link behind"
+run systemctl --user --machine routed-production@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "blocked start stopped the running web.service ($(cat "$GUARDEN_STDOUT"))"
 prod_uid=$(id -u routed-production)
+
+# Upgrade repair on the blocked, still-running service: an old self-link is
+# removed and no correct link is added while the recorded gate is blocked.
+ln -s web "$prod_wants/web"
+run soil install --apply
+assert_exit 0
+[ ! -L "$prod_wants/web" ] || _fail "upgrade repair left the old self-link on a blocked service"
+[ ! -L "$prod_wants/web.service" ] || _fail "upgrade repair linked a gate-blocked service"
+run systemctl --user --machine routed-production@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "upgrade repair stopped the running web.service ($(cat "$GUARDEN_STDOUT"))"
 run systemctl stop "user@$prod_uid.service"
 assert_exit 0
 run systemctl start "user@$prod_uid.service"
 assert_exit 0
 sleep 5
 run systemctl --user --machine routed-production@ is-active web.service
-[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ]     || _fail "gate-blocked web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want inactive"
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ] || _fail "blocked web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want inactive"
+
+# Upgrade repair on the now-stopped service: self-link removed, stays down.
+ln -s web "$prod_wants/web"
+run soil install --apply
+assert_exit 0
+[ ! -L "$prod_wants/web" ] || _fail "upgrade repair left the old self-link on a stopped service"
+[ ! -L "$prod_wants/web.service" ] || _fail "upgrade repair linked a stopped service"
+run systemctl stop "user@$prod_uid.service"
+assert_exit 0
+run systemctl start "user@$prod_uid.service"
+assert_exit 0
+sleep 5
+run systemctl --user --machine routed-production@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" = "inactive" ] || _fail "stopped web.service is $(cat "$GUARDEN_STDOUT") after manager restart, want inactive"
 
 # --- item 2: a failed edge start in a rotation rolls back to the old login -
 
@@ -242,6 +281,7 @@ mkdir -p "/var/lib/guarden/services/traefik-production/home/.config/systemd/user
 seed "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d/90-t533-failonce.conf" "[Service]" "ExecStartPre=/bin/sh -c 'test -e /tmp/t533-failonce || { touch /tmp/t533-failonce; exit 1; }'"
 run systemctl --user --machine traefik-production@ daemon-reload
 assert_exit 0
+ts_before=$(systemctl --user --machine traefik-production@ show traefik.service -p ExecMainStartTimestampMonotonic --value)
 run weedr secret set routed-staging GUARDEN_BASICAUTH <<<"third-pw-t533"
 assert_exit 1
 assert_stderr_has "is down"
@@ -256,6 +296,8 @@ entry=$(cat /var/lib/guarden/edge/basicauth/routed-staging.htpasswd)
 [ "$entry" = "routed-staging:$expected_old" ] || _fail "htpasswd entry after rollback is '$entry', want the old login"
 run systemctl --user --machine traefik-production@ is-active traefik.service
 [ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "traefik.service is $(cat "$GUARDEN_STDOUT") after failed rotation, want active"
+ts_after=$(systemctl --user --machine traefik-production@ show traefik.service -p ExecMainStartTimestampMonotonic --value)
+[ -n "$ts_after" ] && [ "$ts_after" != "0" ] && [ "$ts_after" != "$ts_before" ] || _fail "traefik start time did not change across the failed rotation ($ts_before -> $ts_after)"
 for _ in $(seq 1 15); do
     code=$(dial "rotated-login-t533")
     [ "$code" = "200" ] && break
@@ -339,6 +381,22 @@ assert_stderr_has "nosuchservice-production"
 run weedr pin sync
 assert_exit 0
 assert_snapshot_marked myapp-staging-data 1 yes
+
+# --- item 7: a failed fork of a stopped service must not start it ----------
+
+run weedr service ingest myapp-production --from poke myapp@9f2c1ab
+assert_exit 0
+run chattr +i /var/lib/guarden/registry
+assert_exit 0
+run weedr service fork myapp-staging
+assert_exit 1
+run systemctl --user --machine myapp-staging@ is-active web.service
+[ "$(cat "$GUARDEN_STDOUT")" != "active" ] || _fail "failed fork started the previously stopped myapp-staging"
+myapp_wants=/var/lib/guarden/services/myapp-staging/home/.config/systemd/user/default.target.wants
+[ ! -L "$myapp_wants/web.service" ] || _fail "failed fork linked the previously stopped service"
+[ ! -L "$myapp_wants/web" ] || _fail "failed fork left a suffix-less link for the stopped service"
+run chattr -i /var/lib/guarden/registry
+assert_exit 0
 
 # --- item 5: cleanup unit attempts every config and reports failure --------
 #
@@ -460,5 +518,37 @@ assert_exit 0
 sleep 3
 run soil --check
 assert_exit 0
+
+# --- item 17: a failed first plant leaves no entry behind ------------------
+
+run rm -f /etc/guarden/creds/routed-staging/GUARDEN_BASICAUTH.cred
+assert_exit 0
+mkdir -p "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d"
+seed "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d/90-t533-failonce.conf" "[Service]" "ExecStartPre=/bin/sh -c 'test -e /tmp/t533-failonce || { touch /tmp/t533-failonce; exit 1; }'"
+run systemctl --user --machine traefik-production@ daemon-reload
+assert_exit 0
+run weedr secret set routed-staging GUARDEN_BASICAUTH <<<"first-pw-t533"
+assert_exit 1
+assert_stderr_has "is down"
+assert_file_missing /etc/guarden/creds/routed-staging/GUARDEN_BASICAUTH.cred
+assert_file_missing /var/lib/guarden/edge/basicauth/routed-staging.htpasswd
+run systemctl --user --machine traefik-production@ is-active traefik.service
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "traefik.service is $(cat "$GUARDEN_STDOUT") after failed first plant, want active"
+code=$(dial "first-pw-t533")
+[ "$code" != "200" ] || _fail "typed login dialled 200 after failed first plant, want refused"
+rm -f "/var/lib/guarden/services/traefik-production/home/.config/systemd/user/traefik.service.d/90-t533-failonce.conf" /tmp/t533-failonce
+run systemctl --user --machine traefik-production@ daemon-reload
+assert_exit 0
+
+# --- item 16: remove takes the boot links with it ---------------------------
+
+run weedr service start routed-staging
+assert_exit 0
+[ -e "$wants_dir/web.service" ] || _fail "restarted routed-staging has no autostart link"
+run weedr service remove routed-staging
+assert_exit 0
+[ ! -L "$wants_dir/web.service" ] || _fail "remove left the web autostart link in the kept home"
+[ ! -L "$wants_dir/web" ] || _fail "remove left a suffix-less link in the kept home"
+[ ! -e /var/lib/guarden/services/routed-staging ] || _fail "removed service tree still exists"
 
 echo "ok t533-boot-login.sh"
