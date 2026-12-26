@@ -65,13 +65,13 @@ first=$(python3 "$GUARDEN_ROOT/tests/snapfield.py" myapp-production-data 1 date 
     <"$GUARDEN_FIXTURES/snapper-myapp-production-data.json")
 
 # One snapshot per state volume, taken while the service keeps running. Nothing is
-# stopped and no lock is taken, and the volume is snapshotted rather than the tree.
+# stopped, and the volume is snapshotted rather than the tree.
 #
 # "Nothing is stopped" was `assert_not_called "systemctl --user --machine
 # myapp-production@ stop"`. There is no container running for this service, so a
 # manager-state assertion would pass vacuously and mean nothing; the state that
-# *is* assertable is that no lock was taken, which is below, and that the
-# configuration holds exactly one more snapshot than it did, which is here.
+# *is* assertable is that the configuration holds exactly one more snapshot than
+# it did, which is here.
 run weedr service snapshot myapp-production
 assert_exit 0
 assert_snapshot_count myapp-production-data 2

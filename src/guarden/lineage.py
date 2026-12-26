@@ -228,8 +228,8 @@ def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
     """The locks one fork or rollback holds, and the call that stops the units.
 
     A block that fails after it stopped them has them started again, once the records
-    are free: a start probes images and writes the record itself. Units are never
-    started on volumes of two different instants.
+    are free: a start probes images and writes the record itself. This never starts
+    units on volumes of two different instants; a reboot or a later deploy still would.
     """
     stopped = False
 
@@ -514,7 +514,8 @@ def _exchange(pairs: list[tuple[Path, Path]], stamp: str) -> list[Path]:
                 stuck.append(f"{target} could not be moved back to {source} ({exc})")
         if stuck:
             raise _Mixed(
-                f"{failure}; and {'; '.join(stuck)}; no unit is started on these volumes",
+                f"{failure}; and {'; '.join(stuck)}; the units are stopped, but a deploy, "
+                f"a start or a reboot starts them: move these back first",
                 errors.HOST_NOT_AS_ASSUMED,
             ) from failure
         raise
