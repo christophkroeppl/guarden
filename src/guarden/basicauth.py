@@ -50,7 +50,7 @@ import hashlib
 import os
 from pathlib import Path
 
-from guarden import conf, credentials, errors, overrides, paths, registry, tool, users
+from guarden import conf, credentials, errors, overrides, paths, registry, servicetree, tool, users
 
 KEY = "GUARDEN_BASICAUTH"
 
@@ -374,20 +374,43 @@ def rotate(service: str, key: str, stored: str, edge_was_running: bool | None = 
 
 def _edge_units() -> tuple[str, list[str]]:
     for name in registry.names():
-        try:
-            record = registry.load(name)
-        except errors.GuardenError:
-            continue
+        record = registry.load(name)
         if record is None or not registry.is_control_surface(record):
             continue
         quadlet = paths.service_home(name) / ".config" / "containers" / "systemd"
-        if not quadlet.is_dir():
-            return name, []
-        return name, [f"{unit.stem}.service" for unit in sorted(quadlet.glob("*.container"))]
+        if not servicetree.is_directory(quadlet):
+            raise errors.GuardenError(
+                f"the edge {name} has no readable unit directory {quadlet}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        stems = [
+            entry[: -len(".container")]
+            for entry in servicetree.names(quadlet)
+            if entry.endswith(".container")
+        ]
+        return name, [f"{stem}.service" for stem in stems]
     return "", []
 
 
 
+
+
+def forget(service: str, key: str, edge_was_running: bool | None = None) -> None:
+    """Take the entry away again: the rollback of a first plant that failed.
+
+    When there was no blob before, restoring the blob removes it, and the
+    entry written by the failed rotation would otherwise keep the new login
+    alive with nothing behind it. Removing the entry (and restarting the
+    edge if it was running, per the carried decision) leaves exactly the
+    state before: no blob, no login.
+    """
+    if not owns(service, key):
+        return
+    edge, units = _edge_units()
+    was_running = _edge_running(edge, units) if edge_was_running is None else edge_was_running
+    host_file(service).unlink(missing_ok=True)
+    if was_running:
+        _start_edge(edge)
 
 
 def restore(record) -> bool:

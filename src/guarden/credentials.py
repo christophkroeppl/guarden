@@ -197,10 +197,13 @@ def plant(service: str, key: str, stored: str) -> Path:
     except errors.GuardenError as exc:
         undone = _restore_blob(service, key, previous, blob)
         rollback_note = ""
-        if undone and previous is not None:
+        if undone:
             for owner, decision in zip(owners, decisions, strict=True):
                 try:
-                    owner.rotate(service, key, previous, decision)
+                    if previous is not None:
+                        owner.rotate(service, key, previous, decision)
+                    elif hasattr(owner, "forget"):
+                        owner.forget(service, key, decision)
                 except errors.GuardenError as rollback_exc:
                     rollback_note += (
                         f"; the rollback could not restore the login: {rollback_exc.message}"
