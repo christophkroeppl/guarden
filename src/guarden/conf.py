@@ -23,6 +23,7 @@ import json
 import os
 import re
 import shutil
+import threading
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -35,6 +36,7 @@ from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
 LOCK_ORDER = (
     "modules",
     "projects",
+    "deploy-*",
     "record-*",
     "overrides",
     "registry",
@@ -48,18 +50,23 @@ LOCK_ORDER = (
     "hosts",
 )
 
-_DEPLOY = 99
 
-_held: list[tuple[str, int]] = []
+class _Held(threading.local):
+    """The locks this thread holds: another thread waits for them on the flock."""
+
+    def __init__(self) -> None:
+        self.keys: list[tuple[int, str]] = []
+
+
+_held = _Held()
 
 
 def _rank(name: str) -> int:
     if name in LOCK_ORDER:
         return LOCK_ORDER.index(name)
-    if name.startswith("record-"):
-        return LOCK_ORDER.index("record-*")
-    if name.startswith("deploy-"):
-        return _DEPLOY
+    for family in ("deploy-", "record-"):
+        if name.startswith(family):
+            return LOCK_ORDER.index(f"{family}*")
     raise KeyError(f"unknown lock name: {name}")
 
 
@@ -67,16 +74,14 @@ def _rank(name: str) -> int:
 def lock(*names: str) -> Iterator[None]:
     """Take the named locks, left to right, and check the order as they are taken.
 
-    Never two at once unless they are adjacent in the order and taken left to
-    right, which is what this does: each is taken and released inside the
-    others only in that one legal case, and `lock()` with a single name — which
-    is every call site — is an ordinary single lock.
+    Two locks of one family, the records of two services, are taken in the order of
+    their names, so two verbs that name the same two services cannot each hold one.
     """
-    ranks = [_rank(name) for name in names]
-    if ranks != sorted(ranks):
+    keys = [(_rank(name), name) for name in names]
+    if keys != sorted(set(keys)):
         raise AssertionError(f"locks taken out of order: {list(names)}")
-    if _held and ranks and _held[-1][1] > ranks[0]:
-        raise AssertionError(f"lock {names[0]!r} taken while {sorted(_held)[-1][0]!r} is held")
+    if _held.keys and keys and _held.keys[-1] >= keys[0]:
+        raise AssertionError(f"lock {names[0]!r} taken while {_held.keys[-1][1]!r} is held")
     paths.LOCKS.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(paths.LOCKS, MODE_DIR_LOCKS)
@@ -86,8 +91,7 @@ def lock(*names: str) -> Iterator[None]:
         shutil.chown(paths.LOCKS, group=LOCK_GROUP)
     except (OSError, LookupError):
         pass
-    for name in names:
-        _held.append((name, _rank(name)))
+    _held.keys.extend(keys)
     handles = []
     try:
         for name in names:
@@ -104,7 +108,7 @@ def lock(*names: str) -> Iterator[None]:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
             handle.close()
         for _ in names:
-            _held.pop()
+            _held.keys.pop()
 
 
 def read_toml(path: Path) -> dict[str, Any]:

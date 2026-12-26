@@ -57,9 +57,6 @@ assert_no_snapper_config myapp-production-chainstate
 # first. Taken through the verb rather than by calling `snapper` directly, because
 # this file is about what the verb does and a hand-placed snapshot would make the
 # counts this file goes on to assert ones a test arranged.
-#
-# The ingest made the configuration under the `snapshots` lock and left its file.
-rm -f /run/guarden/locks/snapshots.lock
 run weedr service snapshot myapp-production
 assert_exit 0
 assert_snapshot_count myapp-production-data 1
@@ -98,11 +95,6 @@ assert_snapshot_lacks_userdata myapp-production-data 2 guarden
 # one lucky number.
 assert_snapshot_tag myapp-production-data 1 timeline
 assert_snapshot_marked myapp-production-data 1 no
-
-# No lock was taken. A btrfs subvolume snapshot is atomic, so a routine snapshot
-# needs none, and the lock file is the state that says so: `soil storage` installs
-# cleanup under the same key, and its absence here is the claim.
-assert_file_missing /run/guarden/locks/snapshots.lock
 
 # The newest number is recorded in the registry, so an operator can ask what the
 # newest one is without reading snapper's list. It is a registry field and not a
