@@ -255,6 +255,7 @@ class EdgeRenderTest(unittest.TestCase):
             self.assertLess(allowed_body.index("jump guarden-edge-in"),
                             allowed_body.index("dport 20007 jump ACCEPT"))
             self.assertIn("ctorigdstport 443 saddr 10.0.0.0/8", allowed_body)
+            self.assertIn("proto udp mod conntrack ctorigdstport 443 jump DROP", allowed_body)
         with self.subTest(protects="tcp claims: tunnel none, edge exact forward"):
             def claim(destination):
                 return SimpleNamespace(service="app-staging", label="socks", entrypoint="tcp0",
@@ -278,6 +279,8 @@ class EdgeRenderTest(unittest.TestCase):
         with self.subTest(protects="edge defaults off/off"):
             edge = config_mod._edge({}, "guarden.toml")
             self.assertEqual((edge.dashboard, edge.origin_allowlist), ("off", "off"))
+            self.assertEqual(config_mod.ALLOWLIST_VALUES, {"off", "cloudflare"})
+            self.assertEqual(config_mod.TUNNEL_AUTH_VALUES, {"file", "token"})
         tables = [("unknown dashboard", {"dashboard": "websecure"}),
                   ("unknown allowlist", {"origin_allowlist": "everyone"})]
         for protects, table in tables:

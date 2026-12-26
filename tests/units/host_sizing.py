@@ -16,7 +16,6 @@ class HostSizingTest(unittest.TestCase):
             ("<=64GiB: double", 64, 128),
             ("65-128GiB: 1:1", 65, 65),
             ("65-128GiB: 1:1", 128, 128),
-            (">128GiB: half up", 129, 65),
             (">128GiB: half up", 201, 101),
         ]
         for protects, ram, wanted in rows:

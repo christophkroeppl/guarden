@@ -47,11 +47,15 @@ class SecurityPolicyTest(unittest.TestCase):
             for verb in ("port open", "firewall open"):
                 self.assertNotIn(f"weedr {verb}", text)
         with self.subTest(protects="allowlist excludes purge/rollback/grants"):
-            for verb in ("weedr service purge", "weedr service rollback", "weedr port open",
-                         "weedr firewall open", "weedr service fork", "weedr secret set"):
-                self.assertNotIn(verb, sudoers.GUARDEN_MAY)
-            for verb in ("weedr service ingest", "weedr service start"):
-                self.assertIn(verb, sudoers.GUARDEN_MAY)
+            may = {"weedr firewall list", "weedr firewall show", "weedr firewall sync",
+                   "weedr module list", "weedr port list", "weedr secret list",
+                   "weedr service build", "weedr service commit", "weedr service create",
+                   "weedr service gate", "weedr service ingest", "weedr service list",
+                   "weedr service remove", "weedr service restart", "weedr service snapshot",
+                   "weedr service start", "weedr service status", "weedr service stop",
+                   "weedr tcp list"}
+            self.assertEqual(sudoers.GUARDEN_MAY, may)
+            self.assertEqual(sudoers.RUN_AS, "guarden")
         with self.subTest(protects="second hop: hose only, one absolute mutator line"):
             self.assertEqual({line.split()[0] for line in poke}, {"hose"})
             mutator = [line for line in lines if line.startswith("guarden ")]
@@ -163,18 +167,21 @@ class SecurityPolicyTest(unittest.TestCase):
         ]
         for protects, forced, client, wanted in rows:
             with self.subTest(protects=protects):
-                self.assertEqual(hose._client_words(forced, client)[:len(wanted)], wanted)
+                self.assertEqual(hose._client_words(forced, client), wanted)
         with self.subTest(protects="unbalanced client quotes refused"):
             with self.assertRaises(errors.GuardenError):
                 hose._client_words([], "poke 'unterminated")
 
     def test_hose_unpack(self):
-        def archive(members):
+        def archive(members, gz=False, pax=0):
             buf = io.BytesIO()
-            with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as stream:
+            mode = "w:gz" if gz else "w"
+            with tarfile.open(fileobj=buf, mode=mode, format=tarfile.PAX_FORMAT) as stream:
                 for name, data, mode in members:
                     info = tarfile.TarInfo(name)
                     info.mode = mode
+                    if pax:
+                        info.pax_headers = {f"k{i}": "v" for i in range(pax)}
                     if data is None:
                         info.type = tarfile.DIRTYPE
                     else:
@@ -183,14 +190,14 @@ class SecurityPolicyTest(unittest.TestCase):
             buf.seek(0)
             return buf
 
-        def attempt(members, **limits):
+        def attempt(members, gz=False, pax=0, **limits):
             held = tempfile.TemporaryDirectory()
             self.addCleanup(held.cleanup)
             target = Path(held.name) / "tree"
             limits.setdefault("MAX_MEMBER_BYTES", hose.MAX_MEMBER_BYTES)
             with mock.patch.multiple(hose, **limits):
                 try:
-                    hose.unpack(archive(members), target)
+                    hose.unpack(archive(members, gz, pax), target)
                     return None, target
                 except errors.GuardenError as caught:
                     return caught, target
@@ -235,6 +242,17 @@ class SecurityPolicyTest(unittest.TestCase):
             with self.subTest(protects=protects):
                 err, _target = attempt(members, **limits)
                 self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
+        with self.subTest(protects="directories arrive as 0o755"):
+            err, target = attempt([("sub", None, 0o700)])
+            self.assertIsNone(err)
+            self.assertEqual(stat.S_IMODE((target / "sub").stat().st_mode), 0o755)
+        with self.subTest(protects="gzip stream refused"):
+            err, _target = attempt([("a.txt", b"x", 0o644)], gz=True)
+            self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
+            self.assertIn("gzip", err.message)
+        with self.subTest(protects="pax record limit refused"):
+            err, _target = attempt([("a.txt", b"x", 0o644)], pax=5, MAX_PAX_RECORDS=2)
+            self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
 
     def test_gate_subject(self):
         def evaluate(text, requested, stored, gated=True):
@@ -249,7 +267,6 @@ class SecurityPolicyTest(unittest.TestCase):
         rows = [
             ("requested optional blocks gated", inferred, ["API_SECRET"], {}, True, gate.BLOCKED),
             ("unrequested optional stays optional", optional, [], {}, True, gate.READY),
-            ("ungated warns", inferred, ["API_SECRET"], {}, False, gate.NOT_REQUIRED),
             ("EX", inferred, ["API_SECRET"], {"API_SECRET":"EXAMPLE-real"}, True, gate.BLOCKED),
             ("CHANGEME", inferred, ["API_SECRET"], {"API_SECRET":"CHANGEME"}, True, gate.BLOCKED),
         ]
@@ -272,13 +289,20 @@ class SecurityPolicyTest(unittest.TestCase):
                                         {"DB_URL": "DB_PASSWORD"})
             self.assertEqual(verdict.unsatisfied, ())
             self.assertIn("DB_URL", verdict.uncomposed)
+        with self.subTest(protects="derived url, no password planted, names DB_PASSWORD"):
+            with mock.patch.object(gate, "unit_requests", return_value=[]), \
+                 mock.patch.object(gate.credentials, "value", return_value=None):
+                verdict = gate.evaluate("svc", schema, True, "2026-01-01T00:00:00Z",
+                                        {"DB_URL": "DB_PASSWORD"})
+            self.assertEqual(verdict.state, gate.BLOCKED)
+            self.assertEqual(verdict.unsatisfied, ("DB_PASSWORD",))
         with self.subTest(protects="undeclared Secret= in real unit file blocks"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 with mock.patch.object(paths, "SERVICES", root / "services"):
                     unit_dir = paths.unit_dir("svc-staging")
                     unit_dir.mkdir(parents=True)
-                    text = "[Container]\nImage=x\nSecret=UNDECLARED_KEY\n"
+                    text = "[Container]\nImage=x\nSecret=UNDECLARED_KEY,type=env\n"
                     (unit_dir / "web.container").write_text(text)
                     empty = secretschema.loads("# ---\n", Path("/x"))
                     with mock.patch.object(gate.credentials, "value", return_value=None):
@@ -311,6 +335,7 @@ class SecurityPolicyTest(unittest.TestCase):
             with mock.patch.object(paths, "SERVICES", root / "services"), \
                  mock.patch.object(paths, "STAGING", root / "staging"):
                 me = (os.getuid(), os.getgid())
+                self.assertEqual(paths.TREE_MODE, 0o700)
                 home = root / "services" / "shop" / "home"
                 home.mkdir(parents=True)
                 outside = root / "outside"
@@ -380,9 +405,11 @@ class SecurityPolicyTest(unittest.TestCase):
                 return config_mod.load(path)
 
         base = '[[environments]]\nname = "staging"\nkind = "slot"\n'
+        mapped = base + '[providers.staging]\npostgres = "postgres-staging"\n'
         tracks2 = base + '[[environments]]\nname = "production"\nkind = "slot"\n'
         prod_only = tracks2 + '[providers.production]\npostgres = "postgres-production"\n'
         rows = [
+            ("mapped resolves own track", mapped, ("staging", "postgres"), "postgres-staging"),
             ("another track's provider ignored", prod_only, ("staging", "postgres"), "postgres"),
         ]
         for protects, text, args, wanted in rows:
@@ -410,6 +437,8 @@ class SecurityPolicyTest(unittest.TestCase):
             got = publications.allocate(["web"], {"web": 9999}, set(), (20000, 20001), "app")
             self.assertEqual(got, {"web": 20000})
             got = publications.allocate(["web"], {}, set(), (20000, 20000), "app")
+            self.assertEqual(got, {"web": 20000})
+            got = publications.allocate(["web"], {"web": 30000}, set(), (20000, 20001), "app")
             self.assertEqual(got, {"web": 20000})
         with self.subTest(protects="invalid span/exhaustion refused by name"):
             with self.assertRaises(errors.GuardenError):

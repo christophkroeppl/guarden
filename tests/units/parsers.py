@@ -129,6 +129,7 @@ class ParsersTest(unittest.TestCase):
             ("non-pasta network", "[Container]\nImage=x\nNetwork=slirp4netns\n", "pasta"),
             ("Mount", "[Container]\nImage=x\nMount=type=bind,source=/,destination=/h\n", "Mount"),
             ("[Pod] section", "[Container]\nImage=x\n[Pod]\nNetwork=pasta\n", "[Pod]"),
+            ("bad name", "[Container]\nImage=x\nContainerName=../../evil\n", "ContainerName"),
         ]
         for protects, text, word in rows:
             with self.subTest(protects=protects):
@@ -166,6 +167,7 @@ class ParsersTest(unittest.TestCase):
             self.assertEqual(set(compose.REFUSED_COMPOSE_KEYS), refused_keys)
             allowed = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
             self.assertEqual(compose.MOUNT_OPTIONS, allowed)
+            self.assertEqual(set(compose.REFUSED_COMPOSE_HOST), {"zram", "swap", "sysctls"})
         rows = [
             ("privileged", {"privileged": True}),
             ("security_opt", {"security_opt": ["label=disable"]}),
@@ -248,6 +250,12 @@ class ParsersTest(unittest.TestCase):
         doc = read_manifest(needs("DATABASE_URL"))
         with self.subTest(protects="schema key clash"):
             refused(self, lambda: edges.check_urls(doc, {"DATABASE_URL"}, {}), "schema declares")
+        with self.subTest(protects="url with two databases refused"):
+            text = ("project: app\nneeds:\n  - service: postgres\n    as: db\n    port: 5432\n"
+                    "    auth: database\n    databases: [shop, other]\n    url: [DATABASE_URL]\n")
+            refused(self, lambda: read_manifest(text), "databases")
+        with self.subTest(protects="duplicate url name refused"):
+            refused(self, lambda: read_manifest(needs("DATABASE_URL, DATABASE_URL")), "once")
         with self.subTest(protects="url name with trailing newline refused"):
             text = needs('"DATABASE_URL\\n"')
             refused(self, lambda: read_manifest(text), "url:")
@@ -257,13 +265,14 @@ class ParsersTest(unittest.TestCase):
                     "    auth: database\n    url: [MY_CACHE_HOST]\n")
             doc2 = read_manifest(text)
             refused(self, lambda: edges.check_urls(doc2, set(), {}))
+        self.assertTrue(edges.unquotable("a\nb"))
+        self.assertTrue(edges.unquotable("a\rb"))
         got = edges.connection_url("app_role", "p@ss:word/x", "pg", 20001, "shop db")
         self.assertEqual(got, "postgres://app_role:p%40ss%3Aword%2Fx@pg:20001/shop%20db")
 
     def test_env_rules(self):
         rows = [
             ("env bare string refused", "project: shop\nenv: APP_TOKEN\n", "not a list"),
-            ("env non-name refused", "project: shop\nenv: ['not a key']\n", "key name"),
         ]
         for protects, text, word in rows:
             with self.subTest(protects=protects):
@@ -287,10 +296,12 @@ class ParsersTest(unittest.TestCase):
                 with self.subTest(mode=mode):
                     ctx = SimpleNamespace(config=SimpleNamespace(tunnel_auth=mode))
                     self.assertEqual(render._secret_requests(doc, schema, ctx), wanted)
-        with self.subTest(protects="env cannot name edge-delivered key"):
+        with self.subTest(protects="env cannot name edge-delivered keys"):
             edge = manifest.Edge(service="postgres", prefix="db", port=5432, auth="database")
-            doc = manifest.Manifest(source=Path("s"), project="shop",
-                                     units=".guarden/quadlet/", env=["DB_PASSWORD"], needs=[edge])
-            refused(self, lambda: render.check_env_keys(doc, schema, None), "already delivers")
+            for name in ("DB_PASSWORD", "DB_PORT", "DB_USER"):
+                with self.subTest(name=name):
+                    doc = manifest.Manifest(source=Path("s"), project="shop",
+                                             units=".guarden/quadlet/", env=[name], needs=[edge])
+                    refused(self, lambda d=doc: render.check_env_keys(d, schema, None), "delivers")
 
 

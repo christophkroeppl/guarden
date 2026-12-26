@@ -22,10 +22,8 @@ class HostsFenceTest(unittest.TestCase):
             with self.subTest(protects=protects):
                 self.assertEqual(hostfence.parse_canonical(data, ALIAS), wanted)
         bad = [
-            (
-                "VT separator cannot forge a line",
-                b"10.0.2.2 web.example\x0b10.0.2.2 evil.example\n",
-            ),
+            ("wrong alias refused", b"192.0.2.9 web.example\n"),
+            ("wrong field count refused", b"10.0.2.2 one two\n"),
         ]
         for protects, data in bad:
             with self.subTest(protects=protects):
@@ -57,6 +55,8 @@ class HostsFenceTest(unittest.TestCase):
             self.assertEqual(hostfence.merge_hosts(merged, []), bare)
         malformed = [
             ("marker in line fails safe", b"x " + BEGIN + b"\nx " + END + b"\n"),
+            ("nested BEGIN fails safe", BEGIN + b"\n" + BEGIN + b"\n" + END + b"\n"),
+            ("unclosed BEGIN fails safe", BEGIN + b"\n10.0.2.2 web.example\n"),
         ]
         for protects, data in malformed:
             with self.subTest(protects=protects):

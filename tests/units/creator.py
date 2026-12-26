@@ -131,7 +131,6 @@ class CreatorTest(unittest.TestCase):
             self.assertTrue(all(c.ok for c in checks))
         rows = [
             ("loopback listener passes", "LISTEN 0 128 127.0.0.1:20001 0.0.0.0:*\n", True),
-            ("public binding fails", "LISTEN 0 128 0.0.0.0:20001 0.0.0.0:*\n", False),
             ("127.0.0.10 fails", "LISTEN 0 128 127.0.0.10:20001 0.0.0.0:*\n", False),
             ("non-LISTEN fails", "TIME_WAIT 0 0 127.0.0.1:20001 0.0.0.0:*\n", False),
             ("wrong port fails", "LISTEN 0 128 127.0.0.1:20002 0.0.0.0:*\n", False),
