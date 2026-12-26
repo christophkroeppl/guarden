@@ -20,7 +20,7 @@ from guarden import tool, weedr
 
 def main(argv: list[str]) -> int:
     word, user, shell, log = argv[:4]
-    real = tool.run
+    real = tool.call
 
     def swap_then_run(command, *args, **kwargs):
         if word in command and not Path(log).exists():
@@ -29,7 +29,7 @@ def main(argv: list[str]) -> int:
             Path(log).write_text(f"{swap.returncode}\n", encoding="utf-8")
         return real(command, *args, **kwargs)
 
-    tool.run = swap_then_run
+    tool.call = swap_then_run
     sys.argv = ["weedr", *argv[5:]]
     return weedr.main()
 

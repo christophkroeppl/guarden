@@ -340,21 +340,18 @@ assert_file_missing "$manifest"
 
 # --- `hose drop` derives the name and never takes one -------------------------
 
-# A ref on a slot track names no instance, so a drop is refused rather than
-# turned into a service removal — and the diagnostic says which track and why,
-# because a refusal that names nothing is one nobody can act on.
+# A ref on a slot track has no instance, so a drop is never turned into a service
+# removal, and deleting such a branch is no failure of CI's.
 run hose --project myapp drop main
-assert_exit 2
-assert_stderr_has "slot"
-assert_stderr_has "instance"
-assert_stderr_has "myapp"
+assert_exit 0
+assert_stdout_has "myapp has no instance of main on production to drop"
 
 # A ref on the instance track is dropped through `furrow preview drop` with a
 # name derived here and never accepted from the caller, so a key for one
 # project cannot drop another project's instance.
 run hose --project myapp drop feature/login
-assert_exit 1
-assert_stderr_has "myapp-preview"
+assert_exit 0
+assert_stdout_has "myapp has no instance of feature/login on preview to drop"
 
 run hose --project myapp drop '../../etc'
 assert_exit 2

@@ -52,6 +52,7 @@ from guarden import (
     projects,
     registry,
     servicetree,
+    ssh,
     sudoers,
     swap,
     users,
@@ -92,6 +93,7 @@ INSTALL_DIRECTORIES = (
     (("etc", "guarden", "firewall", "services"), 0o750, "root", "guarden"),
     (("etc", "guarden", "projects.d"), 0o755, "root", "root"),
     (("etc", "guarden", "services"), 0o755, "root", "root"),
+    (("etc", "ssh", "authorized_keys.d"), 0o755, "root", "root"),
 )
 
 PROGRAM_USERS = ("guarden", "hose")
@@ -646,9 +648,16 @@ def finish_for(phase: str) -> Callable[[], None] | None:
     of it: a reload before the phase writes its units reloads the state that
     existed before, and the units just written stay unread.
     """
+    if phase == "install":
+        return _finish_install
     if phase in UNIT_PHASES:
         return _reload_system_manager
     return None
+
+
+def _finish_install() -> None:
+    _reload_system_manager()
+    ssh.reload_poke_sshd()
 
 
 def _reload_system_manager() -> None:
@@ -2757,6 +2766,7 @@ def install_items(
             sudoers.SUDOERS_FILE,
             sudoers.rule_text(),
         ),
+        *ssh.poke_items(),
     ]
     items += [
         Item("the host configuration exists", lambda: config_path.is_file(), _seed_config),

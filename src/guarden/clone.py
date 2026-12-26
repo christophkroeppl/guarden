@@ -40,12 +40,16 @@ is not in the product.
 
 from __future__ import annotations
 
+import io
 import os
 import re
 import subprocess
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from guarden import (
     conf,
@@ -54,7 +58,7 @@ from guarden import (
     paths,
     registry,
     render,
-    snapper,
+    servicetree,
     tool,
     unitsource,
     users,
@@ -78,6 +82,9 @@ CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
 READY_ATTEMPTS = 120
 READY_INTERVAL = 1.0
 
+SUBVOLUME_INODE = 256
+DUMP_MODE = 0o600
+
 COPY_HEADER = "COPY "
 COPY_FOOTER = "\\."
 
@@ -88,7 +95,6 @@ class Service:
 
     name: str
     record: registry.Registry
-    document: manifest_mod.Manifest
     owner: tuple[int, int]
 
     @property
@@ -114,20 +120,26 @@ def resolve(name_argument: str, tracks) -> Service:
             f"{resolved.name} has no registry entry, so there is nothing to do",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    document = manifest_mod.read(paths.manifest_in_home(resolved.name, record.app))
-    if DB_KIND not in record.provides and DB_KIND not in document.provides:
+    if DB_KIND not in record.provides:
         raise errors.GuardenError(
             f"{resolved.name} provides no {DB_KIND!r} kind, so it holds no database these "
             f"verbs can speak to; a service that offers a database says `provides: [{DB_KIND}]` "
-            f"in its manifest",
+            f"in its manifest and is ingested again",
             errors.HOST_NOT_AS_ASSUMED,
         )
     return Service(
         name=resolved.name,
         record=record,
-        document=document,
         owner=users.service_owner(record.service),
     )
+
+
+@contextmanager
+def _acting(name_argument: str, tracks) -> Iterator[Service]:
+    """The service, with its record held for as long as the verb acts on its volumes."""
+    name = names.resolve(name_argument, list(tracks), allow_default=False).name
+    with conf.lock(f"record-{name}"):
+        yield resolve(name_argument, tracks)
 
 
 def _checked_name(value: str, what: str) -> str:
@@ -196,7 +208,19 @@ def _bulk_volume(service: Service) -> registry.Volume:
 
 def _unit_files(service: Service) -> list[Path]:
     directory = service_mod.units_dir(service.name)
-    return sorted(directory.glob("*.container")) if directory.is_dir() else []
+    return [
+        directory / name for name in servicetree.names(directory) if name.endswith(".container")
+    ]
+
+
+def _parsed(unit: Path) -> unitsource.Unit:
+    """An installed unit. It is in the service's own home, so a link is refused."""
+    content = servicetree.read(unit)
+    if content is None:
+        raise errors.GuardenError(
+            f"the unit {unit} is not a regular file", errors.HOST_NOT_AS_ASSUMED
+        )
+    return unitsource.loads(content.decode("utf-8", errors="replace"), unit)
 
 
 def _unit_volume_sources(service: Service, unit: Path) -> list[tuple[str, str]]:
@@ -213,7 +237,7 @@ def _unit_volume_sources(service: Service, unit: Path) -> list[tuple[str, str]]:
     render.
     """
     declared = {volume.name: volume for volume in service.record.volume_list()}
-    parsed = unitsource.parse(unit)
+    parsed = _parsed(unit)
     out: list[tuple[str, str]] = []
     for value in parsed.get("Container", "Volume"):
         parts = value.split(":")
@@ -250,7 +274,7 @@ def _unit_container_name(unit: Path) -> str:
     this is the name every other verb in guarden uses to reach it
     (`edges.provision` asks for `<provider>-<container>` too).
     """
-    parsed = unitsource.parse(unit)
+    parsed = _parsed(unit)
     named = parsed.one("Container", "ContainerName")
     if named and named.strip():
         return named.strip()
@@ -307,12 +331,6 @@ def _database_unit(service: Service, what: str) -> Path:
     return units[0]
 
 
-def _snapshots_of(config: str) -> list[dict] | None:
-    return snapper.entries_of(config)
-
-
-
-
 def snapshot(snapshot_id: ids.SnapshotId, as_name: str, tracks) -> list[str]:
     """A throwaway container, cut from a snapshot, running against the clone.
 
@@ -330,35 +348,31 @@ def snapshot(snapshot_id: ids.SnapshotId, as_name: str, tracks) -> list[str]:
     source runs and the operator has no second image to name.
     """
     container = _checked_name(as_name, "--as")
-    source = resolve(snapshot_id.service, tracks)
-    volume = _volume_named(source, snapshot_id.volume, paths.STATE)
-    config = volume.config or paths.snapper_config(snapshot_id.service, snapshot_id.volume)
-    entries = _snapshots_of(config)
-    if entries is None:
-        raise errors.GuardenError(
-            f"the configuration {config} could not be read, so whether {snapshot_id} exists is "
-            f"unknown; `weedr service list` names the services this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if not any(entry.get("number") == snapshot_id.number for entry in entries):
-        raise errors.GuardenError(
-            f"there is no snapshot {snapshot_id} in the configuration {config}; "
-            f"`stakes list` names the snapshots this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-    unit = _unit_mounting(source, snapshot_id.volume, "to clone the snapshot into")
-    image = _image_of(unit)
-    mount = _unit_mount_point(source, unit, snapshot_id.volume)
-    target = _clone_path(source, container)
-    _clone(paths.snapshot(snapshot_id.service, snapshot_id.volume, snapshot_id.number), target,
-           source.owner)
-    data = paths.payload_at(target, volume.kind)
-    try:
-        _run_container(source, container, image, mount, unit, data)
-    except BaseException:
-        _remove_clone(target)
-        raise
+    with _acting(snapshot_id.service, tracks) as source:
+        volume = _volume_named(source, snapshot_id.volume, paths.STATE)
+        unit = _unit_mounting(source, snapshot_id.volume, "to clone the snapshot into")
+        image = _image_of(unit)
+        mount = _unit_mount_point(source, unit, snapshot_id.volume)
+        target = _clone_path(source, container)
+        if target.name in servicetree.names(target.parent):
+            raise errors.GuardenError(
+                f"{target} is already there, so it is not a clone this verb would have made; "
+                f"remove it with `weedr clone remove` or choose another name",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        with volumes.workshop(source.name) as shop:
+            made = shop / container
+            volumes.clone(
+                source.name, snapshot_id.volume, snapshot_id.number, made, source.owner
+            )
+            servicetree.make_directory(target.parent, source.owner)
+            servicetree.move(made, target)
+        data = paths.payload_at(target, volume.kind)
+        try:
+            _run_container(source, container, image, mount, unit, data)
+        except BaseException:
+            volumes.discard(target)
+            raise
     return [
         f"cloned {snapshot_id} into {target}",
         f"started the container {container} in {source.name}'s own store, serving {mount}",
@@ -376,16 +390,16 @@ def remove(service_argument: str, as_name: str, tracks) -> list[str]:
     `weedr service purge` is the verb that destroys data.
     """
     container = _checked_name(as_name, "--as")
-    source = resolve(service_argument, tracks)
-    target = _clone_path(source, container)
-    if not _is_subvolume(target):
-        raise errors.GuardenError(
-            f"there is no clone named {target}, so there is nothing to remove; `weedr clone "
-            f"snapshot` makes one",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _remove_container(source, container)
-    _remove_clone(target)
+    with _acting(service_argument, tracks) as source:
+        target = _clone_path(source, container)
+        if not _is_subvolume(target):
+            raise errors.GuardenError(
+                f"there is no clone named {target}, so there is nothing to remove; `weedr clone "
+                f"snapshot` makes one",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        _remove_container(source, container)
+        servicetree.remove(target)
     return [f"removed the container {container}", f"removed the clone {target}"]
 
 
@@ -402,55 +416,14 @@ def _clone_path(source: Service, as_name: str) -> Path:
 
 
 def _is_subvolume(path: Path) -> bool:
-    result = tool.call(["btrfs", "subvolume", "show", str(path)])
-    return result.ok
-
-
-def _clone(source: Path, target: Path, owner: tuple[int, int]) -> None:
-    """The copy-on-write clone, the read-only flag cleared, the owner set."""
-    if target.exists():
-        raise errors.GuardenError(
-            f"{target} is already there, so it is not a clone this verb would have made; "
-            f"remove it with `weedr clone remove` or choose another name",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if not source.exists():
-        raise errors.GuardenError(
-            f"the snapshot subvolume {source} is not there, so there is nothing to clone",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    parent = target.parent
-    parent.mkdir(parents=True, exist_ok=True)
-    volumes.own(parent, owner)
-    result = tool.call(["btrfs", "subvolume", "snapshot", str(source), str(target)])
-    if not result.ok:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise errors.GuardenError(
-            f"the snapshot {source} could not be cloned: {detail}", errors.HOST_NOT_AS_ASSUMED
-        )
-    tool.run(["btrfs", "property", "set", str(target), "ro", "false"])
-    volumes.own(target, owner)
-
-
-def _remove_clone(target: Path) -> None:
-    """The clone's own subvolume, deleted.
-
-    **A btrfs subvolume is deleted, not removed.** `shutil.rmtree` on one leaves
-    the subvolume itself behind and the filesystem's accounting of it wrong, so
-    the delete is btrfs's own ioctl.
-    """
-    if not target.exists():
-        return
-    result = tool.call(["btrfs", "subvolume", "delete", str(target)])
-    if not result.ok:
-        detail = result.stderr.strip() or result.stdout.strip()
-        raise errors.GuardenError(
-            f"the clone {target} could not be deleted: {detail}", errors.HOST_NOT_AS_ASSUMED
-        )
+    if not servicetree.is_directory(path):
+        return False
+    with servicetree.directory(path) as held:
+        return held.stat().st_ino == SUBVOLUME_INODE
 
 
 def _image_of(unit: Path) -> str:
-    parsed = unitsource.parse(unit)
+    parsed = _parsed(unit)
     image = parsed.one("Container", "Image")
     if not image or not image.strip():
         raise errors.GuardenError(
@@ -469,7 +442,7 @@ def _environment(unit: Path) -> list[str]:
     not carried: a snapshot already holds an initialised cluster, so the
     entrypoint skips initialisation and never asks for the superuser password.
     """
-    parsed = unitsource.parse(unit)
+    parsed = _parsed(unit)
     out: list[str] = []
     for line in parsed.get("Container", "Environment"):
         for assignment in line.split():
@@ -534,7 +507,11 @@ def _run_container(
             f"the container {container} did not start" + (f": {detail}" if detail else ""),
             errors.HOST_NOT_AS_ASSUMED,
         )
-    _wait_for_engine(source.name, container)
+    try:
+        _wait_for_engine(source.name, container)
+    except BaseException:
+        _remove_container(source, container)
+        raise
 
 
 def _userns(source: Service, unit: Path, image: str) -> str | None:
@@ -625,7 +602,7 @@ def _remove_container(source: Service, container: str) -> None:
 
 
 def dump(
-    service: Service, database: str, out: str, source: tuple[str, str] | None, tracks
+    name_argument: str, database: str, out: str, source: tuple[str, str] | None, tracks
 ) -> list[str]:
     """A plain SQL dump, out of a running container, into the service's bulk volume.
 
@@ -640,19 +617,17 @@ def dump(
     `--from <source-service>:<container>` carries both halves of the name and the
     verb refuses to guess which store a bare container name lives in.
     """
-    volume = _bulk_volume(service)
-    if source is None:
-        holder = service
-        container = _unit_container_name(_database_unit(service, "to dump from"))
-    else:
-        holder = _other_service(source[0], service, tracks)
-        container = _checked_name(source[1], "--from container")
-    path = _inside(_volume_path(service, volume), out, "--out")
-    _pg_dump(holder, container, database, path, service.owner)
-    return [
-        f"dumped the database {database} of {container} to {path}",
-        f"{path.stat().st_size} bytes",
-    ]
+    with _acting(name_argument, tracks) as service:
+        volume = _bulk_volume(service)
+        if source is None:
+            holder = service
+            container = _unit_container_name(_database_unit(service, "to dump from"))
+        else:
+            holder = _other_service(source[0], service, tracks)
+            container = _checked_name(source[1], "--from container")
+        path = _inside(_volume_path(service, volume), out, "--out")
+        size = _pg_dump(holder, container, database, path, service.owner)
+    return [f"dumped the database {database} of {container} to {path}", f"{size} bytes"]
 
 
 def _other_service(name_argument: str, target: Service, tracks) -> Service:
@@ -675,14 +650,12 @@ def _other_service(name_argument: str, target: Service, tracks) -> Service:
 
 def _pg_dump(
     source: Service, container: str, database: str, target: Path, owner: tuple[int, int]
-) -> None:
+) -> int:
     """The dump, made by the container's own `pg_dump` and written to the target.
 
     **The bytes go from the container's stdout to the file, with the spec 3.5
-    protocol** — a temporary file in the same directory, an fsync, a rename. The
-    write is root's, the file is chowned to the service that will read it, and
-    nothing is buffered in this process: a dump is production data and it is
-    megabytes.
+    protocol**, and nothing is buffered in this process: a dump is production data
+    and it is megabytes. The answer is the dump's size.
     """
     argv = tool.runuser_as(
         source.name,
@@ -698,40 +671,26 @@ def _pg_dump(
         "--no-owner",
         "--no-privileges",
     )
-    target.parent.mkdir(parents=True, exist_ok=True)
-    temp = _temp_for(target)
-    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(handle, "wb") as stream:
-            producer = subprocess.Popen(
-                argv, stdout=stream, stderr=subprocess.PIPE, cwd="/tmp"
+    size = 0
+
+    def pour(stream: BinaryIO) -> None:
+        nonlocal size
+        producer = subprocess.Popen(argv, stdout=stream, stderr=subprocess.PIPE, cwd="/tmp")
+        _, err = producer.communicate()
+        if producer.returncode != 0:
+            detail = errors.oneline(err.decode(errors="replace").strip())
+            raise errors.GuardenError(
+                f"{ENGINE} could not dump the database {database} of {container}"
+                + (f": {detail}" if detail else ""),
+                errors.HOST_NOT_AS_ASSUMED,
             )
-            _, err = producer.communicate()
-            stream.flush()
-            os.fsync(stream.fileno())
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
-    if producer.returncode != 0:
-        detail = errors.oneline(err.decode(errors="replace").strip())
-        temp.unlink(missing_ok=True)
-        raise errors.GuardenError(
-            f"{ENGINE} could not dump the database {database} of {container}"
-            + (f": {detail}" if detail else ""),
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    conf.set_owner(temp, owner)
-    os.chmod(temp, 0o600)
-    os.replace(temp, target)
+        size = os.fstat(stream.fileno()).st_size
+
+    servicetree.fill(target, pour, DUMP_MODE, owner)
+    return size
 
 
-def _temp_for(target: Path) -> Path:
-    return target.parent / f".{target.name}.{os.getpid()}.tmp"
-
-
-
-
-def transform(service: Service, source_name: str, out: str) -> list[str]:
+def transform(name_argument: str, source_name: str, out: str, tracks) -> list[str]:
     """The scrub: the manifest's rule applied to a dump, and a report of what it
     removed.
 
@@ -746,37 +705,19 @@ def transform(service: Service, source_name: str, out: str) -> list[str]:
     database write dressed as a policy, and the review a manifest block is for —
     a diff in a pull request — is worthless against arbitrary SQL.
     """
-    rule = service.document.scrub
-    if rule.empty():
-        raise errors.GuardenError(
-            f"{service.name} declares no `scrub:` rule, so there is nothing to remove; the rule "
-            f"is the operator's policy and it lives in the service's own manifest, beside the "
-            f"deployment it governs",
-            errors.REJECTED_INPUT,
-        )
-    volume = _bulk_volume(service)
-    root = _volume_path(service, volume)
-    source = _inside(root, source_name, "--from")
-    target = _inside(root, out, "--out")
-    if not source.is_file():
-        raise errors.GuardenError(
-            f"there is no dump named {source}; `weedr clone dump` writes one",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if source == target:
-        raise errors.GuardenError(
-            f"--from and --out both name {source}, and the transform writes a new dump rather "
-            f"than rewriting the one it reads",
-            errors.REJECTED_INPUT,
-        )
-    removed = _apply(rule, source, target, service.owner)
-    if not removed:
-        raise errors.GuardenError(
-            f"the scrub rule of {service.name} removed nothing from {source}: the rule names "
-            f"tables and columns the dump does not carry, so nothing was transformed and no "
-            f"file was written",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
+    with _acting(name_argument, tracks) as service:
+        rule = _scrub_rule(service)
+        root = _volume_path(service, _bulk_volume(service))
+        source = _inside(root, source_name, "--from")
+        target = _inside(root, out, "--out")
+        if source == target:
+            raise errors.GuardenError(
+                f"--from and --out both name {source}, and the transform writes a new dump "
+                f"rather than rewriting the one it reads",
+                errors.REJECTED_INPUT,
+            )
+        with _dump_at(source) as reader:
+            removed = _apply(service, rule, source, reader, target)
     lines = [f"transformed {source} into {target}"]
     for entry in removed:
         lines.append(f"removed {entry}")
@@ -784,8 +725,37 @@ def transform(service: Service, source_name: str, out: str) -> list[str]:
     return lines
 
 
+def _scrub_rule(service: Service) -> manifest_mod.Scrub:
+    path = paths.manifest_in_home(service.name, service.record.app)
+    content = servicetree.read(path)
+    if content is None:
+        raise errors.GuardenError(
+            f"the manifest {path} does not exist", errors.HOST_NOT_AS_ASSUMED
+        )
+    rule = manifest_mod.loads(content, path).scrub
+    if rule.empty():
+        raise errors.GuardenError(
+            f"{service.name} declares no `scrub:` rule, so there is nothing to remove; the rule "
+            f"is the operator's policy and it lives in the service's own manifest, beside the "
+            f"deployment it governs",
+            errors.REJECTED_INPUT,
+        )
+    return rule
+
+
+@contextmanager
+def _dump_at(path: Path) -> Iterator[BinaryIO]:
+    with servicetree.reading(path) as stream:
+        if stream is None:
+            raise errors.GuardenError(
+                f"there is no dump named {path}; `weedr clone dump` writes one",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        yield stream
+
+
 def _apply(
-    rule: manifest_mod.Scrub, source: Path, target: Path, owner: tuple[int, int]
+    service: Service, rule: manifest_mod.Scrub, source: Path, dump: BinaryIO, target: Path
 ) -> list[str]:
     """The rule, applied as the dump is streamed, and the rows it removed.
 
@@ -799,45 +769,39 @@ def _apply(
     settings live in". The header stays, the rows go, and the restored database
     holds the table with no rows in it.
     """
-    temp = _temp_for(target)
     removed: list[str] = []
-    try:
-        with source.open("r", encoding="utf-8", errors="replace") as reader, temp.open(
-            "w", encoding="utf-8"
-        ) as writer:
-            inside = False
-            table = ""
-            columns: list[str] = []
-            for line in reader:
-                if not inside:
-                    header = _copy_header(line)
-                    if header is None:
-                        writer.write(line)
-                        continue
+
+    def scrub(stream: BinaryIO) -> None:
+        reader = io.TextIOWrapper(dump, encoding="utf-8", errors="replace")
+        writer = io.TextIOWrapper(stream, encoding="utf-8", write_through=True)
+        inside = False
+        table = ""
+        columns: list[str] = []
+        for line in reader:
+            if not inside:
+                header = _copy_header(line)
+                if header is not None:
                     table, columns = header
                     inside = True
-                    writer.write(line)
-                    continue
-                if line.rstrip("\n") == COPY_FOOTER:
-                    inside = False
-                    writer.write(line)
-                    continue
+            elif line.rstrip("\n") == COPY_FOOTER:
+                inside = False
+            else:
                 entry = _matching_row(rule, table, columns, line.rstrip("\n"))
-                if entry is None:
-                    writer.write(line)
-                else:
+                if entry is not None:
                     removed.append(entry)
-            writer.flush()
-            os.fsync(writer.fileno())
-    except BaseException:
-        temp.unlink(missing_ok=True)
-        raise
-    if not removed:
-        temp.unlink(missing_ok=True)
-        return []
-    conf.set_owner(temp, owner)
-    os.chmod(temp, 0o600)
-    os.replace(temp, target)
+                    continue
+            writer.write(line)
+        writer.detach()
+        reader.detach()
+        if not removed:
+            raise errors.GuardenError(
+                f"the scrub rule of {service.name} removed nothing from {source}: the rule "
+                f"names tables and columns the dump does not carry, so nothing was transformed "
+                f"and no file was written",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+
+    servicetree.fill(target, scrub, DUMP_MODE, service.owner)
     return removed
 
 
@@ -889,7 +853,7 @@ def _matching_row(rule: manifest_mod.Scrub, table: str, columns: list[str], row:
 
 
 
-def load(service: Service, database: str, source: str) -> list[str]:
+def load(name_argument: str, database: str, source: str, tracks) -> list[str]:
     """A dump, loaded into the service's own database.
 
     **The dump is read from the service's bulk volume** — the landing area the
@@ -902,16 +866,12 @@ def load(service: Service, database: str, source: str) -> list[str]:
     is not, and the role's password would then be the dump's password rather than
     the edge's minted one.
     """
-    volume = _bulk_volume(service)
-    path = _inside(_volume_path(service, volume), source, "--from")
-    if not path.is_file():
-        raise errors.GuardenError(
-            f"there is no dump named {path}; `weedr clone dump` writes one",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    container = _unit_container_name(_database_unit(service, "to load into"))
-    _require_database(service, container, database)
-    _restore(service, container, database, path)
+    with _acting(name_argument, tracks) as service:
+        path = _inside(_volume_path(service, _bulk_volume(service)), source, "--from")
+        with _dump_at(path) as stream:
+            container = _unit_container_name(_database_unit(service, "to load into"))
+            _require_database(service, container, database)
+            _restore(service, container, database, stream)
     return [f"loaded {path} into the database {database} of {service.name}"]
 
 
@@ -957,7 +917,7 @@ def _require_database(service: Service, container: str, database: str) -> None:
         )
 
 
-def _restore(service: Service, container: str, database: str, path: Path) -> None:
+def _restore(service: Service, container: str, database: str, dump: BinaryIO) -> None:
     """The restore, through `psql` reading the dump on stdin.
 
     **`ON_ERROR_STOP=0`**, because a plain dump carries statements a restored
@@ -983,11 +943,10 @@ def _restore(service: Service, container: str, database: str, path: Path) -> Non
         "-f",
         "-",
     )
-    with path.open("rb") as handle:
-        producer = subprocess.Popen(
-            argv, stdin=handle, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/tmp"
-        )
-        out, err = producer.communicate()
+    producer = subprocess.Popen(
+        argv, stdin=dump, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/tmp"
+    )
+    out, err = producer.communicate()
     if producer.returncode != 0:
         detail = errors.oneline(
             err.decode(errors="replace").strip() or out.decode(errors="replace").strip()

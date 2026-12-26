@@ -27,7 +27,8 @@ Six rules, and every one of them is load-bearing:
   registry directory that is missing or unreadable, or a `snapper list` that
   fails, is exit `1` with every existing mark left exactly where it was. A
   reconciler that cannot see its input releases the snapshots it was protecting
-  and then reports success.
+  and then reports success. A configuration that is gone, as after a purge, is not
+  unreadable: it holds no mark.
 - **No write passes `--no-dbus`.** With no daemon there is no inter-process
   coordination at all.
 - **One `list` per configuration**, never one per candidate: `snapper list`
@@ -100,6 +101,8 @@ def _warn_stray(stray: list[str]) -> None:
 def _read_states(configs: list[str]) -> dict[str, Configuration]:
     states: dict[str, Configuration] = {}
     for config in configs:
+        if not snapper.configuration_exists(config):
+            continue
         entries = snapper.entries_of(config)
         if entries is None:
             raise errors.GuardenError(
@@ -120,10 +123,13 @@ def _add(wants: list[pins.Want], states: dict[str, Configuration]) -> list[str]:
         if key in done:
             continue
         done.add(key)
-        state = states.get(want.config) or Configuration(config=want.config)
+        state = states.get(want.config)
+        if state is None:
+            _warn(f"the configuration {want.config} is gone, so {want.snapshot} is not marked")
+            continue
         if want.number in state.marked():
             continue
-        if state.entries and want.number not in state.numbers():
+        if want.number not in state.numbers():
             _warn(
                 f"the configuration {want.config} holds no snapshot {want.number}, so "
                 f"{want.snapshot} is not marked"

@@ -204,6 +204,7 @@ def forget(resolved, record) -> list[str]:
     for tree in trees:
         servicetree.is_directory(tree)  # refuses a planted link before anything goes
     volumes.refuse_planted(resolved.name, record, key)
+    asides = volumes.replaced(resolved.name, record, key)
     owner = units.owner_of(record)
     _stop(resolved.name, key)
     from guarden import service
@@ -212,6 +213,8 @@ def forget(resolved, record) -> list[str]:
     for vol, volume in sorted(record.volumes.items()):
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, vol, owner, key)
+    for aside in asides:
+        volumes.destroy(aside, owner)
     servicetree.remove(trees[0])
     units.drop_instance_entries(resolved.name, key)
     _drop(paths.SHARED / resolved.name / "instances" / key)

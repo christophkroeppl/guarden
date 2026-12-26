@@ -76,13 +76,20 @@ def module_source_hash(source: Path) -> str:
     return digest.hexdigest()
 
 
-def _record_module_source(service: str, source: Path) -> None:
-    digest = module_source_hash(source)
-    with conf.lock(f"record-{service}", "registry"):
+def _record_source_hash(service: str, escaped_ref: str | None, digest: str | None) -> None:
+    with conf.lock(f"record-{service}"):
         record = registry.load(service)
-        if record is None or record.source_hash == digest:
+        if record is None:
             return
-        record.source_hash = digest
+        if escaped_ref:
+            instance = record.instances.get(escaped_ref)
+            if instance is None or instance.source_hash == digest:
+                return
+            instance.source_hash = digest
+        else:
+            if record.source_hash == digest:
+                return
+            record.source_hash = digest
         registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
 
 
@@ -304,8 +311,73 @@ def drop_legacy_order(service: str, refs: list[str]) -> list[Path]:
     return removed
 
 
-def install(source: Path, service: str, escaped_ref: str | None = None) -> list[str]:
-    """Render, then copy into place: units and the shared slice."""
+def install(
+    source: Path,
+    service: str,
+    escaped_ref: str | None = None,
+    source_hash: str | None = None,
+) -> list[str]:
+    with conf.lock(f"render-{service}"):
+        return _install(source, service, escaped_ref, source_hash)
+
+
+def _refuse_collisions(
+    service: str,
+    escaped_ref: str | None,
+    record,
+    rendered_container_names: set[str],
+    rendered_pod_names: set[str],
+) -> None:
+    service_dir = unit_dir(service)
+    for suffix, rendered in (
+        (".container", rendered_container_names),
+        (".pod", rendered_pod_names),
+    ):
+        rendered_stems = {name[: -len(suffix)] for name in rendered}
+        owners: dict[str, str] = {}
+        for ref in record.instances:
+            if ref == escaped_ref:
+                continue
+            directory = unit_dir(service, ref)
+            if paths.service_home(service) not in directory.parents or ".." in directory.parts:
+                continue
+            for stem in _unit_entry_stems(directory, suffix, service):
+                owners[entry_stem(stem, ref)] = f"preview {ref}'s unit {stem}{suffix}"
+        if escaped_ref:
+            own_previous = {
+                entry_stem(stem, escaped_ref)
+                for stem in _unit_entry_stems(
+                    unit_dir(service, escaped_ref), suffix, service
+                )
+            }
+            for stem in _unit_entry_stems(service_dir, suffix, service):
+                if stem not in owners and stem not in own_previous:
+                    owners[stem] = f"the base service's unit {stem}{suffix}"
+            for stem in sorted(rendered_stems):
+                entry = entry_stem(stem, escaped_ref)
+                if entry in owners:
+                    raise errors.GuardenError(
+                        f"{service}: preview {escaped_ref}'s unit {stem}{suffix} and "
+                        f"{owners[entry]} both use the entry name {entry}{suffix}; "
+                        f"rename one of them",
+                        errors.REJECTED_INPUT,
+                    )
+        else:
+            for stem in sorted(rendered_stems):
+                if stem in owners:
+                    raise errors.GuardenError(
+                        f"{service}: the base unit {stem}{suffix} collides with "
+                        f"{owners[stem]}, both named {stem}{suffix}; rename one of them",
+                        errors.REJECTED_INPUT,
+                    )
+
+
+def _install(
+    source: Path,
+    service: str,
+    escaped_ref: str | None,
+    source_hash: str | None,
+) -> list[str]:
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
@@ -320,6 +392,19 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
         for path in _files(out / "units")
         if path.name.endswith(".container")
     }
+    rendered_pod_names = {
+        path.name
+        for path in _files(out / "units")
+        if path.name.endswith(".pod")
+    }
+    _refuse_collisions(
+        service, escaped_ref, record, rendered_container_names, rendered_pod_names
+    )
+    digest = source_hash or (
+        module_source_hash(source) if _module_source(source, service) else None
+    )
+    if digest:
+        _record_source_hash(service, escaped_ref, None)
 
     for path in sorted(_files(out / "units")):
         relative = path.relative_to(out / "units")
@@ -353,15 +438,14 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
     drop_legacy_order(service, sorted(record.instances))
 
     _install_admin_dropins(out, service, escaped_ref, written)
-    if _module_source(source, service):
-        _sweep_stale_module_units(
-            source,
-            service,
-            escaped_ref,
-            record,
-            rendered_container_names,
-            written,
-        )
+    _sweep_stale_units(
+        service,
+        escaped_ref,
+        record,
+        rendered_container_names,
+        rendered_pod_names,
+        written,
+    )
 
     shared = out / "shared"
     if shared.is_dir():
@@ -382,14 +466,17 @@ def install(source: Path, service: str, escaped_ref: str | None = None) -> list[
                             (0, gid))
             written.append(str(target))
 
-    if _module_source(source, service):
-        _record_module_source(service, source)
     reload_system()
+    if digest:
+        _record_source_hash(service, escaped_ref, digest)
     return written
 
 
 def _systemctl_user(service: str, *argv: str):
-    return tool.call(["systemctl", "--user", "--machine", f"{service}@", *argv])
+    return tool.call(
+        ["systemctl", "--user", "--machine", f"{service}@", *argv],
+        bounded=f"systemctl --user of {service}",
+    )
 
 
 def _stop_stale_unit(service: str, unit: str) -> bool:
@@ -409,15 +496,6 @@ def _stop_stale_unit(service: str, unit: str) -> bool:
     )
 
 
-def _stale_container_name(path: Path, service: str, stem: str) -> str:
-    try:
-        parsed = unitsource.parse(path)
-        named = parsed.one("Container", "ContainerName")
-    except errors.GuardenError:
-        named = ""
-    return named or f"{service}-{stem}"
-
-
 def _remove_guarden_dropin(directory: Path) -> None:
     with suppress(servicetree.Refused):
         servicetree.remove(directory / paths.KEEPID_DROPIN)
@@ -425,133 +503,211 @@ def _remove_guarden_dropin(directory: Path) -> None:
             servicetree.remove(directory)
 
 
-def _sweep_stale_module_units(
-    source: Path,
+def _unit_entry_stems(directory: Path, suffix: str, service: str) -> list[str]:
+    stems: list[str] = []
+    for name in servicetree.names(directory):
+        if not name.endswith(suffix):
+            continue
+        local = name[: -len(suffix)]
+        if not local or local.startswith("-") or "\n" in name:
+            sys.stderr.write(
+                errors.warn(
+                    f"{service}: skipping the unit entry {name!r} in {directory}, "
+                    f"whose name guarden could not have written"
+                )
+                + "\n"
+            )
+            continue
+        if servicetree.is_regular(directory / name):
+            stems.append(local)
+    return stems
+
+
+def _labelled_ids(service: str, unit: str) -> list[str]:
+    result = tool.call(
+        tool.runuser_as(
+            service,
+            "podman",
+            "ps",
+            "-a",
+            "--format",
+            "{{.ID}}",
+            "--filter",
+            f"label=PODMAN_SYSTEMD_UNIT={unit}",
+        ),
+        cwd=paths.service_home(service),
+        bounded=f"podman of {service}",
+    )
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"{service}: podman could not list the containers of {unit}: "
+            f"{detail or result.returncode}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    return [line.strip() for line in result.stdout.splitlines() if line.strip()]
+
+
+def _remove_labelled(service: str, unit: str, pod: bool) -> None:
+    ids = _labelled_ids(service, unit)
+    if pod:
+        pod_ids: list[str] = []
+        for container_id in ids:
+            inspected = tool.call(
+                tool.runuser_as(
+                    service, "podman", "inspect", container_id, "--format", "{{.Pod}}"
+                ),
+                cwd=paths.service_home(service),
+                bounded=f"podman of {service}",
+            )
+            pod_id = inspected.stdout.strip()
+            if pod_id and pod_id not in pod_ids:
+                pod_ids.append(pod_id)
+        for pod_id in pod_ids:
+            tool.call(
+                tool.runuser_as(service, "podman", "pod", "rm", "-f", pod_id),
+                cwd=paths.service_home(service),
+                bounded=f"podman of {service}",
+            )
+    else:
+        for container_id in ids:
+            tool.call(
+                tool.runuser_as(service, "podman", "rm", "-f", container_id),
+                cwd=paths.service_home(service),
+                bounded=f"podman of {service}",
+            )
+    if ids and _labelled_ids(service, unit):
+        raise errors.GuardenError(
+            f"{service}: the stale unit {unit} still has containers after podman rm -f",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
+def _sweep_stale_units(
     service: str,
     escaped_ref: str | None,
     record,
     rendered_container_names: set[str],
+    rendered_pod_names: set[str],
     written: list[str],
 ) -> None:
-    source_quadlet = source / ".guarden" / "quadlet"
-    current_source = (
-        {path.name for path in source_quadlet.glob("*.container")}
-        if source_quadlet.is_dir()
-        else set()
+    if not rendered_container_names and not rendered_pod_names:
+        return
+    record = registry.load(service) or record
+    kinds = (
+        (".container", rendered_container_names, ".service"),
+        (".pod", rendered_pod_names, "-pod.service"),
     )
-    current_source_stems = {name[: -len(".container")] for name in current_source}
     target_dir = unit_dir(service, escaped_ref)
     service_dir = unit_dir(service)
-    expected_mirrors = {
-        f"{entry_stem(stem, ref)}.container"
-        for stem in current_source_stems
-        for ref in record.instances
-    }
-    stale_entries: list[tuple[Path, str]] = []
-
-    if target_dir.is_dir():
-        for path in sorted(target_dir.glob("*.container")):
-            if path.name in rendered_container_names or path.is_symlink() or not path.is_file():
+    stale: dict[Path, str] = {}
+    stems_by_kind: dict[str, list[str]] = {}
+    for suffix, rendered, unit_suffix in kinds:
+        rendered_stems = {name[: -len(suffix)] for name in rendered}
+        expected = {entry_stem(stem, escaped_ref) for stem in rendered_stems}
+        others: set[str] = set()
+        for ref in record.instances:
+            directory = unit_dir(service, ref)
+            if paths.service_home(service) not in directory.parents or ".." in directory.parts:
                 continue
-            local_stem = path.name[: -len(".container")]
-            if escaped_ref is None:
-                if path.name in expected_mirrors or path.name in current_source:
-                    continue
-                stale_entries.append((path, local_stem))
-            else:
-                if path.name in current_source:
-                    continue
-                systemd_stem = entry_stem(local_stem, escaped_ref)
-                stale_entries.append((path, systemd_stem))
-                mirror = service_dir / f"{systemd_stem}.container"
-                if mirror.is_file() and not mirror.is_symlink():
-                    stale_entries.append((mirror, systemd_stem))
-
-    if escaped_ref is not None and service_dir.is_dir():
-        current_mirrors = {
-            f"{entry_stem(stem, escaped_ref)}.container" for stem in current_source_stems
-        }
-        for path in sorted(service_dir.glob("*.container")):
-            if path.is_symlink() or not path.is_file():
+            stems = {
+                entry_stem(stem, ref)
+                for stem in _unit_entry_stems(directory, suffix, service)
+            }
+            expected |= stems
+            if ref != escaped_ref:
+                others |= stems
+        found: dict[str, None] = {}
+        for local in _unit_entry_stems(target_dir, suffix, service):
+            if f"{local}{suffix}" in rendered:
                 continue
-            stem = path.name[: -len(".container")]
-            if not _is_instance_entry(stem, escaped_ref):
+            stem = entry_stem(local, escaped_ref)
+            if escaped_ref is None and stem in expected:
                 continue
-            if (
-                path.name in rendered_container_names
-                or path.name in current_mirrors
-                or path.name in expected_mirrors
-            ):
-                continue
-            stale_entries.append((path, stem))
-
-    stale_homes = [paths.service_home(service)]
-    if escaped_ref:
-        stale_homes.insert(0, paths.instance_home(service, escaped_ref))
-    for home in stale_homes:
-        quadlet = home / ".guarden" / "quadlet"
-        if not quadlet.is_dir():
-            continue
-        for path in sorted(quadlet.glob("*.container")):
-            if not path.is_file() or path.is_symlink() or path.name in current_source:
-                continue
-            local_stem = path.name[: -len(".container")]
-            systemd_stem = (
-                entry_stem(local_stem, escaped_ref) if escaped_ref else local_stem
-            )
-            stale_entries.append((path, systemd_stem))
-
-    if not stale_entries:
-        return
-
-    unique_paths: dict[Path, str] = {}
-    for path, systemd_stem in stale_entries:
-        unique_paths.setdefault(path, systemd_stem)
-    stale_stems = list(dict.fromkeys(unique_paths.values()))
-    container_names = list(
-        dict.fromkeys(
-            _stale_container_name(path, service, systemd_stem)
-            for path, systemd_stem in unique_paths.items()
+            found[stem] = None
+            if escaped_ref:
+                mirror = service_dir / f"{stem}{suffix}"
+                if stem not in others and servicetree.is_regular(mirror):
+                    stale[mirror] = f"{stem}{unit_suffix}"
+            stale[target_dir / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
+        homes = (
+            [paths.instance_home(service, escaped_ref)]
+            if escaped_ref
+            else [paths.service_home(service)]
         )
-    )
+        for home in homes:
+            quadlet = home / ".guarden" / "quadlet"
+            for local in _unit_entry_stems(quadlet, suffix, service):
+                if f"{local}{suffix}" in rendered:
+                    continue
+                stem = entry_stem(local, escaped_ref)
+                if stem in (others if escaped_ref else expected):
+                    continue
+                found[stem] = None
+                stale[quadlet / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
+        stems_by_kind[suffix] = list(found)
 
-    for unit_stem in stale_stems:
-        _stop_stale_unit(service, f"{unit_stem}.service")
+    if not stale:
+        return
+    container_stems = stems_by_kind[".container"]
+    pod_stems = stems_by_kind[".pod"]
 
-    for path in unique_paths:
-        if servicetree.remove(path):
-            written.append(f"removed {path}")
+    for stem in container_stems:
+        _stop_stale_unit(service, f"{stem}.service")
+    for stem in pod_stems:
+        _stop_stale_unit(service, f"{stem}-pod.service")
+    if pod_stems:
+        target = service
+        if escaped_ref and escaped_ref in record.instances:
+            target = f"{service}/{record.instances[escaped_ref].ref}"
+        sys.stderr.write(
+            errors.warn(
+                f"{service}: stopping the stale pod unit(s) "
+                f"{', '.join(f'{stem}-pod.service' for stem in pod_stems)} also stopped "
+                f"their containers; start them with `weedr service start {target}`"
+            )
+            + "\n"
+        )
+
+    for suffix, unit_suffix in (".container", ".service"), (".pod", "-pod.service"):
+        for stem in stems_by_kind[suffix]:
+            _remove_labelled(service, f"{stem}{unit_suffix}", pod=suffix == ".pod")
 
     wants_dirs = [user_unit_dir(service)]
     if escaped_ref:
         wants_dirs.append(user_unit_dir(service, escaped_ref))
     for wants_dir in wants_dirs:
         wants = wants_dir / "default.target.wants"
-        if not wants.is_dir():
+        if not servicetree.is_directory(wants):
             continue
-        for stem in stale_stems:
+        for stem in container_stems:
             for name in (f"{stem}.service", stem):
+                link = wants / name
+                if servicetree.remove(link):
+                    written.append(f"removed {link}")
+        for stem in pod_stems:
+            for name in (f"{stem}-pod.service", f"{stem}-pod"):
                 link = wants / name
                 if servicetree.remove(link):
                     written.append(f"removed {link}")
 
     if record.uid:
-        for stem in stale_stems:
-            for directory in (
-                paths.admin_dropin_dir(record.uid, stem),
-                paths.admin_pod_dropin_dir(record.uid, stem),
-            ):
-                _remove_guarden_dropin(directory)
+        for stem in container_stems:
+            _remove_guarden_dropin(paths.admin_dropin_dir(record.uid, stem))
+        for stem in pod_stems:
+            _remove_guarden_dropin(paths.admin_pod_dropin_dir(record.uid, stem))
     stale_dropin_names = {
-        f"{stem}{kind}"
-        for stem in stale_stems
-        for kind in (".container.d", ".pod.d")
+        *(f"{stem}.container.d" for stem in container_stems),
+        *(f"{stem}.pod.d" for stem in pod_stems),
     }
     for parent in (target_dir, service_dir):
-        if parent.is_dir():
-            for directory in sorted(parent.iterdir()):
-                if directory.name in stale_dropin_names:
-                    _remove_guarden_dropin(directory)
+        for name in servicetree.names(parent):
+            if name in stale_dropin_names:
+                _remove_guarden_dropin(parent / name)
+
+    for path in stale:
+        if servicetree.remove(path):
+            written.append(f"removed {path}")
 
     reload_result = _systemctl_user(service, "daemon-reload")
     if not reload_result.ok:
@@ -561,8 +717,9 @@ def _sweep_stale_module_units(
             f"removing stale units: {detail or reload_result.returncode}",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    for stem in stale_stems:
-        unit_name = f"{stem}.service"
+    for unit_name in [
+        f"{stem}.service" for stem in container_stems
+    ] + [f"{stem}-pod.service" for stem in pod_stems]:
         state = _systemctl_user(
             service, "show", unit_name, "--property=LoadState", "--value"
         )
@@ -573,37 +730,6 @@ def _sweep_stale_module_units(
                 f"after daemon-reload: {detail or state.stdout.strip() or state.returncode}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-
-    for container_name in container_names:
-        ps = tool.call(
-            tool.runuser_as(service, "podman", "ps", "-a", "--format", "{{.Names}}"),
-            cwd=paths.service_home(service),
-        )
-        if not ps.ok:
-            detail = errors.oneline(ps.stderr.strip() or ps.stdout.strip())
-            raise errors.GuardenError(
-                f"{service}: podman could not verify that stale container {container_name} "
-                f"is gone: {detail or ps.returncode}",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        names = {line.strip() for line in ps.stdout.splitlines() if line.strip()}
-        if container_name in names:
-            tool.call(
-                tool.runuser_as(service, "podman", "rm", "-f", container_name),
-                cwd=paths.service_home(service),
-            )
-            again = tool.call(
-                tool.runuser_as(service, "podman", "ps", "-a", "--format", "{{.Names}}"),
-                cwd=paths.service_home(service),
-            )
-            remaining = {line.strip() for line in again.stdout.splitlines() if line.strip()}
-            if not again.ok or container_name in remaining:
-                detail = errors.oneline(again.stderr.strip() or again.stdout.strip())
-                raise errors.GuardenError(
-                    f"{service}: stale container {container_name} is still present after "
-                    f"podman rm -f" + (f": {detail}" if detail else ""),
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
 
 QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")
 
@@ -755,34 +881,6 @@ def entry_stem(unit: str, escaped_ref: str | None) -> str:
     return f"{unit}-{escaped_ref}"
 
 
-def _is_instance_entry(unit: str, escaped_ref: str) -> bool:
-    """Whether a unit name in the admin search path is THIS instance's.
-
-    An instance's drop-in directory is named after the ENTRY STEM, so it is
-    `<unit>-<escaped-ref>.container.d` — the service's own is
-    `<unit>.container.d`, and another instance's is `<unit>-<other-ref>
-    .container.d`. The question is therefore "does this name carry THIS
-    instance's ref suffix?", which the suffix answers.
-
-    The comparison this replaces asked the opposite question — "is this name
-    the BASE unit?" — and `entry_stem` answers that with "no" for every
-    instance, because it appends the ref to the name it is given. So the guard
-    skipped every directory and the instance's own drop-in survived the
-    instance (spec 5.3: an instance that is removed takes its own directory
-    with it).
-
-    The suffix is compared against the END of the name and the base unit must
-    be non-empty, so a unit literally named `-<ref>` is not this instance's
-    entry: there is no unit before the suffix.
-    """
-    if not escaped_ref:
-        return False
-    suffix = f"-{escaped_ref}"
-    if not unit.endswith(suffix):
-        return False
-    return len(unit) > len(suffix)
-
-
 def search_entry(relative: Path, escaped_ref: str | None) -> Path | None:
     """The same unit where podman's generator reads it, for an instance —
     built on `entry_stem`, the rule's one home.
@@ -815,12 +913,31 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
     expressions are two things that can drift (review finding 5). The caller
     therefore runs this while the instance's directory still exists.
     """
-    for name in servicetree.names(unit_dir(service, escaped_ref)):
+    record = registry.load(service)
+    protected: set[str] = set()
+    if record is not None:
+        for other in record.instances:
+            if other == escaped_ref:
+                continue
+            directory = unit_dir(service, other)
+            if paths.service_home(service) not in directory.parents or ".." in directory.parts:
+                continue
+            for suffix in (".container", ".pod"):
+                protected |= {
+                    f"{entry_stem(stem, other)}{suffix}"
+                    for stem in _unit_entry_stems(directory, suffix, service)
+                }
+    own_dir = unit_dir(service, escaped_ref)
+    for name in servicetree.names(own_dir):
         for kind in QUADLET_KINDS:
             if not name.endswith(kind):
                 continue
             stem = entry_stem(name[: -len(kind)], escaped_ref)
-            servicetree.remove(unit_dir(service) / f"{stem}{kind}")
+            entry_name = f"{stem}{kind}"
+            if entry_name in protected:
+                break
+            mirror = unit_dir(service) / entry_name
+            servicetree.remove(mirror)
             break
     _drop_instance_admin_dropins(service, escaped_ref)
 
@@ -845,24 +962,14 @@ def _drop_instance_admin_dropins(service: str, escaped_ref: str) -> None:
     record = registry.load(service)
     if record is None or not record.uid:
         return
-    root = paths.ADMIN_UNITS / str(record.uid)
-    if not root.is_dir():
-        return
-    for path in sorted(root.iterdir()):
-        if not path.is_dir() or not path.name.endswith((".container.d", ".pod.d")):
-            continue
-        unit = path.name
-        for kind in (".container.d", ".pod.d"):
-            if unit.endswith(kind):
-                unit = unit[: -len(kind)]
-                break
-        if not _is_instance_entry(unit, escaped_ref):
-            continue
-        for dropin in sorted(path.iterdir()):
-            if dropin.is_file() and dropin.name == paths.KEEPID_DROPIN:
-                dropin.unlink()
-        if not any(path.iterdir()):
-            shutil.rmtree(path, ignore_errors=True)
+    for suffix, directory_for in (
+        (".container", paths.admin_dropin_dir),
+        (".pod", paths.admin_pod_dropin_dir),
+    ):
+        for stem in _unit_entry_stems(unit_dir(service, escaped_ref), suffix, service):
+            _remove_guarden_dropin(
+                directory_for(record.uid, entry_stem(stem, escaped_ref))
+            )
 
 
 def _files(directory: Path) -> list[Path]:
