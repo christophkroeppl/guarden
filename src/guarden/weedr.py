@@ -1315,6 +1315,7 @@ def _start(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1343,12 +1344,6 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
-    owner = users.passwd_entries()[resolved.name]
-    wants_dir = units.user_unit_dir(resolved.name) / "default.target.wants"
-    servicetree.make_directory(wants_dir, owner)
-    servicetree.own(wants_dir, owner)
-    for unit_path in service.units_of(resolved.name, resolved.escaped_ref):
-        servicetree.link(wants_dir / Path(unit_path).name, unit_path, owner)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1427,6 +1422,7 @@ def _restart(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1462,6 +1458,7 @@ def _stop(args) -> int:
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
     service.stop_units(resolved.name, resolved.escaped_ref)
+    service.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 

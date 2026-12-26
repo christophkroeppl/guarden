@@ -62,6 +62,7 @@ class Counts:
     marked: int = 0
     oldest: str | None = None
     newest: str | None = None
+    numbers: list[int] = field(default_factory=list)
     limits: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict:
@@ -70,6 +71,7 @@ class Counts:
             "marked": self.marked,
             "oldest": self.oldest,
             "newest": self.newest,
+            "numbers": list(self.numbers),
             "limits": dict(self.limits),
         }
 
@@ -82,6 +84,8 @@ def read(config: str) -> Counts:
     dates = []
     for entry in entries_of(config) or []:
         counts.total += 1
+        if isinstance(entry.get("number"), int):
+            counts.numbers.append(entry["number"])
         if is_marked(entry):
             counts.marked += 1
         date = entry.get("date")

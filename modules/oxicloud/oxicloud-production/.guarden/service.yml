@@ -23,6 +23,8 @@
 # Production only: this module declares no staging service.
 project: oxicloud
 units: .guarden/quadlet/
+state:
+  - oxicloud-data
 
 ports:
   - container: oxicloud

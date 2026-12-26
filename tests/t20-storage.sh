@@ -119,9 +119,7 @@ assert_file_exists /etc/systemd/system/guarden-snapper-cleanup.timer
 assert_file_has /etc/systemd/system/guarden-snapper-cleanup.service \
     "/run/guarden/locks/snapshots.lock"
 assert_file_has /etc/systemd/system/guarden-snapper-cleanup.service \
-    "snapper -c root cleanup number"
-assert_file_has /etc/systemd/system/guarden-snapper-cleanup.service \
-    "snapper -c root cleanup space"
+    "/etc/snapper/configs/*"
 
 # The canonical set reaches the host's own configuration. It reaches everything in
 # spec 8.1's table that is not read out of a track, because "every configuration it

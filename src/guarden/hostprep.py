@@ -51,6 +51,7 @@ from guarden import (
     paths,
     projects,
     registry,
+    service,
     ssh,
     sudoers,
     swap,
@@ -630,7 +631,7 @@ def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | N
     return None
 
 
-UNIT_PHASES = ("install", "units")
+UNIT_PHASES = ("install", "units", "storage", "sysctl")
 
 
 def finish_for(phase: str) -> Callable[[], None] | None:
@@ -955,39 +956,42 @@ def _visible_configurations() -> list[str]:
 
 def _cleanup_unit_holds() -> bool:
     installed = hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service")
-    return installed.is_file() and installed.read_text(encoding="utf-8") == _cleanup_unit(
-        _visible_configurations()
-    )
+    return installed.is_file() and installed.read_text(encoding="utf-8") == _cleanup_unit()
 
 
-def _cleanup_unit(configurations: list[str]) -> str:
-    """One ExecStart per configuration, each taking the snapshots lock.
+def _cleanup_unit() -> str:
+    """One shell loop over whatever snapper configurations exist at run time.
 
-    The unit is rendered rather than shipped because the set of configurations
-    is a fact about the host, and a shipped unit would have to name them. The
-    lock is the reason the unit exists at all: spec 8.5, snapper takes none that
-    `snapper modify` participates in and its cleaner reuses one reference to the
-    snapshot list across all three passes.
+    The list is globbed when the unit runs, not rendered from the host's
+    configurations when the unit is written, so a configuration created
+    later needs no re-render to be cleaned. Each cleanup takes the snapshots
+    lock; a failure in one does not stop the rest and does not vanish — the
+    loop continues to the last configuration and exits nonzero, so the unit
+    reports failed with every configuration attempted. The lock is the reason
+    the unit exists at all: spec 8.5, snapper takes none that `snapper
+    modify` participates in and its cleaner reuses one reference to the
+    snapshot list across its passes.
     """
-    lines = [
-        "[Unit]",
-        "Description=guarden snapshot cleanup",
-        "Documentation=file:///usr/share/doc/guarden/",
-        "Requires=snapperd.service",
-        "After=snapperd.service",
-        "",
-        "[Service]",
-        "Type=oneshot",
-    ]
-    if not configurations:
-        lines.append("# No snapper configuration on this host yet.")
-    for name in configurations:
-        for algorithm in ("number", "timeline", "space"):
-            lines.append(
-                f"ExecStart=/usr/bin/flock -w 30 /run/guarden/locks/snapshots.lock "
-                f"/usr/bin/snapper -c {name} cleanup {algorithm}"
-            )
-    return "\n".join(lines) + "\n"
+    return "\n".join(
+        [
+            "[Unit]",
+            "Description=guarden snapshot cleanup",
+            "Documentation=file:///usr/share/doc/guarden/",
+            "Requires=snapperd.service",
+            "After=snapperd.service",
+            "",
+            "[Service]",
+            "Type=oneshot",
+            "Environment=HOME=/root",
+            "# No space pass: snapper cleanup space crashes (139) in measured setups.",
+            "ExecStart=/bin/sh -c 'rc=0; for f in /etc/snapper/configs/*; do "
+            "[ -f \"$$f\" ] || continue; cfg=\"$${f##*/}\"; "
+            "echo \"guarden-snapper-cleanup: $$cfg\"; "
+            "for algo in number timeline; do "
+            "flock -w 30 /run/guarden/locks/snapshots.lock "
+            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || rc=1; done; done; exit $$rc'",
+        ]
+    ) + "\n"
 
 
 def _packaged_cleanup_disabled() -> bool:
@@ -1137,7 +1141,7 @@ def storage_items(family: str | None = None) -> list[Item]:
             lambda: _cleanup_unit_holds(),
             lambda: h.write_file(
                 hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service"),
-                _cleanup_unit(_visible_configurations()),
+                _cleanup_unit(),
                 0o644,
             ),
         ),
@@ -1259,12 +1263,51 @@ def sysctl_items() -> list[Item]:
             persisted,
         )
     )
+    items.append(
+        h.text_item(
+            f"{'/' + '/'.join(SYSTEMD_DIR)}/guarden-sysctl.service re-applies soil's keys "
+            "at boot, before the firewall loads",
+            hostpath(*SYSTEMD_DIR, "guarden-sysctl.service"),
+            _sysctl_unit(wanted),
+        )
+    )
+    items.append(
+        Item(
+            "the sysctl boot unit is enabled and running, so a per-interface key "
+            "the boot-time sysctl pass dropped is set again",
+            lambda: h.run("systemctl", "is-enabled", "guarden-sysctl.service").line
+            == "enabled"
+            and h.run("systemctl", "is-active", "guarden-sysctl.service").line == "active",
+            lambda: h.run_or_die("systemctl", "enable", "--now", "guarden-sysctl.service"),
+        )
+    )
     _warn_on_pinned_overlap()
     return items
 
 
 def _set_sysctl(key: str, value: str) -> None:
     h.run_or_die("sysctl", "-w", f"{key}={value}")
+
+
+def _sysctl_unit(wanted: list[tuple[str, str]]) -> str:
+    lines = [
+        "[Unit]",
+        "Description=guarden sysctl (re-applies soil's keys at boot)",
+        "Documentation=file:///usr/share/doc/guarden/",
+        "After=systemd-sysctl.service",
+        "Before=guarden-firewall.service",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "RemainAfterExit=yes",
+    ]
+    ordered = [(k, v) for k, v in wanted if not k.startswith("net.ipv4.conf.")]
+    ordered += [(k, v) for k, v in wanted if k.startswith("net.ipv4.conf.")]
+    for key, value in ordered:
+        prefix = "-" if key.startswith("net.ipv4.conf.") else ""
+        lines.append(f"ExecStart={prefix}/usr/sbin/sysctl -w {key}={value}")
+    lines += ["", "[Install]", "WantedBy=multi-user.target"]
+    return "\n".join(lines) + "\n"
 
 
 def _sysctl_file_content(wanted: list[tuple[str, str]]) -> str:
@@ -2496,6 +2539,42 @@ def _converge_overrides_mode(mode: int, owner: str, group: str) -> None:
         h.error(f"{path} could not be set to {mode:04o}: {exc.strerror}")
 
 
+def _config_moded() -> bool:
+    path = h.config_path()
+    if not path.is_file():
+        return False
+    try:
+        info = path.stat()
+        wanted_group = grp.getgrnam(PROGRAM_GROUP).gr_gid
+    except KeyError:
+        return False
+    return (info.st_mode & 0o7777) == 0o640 and (info.st_uid, info.st_gid) == (0, wanted_group)
+
+
+def _converge_config_mode() -> None:
+    path = h.config_path()
+    if not path.is_file():
+        _seed_config()
+        return
+    try:
+        os.chown(path, 0, grp.getgrnam(PROGRAM_GROUP).gr_gid)
+    except (KeyError, OSError) as exc:
+        h.error(f"{path} could not be owned by root:{PROGRAM_GROUP}: {exc}")
+        return
+    try:
+        os.chmod(path, 0o640)
+    except OSError as exc:
+        h.error(f"{path} could not be set to 0640: {exc.strerror}")
+
+
+def _repair_autostart() -> None:
+    for name in registry.names():
+        try:
+            service.autostart_repair(name)
+        except errors.GuardenError as exc:
+            h.error(f"the boot links of {name} were not repaired: {exc.message}")
+
+
 def _enabled_modules() -> list[str]:
     """The modules `[modules] enabled` currently records, in file order."""
     enabled = h.read_config(h.config_path()).get("modules", {}).get("enabled", [])
@@ -2612,6 +2691,18 @@ def install_items(
     ]
     items += [
         Item("the host configuration exists", lambda: config_path.is_file(), _seed_config),
+        Item(
+            "guarden.toml is 0640 root:guarden, so the unprivileged programs "
+            "read it and no service user does",
+            _config_moded,
+            _converge_config_mode,
+        ),
+        Item(
+            "old autostart self-links are repaired or removed, so an upgrade "
+            "fixes links an older start wrote wrong",
+            lambda: all(service.autostart_links_right(name) for name in registry.names()),
+            _repair_autostart,
+        ),
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
             "as guarden can read a pin",

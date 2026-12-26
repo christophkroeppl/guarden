@@ -10,6 +10,7 @@ After=snapperd.service
 
 [Service]
 Type=oneshot
+Environment=HOME=/root
 ExecStart=/usr/lib/guarden/bin/weedr service snapshot --all
 # Then the reconciler, which takes the cleanup unit's key itself (spec 6.9) —
 # no `flock(1)` wrapper here for the same reason guarden-pin-sync.service
