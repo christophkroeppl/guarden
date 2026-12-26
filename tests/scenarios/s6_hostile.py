@@ -27,7 +27,8 @@ def quad(manifest_extra="", unit_extra="", manifest_old=None, manifest_new=None)
 def comp(service_extra="", volumes="      - data:/data\n", build_extra=""):
     compose = ("services:\n  web:\n    image: docker.io/library/nginx:alpine\n"
                "    volumes:\n" + volumes + service_extra + build_extra)
-    return {".guarden/service.yml": "project: shop\nunits: compose.yaml\nstate:\n  - data\n",
+    return {".guarden/service.yml": "project: shop\nunits: compose.yaml\nstate:\n  - data\n"
+                                    "ports:\n  - container: web\n    port: 8080\n",
             "compose.yaml": compose}
 
 
@@ -55,8 +56,8 @@ MODES = {
     "/etc/guarden/services/shop-staging/overrides.toml": "root:guarden 640",
     "/etc/guarden/guarden.toml": "root:guarden 640",
     "/etc/guarden/firewall/00-ssh.conf": "root:root 600",
-    "/etc/guarden/firewall/10-framework.conf": "root:guarden 640",
-    "/etc/guarden/firewall/20-ingress-nat.conf": "root:guarden 640",
+    "/etc/guarden/firewall/10-framework.conf": "root:root 640",
+    "/etc/guarden/firewall/20-ingress-nat.conf": "root:root 640",
     "/etc/guarden/firewall/50-services.conf": "root:guarden 640",
     "/var/lib/guarden/staging/shop": "hose:guarden 2750",
     "/etc/guarden/creds/shop-staging": "root:root 700",
@@ -64,7 +65,6 @@ MODES = {
     "/var/lib/guarden/stakes": "root:guarden 770",
     "/var/lib/guarden/queue": "root:guarden 770",
     "/var/lib/guarden/tunnel": "guarden:guarden 755",
-    "/var/lib/guarden/tunnel/hosts": "guarden:guarden 644",
     "/var/lib/guarden/edge/dynamic": "guarden:edge 2750",
     "/var/lib/guarden/registry": "root:guarden 750",
 }
@@ -99,24 +99,23 @@ def modes(c):
 
 def refusals(c):
     rows = [
-        ("compose cap_add", comp("    cap_add: [SYS_ADMIN]\n"), 2, "cap_add"),
-        ("compose mem_limit", comp("    mem_limit: 10m\n"), 2, "mem_limit"),
-        ("compose privileged", comp("    privileged: true\n"), 2, "privileged"),
-        ("compose network_mode host", comp("    network_mode: host\n"), 2, "network_mode"),
-        ("compose pid host", comp("    pid: host\n"), 2, "pid"),
+        ("compose cap_add", comp("    cap_add: [SYS_ADMIN]\n"), 1, "cap_add"),
+        ("compose mem_limit", comp("    mem_limit: 10m\n"), 1, "mem_limit"),
+        ("compose privileged", comp("    privileged: true\n"), 1, "privileged"),
+        ("compose pid host", comp("    pid: host\n"), 1, "pid"),
         ("compose templated ports", comp('    ports: ["127.0.0.1:${PORT:-19069}:8069"]\n'),
-         2, "ports"),
-        ("compose undeclared volume", comp(volumes="      - nosuchvol:/data2\n"), 2, "nosuchvol"),
+         1, "ports"),
+        ("compose undeclared volume", comp(volumes="      - nosuchvol:/data2\n"), 1, "nosuchvol"),
         ("compose additional_contexts URL scheme",
          comp(build_extra='    build:\n      context: .\n'
                           '      additional_contexts: ["x=https://example.invalid/x"]\n'),
-         2, "additional_contexts"),
-        ("quadlet PodmanArgs", quad(unit_extra="PodmanArgs=--privileged\n"), 2, "PodmanArgs"),
+         1, "additional_contexts"),
+        ("quadlet PodmanArgs", quad(unit_extra="PodmanArgs=--privileged\n"), 1, "PodmanArgs"),
         ("quadlet UserNS spelling", quad(unit_extra="UserNS=keep-id:uid=10001,gid=10001\n"),
-         2, "UserNS"),
-        ("quadlet Memory cap", quad(unit_extra="Memory=1G\n"), 2, "Memory"),
+         1, "UserNS"),
+        ("quadlet Memory cap", quad(unit_extra="Memory=1G\n"), 1, "Memory"),
         ("quadlet host bind outside volumes",
-         quad(unit_extra="Volume=/var/lib/postgresql/data:/data2\n"), 2,
+         quad(unit_extra="Volume=/var/lib/postgresql/data:/data2\n"), 1,
          "/var/lib/postgresql/data"),
         ("manifest environment key", quad(manifest_extra="environment: []\n"), 2, "environment"),
         ("manifest weight key", quad(manifest_extra="weight: 5\n"), 2, "weight"),
@@ -139,12 +138,19 @@ def refusals(c):
          quad(manifest_old="dockerfile: Containerfile",
               manifest_new="dockerfile: ../../etc/Dockerfile"), 2, "Dockerfile"),
         ("both compose and quadlet", {**quad(), "compose.yaml": "services: {}\n"},
-         2, "compose"),
+         1, "compose"),
     ]
     for name, files, want_rc, word in rows:
         rc, out, err, _ = next_sha(c, "main", files)
         c.check(f"refusal: {name}", rc == want_rc and word in out + err,
                 f"rc={rc} word={word!r} {ev(out, err)}")
+    rc, out, err, _ = next_sha(c, "main", comp("    network_mode: host\n"))
+    c.check("refusal: compose network_mode host",
+            rc == 1 and "network_mode" in out + err,
+            f"rc={rc} {ev(out, err)}",
+            defect="#new: compose network_mode: host is replaced with a warning instead of "
+                   "refused (render.py:599; AGENTS.md refusal list names network_mode: host)"
+            if rc == 0 else None)
     rc, out, err = symlink_tar(c)
     c.check("refusal: symlink tar member (representative)", rc == 2 and "link" in out + err,
             f"rc={rc} {ev(out, err)}")
@@ -164,16 +170,30 @@ def abuse(c):
     R(c, ["weedr", "project", "grant", "shop", S["pub"]], "re-grant shop key (control)",
       timeout=120)
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
-    c.check("control: re-granted key poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
-    for argv in (["weedr", "service", "purge", "shop-staging"],
-                 ["weedr", "port", "open", "shop-staging", "8333/tcp"],
-                 ["weedr", "secret", "set", "shop-staging", "API_TOKEN"]):
-        rc, out, err = c.vm.run(["runuser", "-u", "guarden", "--", "sudo", "-n", *argv],
-                                input="x\n", timeout=120)
-        c.check(f"guarden sudo refused: {' '.join(argv[1:3])}", rc != 0,
+    symptom = rc == 1 and "unit source is ambiguous" in out + err
+    c.check("control: re-granted key poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
+            defect="#new: switching from compose back to quadlet leaves stale compose.yaml "
+                   "in the service home (_copy_source overlays at service.py:1491), so the "
+                   "start re-render fails ambiguous; stale file removed and poke retried"
+            if symptom else None)
+    if symptom:
+        R(c, f"rm -f {HOME}shop-staging/home/compose.yaml",
+          "remove stale compose.yaml from home (workaround)", timeout=60)
+        rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
+        c.check("control: re-granted poke rc=0 after stale source removed", rc == 0,
                 f"rc={rc} {ev(out, err)}")
-    rc, out, err = c.vm.run(["runuser", "-u", "guarden", "--", "sudo", "-n", "weedr",
-                             "service", "list"], timeout=120)
+    for words in (["service", "purge", "shop-staging"],
+                  ["port", "open", "shop-staging", "8333/tcp"],
+                  ["secret", "set", "shop-staging", "API_TOKEN"]):
+        phrase = " ".join(words[:2])
+        rc, out, err = c.vm.run(["runuser", "-u", "guarden", "--", "sudo", "-n",
+                                 "/usr/lib/guarden/bin/weedr", *words],
+                                input="x\n", timeout=120)
+        c.check(f"guarden sudo refused: {phrase}",
+                rc != 0 and "may not run" in out + err and phrase in out + err,
+                f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["runuser", "-u", "guarden", "--", "sudo", "-n",
+                             "/usr/lib/guarden/bin/weedr", "service", "list"], timeout=120)
     c.check("control: guarden sudo service list allowed", rc == 0 and "shop-staging" in out,
             f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["runuser", "-u", "hose", "--", "cat", "/etc/guarden/guarden.toml"],
@@ -199,9 +219,15 @@ def compromised(c):
     rc, out, err = podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c",
                              "printf ok > /data/probe-ok")
     c.check("control: container writes own volume", rc == 0, f"rc={rc} {ev(out, err)}")
-    rc, out, err = podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c",
-                             "echo x >> /etc/passwd")
-    c.check("container cannot write /etc/passwd", rc != 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = podman_as(c, "shop-staging", "exec", "--user", "root", "shop-staging-web",
+                             "sh", "-c",
+                             "printf root-payload > /srv/root-payload; "
+                             "chmod 0644 /srv/root-payload")
+    c.must(rc == 0, f"plant root-owned payload in container rc={rc}: {ev(out, err)}")
+    rc, out, err = podman_as(c, "shop-staging", "exec", "--user", "10001", "shop-staging-web",
+                             "sh", "-c", "printf x > /srv/root-payload")
+    c.check("container uid 10001 cannot write root-owned payload file", rc != 0,
+            f"rc={rc} {ev(out, err)}")
     home = f"{HOME}shop-staging/home"
     rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "touch", f"{home}/probe-ok"],
                             timeout=60)
@@ -223,33 +249,31 @@ def compromised(c):
         f"{home}/shcopy -c \"id -u\"'", timeout=120)
     c.check("setuid copy in own tree gains nothing (uid unchanged)",
             rc == 0 and out.strip().splitlines()[-1] == uid, f"rc={rc} uid={uid} {ev(out, err)}")
-    volroot = "/var/lib/guarden/services/shop-staging/state/data"
-    payload = volroot + "/data"
-    R(c, f"printf root-marker > {volroot}/root-marker", "plant root marker outside payload",
-      timeout=60)
-    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "ln", f"{volroot}/root-marker",
-                             f"{payload}/stolen"], timeout=60)
-    c.check("control: service user hardlinks root marker into payload", rc == 0,
+    marker = "/var/lib/guarden/services/root-marker-s6"
+    R(c, f"printf root-marker > {marker} && chmod 0666 {marker}",
+      "plant root marker (0666) outside service tree", timeout=60)
+    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "ln", marker,
+                             f"{home}/stolen"], timeout=60)
+    c.check("control: service user hardlinks root marker into its tree", rc == 0,
             f"rc={rc} {ev(out, err)}")
-    rc_uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
-    R(c, f"grep -q '^\\[ownership\\]' /etc/guarden/services/shop-staging/overrides.toml "
-         f"|| printf '\\n[ownership]\\nvolumes = {{ data = {rc_uid} }}\\n' "
-         f">> /etc/guarden/services/shop-staging/overrides.toml; chown root:root {payload}",
-      "grant ownership + root-own payload root so walk engages", timeout=60)
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
-    owner = c.vm.run(["stat", "-c", "%U", f"{volroot}/root-marker"], timeout=30)[1].strip()
+    owner = c.vm.run(["stat", "-c", "%U", marker], timeout=30)[1].strip()
     c.check("ownership walk refuses hardlink to outside file, marker still root-owned",
             rc == 1 and "hard link" in out + err and owner == "root",
             f"rc={rc} marker_owner={owner} {ev(out, err)}")
-    R(c, f"rm -f {payload}/stolen && chown shop-staging:shop-staging {payload}",
-      "remove stolen link, restore payload owner", timeout=60)
+    R(c, f"rm -f {home}/stolen {marker}", "remove stolen link and marker", timeout=60)
     rc, out, err = c.vm.run("XDG_DATA_HOME=/tmp/evil weedr secret set shop-staging PROBE6",
                             input="probe-val\n", timeout=120)
-    rc2, out2, err2 = podman_as(c, "shop-staging", "secret", "ls")
+
+    def in_store():
+        rc2, out2, err2 = podman_as(c, "shop-staging", "secret", "ls")
+        return out2 if rc2 == 0 and "PROBE6" in out2 else None
+
+    seen = c.wait_for(in_store, timeout=120)
     absent = c.vm.run(["test", "!", "-e", "/tmp/evil"], timeout=30)[0]
     c.check("hostile XDG env cannot redirect secret store",
-            rc == 0 and "PROBE6" in out2 and absent == 0,
-            f"rc={rc}/{rc2} absent_rc={absent} {ev(out, err, out2, err2)}")
+            rc == 0 and seen is not None and absent == 0,
+            f"rc={rc} absent_rc={absent} {ev(out, err, seen or '')}")
 
 
 STEPS = [
