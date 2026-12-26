@@ -101,17 +101,24 @@ def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
             errors.HOST_NOT_AS_ASSUMED,
         )
     try:
-        services = json.loads(result.stdout).get("services", [])
+        document = json.loads(result.stdout)
     except ValueError:
-        services = []
+        document = None
+    services = document.get("services") if isinstance(document, dict) else None
+    if not isinstance(services, list):
+        raise errors.GuardenError(
+            f"the configuration {config} could not be read, so whether {snapshot} exists is "
+            f"unknown; `weedr service list` names the services this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     counts = None
     for entry in services:
-        if entry.get("name") != snapshot.service:
+        if not isinstance(entry, dict) or entry.get("name") != snapshot.service:
             continue
         for listed in entry.get("volumes", []):
-            if listed.get("config") == config:
+            if isinstance(listed, dict) and listed.get("config") == config:
                 counts = listed.get("snapshots")
-    numbers = counts.get("numbers") if counts else None
+    numbers = counts.get("numbers") if isinstance(counts, dict) else None
     if not isinstance(numbers, list):
         raise errors.GuardenError(
             f"the configuration {config} could not be read, so whether {snapshot} exists is "
