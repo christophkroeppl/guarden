@@ -226,13 +226,17 @@ def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
     """The locks one fork or rollback holds, and the call that stops the units.
 
     A block that fails after it stopped them has them started again, once the records
-    are free: a start probes images and writes the record itself. This never starts
+    are free: a start probes images and writes the record itself. Only the units
+    that were running when they were stopped are started again — a service that
+    was stopped before the fork stays stopped, and unlinked. This never starts
     units on volumes of two different instants; a reboot or a later deploy still would.
     """
     stopped = False
+    was_running: list[str] = []
 
     def stop() -> None:
-        nonlocal stopped
+        nonlocal stopped, was_running
+        was_running = service.running_units(resolved.name, resolved.escaped_ref)
         stopped = True
         service.stop_units(resolved.name, resolved.escaped_ref)
 
@@ -242,7 +246,7 @@ def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
                 yield stop
         except BaseException as failure:
             if stopped and not _is_mixed(failure):
-                _start_again(resolved)
+                _start_again(resolved, was_running)
             raise
 
 
@@ -260,9 +264,9 @@ def _records(*services: str):
     return conf.lock(*(f"record-{name}" for name in sorted(set(services))))
 
 
-def _start_again(resolved) -> None:
+def _start_again(resolved, was_running: list[str]) -> None:
     try:
-        service.start_units(resolved.name, resolved.escaped_ref)
+        service.start_units(resolved.name, resolved.escaped_ref, only=was_running)
     except errors.GuardenError as exc:
         sys.stderr.write(errors.warn(f"the units were not started again: {exc}") + "\n")
 
