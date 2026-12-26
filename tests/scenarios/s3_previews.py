@@ -1,0 +1,233 @@
+import json
+import re
+import tomllib
+
+from kit import R, cat, ev, local_run, make_tree, podman_as, poke, reg, setup_host, wait_body
+
+S = {"n": 0}
+ENVS = "main=staging,release=production,*=preview"
+INSTANCES = "/var/lib/guarden/services/shop-preview/instances"
+
+
+def next_sha(c, ref, files):
+    S["n"] += 1
+    return poke(c, ref, files, f"{0xB2000 + S['n']:07x}")
+
+
+def setup(c):
+    setup_host(c, environments=ENVS)
+
+
+def instances(c):
+    try:
+        doc = tomllib.loads(reg(c, "shop-preview"))
+    except Exception as exc:
+        return {"error": str(exc)}
+    return doc.get("instances", {})
+
+
+def inst_refs(c):
+    return sorted(v.get("ref", "?") for v in instances(c).values())
+
+
+def inst_body(c, ref):
+    for inst in instances(c).values():
+        if inst.get("ref") == ref:
+            pub = inst.get("publication", {}).get("web")
+            if pub:
+                rc, out, err = c.vm.run(["curl", "-fsS", "-m", "5", f"http://127.0.0.1:{pub}/"],
+                                        timeout=30)
+                return out if rc == 0 else f"error rc={rc} curl pub={pub}: {ev(err, out)}"
+    return f"error: no publication for instance {ref}; refs={inst_refs(c)}"
+
+
+def wait_inst(c, ref, needles, timeout=180):
+    def probe():
+        text = inst_body(c, ref)
+        return text if all(n in text for n in needles) else None
+    return c.wait_for(probe, timeout=timeout) or inst_body(c, ref)
+
+
+def inst_dir(c, suffix):
+    rc, out, err = c.vm.run(["ls", "-1", INSTANCES], timeout=30)
+    hits = [ln for ln in out.splitlines() if ln.rstrip().endswith(suffix)]
+    return hits[0] if len(hits) == 1 else ""
+
+
+def snap_entries(c, config="shop-staging-data"):
+    rc, out, err = c.vm.run(["snapper", "--machine-readable", "json", "--config", config,
+                             "list"], timeout=120)
+    if rc != 0:
+        return [], f"rc={rc} {ev(out, err)}"
+    return json.loads(out)[config], ""
+
+
+def snapshot(c, svc="shop-staging"):
+    rc, out, err = c.vm.run(["weedr", "service", "snapshot", svc], timeout=300)
+    match = re.search(r"@(\d+)", out)
+    c.must(rc == 0 and match, f"snapshot {svc} rc={rc}: {ev(out, err)}")
+    return int(match.group(1))
+
+
+def staging(c):
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
+    c.must(rc == 0, f"staging poke rc={rc}: {ev(out, err)}")
+    text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"])
+    c.check("staging serves v1 with marker", "version=v1" in text and "marker=v1" in text,
+            ev(text))
+    num = snapshot(c)
+    entries, diag = snap_entries(c)
+    entry = next((e for e in entries if e.get("number") == num), {})
+    S["snapA"], S["snapA_date"] = num, entry.get("date", "")
+    c.check("routine snapshot A captured with a time for rollback",
+            bool(S["snapA_date"]), f"num={num} date={S['snapA_date']!r} {diag}")
+
+
+def preview_x(c):
+    rc, out, err, _ = next_sha(c, "feature/x", make_tree("shop-preview", "vx", config=False))
+    c.check("preview x poke rc", rc == 0, ev(out, err))
+    text = wait_inst(c, "feature/x", ["version=vx", "marker=v1"])
+    c.check("preview x serves vx on forked staging data (marker=v1)",
+            "version=vx" in text and "marker=v1" in text, ev(text))
+    refs = inst_refs(c)
+    c.check("preview x registered alone", refs == ["feature/x"], str(refs))
+
+
+def preview_y(c):
+    rc, out, err, _ = next_sha(c, "feature/y", make_tree("shop-preview", "vy", config=False))
+    c.check("preview y poke rc", rc == 0, ev(out, err))
+    text = wait_inst(c, "feature/y", ["version=vy", "marker=v1"])
+    c.check("preview y serves vy on forked staging data",
+            "version=vy" in text and "marker=v1" in text, ev(text))
+    rc, out, err = podman_as(c, "shop-preview", "ps", "--format", "{{.Names}}")
+
+    def find_web(tail):
+        for ln in out.splitlines():
+            ln = ln.strip()
+            if ln.startswith("shop-preview-web-"):
+                try:
+                    ref = bytes.fromhex(ln[len("shop-preview-web-"):]).decode()
+                except ValueError:
+                    continue
+                if ref.endswith(tail):
+                    return ln
+        return ""
+    xname = find_web("x")
+    c.check("preview x container discovered", rc == 0 and bool(xname), ev(out, err))
+    rc, out, err = podman_as(c, "shop-preview", "exec", xname, "sh", "-c",
+                             "printf only-x > /data/only-x")
+    xdir, ydir = inst_dir(c, "x"), inst_dir(c, "y")
+    xpath = f"{INSTANCES}/{xdir}/state/data/data/only-x"
+    ypath = f"{INSTANCES}/{ydir}/state/data/data/only-x"
+    got = cat(c, xpath) if xdir else "no-x-dir"
+    missing = c.vm.run(["test", "!", "-e", ypath], timeout=30)[0] if ydir else 1
+    c.check("previews have separate data (only-x in x volume, absent in y)",
+            rc == 0 and got.strip() == "only-x" and missing == 0,
+            f"xdir={xdir} got={got!r} ydir={ydir} missing_rc={missing}")
+
+
+def rollback(c):
+    rc, out, err = podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c",
+                             "printf rollback-proof > /data/proof2")
+    c.check("write proof2 into staging data", rc == 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "rollback", "shop-staging", "--to",
+                             S["snapA_date"]], timeout=600)
+    c.check("rollback to snapshot A time rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    proof = "/var/lib/guarden/services/shop-staging/state/data/data/proof2"
+    gone = c.vm.run(["test", "!", "-e", proof], timeout=30)[0]
+    marker = cat(c, "/var/lib/guarden/services/shop-staging/state/data/data/marker")
+    c.check("proof2 gone after rollback, marker back to v1",
+            gone == 0 and marker.strip() == "v1", f"test_rc={gone} marker={marker!r}")
+    R(c, ["weedr", "service", "start", "shop-staging"], "start staging after rollback",
+      timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
+    c.check("staging serves v1 after rollback", "version=v1" in text and "marker=v1" in text,
+            ev(text))
+    ctext = inst_body(c, "c")
+    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext))
+
+
+def pin_cleanup(c):
+    before, _ = snap_entries(c)
+    base_nums = [e.get("number") for e in before]
+    for i in range(12):
+        R(c, ["snapper", "-c", "shop-staging-data", "create", "--cleanup-algorithm", "number",
+              "--description", f"s3 pin probe {i}"], f"number snapshot {i}", timeout=300)
+    entries, diag = snap_entries(c)
+    new_nums = sorted(e.get("number") for e in entries if e.get("number") not in base_nums)
+    c.must(len(new_nums) == 12, f"expected 12 new number snapshots, got {new_nums} {diag}")
+    n1, n2, n3 = new_nums[0], new_nums[1], new_nums[-1]
+    sid = f"shop-staging:data@{n1}"
+    rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
+    c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "pin", "sync"], "pin sync marks snapshot", timeout=300)
+    entries, diag = snap_entries(c)
+    n1_entry = next((e for e in entries if e.get("number") == n1), {})
+    marks = str((n1_entry.get("userdata") or {}).get("important", ""))
+    c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
+            f"n1={n1_entry} {diag}")
+    R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
+      "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
+    R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
+      timeout=300)
+    effective = c.vm.run(["snapper", "-c", "shop-staging-data", "get-config"], timeout=120)[1]
+    entries, diag = snap_entries(c)
+    nums = [e.get("number") for e in entries]
+    n1_after = next((e for e in entries if e.get("number") == n1), {})
+    important = str((n1_after.get("userdata") or {}).get("important", ""))
+    c.check("pinned snapshot survives cleanup important after cleanup run",
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after} {diag}")
+    symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
+                                  for ln in effective.splitlines())
+    c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
+            f"nums={nums} get-config: "
+            f"{[ln.strip() for ln in effective.splitlines() if 'NUMBER' in ln or 'CLEANUP' in ln]}",
+            defect="#new: snapper cleanup number reaps nothing in this VM (limit 2-10, "
+                   "MIN_AGE=0, rc=0); guarden cleanup unit segfaults (139)"
+            if symptom else None)
+
+
+def cap(c):
+    for ref, ver in (("b", "vb"), ("c", "vc")):
+        rc, out, err, _ = next_sha(c, ref, make_tree("shop-preview", ver, config=False))
+        c.check(f"preview {ref} poke rc", rc == 0, ev(out, err))
+    refs = inst_refs(c)
+    c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
+            str(refs))
+    xdir = inst_dir(c, "x")
+    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}")
+    for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
+        text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
+        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text))
+
+
+def drop(c):
+    rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
+    c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    refs = inst_refs(c)
+    c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs))
+    bdir = inst_dir(c, "b")
+    c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
+    rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
+                             timeout=300)
+    symptom = rc != 0 and "Failed to set locale" in out + err
+    c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
+            defect="dropping an instance whose escaped ref contains a backslash fails in "
+                   "snapper delete-config (Failed to set locale)" if symptom else None)
+    text = wait_inst(c, "c", ["version=vc"], timeout=120)
+    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text))
+    text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
+    c.check("staging untouched by preview churn", "version=v1" in text and "marker=v1" in text,
+            ev(text))
+
+
+STEPS = [
+    ("setup install and grant", setup),
+    ("3.1 staging poke and snapshot A", staging),
+    ("3.4 preview feature/x forks staging", preview_x),
+    ("3.4 preview feature/y separate data", preview_y),
+    ("3.5 cap evicts oldest preview", cap),
+    ("3.6 drop previews over ssh", drop),
+    ("3.5 pin A survives cleanup", pin_cleanup),
+    ("3.5 rollback staging to snapshot A", rollback),
+]
