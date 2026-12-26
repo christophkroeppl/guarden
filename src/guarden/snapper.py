@@ -40,6 +40,8 @@ from datetime import datetime
 
 from guarden import errors, paths, tool
 
+SNAPSHOTS_MODE = 0o750
+
 LIMIT_KEYS = (
     "NUMBER_LIMIT",
     "NUMBER_LIMIT_IMPORTANT",

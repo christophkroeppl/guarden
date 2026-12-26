@@ -30,7 +30,6 @@ from guarden import conf, errors, paths, servicetree, snapper, tool
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
 
-SNAPSHOTS_MODE = 0o750
 EMPTY_PRE_POST_CLEANUP = "no"
 NUMBER_MIN_AGE = "3600"
 NUMBER_LIMIT = "2-10"
@@ -127,13 +126,15 @@ def create_state(
     with conf.lock("snapshots"):
         _give_back(target, owner)
         create_subvolume(target, owner)
+        if servicetree.is_directory(target / paths.SNAPSHOTS):
+            _refuse_planted_snapshots(target)
         if not snapper.configuration_exists(config):
             with servicetree.sealed(target):
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
         elif not servicetree.is_directory(target / paths.SNAPSHOTS):
             with servicetree.sealed(target):
                 servicetree.create_subvolume(
-                    target / paths.SNAPSHOTS, (0, 0), SNAPSHOTS_MODE
+                    target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE
                 )
                 _delete_configuration(config)
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
@@ -237,6 +238,18 @@ def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
             _refuse_planted_snapshots(target)
 
 
+def _planted_snapshots(target) -> bool:
+    snapshots = target / paths.SNAPSHOTS
+    if not servicetree.is_directory(snapshots):
+        return False
+    with servicetree.directory(snapshots) as held:
+        return held.stat().st_uid != 0
+
+
+def snapshots_planted(name: str, vol: str, escaped_ref: str | None = None) -> bool:
+    return _planted_snapshots(paths.volume(name, SUBVOLUME, vol, escaped_ref))
+
+
 def _refuse_planted_snapshots(target) -> None:
     """Refuse a `.snapshots` that is not the directory snapper made in a volume.
 
@@ -287,7 +300,15 @@ def _delete_configuration(config: str) -> None:
     tool.run(["snapper", "--config", config, "delete-config"])
     leftover = paths.SNAPPER_CONFIGS / config
     if leftover.exists():
-        leftover.unlink()
+        try:
+            leftover.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise errors.GuardenError(
+                f"{leftover} could not be removed: {errors.oneline(str(exc.strerror or exc))}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from exc
 
 
 def delete_config(
@@ -309,7 +330,7 @@ def delete_config(
             _refuse_planted_snapshots(target)
             if not servicetree.is_directory(target / paths.SNAPSHOTS):
                 servicetree.create_subvolume(
-                    target / paths.SNAPSHOTS, (0, 0), SNAPSHOTS_MODE
+                    target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE
                 )
             _delete_configuration(config)
 
