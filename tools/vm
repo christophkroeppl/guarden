@@ -652,17 +652,43 @@ def cmd_shell(root: Path) -> int:
 
 
 def cmd_destroy(root: Path) -> int:
+    failures: list[str] = []
+    listed = lxc("list", "-f", "csv", "-c", "n", check=False)
+    if listed.returncode != 0:
+        die(f"cannot list LXD instances to sweep this worktree's machines: "
+            f"{(listed.stderr or listed.stdout).strip()}")
     instance = read_instance(root)
-    if not instance:
-        return 0
-    if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
-        die(f"refusing to destroy {instance}")
-    if lxc_exists(instance):
-        lxc("delete", "--force", instance)
-    path = root / ".vm" / "instance"
-    if path.exists():
-        path.unlink()
-    return 0
+    if instance:
+        if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
+            die(f"refusing to destroy {instance}")
+        deleted = not lxc_exists(instance)
+        if not deleted:
+            lxc("config", "set", instance, "security.protection.delete", "false",
+                check=False)
+            try:
+                lxc("delete", "--force", instance)
+                deleted = True
+            except VmError as error:
+                failures.append(f"{instance}: {error}")
+        if deleted:
+            path = root / ".vm" / "instance"
+            if path.exists():
+                path.unlink()
+    slug = re.sub(r"[^A-Za-z0-9]", "", root.name)[:30]
+    tag = f"{slug}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
+    golden_env = os.environ.get("GUARDEN_LXC_GOLDEN") or GOLDEN
+    for name in listed.stdout.split():
+        if name in protected_names(root) or name == golden_env:
+            continue
+        if re.fullmatch(rf"guarden-run-{tag}-\d+", name) or name.startswith(f"scen-{tag}-"):
+            lxc("config", "set", name, "security.protection.delete", "false", check=False)
+            try:
+                lxc("delete", "--force", name)
+            except VmError as error:
+                failures.append(f"{name}: {error}")
+    for failure in failures:
+        print(f"error: {failure}", file=sys.stderr)
+    return 1 if failures else 0
 
 
 def cmd_prune(root: Path, names: list[str]) -> int:

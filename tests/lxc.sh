@@ -63,7 +63,8 @@ set -uo pipefail
 LXC=${GUARDEN_LXC:-/snap/bin/lxc}
 GOLDEN=${GUARDEN_LXC_GOLDEN:-guarden-golden}
 REPO=${GUARDEN_LXC_REPO:-$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")}
-RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run-$(basename "$REPO" | tr -cd 'A-Za-z0-9')-$$}
+REPO_HASH=$(printf %s "$(readlink -f "$REPO")" | sha256sum | cut -c1-8)
+RUNNER=${GUARDEN_LXC_RUNNER:-guarden-run-$(basename "$REPO" | tr -cd 'A-Za-z0-9' | cut -c1-30)-$REPO_HASH-$$}
 RUNNER_ROOT_SIZE=${GUARDEN_LXC_RUNNER_ROOT_SIZE:-20GiB}
 RUNNER_MEMORY=${GUARDEN_LXC_RUNNER_MEMORY:-6GiB}
 SNAPSHOT=${GUARDEN_LXC_SNAPSHOT:-base}
@@ -1337,15 +1338,23 @@ cmd_remove() {
     case "$name" in
         *[!A-Za-z0-9-]*|'') die "invalid runner instance name: $name" ;;
     esac
+    $LXC list >/dev/null 2>&1 || die "cannot reach LXD to remove $name"
     _teardown_named "$name"
+    if _exists "$name"; then
+        printf 'error: %s still exists after remove\n' "$name" >&2
+        exit 1
+    fi
     printf 'removed %s\n' "$name"
 }
 
 _teardown_named() {
-    local name=$1
+    local name=$1 err
     if _exists "$name"; then
-        $LXC stop "$name" --force >/dev/null 2>&1 || true
-        $LXC delete "$name" --force >/dev/null 2>&1 || true
+        err=$($LXC stop "$name" --force 2>&1 >/dev/null) || true
+        [ -n "$err" ] && printf 'warning: stop %s: %s\n' "$name" "$err" >&2
+        $LXC config set "$name" security.protection.delete false >/dev/null 2>&1 || true
+        err=$($LXC delete "$name" --force 2>&1 >/dev/null) || true
+        [ -n "$err" ] && printf 'error: delete %s: %s\n' "$name" "$err" >&2
     fi
 }
 
