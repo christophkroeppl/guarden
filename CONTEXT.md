@@ -358,10 +358,11 @@ Writes the dashboard configuration from every service's widgets. Unprivileged.
 _Avoid_: homepage, dashboard
 
 **furrow**:
-The deploy queue. One build at a time, by track weight, debounced and deduplicated. Ensures the
-service exists, renders, builds through `weedr service build`, gates, then stops, installs and
-starts — the gate and the build both land before the stop. Unprivileged, and the only program
-that calls weedr on a schedule; it never touches podman itself.
+The deploy queue. Up to `build.lanes` builds at a time (default 1), by track weight, debounced
+and deduplicated. Ensures the service exists, renders, builds through `weedr service build`,
+gates, then stops, installs and starts — the gate and the build both land before the stop.
+Unprivileged, and the only program that calls weedr on a schedule; it never touches podman
+itself.
 _Avoid_: queue, deployer, ci
 
 **hose**:
