@@ -281,7 +281,7 @@ def drop(c):
     c.check("remove service with live instances refused naming them, instances intact",
             rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
             f"rc={rc} refs={refs_now} {ev(out, err)}",
-            defect=S.get("backslash_snapper"))
+            defect=S.get("backslash_snapper") if rc == 1 else None)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
