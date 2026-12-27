@@ -21,7 +21,7 @@ one over files.
 | **loom** | Turns a project's manifest into the units that run it. |
 | **roots** | Writes the edge's routes. |
 | **twig** | Writes the dashboard. |
-| **furrow** | Builds and deploys, one build at a time, highest track weight first. |
+| **furrow** | Builds and deploys, up to `build.lanes` builds at a time (default 1), highest track weight first. |
 | **stakes** | Remembers the snapshots you care about. |
 | **hose** | Optional. Takes each project's CI pokes and redeploys the branch they name. |
 | **gate-traefik** | A module: the edge service and its route renderer. On by default. |
@@ -386,14 +386,14 @@ monitoring job polls the second for disk and snapshot counts and the first for w
 service user, and because the subuid range belongs to the service user and only it may map
 container-root into it. `furrow` never touches podman; it calls this.
 
-One container build runs at a time. The queue is FIFO within a priority, and priority comes
-from the track's `weight` in `/etc/guarden/guarden.toml`, so the shipped tracks put production
-first and previews last. `build.lanes` in the same file can raise the lane count if the box has
-headroom — and it bounds **builds only**. Deploys are bounded separately: one deploy of one
-service holds `deploy-<service>` end to end, so two deploys of the same service cannot overlap
-while different services proceed in parallel. Raising `build.lanes` retires build serialisation
-and has never had serialised deploys to retire, so it is not the knob for a deploy that races
-another deploy.
+One container build runs at a time by default (`build.lanes = 1`). The queue is FIFO within a
+priority, and priority comes from the track's `weight` in `/etc/guarden/guarden.toml`, so the
+shipped tracks put production first and previews last. `build.lanes` in the same file can raise
+the lane count if the box has headroom — and it bounds **builds only**. Deploys are bounded
+separately: one deploy of one service holds `deploy-<service>` end to end, so two deploys of the
+same service cannot overlap while different services proceed in parallel. Raising
+`build.lanes` retires build serialisation and has never had serialised deploys to retire, so it
+is not the knob for a deploy that races another deploy.
 
 ---
 
