@@ -42,12 +42,13 @@ def first_poke(c):
     sha = f"{0xA1000 + S['n']:07x}"
     files = make_tree("shop-staging", "v1")
     tmpl = cat(c, "/home/ubuntu/guarden/src/guarden/templates/poke-workflow.yml.j2")
-    line = next((ln.strip() for ln in tmpl.splitlines() if "hose poke" in ln), "")
+    line = next((ln.strip() for ln in tmpl.splitlines() if '"poke $REF' in ln), "")
     remote = f"hose poke main {sha}" if "hose poke" in line else "poke main " + sha
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", remote),
                              input=tree(files), timeout=900)
     symptom19 = rc == 2 and "invalid choice" in err
-    c.check("ssh command from rendered poke-workflow works (#19)", rc == 0 and "hose poke" in line,
+    c.check("ssh command from rendered poke-workflow works (#19)",
+            rc == 0 and '"poke $REF' in line,
             ev(line, out, err),
             defect="#19: rendered workflow sends `hose poke ...` but hose refuses the program "
                    "name in client words; direct poke shape used instead" if symptom19 else None)
