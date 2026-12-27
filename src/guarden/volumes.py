@@ -23,12 +23,18 @@ workload and volume names may both contain `-`.
 
 from __future__ import annotations
 
+import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
-from guarden import conf, errors, paths, servicetree, snapper, tool
+from guarden import conf, errors, paths, servicetree, snapper, tool, users
 
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
+
+REPLACED = ".replaced."
 
 EMPTY_PRE_POST_CLEANUP = "no"
 NUMBER_MIN_AGE = "3600"
@@ -126,8 +132,17 @@ def create_state(
     with conf.lock("snapshots"):
         _give_back(target, owner)
         create_subvolume(target, owner)
+        if servicetree.is_directory(target / paths.SNAPSHOTS):
+            _refuse_planted_snapshots(target)
         if not snapper.configuration_exists(config):
             with servicetree.sealed(target):
+                tool.run(["snapper", "--config", config, "create-config", str(target)])
+        elif not servicetree.is_directory(target / paths.SNAPSHOTS):
+            with servicetree.sealed(target):
+                servicetree.create_subvolume(
+                    target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE
+                )
+                _delete_configuration(config)
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
     for key, value in canonical_values(retention):
         tool.run(["snapper", "--config", config, "set-config", f"{key}={value}"])
@@ -229,6 +244,18 @@ def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
             _refuse_planted_snapshots(target)
 
 
+def _planted_snapshots(target) -> bool:
+    snapshots = target / paths.SNAPSHOTS
+    if not servicetree.is_directory(snapshots):
+        return False
+    with servicetree.directory(snapshots) as held:
+        return held.stat().st_uid != 0
+
+
+def snapshots_planted(name: str, vol: str, escaped_ref: str | None = None) -> bool:
+    return _planted_snapshots(paths.volume(name, SUBVOLUME, vol, escaped_ref))
+
+
 def _refuse_planted_snapshots(target) -> None:
     """Refuse a `.snapshots` that is not the directory snapper made in a volume.
 
@@ -275,6 +302,110 @@ def _give_back(target, owner: tuple[int, int]) -> list:
     ]
 
 
+def _delete_configuration(config: str) -> None:
+    tool.run(["snapper", "--config", config, "delete-config"])
+    leftover = paths.SNAPPER_CONFIGS / config
+    if leftover.exists():
+        try:
+            leftover.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            raise errors.GuardenError(
+                f"{leftover} could not be removed: {errors.oneline(str(exc.strerror or exc))}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from exc
+@contextmanager
+def holding(owner: tuple[int, int], *directories: Path) -> Iterator[None]:
+    """Directories of one service that stay at their paths while the block runs.
+
+    For what btrfs, snapper and chattr do by path, and for a set of renames that has to
+    be undone if one of them fails. The lock keeps two seals of one tree apart.
+    """
+    with conf.lock("snapshots"), ExitStack() as seals:
+        for directory in directories:
+            _give_back(directory, owner)
+        for directory in directories:
+            seals.enter_context(servicetree.sealed(directory))
+        yield
+
+
+@contextmanager
+def holding_volume(name: str, vol: str) -> Iterator[None]:
+    """A service's state volume, and snapper's own directory in it, held in place."""
+    target = paths.volume(name, SUBVOLUME, vol)
+    with holding(users.service_owner(name), target):
+        _refuse_planted_snapshots(target)
+        yield
+
+
+@contextmanager
+def workshop(name: str) -> Iterator[Path]:
+    """A directory no service can reach, where volumes for `name` are made ready.
+
+    The caller holds `record-<name>`, so what is already here was left by a killed run.
+    """
+    place = paths.CLONING / name
+    servicetree.remove(place)
+    servicetree.make_directory(place, (0, 0))
+    try:
+        yield place
+    finally:
+        discard(place)
+
+
+def discard(path: Path) -> None:
+    """A directory whose content is wanted no more. One that stays is a warning."""
+    try:
+        servicetree.remove(path)
+    except errors.GuardenError as exc:
+        sys.stderr.write(errors.warn(f"{path} was not removed: {exc}") + "\n")
+
+
+def replaced(name: str, record, escaped_ref: str | None = None) -> list[Path]:
+    """The volumes earlier forks and rollbacks moved aside. A link among them is refused."""
+    found = []
+    for volume in record.volume_list():
+        live = paths.volume(name, volume.kind, volume.name, escaped_ref)
+        for entry in servicetree.names(live.parent):
+            aside = live.with_name(entry)
+            if entry.startswith(live.name + REPLACED) and servicetree.is_directory(aside):
+                found.append(aside)
+    return found
+
+
+def destroy(path: Path, owner: tuple[int, int]) -> None:
+    """A volume no configuration names, gone with the snapshots in it.
+
+    A snapshot is a read-only subvolume, which only btrfs can delete.
+    """
+    with holding(owner, path):
+        _refuse_planted_snapshots(path)
+        for number in servicetree.names(path / paths.SNAPSHOTS):
+            snapshot = path / paths.SNAPSHOTS / number / "snapshot"
+            if servicetree.is_directory(snapshot):
+                tool.run(["btrfs", "subvolume", "delete", str(snapshot)])
+    servicetree.remove(path)
+
+
+def clone(name: str, vol: str, number: int, place: Path, owner: tuple[int, int]) -> None:
+    """A writable copy-on-write clone of a snapshot, in a `workshop`, for its new owner.
+
+    The snapshot itself is never written to, and the clone costs nothing until it is.
+    """
+    source = paths.snapshot(name, vol, number)
+    with holding_volume(name, vol):
+        if not servicetree.is_directory(source):
+            raise errors.GuardenError(
+                f"there is no snapshot {name}:{vol}@{number}: {source} is not there; "
+                f"`stakes list` names the snapshots this host holds",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        servicetree.is_directory(source / paths.DATA)  # refuses a link in the payload's place
+        tool.run(["btrfs", "subvolume", "snapshot", str(source), str(place)])
+    own(place, owner)
+
+
 def delete_config(
     name: str, vol: str, owner: tuple[int, int], escaped_ref: str | None = None
 ) -> None:
@@ -292,7 +423,11 @@ def delete_config(
             return
         with servicetree.sealed(target):
             _refuse_planted_snapshots(target)
-            tool.run(["snapper", "--config", config, "delete-config"])
+            if not servicetree.is_directory(target / paths.SNAPSHOTS):
+                servicetree.create_subvolume(
+                    target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE
+                )
+            _delete_configuration(config)
 
 
 def own_tree(target, owner: tuple[int, int]) -> list[str]:

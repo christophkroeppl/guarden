@@ -133,7 +133,15 @@ def own_tree(
 def write(path: Path, text: str, mode: int, owner: Owner) -> None:
     """A file with the spec 3.5 protocol, its missing parents made."""
     body = text.encode("utf-8")
-    _replace(path, owner, mode, lambda stream: stream.write(body), durable=True)
+    fill(path, lambda stream: stream.write(body), mode, owner)
+
+
+def fill(path: Path, content: Callable[[BinaryIO], object], mode: int, owner: Owner) -> None:
+    """`write` for content too large to hold: `content` puts it into the stream it is given.
+
+    What `content` raises leaves the path as it was.
+    """
+    _replace(path, owner, mode, content, durable=True)
 
 
 @_one_line
@@ -154,15 +162,19 @@ def link(path: Path, points_at: str, owner: Owner) -> None:
 @_one_line
 def read(path: Path) -> bytes | None:
     """A regular file's bytes, or `None` when there is no regular file there."""
-    try:
-        with _parent(path) as (parent, name):
-            handle = _open_file(parent, name, path)
-    except FileNotFoundError:
-        return None
+    with reading(path) as stream:
+        return stream.read() if stream is not None else None
+
+
+@contextmanager
+def reading(path: Path) -> Iterator[BinaryIO | None]:
+    """A regular file open for reading, or `None` when there is no regular file there."""
+    handle = _hold_file(path)
     if handle is None:
-        return None
+        yield None
+        return
     with os.fdopen(handle, "rb") as stream:
-        return stream.read()
+        yield stream
 
 
 @_one_line
@@ -216,6 +228,19 @@ def is_directory(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+@_one_line
+def is_regular(path: Path) -> bool:
+    """Whether a regular file is there, asked without following anything."""
+    if ".." in path.parts:
+        return False
+    try:
+        with _parent(path) as (parent, name):
+            info = _stat(parent, name)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    return info is not None and stat.S_ISREG(info.st_mode)
 
 
 @_one_line
@@ -323,6 +348,15 @@ def _hold(path: Path) -> int:
 
 
 @_one_line
+def _hold_file(path: Path) -> int | None:
+    try:
+        with _parent(path) as (parent, name):
+            return _open_file(parent, name, path)
+    except FileNotFoundError:
+        return None
+
+
+@_one_line
 def _seal(path: Path, held: list[tuple[int, os.stat_result]]) -> None:
     shown, parts = _anchor(path)
     with _closing(os.open(shown, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)) as top:
@@ -367,6 +401,7 @@ def _anchor(path: Path, from_anywhere: bool = False) -> tuple[Path, tuple[str, .
         paths.STAGING,
         paths.REMOVED,
         paths.RENDER_SOURCE,
+        paths.CLONING,
         paths.ADMIN_UNITS,
     ):
         if root in path.parents:

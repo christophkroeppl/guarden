@@ -2605,9 +2605,14 @@ def _render_config_file(
         ]
         return template.render(**fields)
     except jinja2.TemplateError as exc:
+        detail = errors.oneline(str(exc))
+        if "No template named" in detail or "not found in search path" in detail:
+            detail += (
+                "; a config template may include only regular files in its own directory"
+            )
         raise errors.GuardenError(
             f"the config file {entry.source!r} declared by the manifest {document.source} "
-            f"did not render: {errors.oneline(str(exc))}"
+            f"did not render: {detail}"
         ) from exc
 
 

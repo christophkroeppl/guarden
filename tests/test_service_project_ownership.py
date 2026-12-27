@@ -13,6 +13,7 @@ import contextlib
 import io
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from guarden import errors, furrow, projects, service
@@ -112,6 +113,24 @@ class FurrowRefusalTest(unittest.TestCase):
                     furrow._would_change({"project": "foo", "sha": "9f2c1ab"}, "foo-staging")
         self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
         self.assertIn("belongs elsewhere", str(caught.exception))
+
+    def test_a_refused_check_never_reaches_the_stop(self) -> None:
+        resolved = SimpleNamespace(name="foo-staging", escaped_ref=None)
+        weedr = mock.Mock()
+        with (
+            mock.patch.object(
+                furrow.registry, "load", return_value=SimpleNamespace(app="")
+            ),
+            mock.patch.object(
+                furrow,
+                "_would_change",
+                side_effect=errors.GuardenError("collides", errors.REJECTED_INPUT),
+            ),
+            mock.patch.object(furrow, "_weedr", weedr),
+        ):
+            with self.assertRaises(errors.GuardenError):
+                furrow._sequence({}, resolved, "foo-staging")
+        weedr.assert_not_called()
 
     def test_a_mutator_rejection_is_reported_as_one(self) -> None:
         result = mock.Mock(

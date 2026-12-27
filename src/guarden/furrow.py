@@ -98,6 +98,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     drop = top["preview"]["verbs"]["drop"]
     drop.add_argument("name", metavar="NAME", help="the preview service")
+    drop.add_argument("--project", metavar="PROJECT",
+                      help="every instance of the ref this project has on NAME's track, and "
+                           "exit 0 when it has none; what `hose drop` asks")
     drop.add_argument("ref", metavar="REF", help="the ref, taken raw")
 
     cli.add_json(top["queue"]["verbs"]["list"])
@@ -591,11 +594,92 @@ def _preview_drop(args) -> int:
     resolved = names.resolve(
         target, list(config_mod.load().tracks), allow_default=False
     )
-    with conf.lock(_deploy_lock(resolved)):
+    if args.project:
+        return _project_drop(args.project, resolved)
+    with conf.lock(resolved.deploy_lock):
         _weedr("remove", target, f"dropping the preview instance {target}")
         _sync_roots()
     sys.stdout.write(f"dropped the instance {args.ref} of {args.name}\n")
     return 0
+
+
+def _project_drop(project: str, asked: names.Resolved) -> int:
+    """The ref's instance of every app of one project, on the track `asked` names.
+
+    The queue is read before the registry: a request that has left the queue by then
+    has its instance on record, so a deploy cannot slip between the two answers.
+    """
+    _require_granted_project(project)
+    failed: dict[str, int] = {}
+    dropped = False
+    while True:
+        waiting = any(
+            entry.get("project") == project and entry.get("ref") == asked.ref
+            and entry.get("state") in (QUEUED, *RUNNING)
+            for entry in _entries_fresh()
+        )
+        services = _services_with_ref(project, asked, failed)
+        if not services:
+            break
+        for service in services:
+            try:
+                _weedr_drop(names.resolve(
+                    f"{service}/{asked.ref}", list(config_mod.load().tracks), allow_default=False
+                ))
+                dropped = True
+            except errors.GuardenError as failure:
+                _drop_failed(failed, service, failure)
+    _sync_roots()
+    if waiting:
+        raise errors.GuardenError(
+            f"a deploy of {asked.ref} for {project} is still queued or running and would "
+            f"create its instance after this drop; run the drop again when it is done",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if not dropped and not failed:
+        sys.stdout.write(
+            f"{project} has no instance of {asked.ref} on {asked.track.name} to drop\n"
+        )
+    return max(failed.values(), default=0)
+
+
+def _services_with_ref(project: str, asked: names.Resolved, failed: dict[str, int]) -> list[str]:
+    found = []
+    for service in registry.names():
+        if service in failed:
+            continue
+        try:
+            record = registry.load(service)
+        except errors.GuardenError as failure:
+            _drop_failed(failed, service, failure)
+            continue
+        if record is not None and record.project == project \
+                and record.environment == asked.track.name \
+                and asked.escaped_ref in record.instances:
+            found.append(service)
+    return found
+
+
+def _weedr_drop(resolved: names.Resolved) -> None:
+    """A second drop, or the cap that makes room for another preview, may have taken the
+    instance since it was listed. The cap does not hold this lock, so the record is
+    read after a removal that failed and not before it."""
+    target = f"{resolved.name}/{resolved.ref}"
+    with conf.lock(resolved.deploy_lock):
+        try:
+            _weedr("remove", target, f"dropping the preview instance {target}")
+        except errors.GuardenError:
+            record = registry.load(resolved.name)
+            if record is not None and resolved.escaped_ref in record.instances:
+                raise
+            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} was already gone\n")
+            return
+    sys.stdout.write(f"dropped the instance {resolved.ref} of {resolved.name}\n")
+
+
+def _drop_failed(failed: dict[str, int], service: str, failure: errors.GuardenError) -> None:
+    failed[service] = failure.code
+    sys.stderr.write(failure.report("furrow preview drop") + "\n")
 
 
 def _images_missing(resolved: names.Resolved, app: str) -> bool:
@@ -852,20 +936,6 @@ def _require_granted_project(project: str) -> None:
     )
 
 
-def _deploy_lock(resolved: names.Resolved) -> str:
-    """`deploy-<service>`, or `deploy-<service>-<escaped-ref>` for one instance.
-
-    One deploy of one service holds this from its first step to its last, so two
-    deploys of the same service cannot interleave their unit writes while
-    different services proceed in parallel. An instance takes its own because a
-    `kind = "instance"` track deploys every instance separately, and one lock
-    per service would serialise the whole track's previews behind each other.
-    """
-    if resolved.escaped_ref:
-        return f"deploy-{resolved.name}-{resolved.escaped_ref}"
-    return f"deploy-{resolved.name}"
-
-
 def _deploy(entry: dict) -> int:
     """One deploy, in the spec's order, and the exit code it earned.
 
@@ -884,7 +954,7 @@ def _deploy(entry: dict) -> int:
         resolved.name if not resolved.ref else f"{resolved.name}/{resolved.ref}"
     )
     try:
-        with conf.lock(_deploy_lock(resolved)):
+        with conf.lock(resolved.deploy_lock):
             return _sequence(entry, resolved, target)
     except errors.GuardenError as failure:
         entry["outcome"] = failure.code
@@ -949,7 +1019,8 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     if state == "blocked":
         _install(entry, resolved, target, app)
         message = (
-            f"{label} deployed, waiting for the credential gate — reason: {reason}"
+            f"{label} deployed, waiting for the credential gate — reason: {reason}; "
+            "autostart links removed"
         )
         sys.stderr.write(errors.warn(message) + "\n")
         entry["outcome"] = 0

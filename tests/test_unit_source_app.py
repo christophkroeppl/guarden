@@ -31,7 +31,7 @@ MANIFEST = ".guarden/service.yml"
 
 
 @contextlib.contextmanager
-def passthrough(directory, environment):
+def passthrough(directory, environment, config_files=()):
     """Stand-in for `_render_source`: the tree is already readable here."""
     yield directory
 

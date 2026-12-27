@@ -20,11 +20,12 @@ unprivileged program can do — recomputes those marks from both sources.
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import errors, paths, registry, snapper
+from guarden import errors, paths, registry, snapper, tool
 from guarden import snapshotid as ids
 
 PIN_MODE = 0o660
@@ -74,6 +75,64 @@ def path_for(snapshot: ids.SnapshotId) -> Path:
     return paths.STAKES / str(snapshot)
 
 
+def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
+    record = registry.load(snapshot.service)
+    volume = None
+    if record is not None:
+        volume = next(
+            (
+                candidate
+                for candidate in record.volume_list()
+                if candidate.name == snapshot.volume and candidate.kind == paths.STATE
+            ),
+            None,
+        )
+    if volume is None:
+        raise errors.GuardenError(
+            f"there is no snapshot {snapshot} in the configuration {config}; "
+            f"`stakes list` names the snapshots this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"])
+    if not result.ok:
+        raise errors.GuardenError(
+            f"the configuration {config} could not be read, so whether {snapshot} exists is "
+            f"unknown; `weedr service list` names the services this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    try:
+        document = json.loads(result.stdout)
+    except ValueError:
+        document = None
+    services = document.get("services") if isinstance(document, dict) else None
+    if not isinstance(services, list):
+        raise errors.GuardenError(
+            f"the configuration {config} could not be read, so whether {snapshot} exists is "
+            f"unknown; `weedr service list` names the services this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    counts = None
+    for entry in services:
+        if not isinstance(entry, dict) or entry.get("name") != snapshot.service:
+            continue
+        for listed in entry.get("volumes", []):
+            if isinstance(listed, dict) and listed.get("config") == config:
+                counts = listed.get("snapshots")
+    numbers = counts.get("numbers") if isinstance(counts, dict) else None
+    if not isinstance(numbers, list):
+        raise errors.GuardenError(
+            f"the configuration {config} could not be read, so whether {snapshot} exists is "
+            f"unknown; `weedr service list` names the services this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if snapshot.number not in numbers:
+        raise errors.GuardenError(
+            f"there is no snapshot {snapshot} in the configuration {config}; "
+            f"`stakes list` names the snapshots this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
 def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     """Create the file. Idempotent: the same pin twice is one file, not two.
 
@@ -102,19 +161,22 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     snapshot is the same kind of answer.
     """
     config = paths.snapper_config(snapshot.service, snapshot.volume)
-    entries = snapper.entries_of(config)
-    if entries is None:
-        raise errors.GuardenError(
-            f"the configuration {config} could not be read, so whether {snapshot} exists is "
-            f"unknown; `weedr service list` names the services this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if not any(entry.get("number") == snapshot.number for entry in entries):
-        raise errors.GuardenError(
-            f"there is no snapshot {snapshot} in the configuration {config}; "
-            f"`stakes list` names the snapshots this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
+    if os.geteuid() == 0:
+        entries = snapper.entries_of(config)
+        if entries is None:
+            raise errors.GuardenError(
+                f"the configuration {config} could not be read, so whether {snapshot} exists is "
+                f"unknown; `weedr service list` names the services this host holds",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        if not any(entry.get("number") == snapshot.number for entry in entries):
+            raise errors.GuardenError(
+                f"there is no snapshot {snapshot} in the configuration {config}; "
+                f"`stakes list` names the snapshots this host holds",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+    else:
+        _refuse_unless_listed(snapshot, config)
     target = path_for(snapshot)
     existed = target.exists()
     paths.STAKES.mkdir(parents=True, exist_ok=True)

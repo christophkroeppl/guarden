@@ -59,9 +59,11 @@ env:
 # run the lint, the unit tests and the VM test suite
 ci: lint unit test
 
-# run the Python unit tests (tests/test_*.py)
+# run the Python unit tests (tests/units/*.py and the old tests/test_*.py)
 unit:
-    @if [ -x .venv/bin/python ]; then PYTHONPATH=src .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v; else PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*.py' -v; fi
+    @py=python3; [ ! -x .venv/bin/python ] || py=.venv/bin/python; export PYTHONPATH=src; \
+        rc=0; "$py" -m unittest discover -s tests/units -p '*.py' -v || rc=1; \
+        "$py" -m unittest discover -s tests -p 'test_*.py' -v || rc=1; exit $rc
 
 # throw the machine away and run the golden VM (minutes, manual)
 golden-vm:

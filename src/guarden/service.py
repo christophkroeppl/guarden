@@ -64,6 +64,7 @@ from guarden import (
     volumes,
 )
 from guarden import config as config_mod
+from guarden import credentials as credentials_mod
 from guarden import firewall as firewall_mod
 from guarden import hosttool as hosttool_mod
 from guarden import manifest as manifest_mod
@@ -425,6 +426,9 @@ def create(
         outcome, install = _create(resolved, source, config, now, check)
     if install is not None:
         outcome.notes += install()
+    record = registry.load(resolved.name)
+    if record is not None and _gate_blocked(record):
+        autostart(resolved.name, resolved.escaped_ref, [])
     return outcome
 
 
@@ -465,6 +469,7 @@ def _create(
         str(source.project) if source.kind == "poke" else "",
         project,
     )
+    _refuse_named_volume_switch(resolved, existing, manifest)
     outcome = Outcome(resolved=resolved, app=app)
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
@@ -497,6 +502,24 @@ def _create(
         if set(_wanted(manifest, source)) != set(existing.publication):
             converged = False
     if check:
+        if not converged and existing is not None:
+            with conf.lock(f"render-{resolved.name}"), _render_source(
+                directory,
+                resolved.track.name,
+                [entry.source for entry in manifest.config_files],
+            ) as staged:
+                if one_service:
+                    _flatten_one_service(
+                        staged, tree, shipped, resolved.track.name, domain=config.domain
+                    )
+                out = units.render_units(staged, resolved.name, resolved.escaped_ref)
+                units._refuse_collisions(
+                    resolved.name,
+                    resolved.escaped_ref,
+                    existing,
+                    {path.name for path in (out / "units").glob("*.container")},
+                    {path.name for path in (out / "units").glob("*.pod")},
+                )
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
         return outcome, None
@@ -525,6 +548,20 @@ def _create(
         [],
     )
     outcome.warnings += label_warnings
+
+    if existing is not None:
+        cleared = False
+        if resolved.escaped_ref:
+            instance = existing.instances.get(resolved.escaped_ref)
+            if instance is not None and instance.source_hash is not None:
+                instance.source_hash = None
+                cleared = True
+        elif existing.source_hash is not None:
+            existing.source_hash = None
+            cleared = True
+        if cleared:
+            with conf.lock("registry"):
+                registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
 
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
     outcome.uid = identity.uid
@@ -561,8 +598,8 @@ def _create(
     if source.kind == "poke" and source.sha and not resolved.escaped_ref:
         record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
-    if source_hash and not resolved.escaped_ref:
-        record.source_hash = source_hash
+    if not resolved.escaped_ref:
+        record.source_hash = None
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
@@ -582,8 +619,8 @@ def _create(
 
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         previews.register(resolved, record, now)
-    if source_hash and resolved.escaped_ref:
-        record.instances[resolved.escaped_ref].source_hash = source_hash
+    if resolved.escaped_ref and resolved.escaped_ref in record.instances:
+        record.instances[resolved.escaped_ref].source_hash = None
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
@@ -614,15 +651,20 @@ def _create(
     )
 
     outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
+    credentials_mod.materialise(resolved.name)
     _save_urls(record, manifest, resolved.escaped_ref or "")
 
     def install() -> list[str]:
-        with _render_source(directory, resolved.track.name) as staged:
+        with _render_source(
+            directory, resolved.track.name, [entry.source for entry in manifest.config_files]
+        ) as staged:
             if one_service:
                 _flatten_one_service(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
                 )
-            return units.install(staged, resolved.name, resolved.escaped_ref)
+            return units.install(
+                staged, resolved.name, resolved.escaped_ref, source_hash or None
+            )
 
     return outcome, install if source.kind != "module" else None
 
@@ -847,6 +889,7 @@ def create_service(
         )
         _ensure_admin_units(identity.uid)
 
+        credentials_mod.materialise(resolved.name)
         with conf.lock("registry"):
             registry.save(record, root_owner)
 
@@ -1116,7 +1159,9 @@ def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
     schema: set[str] = set()
     variables: dict[str, set[str]] = {}
     for root, document in zip(roots, documents, strict=True):
-        with _render_source(root, environment) as staged:
+        with _render_source(
+            root, environment, [entry.source for entry in document.config_files]
+        ) as staged:
             inputs = [staged / ".guarden", staged / "compose.yaml"]
             inputs += [staged / document.schema] if document.schema else []
             for source in inputs:
@@ -1221,6 +1266,15 @@ def _converged(
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
     if declared != {volume.name: volume.kind for volume in record.volumes.values()}:
+        return False
+    if any(
+        not servicetree.is_directory(
+            paths.volume(record.service, volumes.SUBVOLUME, volume, resolved.escaped_ref)
+            / paths.SNAPSHOTS
+        )
+        or volumes.snapshots_planted(record.service, volume, resolved.escaped_ref)
+        for volume in manifest.state
+    ):
         return False
     return all(
         record.volumes[vol].config == paths.snapper_config(resolved.name, vol, resolved.escaped_ref)
@@ -1880,7 +1934,9 @@ def _refuse_links(paths_read: Iterable[Path]) -> None:
 
 
 @contextmanager
-def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
+def _render_source(
+    directory: Path, environment: str | None, config_files=()
+) -> Iterator[Path]:
     """The render inputs where `loom` — running as `guarden` — can read them.
 
     `units.install` hands its source to `loom` through `runuser -u guarden`,
@@ -1933,17 +1989,30 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
     which is what `_reap_staging` takes over — best effort, and on the terms
     its own docstring states.
     """
-    if paths.SERVICES not in directory.parents:
+    sources = [Path(source) for source in config_files]
+    if paths.SERVICES in directory.parents:
+        relative = directory.relative_to(paths.SERVICES)
+        parent = paths.RENDER_SOURCE / relative.parts[0]
+        home = paths.SERVICES / relative.parts[0] / "home"
+        try:
+            app_relative = directory.relative_to(home)
+        except ValueError:
+            home = directory
+            app_relative = Path(".")
+    elif paths.STAGING in directory.parents:
+        parent = paths.RENDER_SOURCE / "staged"
+        home = secretschema._tree(directory / ".guarden" / "service.yml", None)
+        app_relative = directory.relative_to(home)
+    else:
         yield directory
         return
-    relative = directory.relative_to(paths.SERVICES)
-    parent = paths.RENDER_SOURCE / relative.parts[0]
-    home = paths.SERVICES / relative.parts[0] / "home"
-    try:
-        app_relative = directory.relative_to(home)
-    except ValueError:
-        home = directory
-        app_relative = Path(".")
+    schema_texts: dict[Path, str] = {}
+    schema = _schema_in(directory, environment)
+    if schema is not None:
+        schema_texts = {
+            source.relative_to(home): text
+            for source, text in secretschema.sources(schema, root=home).items()
+        }
     parent.mkdir(parents=True, exist_ok=True)
     os.chmod(parent, 0o755)
     _reap_staging(parent)
@@ -1956,13 +2025,22 @@ def _render_source(directory: Path, environment: str | None) -> Iterator[Path]:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)
                 )
+        staged_dirs: set[Path] = set()
+        for source in sources:
+            if source.parent in staged_dirs:
+                continue
+            staged_dirs.add(source.parent)
+            for name in servicetree.names(directory / source.parent):
+                candidate = source.parent / name
+                if servicetree.is_regular(directory / candidate):
+                    servicetree.copy(
+                        directory / candidate, stage / app_relative / candidate, (0, 0)
+                    )
         _refuse_links([stage, *sorted(stage.rglob("*"))])
-        schema = _schema_in(directory, environment)
-        if schema is not None:
-            for source, text in secretschema.sources(schema, root=home).items():
-                target = stage / source.relative_to(home)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(text.encode())
+        for relative_source, text in schema_texts.items():
+            target = stage / relative_source
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(text.encode())
         for path in [stage, *stage.rglob("*")]:
             os.chmod(path, 0o755 if path.is_dir() else 0o644)
         yield stage / app_relative
@@ -2821,7 +2899,16 @@ def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[
     for home in homes:
         root = paths.app_root(home, record.app)
         if _manifest_in(root).is_file():
-            with _render_source(root, record.environment) as staged:
+            try:
+                entries = [
+                    entry.source
+                    for entry in manifest_mod.read(
+                        _manifest_in(root, record.environment)
+                    ).config_files
+                ]
+            except errors.GuardenError:
+                entries = []
+            with _render_source(root, record.environment, entries) as staged:
                 yield staged
             return
     raise errors.GuardenError(
@@ -2854,7 +2941,241 @@ def stop_units(name: str, escaped_ref: str | None = None) -> None:
         _unit(name, "stop", f"{units.entry_stem(pod, escaped_ref)}-pod")
 
 
-def start_units(name: str, escaped_ref: str | None = None) -> None:
+def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
+    """A newly declared volume must not silently replace a podman named volume.
+
+    A service made before its volumes were declared (from a template, by
+    hand) keeps its data in podman's named volume of the volume's name.
+    Declaring the volume now would mount a new empty subvolume there on the
+    next converge and orphan that data without a word. Refuse before anything
+    is changed, naming the old volume, the new path and the copy first.
+    """
+    if existing is None:
+        return
+    declared = [(vol, "state") for vol in manifest.state]
+    declared += [(vol, "bulk") for vol in manifest.bulk]
+    for vol, kind in declared:
+        held = existing.volumes.get(vol)
+        if held is not None and held.kind != kind:
+            old_path = paths.volume(resolved.name, held.kind, vol, resolved.escaped_ref)
+            raise errors.GuardenError(
+                f"{resolved.name}: volume {vol} changes kind from {held.kind} at {old_path} "
+                f"to {kind}; declare a volume under a new name instead, deploy, and copy the "
+                f"data from {old_path} into it",
+                errors.REJECTED_INPUT,
+            )
+        if held is not None:
+            continue
+        result = tool.call(
+            tool.runuser_as(resolved.name, "podman", "volume", "exists", vol),
+            cwd=paths.service_home(resolved.name),
+        )
+        if result.returncode == 0:
+            new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
+            raise errors.GuardenError(
+                f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
+                f"already holds a named volume {vol} with this service's data; save it "
+                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, both as the "
+                f"user {resolved.name}, deploy, and unpack it into {new_path}",
+                errors.REJECTED_INPUT,
+            )
+        if result.returncode != 1:
+            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+            raise errors.GuardenError(
+                f"{resolved.name}: whether podman holds a named volume {vol} could not be "
+                f"told: {detail}",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+
+
+def _gate_blocked(record) -> bool:
+    return bool(record and record.gate and record.gate.get("state") == "blocked")
+
+
+def _identity_stems(name: str, escaped_ref: str | None, record) -> set[str]:
+    """The entered stems that belong to this identity: the slot's own units
+    for a base service, or one instance's entered units for a preview.
+
+    Mirrors the sweep's model: a preview's stems are derived from its own
+    directory through `entry_stem`, and the base identity is what is left in
+    the slot directory once every instance's stems are taken out. Previews
+    share one wants directory, so pruning must never reach another
+    identity's names — pointing into the generator directory alone does not
+    make a link this identity's.
+    """
+    def stems(directory: Path) -> set[str]:
+        found: set[str] = set()
+        for entry in servicetree.names(directory):
+            for suffix in (".container", ".pod"):
+                if entry.endswith(suffix):
+                    found.add(entry[: -len(suffix)])
+        return found
+
+    if escaped_ref:
+        return {
+            units.entry_stem(stem, escaped_ref)
+            for stem in stems(units_dir(name, escaped_ref))
+        }
+    others: set[str] = set()
+    if record is not None:
+        for ref in record.instances:
+            others |= {
+                units.entry_stem(stem, ref) for stem in stems(units_dir(name, ref))
+            }
+    return stems(units_dir(name, None)) - others
+
+
+def _identity_link_names(name: str, escaped_ref: str | None, record) -> set[str]:
+    names: set[str] = set()
+    for stem in _identity_stems(name, escaped_ref, record):
+        names |= {stem, f"{stem}.service", f"{stem}-pod.service"}
+    names.update(
+        entry
+        for entry in servicetree.names(units.user_unit_dir(name, escaped_ref))
+        if entry.endswith(".path")
+    )
+    return names
+
+
+def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None:
+    """Make this identity's boot links equal `wanted`, and no others.
+
+    A unit is linked for boot exactly while guarden wants it to run: `start`
+    links what it started, `stop` links nothing, and an ingest or a start whose
+    gate is closed unlinks what is there. Containers pull their pod in
+    (`BindsTo=` in the generated unit), so pods are never linked themselves.
+    A recorded blocked gate adds no links: the next start that passes the
+    gate links them again.
+
+    Generated units refuse `systemctl enable` ("transient or generated") and
+    the generator makes no wants links, so the link is made by hand: named by
+    unit, pointing at the generator's output for `.service` units (recreated
+    at every manager start) and at the unit file for `.path` units. Only
+    names belonging to this identity are ever pruned — previews share one
+    wants directory, and another instance's links are not this identity's to
+    remove. The old suffix-less self-links (`web -> web`) belong to the
+    identity that owns the stem and are removed like any other managed link.
+    """
+    owner = users.service_owner(name)
+    record = registry.load(name)
+    wants_dir = units.user_unit_dir(name) / "default.target.wants"
+    servicetree.make_directory(wants_dir, owner)
+    servicetree.own(wants_dir, owner)
+    generator = f"/run/user/{owner[0]}/systemd/generator"
+    links: dict[str, str] = {}
+    if not _gate_blocked(record):
+        for unit in wanted:
+            if unit.endswith(".path"):
+                links[unit] = str(units.user_unit_dir(name, escaped_ref) / unit)
+            else:
+                links[unit] = f"{generator}/{unit}"
+    known = _identity_link_names(name, escaped_ref, record)
+    for entry_name in servicetree.names(wants_dir):
+        if entry_name in links or entry_name not in known:
+            continue
+        entry = wants_dir / entry_name
+        if entry.is_symlink():
+            servicetree.remove(entry)
+    for unit, target in links.items():
+        servicetree.link(wants_dir / unit, target, owner)
+
+
+def _active_units(name: str) -> set[str] | None:
+    """Every active unit name in this service's manager, or None when the
+    manager could not be asked (reported, never guessed)."""
+    result = units._systemctl_user(
+        name, "list-units", "--state=active,activating,reloading", "--no-legend", "--plain",
+        "--no-pager",
+    )
+    if result.returncode == 1 and "Transport endpoint is not connected" in result.stderr:
+        return set()
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        sys.stderr.write(
+            errors.warn(f"{name}: whether its units run could not be told: {detail}\n")
+        )
+        return None
+    return {
+        line.split()[0]
+        for line in result.stdout.splitlines()
+        if line.split()
+    }
+
+
+def running_units(name: str, escaped_ref: str | None = None) -> list[str]:
+    """The full unit names of this identity that run, or are about to."""
+    active = _active_units(name)
+    if active is None:
+        raise errors.GuardenError(
+            f"{name}: its user manager does not say which units run, so nothing was stopped",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    running = [
+        path_unit
+        for path_unit in _user_units(name, ".path", escaped_ref)
+        if path_unit in active
+    ]
+    for unit in units_of(name, escaped_ref):
+        entered = units.entry_stem(unit, escaped_ref)
+        if f"{entered}.service" in active:
+            running.append(f"{entered}.service")
+    return running
+
+
+def _self_links(name: str) -> list[str]:
+    """The old suffix-less self-links (`web -> web`) in the wants directory."""
+    wants_dir = units.user_unit_dir(name) / "default.target.wants"
+    return [
+        entry
+        for entry in servicetree.names(wants_dir)
+        if (wants_dir / entry).is_symlink() and os.readlink(wants_dir / entry) == entry
+    ]
+
+
+def autostart_links_right(name: str) -> bool:
+    """Whether no old self-link survives for this service."""
+    return not _self_links(name)
+
+
+def autostart_repair(name: str) -> None:
+    """Repair old self-links for one service; the install phase's upgrade path.
+
+    Only the old broken form is handled: remove every self-link, and put the
+    right link in its place for a unit that is active while the recorded gate
+    is not blocked. Nothing else is derived from live state — a correct link
+    is never removed here, and a service whose manager does not answer is
+    reported and left as it is, so the check keeps naming it.
+    """
+    if not _self_links(name):
+        return
+    with conf.lock(f"record-{name}"):
+        links = _self_links(name)
+        record = registry.load(name)
+        active = _active_units(name)
+        if active is None:
+            return
+        owner = users.service_owner(name)
+        wants_dir = units.user_unit_dir(name) / "default.target.wants"
+        for entry in links:
+            servicetree.remove(wants_dir / entry)
+        if not _gate_blocked(record):
+            generator = f"/run/user/{owner[0]}/systemd/generator"
+            for stem in links:
+                unit = stem if stem.endswith(".path") else f"{stem}.service"
+                if unit not in active:
+                    continue
+                if unit.endswith(".path"):
+                    target = str(units.user_unit_dir(name) / unit)
+                else:
+                    target = f"{generator}/{unit}"
+                servicetree.link(wants_dir / unit, target, owner)
+
+
+def start_units(
+    name: str,
+    escaped_ref: str | None = None,
+    only: Iterable[str] | None = None,
+) -> None:
     """The other half of `stop_units`, and in the same user's manager.
 
     A fork and a rollback are stop/swap/start, so something has to start the
@@ -2862,13 +3183,27 @@ def start_units(name: str, escaped_ref: str | None = None) -> None:
     mechanism would be a second way to start a service. This starts what the home
     declares and says nothing about a service that declares nothing: whether an
     empty unit directory is a failure is a question for the verb that promises a
-    start, and `weedr service start` is the only one.
+    start, and `weedr service start` is the only one. `only` (full unit names)
+    restricts the start to that subset — the rollback of a failed fork, which
+    must not start units that were not running when it stopped them, and leaves
+    the boot links as they are.
     """
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
+    wanted = set(only) if only is not None else None
+    started: list[str] = []
     for path_unit in _user_units(name, ".path", escaped_ref):
+        if wanted is not None and path_unit not in wanted:
+            continue
         _unit(name, "start", path_unit)
+        started.append(path_unit)
     for unit in units_of(name, escaped_ref):
-        _unit(name, "start", units.entry_stem(unit, escaped_ref))
+        entered = units.entry_stem(unit, escaped_ref)
+        if wanted is not None and f"{entered}.service" not in wanted:
+            continue
+        _unit(name, "start", entered)
+        started.append(f"{entered}.service")
+    if only is None:
+        autostart(name, escaped_ref, started)
 
 
 def _unit(name: str, verb: str, unit: str) -> None:
@@ -2960,8 +3295,12 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         )
 
     volumes.refuse_planted(resolved.name, record)
+    asides = volumes.replaced(resolved.name, record)
     printed = [f"removed {resolved.name}"]
     stop_units(resolved.name)
+    autostart(resolved.name, None, [])
+    for ref in record.instances:
+        autostart(resolved.name, ref, [])
 
     when = _stamp(now)
     for volume in record.volume_list():
@@ -2972,6 +3311,11 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         target.parent.mkdir(parents=True, exist_ok=True)
         servicetree.move(source, target)
         printed.append(f"moved the {volume.kind} volume {volume.name} to {target}")
+    for aside in asides:
+        target = paths.removed(resolved.name, when, aside.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        servicetree.move(aside, target)
+        printed.append(f"moved the replaced volume {aside.name} to {target}")
 
     edges.release_urls(record, "")
     users.destroy(resolved.name, record.uid)

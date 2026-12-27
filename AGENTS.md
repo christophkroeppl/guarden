@@ -170,6 +170,7 @@ version:
   and one snapshot covers all of them. btrfs has no atomic multi-subvolume snapshot primitive,
   so the volumes in one snapshot are each consistent and may be microseconds apart. A fork or
   a rollback addresses the whole set, and changes nothing if one volume's number is missing.
+  A rollback leaves the bulk volumes as they are.
   `soil storage` owns a fixed set of values on every configuration it finds — the state
   volumes' as much as the host's — and rewrites nothing else in them.
 - Resource **weights** are a default baked into generated units from the root-owned environment
@@ -282,7 +283,8 @@ version:
   share one registry record, so every verb that reads the record, changes it and saves it holds
   `record-<service>` from the read to the save. It ranks between `projects` and `overrides`
   (`conf.LOCK_ORDER`), a deploy's own lock is always taken before it and never inside it, and
-  image builds, unit renders and unit starts stay outside it.
+  image builds, unit renders and unit starts stay outside it. A fork holds the records of its
+  target and its source, and two records are always taken in the order of their names.
 - **One canonical statement per rule.** The masquerade, the loopback deny and the sudoers
   argument rule each appear in several documents because each was needed in several places, and
   duplication is why a refuted claim survives in a stale copy. A rule is stated once — in this

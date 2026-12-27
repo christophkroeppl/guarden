@@ -1172,6 +1172,9 @@ def _purge_volumes(resolved) -> None:
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
         sys.stdout.write(f"  {volume.kind} {volume.name} {where}\n")
+    asides = volumes.replaced(resolved.name, record)
+    for aside in asides:
+        sys.stdout.write(f"  replaced earlier {aside}\n")
     if not sys.stdin.isatty():
         raise errors.GuardenError(
             "weedr service purge needs a terminal to confirm at, and stdin is not one",
@@ -1181,6 +1184,8 @@ def _purge_volumes(resolved) -> None:
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, volume.name, owner)
         servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
+    for aside in asides:
+        volumes.destroy(aside, owner)
 
 
 def _purge(args) -> int:
@@ -1310,6 +1315,7 @@ def _start(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1338,12 +1344,6 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
-    owner = users.passwd_entries()[resolved.name]
-    wants_dir = units.user_unit_dir(resolved.name) / "default.target.wants"
-    servicetree.make_directory(wants_dir, owner)
-    servicetree.own(wants_dir, owner)
-    for unit_path in service.units_of(resolved.name, resolved.escaped_ref):
-        servicetree.link(wants_dir / Path(unit_path).name, unit_path, owner)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1422,6 +1422,7 @@ def _restart(args) -> int:
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
+        service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1457,6 +1458,7 @@ def _stop(args) -> int:
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
     service.stop_units(resolved.name, resolved.escaped_ref)
+    service.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 
@@ -2072,7 +2074,6 @@ def _clone_remove(args) -> int:
 
 def _clone_dump(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
     source = None
     if args.source is not None:
         name, separator, container = args.source.partition(":")
@@ -2083,23 +2084,21 @@ def _clone_dump(args) -> int:
                 errors.REJECTED_INPUT,
             )
         source = (name.strip(), container.strip())
-    for line in clone.dump(service, args.database, args.out, source, list(config.tracks)):
+    for line in clone.dump(args.name, args.database, args.out, source, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 
 
 def _clone_transform(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
-    for line in clone.transform(service, args.source, args.out):
+    for line in clone.transform(args.name, args.source, args.out, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 
 
 def _clone_load(args) -> int:
     config = config_mod.load()
-    service = clone.resolve(args.name, list(config.tracks))
-    for line in clone.load(service, args.database, args.source):
+    for line in clone.load(args.name, args.database, args.source, list(config.tracks)):
         sys.stdout.write(f"{line}\n")
     return 0
 

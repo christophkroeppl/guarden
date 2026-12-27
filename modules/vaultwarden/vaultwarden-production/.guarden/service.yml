@@ -19,6 +19,8 @@
 # Production only: this module declares no staging service.
 project: vaultwarden
 units: .guarden/quadlet/
+state:
+  - vaultwarden-data
 
 ports:
   - container: vaultwarden

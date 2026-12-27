@@ -37,18 +37,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import conf, errors, names, paths, users
+from guarden import conf, errors, names, paths, ssh, users
+from guarden.ssh import HOSE_USER, OPTIONS, forced_command
 
 PROJECTS_D = paths.ETC_GUARDEN / "projects.d"
 KEYS = paths.ETC / "ssh" / "authorized_keys.d" / "hose"
 CONFIG_MODE = 0o444
 KEYS_MODE = 0o644
 STAGING_MODE = 0o2750
-HOSE_USER = "hose"
 GUARDEN_GROUP = "guarden"
 KEY_TYPE = "ssh-ed25519"
 ADDED_TAG = "guarden-added-"
-OPTIONS = "no-port-forwarding,no-agent-forwarding,no-X11-forwarding,no-pty"
 REQUIRED_OPTIONS = tuple(OPTIONS.split(","))
 
 DEFAULT_ENVIRONMENTS = {
@@ -375,15 +374,17 @@ def _options(line: str) -> list[str]:
     """The option list, respecting the quotes inside a `command="…"` value.
 
     Splitting on `,` alone splits a forced command's own words, and the value
-    has to come back whole or the project name in it is a fragment."""
+    has to come back whole or the project name in it is a fragment. The list ends
+    at the first unquoted space, where the key type starts. A `\\"` never ends a quote,
+    whatever stands before it: sshd does not count backslashes either."""
     out: list[str] = []
     current = ""
     quoted = False
     for char in line:
-        if char == '"':
+        if char == '"' and not current.endswith("\\"):
             quoted = not quoted
-            current += char
-            continue
+        elif char in " \t" and not quoted:
+            break
         if char == "," and not quoted:
             out.append(current)
             current = ""
@@ -442,25 +443,23 @@ def key_projects() -> dict[str, str]:
     return found
 
 
-def forced_command(project: str) -> str:
-    return f'command="{paths.BIN / "hose"} --project {project}",{OPTIONS}'
-
-
 def grant(project_name: str, pubkey: str) -> str:
     get(project_name)
     kind, blob = _decode(pubkey, "the argument")
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     line = f"{forced_command(project_name)} {kind} {blob} {ADDED_TAG}{stamp}"
     with conf.lock("projects"):
+        _refuse_narrowed(project_name, blob)
         _make_staging(project_name)
-        existing = _lines()
-        if any(_same_key(item, project_name, blob) for item in existing):
+        lines = _lines()
+        kept = [item for item in lines if not _unusable(item, project_name, blob)]
+        if not any(_same_key(item, project_name, blob) for item in kept):
+            kept.append(line)
+        if kept == lines:
             outcome = "already"
         else:
             KEYS.parent.mkdir(parents=True, exist_ok=True)
-            conf.write_file(
-                KEYS, "".join(f"{item}\n" for item in [*existing, line]), KEYS_MODE
-            )
+            conf.write_file(KEYS, "".join(f"{item}\n" for item in kept), KEYS_MODE)
             outcome = "granted"
     return outcome
 
@@ -488,6 +487,31 @@ def revoke(project_name: str, pubkey: str) -> str:
             if not any(_forced(item) == project_name for item in kept):
                 _drop_staging(project_name)
     return "revoked" if taken else "absent"
+
+
+def _unusable(line: str, project_name: str, blob: str) -> bool:
+    """This key in a line sshd ignores, bound to this project or to none: a grant
+    replaces it."""
+    parsed = parse_line(line)
+    return parsed is not None and parsed["blob"] == blob \
+        and parsed["project"] in (project_name, None) and not ssh.is_poke_line(line)
+
+
+def _refuse_narrowed(project_name: str, blob: str) -> None:
+    """A line to be replaced may carry a limit the new one would not."""
+    for line in _lines():
+        if not _unusable(line, project_name, blob):
+            continue
+        limits = [option for option in _options(line)
+                  if option.lower().startswith(("from=", "expiry-time="))]
+        if limits:
+            raise errors.GuardenError(
+                f"{KEYS} holds this key in a line limited by {', '.join(limits)}, which "
+                f"sshd ignores because it is not as `weedr project grant` writes it; a grant "
+                f"cannot keep the limit, so take the line out and grant again if the key may "
+                f"log in without it",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
 
 
 def _same_key(line: str, project_name: str, blob: str) -> bool:
@@ -757,6 +781,18 @@ def do_grant(args) -> int:
     holding one. The per-project staging directory is created here because
     `hose` cannot mkdir under a `0755 root:root` parent."""
     outcome = grant(args.name, args.pubkey)
+    if not ssh.SSHD.exists():
+        sys.stderr.write(errors.warn(
+            f"no sshd is installed, so no key can log in as {HOSE_USER}; install one and run "
+            f"`soil install --apply`"
+        ) + "\n")
+    for item in ssh.poke_items():
+        if not item.holds():
+            sys.stderr.write(errors.warn(
+                f"{HOSE_USER} may not be able to log in over ssh: {item.what} — does not "
+                f"hold on this host"
+                + ("; `soil install --apply` sets it up" if item.correctable else "")
+            ) + "\n")
     if outcome == "already":
         sys.stdout.write(f"the key is already installed for {args.name}\n")
         return 0

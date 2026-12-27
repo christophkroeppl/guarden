@@ -35,10 +35,13 @@ pressure a marked snapshot can be reaped, and spec 1.2 says so. What
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
 from guarden import errors, paths, tool
+
+SNAPSHOTS_MODE = 0o750
 
 LIMIT_KEYS = (
     "NUMBER_LIMIT",
@@ -59,6 +62,7 @@ class Counts:
     marked: int = 0
     oldest: str | None = None
     newest: str | None = None
+    numbers: list[int] = field(default_factory=list)
     limits: dict[str, str] = field(default_factory=dict)
 
     def to_json(self) -> dict:
@@ -67,6 +71,7 @@ class Counts:
             "marked": self.marked,
             "oldest": self.oldest,
             "newest": self.newest,
+            "numbers": list(self.numbers),
             "limits": dict(self.limits),
         }
 
@@ -79,6 +84,8 @@ def read(config: str) -> Counts:
     dates = []
     for entry in entries_of(config) or []:
         counts.total += 1
+        if isinstance(entry.get("number"), int):
+            counts.numbers.append(entry["number"])
         if is_marked(entry):
             counts.marked += 1
         date = entry.get("date")
@@ -129,10 +136,18 @@ def get_config(config: str) -> dict[str, str]:
     return values
 
 
-def newest_number(config: str) -> int | None:
-    """The newest snapshot number, which the registry records for a state volume."""
+def _anything(number: int) -> bool:
+    return True
+
+
+def newest_number(config: str, present: Callable[[int], bool] = _anything) -> int | None:
+    """The newest snapshot number, which the registry records for a state volume.
+
+    snapperd keeps the list it once read, so after a volume was replaced it goes on
+    naming the snapshots of the old one. `present` is asked whether a number is there.
+    """
     entries = entries_of(config) or []
-    numbers = [entry["number"] for entry in entries if isinstance(entry.get("number"), int)]
+    numbers = [entry["number"] for entry in entries if present(entry["number"])]
     return max(numbers) if numbers else None
 
 
@@ -261,7 +276,9 @@ def unmark(config: str, number: int) -> None:
               "--userdata", "important=no", str(number)])
 
 
-def newest_at_or_before(config: str, when: datetime) -> int | None:
+def newest_at_or_before(
+    config: str, when: datetime, present: Callable[[int], bool] = _anything
+) -> int | None:
     """The newest snapshot at or before a moment, which is what a time selects.
 
     spec 8.6: `--to` is a **time** and never a number, because a service with
@@ -280,7 +297,7 @@ def newest_at_or_before(config: str, when: datetime) -> int | None:
         date = moment_of(entry.get("date"))
         if not isinstance(number, int) or date is None or date > when:
             continue
-        if best is None or (date, number) > best:
+        if (best is None or (date, number) > best) and present(number):
             best = (date, number)
     return best[1] if best else None
 
