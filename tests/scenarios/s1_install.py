@@ -158,24 +158,14 @@ def swap_zram(c):
 
 
 def modules_templates(c):
-    broken_mods = {"oxicloud": "oxicloud-data", "vaultwarden": "vaultwarden-data"}
     for mod in MODULES:
-        if mod in broken_mods:
-            rc, out, err = c.vm.run(["weedr", "module", "add", mod], timeout=600)
-            symptom = rc != 0 and broken_mods[mod] in out + err and "neither" in out + err
-            c.check(f"module add {mod}", rc == 0, f"rc={rc} {ev(out, err)}",
-                    defect=f"{mod} module cannot be added: its unit mounts {broken_mods[mod]} "
-                           "which its shipped manifest declares in neither state nor bulk"
-                    if symptom else None)
-            continue
         R(c, ["weedr", "module", "add", mod], f"module add {mod}", timeout=600)
     cfg = cat(c, "/etc/guarden/guarden.toml")
     section = cfg.split("[modules]")[-1]
     match = re.search(r"enabled = \[(.*?)\]", section, re.S)
     enabled = re.findall(r'"([^"]+)"', match.group(1)) if match else []
-    core = [m for m in MODULES if m not in broken_mods]
-    c.check("enabled list composes all working modules (none clobbered another)",
-            all(m in enabled for m in core), f"enabled={enabled}")
+    c.check("enabled list contains every module (none clobbered another)",
+            all(m in enabled for m in MODULES), f"enabled={enabled}")
     probe = "; ".join(
         f"id -u {s} >/dev/null && test -f /var/lib/guarden/registry/{s}.toml && echo ok-{s} "
         f"|| echo MISSING-{s}; "
@@ -183,9 +173,8 @@ def modules_templates(c):
         f"XDG_RUNTIME_DIR=/run/user/$(id -u {s}) podman images -q 2>/dev/null | wc -l)"
         for s in SERVICES)
     rc, out, err = c.vm.run(probe, timeout=300)
-    required = [s for s in SERVICES if not s.startswith(("oxicloud", "vaultwarden"))]
-    c.check("module service users+registries exist (broken two per defects above)",
-            rc == 0 and all(f"ok-{s}" in out for s in required), ev(out, err))
+    c.check("module service users+registries exist",
+            rc == 0 and all(f"ok-{s}" in out for s in SERVICES), ev(out, err))
     c.check("no module image pulled at add time",
             rc == 0 and all(f"img-{s}=0" in out for s in SERVICES), ev(out, err))
     R(c, ["soil", "firewall", "--apply"], "firewall apply after modules", timeout=300)
