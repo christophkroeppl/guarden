@@ -206,7 +206,8 @@ def rollback(c):
             ev(text))
     ctext = inst_body(c, "c")
     c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext),
-            defect=S.get("backslash_snapper"))
+            defect=S.get("backslash_snapper")
+            if "no publication for instance c" in ctext else None)
 
 
 def pin_cleanup(c):
@@ -223,13 +224,12 @@ def pin_cleanup(c):
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
-    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect=S.get("backslash_snapper"))
+    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}", defect=S.get("backslash_snapper"))
+            f"n1={n1_entry}")
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -240,8 +240,7 @@ def pin_cleanup(c):
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
-            defect=S.get("backslash_snapper"))
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
     symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
                                   for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
@@ -265,14 +264,18 @@ def cap(c):
     c.check("preview c poke rc", rc == 0, ev(out, err), defect=S["backslash_snapper"])
     refs = inst_refs(c)
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
-            str(refs), defect=S["backslash_snapper"])
+            str(refs),
+            defect=S["backslash_snapper"]
+            if symptom_cap and refs != ["b", "c", "feature/y"] else None)
     xdir = inst_dir(c, "feature\\x2fx")
     c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}",
-            defect=S["backslash_snapper"])
+            defect=S["backslash_snapper"] if symptom_cap and xdir != "" else None)
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
         c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text),
-                defect=S["backslash_snapper"] if ref == "c" else None)
+                defect=S["backslash_snapper"]
+                if ref == "c" and symptom_cap
+                and "no publication for instance c" in text else None)
 
 
 def drop(c):
@@ -281,12 +284,15 @@ def drop(c):
     c.check("remove service with live instances refused naming them, instances intact",
             rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
             f"rc={rc} refs={refs_now} {ev(out, err)}",
-            defect=S.get("backslash_snapper") if rc == 1 else None)
+            defect=S.get("backslash_snapper")
+            if rc == 1 and "feature" in out + err
+            and refs_now == ["b", "feature/x", "feature/y"] else None)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
     c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs),
-            defect=S.get("backslash_snapper"))
+            defect=S.get("backslash_snapper")
+            if refs == ["feature/x", "feature/y"] else None)
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
@@ -305,7 +311,8 @@ def drop(c):
     c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}", defect=drop_defect)
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
     c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
-            defect=S.get("backslash_snapper"))
+            defect=S.get("backslash_snapper")
+            if "no publication for instance c" in text else None)
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging untouched by preview churn", "version=v1" in text and "marker=v1" in text,
             ev(text))

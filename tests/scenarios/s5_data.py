@@ -195,7 +195,7 @@ def retention(c):
     c.check("cleanup proceeds: victim reaped, pinned survives, timeline count shrank",
             rc == 0 and victim not in [e["number"] for e in rows]
             and marked(entry(c, cfg, S["n1"])) and len(kept) < len(timeline),
-            f"rc={rc} kept={kept} {ev(out, err)}", defect=skip_defect)
+            f"rc={rc} kept={kept} {ev(out, err)}")
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "number"], timeout=600)
     c.check("number cleanup keeps marked snapshot",
             rc == 0 and marked(entry(c, cfg, S["n1"])), f"rc={rc} {ev(out, err)}")
@@ -484,7 +484,8 @@ def purge(c):
             defect="#new: purge leaves .replaced aside subvolumes and the service "
                    "registry behind holding service data (see report)" if leftovers else None)
     c.check("purge destroys staging volumes (with payload) and snapper configs",
-            rc == 0 and gone and f"{STG}-data" not in cfgs and "destroyed every volume" in out,
+            rc == 0 and gone and f"{STG}-data" not in cfgs and f"{STG}-cache" not in cfgs
+            and "destroyed every volume" in out,
             f"rc={rc} gone={gone} {ev(out, err)}")
     layout = c.vm.run(["btrfs", "subvolume", "list", "/"], timeout=120)[1]
     names = {ln.rsplit(" ", 1)[-1] for ln in layout.splitlines() if ln.strip()}
