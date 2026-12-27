@@ -283,21 +283,22 @@ def _rule(route: dict) -> str:
     the rule for an instance is `Host(...) && (Path(...) || PathPrefix(...))`
     and the rule for a slot's own route is `Host(...)`.
 
-    The path is the RAW ref, quoted, because the rule is a matcher and the ref
-    is a path: `feature/x` is two segments and `/feature/x` is the path that
-    reaches it. A ref is validated by `names.validate_ref_for_matcher` before
-    it reaches this rule: backticks, backslashes, double quotes and control
-    characters are refused rather than escaped into matcher syntax.
+    The path is the ref's slug (`names.path_slug`), where each `/` is written
+    as `-`: `feature/x` is served at `/feature-x`, one path segment on the
+    service's own host. A ref is validated by `names.validate_ref_for_matcher`
+    before it reaches this rule: backticks, backslashes, double quotes and
+    control characters are refused rather than escaped into matcher syntax.
 
-    The boundary is explicit: `Path(/<ref>)` or `PathPrefix(/<ref>/)`, so
-    `/feat/xyz` is not captured by a preview whose ref is `feat/x`.
+    The boundary is explicit: `Path(/<slug>)` or `PathPrefix(/<slug>/)`, so
+    `/feat-x2` is not captured by a preview whose slug is `feat-x`.
     """
     host = route.get("host", "")
     ref = route.get("ref", "")
     if not ref:
         return f"Host(`{host}`)"
     names.validate_ref_for_matcher(ref)
-    return f"Host(`{host}`) && (Path(`/{ref}`) || PathPrefix(`/{ref}/`))"
+    slug = names.path_slug(ref)
+    return f"Host(`{host}`) && (Path(`/{slug}`) || PathPrefix(`/{slug}/`))"
 
 
 def _route_destinations(route: dict) -> list[str]:
@@ -457,6 +458,21 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         seen_routers.add(chosen)
         return chosen
 
+    seen_slugs: dict[str, str] = {}
+    for route in routes:
+        ref = route.get("ref", "")
+        if ref:
+            names.validate_ref_for_matcher(ref)
+            slug = names.path_slug(ref)
+            other = seen_slugs.get(slug)
+            if other is not None and other != ref:
+                raise errors.GuardenError(
+                    f"{service}: branches {other!r} and {ref!r} both use the preview path "
+                    f"/{slug}; the path is the branch name with '/' written as '-', so one "
+                    f"of the two branch names has to change",
+                    errors.REJECTED_INPUT,
+                )
+            seen_slugs[slug] = ref
     for route in routes:
         dests = _route_destinations(route)
         is_edge = "edge" in dests
@@ -465,12 +481,11 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             continue
         label = route.get("label", route.get("host", ""))
         ref = route.get("ref", "")
-        if ref:
-            names.validate_ref_for_matcher(ref)
+        slug = names.path_slug(ref) if ref else ""
         strip = ""
         if ref:
             strip = f"{service}-strip-{names.systemd_escape(ref).encode().hex()}"
-            strip_middlewares[strip] = f"/{ref}"
+            strip_middlewares[strip] = f"/{slug}"
         if route.get("protocol") == "tcp":
             slot = tcp_slots.get(label)
             target = route.get("target", "")

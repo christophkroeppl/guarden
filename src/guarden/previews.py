@@ -125,6 +125,22 @@ def escaped(resolved) -> str:
     return str(names.systemd_escape(str(resolved.ref)))
 
 
+def _refuse_slug_collision(resolved, record) -> None:
+    if not resolved.ref:
+        return
+    slug = names.path_slug(str(resolved.ref))
+    for key, other in record.instances.items():
+        if key == escaped(resolved):
+            continue
+        if names.path_slug(other.ref) == slug:
+            raise errors.GuardenError(
+                f"{resolved.name}: branch {resolved.ref!r} would be served at /{slug}, which "
+                f"is already the path of branch {other.ref!r}; the path is the branch name "
+                f"with '/' written as '-', so one of the two branch names has to change",
+                errors.REJECTED_INPUT,
+            )
+
+
 def admit(resolved, record, now: str) -> list[str]:
     """spec 9: hold the cap for one service, evicting the oldest **first**.
 
@@ -139,6 +155,7 @@ def admit(resolved, record, now: str) -> list[str]:
             f"separated by '/', and may not be empty, '.', '..', or contain '%'",
             errors.REJECTED_INPUT,
         )
+    _refuse_slug_collision(resolved, record)
 
     cap = resolved.track.cap
     if cap is None or cap < 1:
@@ -180,6 +197,7 @@ def register(resolved, record, now: str) -> None:
     still written **here** and not at the end of `create`, because the fork in
     spec 5.3 step 12 reads the instance out of the registry to record its seed.
     """
+    _refuse_slug_collision(resolved, record)
     record.instances[escaped(resolved)] = registry.Instance(
         ref=str(resolved.ref), escaped_ref=escaped(resolved), created=now
     )

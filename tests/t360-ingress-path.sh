@@ -130,7 +130,7 @@ seed "$slice" \
     'auth = false' \
     'target = "routed-preview:32001"' \
     'destination = "tunnel"' \
-    'ref = "."' \
+    'ref = "dot.x"' \
     '' \
     '[[routes]]' \
     'container = "web"' \

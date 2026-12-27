@@ -141,7 +141,7 @@ class RenderServiceTest(unittest.TestCase):
                 provider=None,
                 tunnel_entrypoints=["warpsecure"],
             )
-        self.assertIn("/feat/x", captured["strip_middlewares"].values())
+        self.assertIn("/feat-x", captured["strip_middlewares"].values())
         self.assertTrue(captured["rows"][0]["strip"])
 
     def test_instance_route_attaches_strip_prefix_middleware_in_rendered_file(self) -> None:
@@ -156,7 +156,7 @@ class RenderServiceTest(unittest.TestCase):
         self.assertIn(f"        - {strip}", body)
         self.assertIn(f"    {strip}:", body)
         self.assertIn("stripPrefix:", body)
-        self.assertIn('- "/feat/x"', body)
+        self.assertIn('- "/feat-x"', body)
 
     def test_instance_ref_with_matcher_character_is_refused(self) -> None:
         for ref, kind in (
