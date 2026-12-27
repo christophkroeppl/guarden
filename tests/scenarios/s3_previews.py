@@ -291,9 +291,11 @@ def drop(c):
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
                              timeout=300)
-    symptom = rc != 0 and "Failed to set locale" in out + err
+    symptom = rc != 0 and ("Failed to set locale" in out + err
+                            or "Unknown config" in out + err)
     drop_defect = ("dropping an instance whose escaped ref contains a backslash fails in "
-                   "snapper delete-config (Failed to set locale)" if symptom else None)
+                   "snapper delete-config (Failed to set locale / Unknown config)"
+                   if symptom else None)
     c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
             defect=drop_defect)
     refs = inst_refs(c)

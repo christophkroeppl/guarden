@@ -174,9 +174,16 @@ def retention(c):
             f"rc={rc} attrs={attrs} {ev(out, err)}")
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "timeline"], timeout=600)
     alive = [e["number"] for e in snap_entries(c, cfg)]
+    skip_symptom = rc == 0 and victim in alive
+    skip_defect = ("#new: snapper timeline cleanup skips the immutable snapshot "
+                   "and exits 0 instead of aborting on it (victim survives, "
+                   "others reaped); the survivor is then the sole timeline "
+                   "snapshot the daily limit keeps"
+                   if skip_symptom else None)
     c.check("cleanup aborts on immutable snapshot; victim and pinned survive",
             rc != 0 and victim in alive and S["n1"] in alive,
-            f"rc={rc} alive={alive} victim={victim} {ev(out, err)}")
+            f"rc={rc} alive={alive} victim={victim} {ev(out, err)}",
+            defect=skip_defect)
     rc, out, err = c.vm.run(["weedr", "service", "mutable", sid], timeout=180)
     attrs = c.vm.run(["lsattr", "-d", sub], timeout=30)[1].split()[0]
     c.check("mutable clears flag and record",
@@ -188,7 +195,7 @@ def retention(c):
     c.check("cleanup proceeds: victim reaped, pinned survives, timeline count shrank",
             rc == 0 and victim not in [e["number"] for e in rows]
             and marked(entry(c, cfg, S["n1"])) and len(kept) < len(timeline),
-            f"rc={rc} kept={kept} {ev(out, err)}")
+            f"rc={rc} kept={kept} {ev(out, err)}", defect=skip_defect)
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "number"], timeout=600)
     c.check("number cleanup keeps marked snapshot",
             rc == 0 and marked(entry(c, cfg, S["n1"])), f"rc={rc} {ev(out, err)}")
