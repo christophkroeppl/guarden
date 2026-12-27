@@ -106,6 +106,8 @@ def intact(c, stage):
 def old_install(c):
     listing = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "v0.1.2"],
                              capture_output=True, text=True, timeout=60)
+    c.must(listing.returncode == 0,
+           f"git ls-tree v0.1.2 rc={listing.returncode}: {ev(listing.stderr)}")
     has_soil = "src/guarden/soil.py" in listing.stdout.splitlines()
     c.check("v0.1.2 carries no guarden (no src/guarden/soil.py); baseline 11796f3 "
             "v0.0.1-alpha.1 is the only guarden release", not has_soil,

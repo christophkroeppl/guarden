@@ -134,7 +134,8 @@ def setup(c):
     R(c, ["soil", "sysctl", "--apply"], "sysctl apply (route_localnet for DNAT)", timeout=300)
     S["keys"] = {proj: grant_key(c, proj) for proj in ("tunapp", "tcpapp", "protapp")}
     absent = c.vm.run(["test", "!", "-e", "/var/lib/guarden/tunnel/config.yml"], timeout=30)[0]
-    c.check("no tunnel config while cloudflared module disabled", absent == 0, "")
+    c.check("no tunnel config while cloudflared module disabled", absent == 0,
+            f"test_rc={absent}")
     R(c, ["weedr", "module", "add", "cloudflared"], "module add cloudflared", timeout=300)
     R(c, ["weedr", "module", "add", "auth-authelia"], "module add auth-authelia", timeout=300)
     R(c, ["weedr", "module", "add", "homepage"], "module add homepage (state only)", timeout=300)
@@ -327,11 +328,13 @@ def tunnel(c):
     stable_from = [None]
 
     def stable():
-        if stable_from[0] is None:
-            stable_from[0] = time.time()
-        if ts() == settled and conn_ts() == conn_before \
-                and time.time() - stable_from[0] >= 10:
-            return settled
+        if ts() == settled and conn_ts() == conn_before:
+            if stable_from[0] is None:
+                stable_from[0] = time.time()
+            if time.time() - stable_from[0] >= 10:
+                return settled
+        else:
+            stable_from[0] = None
         return None
 
     seen_stable = c.wait_for(stable, timeout=60)
@@ -480,10 +483,6 @@ def auth(c):
         rc, out, err = c.vm.run(argv, timeout=120)
         c.check(f"unknown service refused: {' '.join(argv[1:3])}",
                 rc != 0 and "ghost" in out + err, f"rc={rc} {ev(out, err)}")
-
-
-def ident(x):
-    return "yes" if x else "no"
 
 
 def tcp(c):

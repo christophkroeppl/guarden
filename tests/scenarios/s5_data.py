@@ -53,7 +53,7 @@ def owner_of(c, path):
 
 
 def exec_write(c, svc, data, cache, bulk):
-    script = "; ".join(f'printf "%s\\n" {v} > {p}' for v, p in
+    script = "; ".join(f'printf "%s\\n" {shlex.quote(v)} > {shlex.quote(p)}' for v, p in
                        ((data, "/data/marker"), (cache, "/cache/marker"),
                         (bulk, "/bulk/bulkmarker")))
     rc, out, err = podman_as(c, svc, "exec", f"{svc}-web", "sh", "-c", script)
