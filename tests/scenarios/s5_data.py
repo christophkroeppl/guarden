@@ -195,7 +195,9 @@ def retention(c):
     c.check("cleanup proceeds: victim reaped, pinned survives, timeline count shrank",
             rc == 0 and victim not in [e["number"] for e in rows]
             and marked(entry(c, cfg, S["n1"])) and len(kept) < len(timeline),
-            f"rc={rc} kept={kept} {ev(out, err)}")
+            f"rc={rc} kept={kept} {ev(out, err)}",
+            defect=skip_defect
+            if skip_symptom and victim in [e["number"] for e in rows] else None)
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "number"], timeout=600)
     c.check("number cleanup keeps marked snapshot",
             rc == 0 and marked(entry(c, cfg, S["n1"])), f"rc={rc} {ev(out, err)}")

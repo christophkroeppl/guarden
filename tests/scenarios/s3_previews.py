@@ -224,12 +224,17 @@ def pin_cleanup(c):
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
-    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
+    symptom_pin = rc != 0 and "would not list" in out + err and "\\x2f" in out + err
+    defect_pin = ("#new: pin sync cannot list a backslash-named instance snapper "
+                  "config (shop-preview-feature\\x2fx-data), so no marks are "
+                  "recomputed" if symptom_pin else None)
+    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}",
+            defect=defect_pin)
     entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}")
+            f"n1={n1_entry}", defect=defect_pin if symptom_pin and marks != "yes" else None)
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -240,7 +245,9 @@ def pin_cleanup(c):
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
+            defect=defect_pin
+            if symptom_pin and not (n1 in nums and important == "yes") else None)
     symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
                                   for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
