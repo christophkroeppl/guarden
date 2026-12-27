@@ -653,6 +653,10 @@ def cmd_shell(root: Path) -> int:
 
 def cmd_destroy(root: Path) -> int:
     failures: list[str] = []
+    listed = lxc("list", "-f", "csv", "-c", "n", check=False)
+    if listed.returncode != 0:
+        die(f"cannot list LXD instances to sweep this worktree's machines: "
+            f"{(listed.stderr or listed.stdout).strip()}")
     instance = read_instance(root)
     if instance:
         if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
@@ -673,10 +677,6 @@ def cmd_destroy(root: Path) -> int:
     slug = re.sub(r"[^A-Za-z0-9]", "", root.name)[:30]
     tag = f"{slug}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
     golden_env = os.environ.get("GUARDEN_LXC_GOLDEN") or GOLDEN
-    listed = lxc("list", "-f", "csv", "-c", "n", check=False)
-    if listed.returncode != 0:
-        die(f"cannot list LXD instances to sweep this worktree's machines: "
-            f"{(listed.stderr or listed.stdout).strip()}")
     for name in listed.stdout.split():
         if name in protected_names(root) or name == golden_env:
             continue
