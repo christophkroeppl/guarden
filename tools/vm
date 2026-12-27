@@ -657,15 +657,20 @@ def cmd_destroy(root: Path) -> int:
     if instance:
         if not instance.startswith(VM_PREFIX) or instance in protected_names(root):
             die(f"refusing to destroy {instance}")
-        if lxc_exists(instance):
+        deleted = not lxc_exists(instance)
+        if not deleted:
+            lxc("config", "set", instance, "security.protection.delete", "false",
+                check=False)
             try:
                 lxc("delete", "--force", instance)
+                deleted = True
             except VmError as error:
                 failures.append(f"{instance}: {error}")
-        path = root / ".vm" / "instance"
-        if path.exists():
-            path.unlink()
-    slug = re.sub(r"[^A-Za-z0-9]", "", root.name)
+        if deleted:
+            path = root / ".vm" / "instance"
+            if path.exists():
+                path.unlink()
+    slug = re.sub(r"[^A-Za-z0-9]", "", root.name)[:30]
     tag = f"{slug}-{hashlib.sha256(str(root.resolve()).encode()).hexdigest()[:8]}"
     golden_env = os.environ.get("GUARDEN_LXC_GOLDEN") or GOLDEN
     listed = lxc("list", "-f", "csv", "-c", "n", check=False)
@@ -676,6 +681,7 @@ def cmd_destroy(root: Path) -> int:
         if name in protected_names(root) or name == golden_env:
             continue
         if re.fullmatch(rf"guarden-run-{tag}-\d+", name) or name.startswith(f"scen-{tag}-"):
+            lxc("config", "set", name, "security.protection.delete", "false", check=False)
             try:
                 lxc("delete", "--force", name)
             except VmError as error:

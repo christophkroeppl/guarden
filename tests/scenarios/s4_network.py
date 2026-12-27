@@ -298,10 +298,22 @@ def tunnel(c):
                          "--property=ExecMainStartTimestampMonotonic", "--value"],
                         timeout=60)[1].strip()
 
+    def stable_ts():
+        seen = []
+
+        def probe():
+            v = ts()
+            if seen and v == seen[-1]:
+                return v
+            seen.append(v)
+            return None
+
+        return c.wait_for(probe, timeout=120)
+
     c.must(ts(), "cloudflared restart unit has no start timestamp")
     roots_sync(c, "identical roots sync")
-    time.sleep(3)
-    same = ts()
+    same = stable_ts()
+    c.must(same, "cloudflared restart timestamp never settled after identical sync")
     rc, out, err = c.vm.run(["weedr", "expose", "set", TUN, "tunnel"], timeout=300)
     c.check("expose to tunnel warns basic auth is not on this path, names share verb",
             rc == 0 and "basic auth" in out and "weedr share issue" in out and TUN in out
@@ -312,14 +324,11 @@ def tunnel(c):
                                 key=S["keys"]["tunapp"])
     c.must(rc == 0, f"tunnel app repoke rc={rc}: {ev(out, err)}")
     changed = c.wait_for(lambda: ts() != same, timeout=120)
-    time.sleep(6)
-    settled_ts = ts()
-    time.sleep(3)
+    settled_ts = stable_ts()
     c.check("changed tunnel config triggered connector restart, then settled",
-            changed is not None and ts() == settled_ts and settled_ts != same,
+            changed is not None and settled_ts and settled_ts != same,
             f"before={same} after={settled_ts} now={ts()}")
-    time.sleep(3)
-    settled = ts()
+    settled = settled_ts
     arc, aout, aerr = c.vm.run("printf '10.0.2.2 junk.invalid\\n' >> "
                                "/var/lib/guarden/tunnel/hosts", timeout=30)
     c.must(arc == 0, f"append junk tunnel host rc={arc}: {ev(aout, aerr)}")
@@ -458,18 +467,31 @@ def auth(c):
             f"old_code={old_code}")
     R(c, ["weedr", "basicauth", "off", SHOP], "basicauth off", timeout=120)
     roots_sync(c, "roots sync after basicauth off")
-    ok = c.wait_for(lambda: client_code(c, "staging.web") == "200", timeout=90)
+    seen_off = {}
+
+    def off_ok():
+        seen_off["code"] = client_code(c, "staging.web")
+        return seen_off["code"] == "200"
+
+    ok = c.wait_for(off_ok, timeout=90)
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{SHOP}.yml")
     c.check("opt-out removes middleware: no-creds 200, blob remains",
             bool(ok) and "basicAuth" not in dyn
-            and cat(c, f"/etc/guarden/creds/{SHOP}/GUARDEN_BASICAUTH.cred") != "", dyn[:200])
+            and cat(c, f"/etc/guarden/creds/{SHOP}/GUARDEN_BASICAUTH.cred") != "",
+            f"no-creds code={seen_off.get('code')} dyn[:200]={dyn[:200]}")
     rc, out, err, _ = next_poke(c, "main", shop_tree("v1", extra="basicauth: false"))
     c.check("manifest attempting basicauth opt-out refused rc=2 naming basicauth",
             rc == 2 and "basicauth" in out + err, f"rc={rc} {ev(out, err)}")
     R(c, ["weedr", "basicauth", "on", SHOP], "basicauth back on", timeout=120)
     roots_sync(c, "roots sync after basicauth on")
+    seen_on = {}
+
+    def on_401():
+        seen_on["code"] = client_code(c, "staging.web")
+        return seen_on["code"] == "401"
+
     c.check("basicauth restored: no-creds 401 again",
-            bool(c.wait_for(lambda: client_code(c, "staging.web") == "401", timeout=90)), "")
+            bool(c.wait_for(on_401, timeout=90)), f"no-creds code={seen_on.get('code')}")
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{PROT}.yml")
     authfile = cat(c, "/var/lib/guarden/edge/dynamic/_guarden-forward-auth.yml")
     code, body, _ = client(c, "staging.web.example.com")

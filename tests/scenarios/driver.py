@@ -180,7 +180,7 @@ def main(argv=None):
     if args.from_step and not any(args.from_step in n for n, _ in steps):
         print(f"error: --from {args.from_step!r} matches no step", file=sys.stderr)
         return 2
-    slug = "".join(ch for ch in ROOT.name if ch.isascii() and ch.isalnum())
+    slug = "".join(ch for ch in ROOT.name if ch.isascii() and ch.isalnum())[:30]
     tag = f"{slug}-{hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]}"
     name = args.vm or f"scen-{tag}-{args.scenario}-{os.getpid()}-{int(time.time()) % 100000}"
     if len(name) > 63:
