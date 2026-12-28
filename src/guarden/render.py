@@ -388,9 +388,9 @@ class Context:
 
         `--instance` carries the **escaped** key (spec 5.2: a verb takes the ref
         raw and the escaping is internal), and the slice's `ref` is the raw
-        ref `roots` validates and renders into Traefik's `Path`/`PathPrefix`
-        rules — the escaped key here would be used as the path and match no
-        request.
+        ref `roots` turns into its path slug (`names.path_slug`) for Traefik's
+        `Path`/`PathPrefix` rules — the escaped key here would be used as the
+        path and match no request.
         """
         if not self.instance:
             return ""

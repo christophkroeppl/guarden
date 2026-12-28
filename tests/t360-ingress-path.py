@@ -61,7 +61,7 @@ def main() -> int:
     routers = http.get("routers", {})
     middlewares = http.get("middlewares", {}) or {}
     rules = [str(router.get("rule", "")) for router in routers.values()]
-    for ref in (".", "abc", "feature-x"):
+    for ref in ("dot.x", "abc", "feature-x"):
         matching_routers = [
             router
             for router in routers.values()

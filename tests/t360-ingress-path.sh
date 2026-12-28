@@ -99,10 +99,10 @@ assert_exit 0
 run weedr module add gate-traefik
 assert_exit 0
 
-# Three previews of one service, each ref chosen for the hole it exercises: `.` is
-# the bare metacharacter, `abc` is the prefix an unanchored path would match
-# `/abcd` with, `feature-x` carries `\x2d` through `systemd_escape` and is the
-# byte a double-quoted YAML scalar decodes back to `-`. The routes are tunnel
+# Three previews of one service, each ref chosen for the hole it exercises:
+# `dot.x` carries the metacharacter, `abc` is the prefix an unanchored path
+# would match `/abcd` with, `feature-x` carries `\x2d` through `systemd_escape`
+# and is the byte a double-quoted YAML scalar decodes back to `-`. The routes are tunnel
 # routes, which is what puts them on the tunnel. Two are seeded in the service's
 # own slice and the third in its instance's own directory — the path an
 # instance's render installs to (spec 2) — so `roots sync` has to walk to it,
@@ -130,7 +130,7 @@ seed "$slice" \
     'auth = false' \
     'target = "routed-preview:32001"' \
     'destination = "tunnel"' \
-    'ref = "."' \
+    'ref = "dot.x"' \
     '' \
     '[[routes]]' \
     'container = "web"' \

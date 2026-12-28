@@ -32,8 +32,9 @@ import argparse
 import sys
 from pathlib import Path
 
-from guarden import cli, conf, errors, paths, registry, render
+from guarden import cli, conf, errors, names, paths, registry, render
 from guarden import config as config_mod
+from guarden import projects as projects_mod
 
 GROUPS = (("sync", "merge every service's widgets into the dashboard's directory", None),)
 
@@ -183,6 +184,22 @@ def sweep(written: set[str]) -> list[str]:
     return removed
 
 
+def _addresses(record) -> list[str]:
+    hosts = sorted(record.route_hosts.values())
+    instances = getattr(record, "instances", None) or {}
+    if not instances:
+        return hosts
+    addresses: set[str] = set()
+    for instance in instances.values():
+        try:
+            slug = names.path_slug(instance.ref)
+        except errors.GuardenError:
+            addresses.update(hosts)
+            continue
+        addresses.update(f"{host}/{slug}" for host in hosts)
+    return sorted(addresses) or hosts
+
+
 def projects() -> list[dict]:
     """The per-project links, from `projects.toml` and the registries (spec 6.5).
 
@@ -191,26 +208,32 @@ def projects() -> list[dict]:
     card. The hosts are the ones the mutator allocated from each service's route
     labels, so a link here names a host the edge answers on.
     """
-    document = conf.read_toml(paths.PROJECTS_TOML).get("projects")
-    if not isinstance(document, dict):
+    try:
+        registered = projects_mod.load()
+    except errors.GuardenError as exc:
+        sys.stderr.write(
+            errors.warn(
+                f"the projects configuration could not be read, so dashboard links are not "
+                f"updated: {exc.message}"
+            )
+            + "\n"
+        )
         return []
     records = [record for record in map(registry.load, registry.names()) if record is not None]
     out: list[dict] = []
-    for project in sorted(document):
-        entry = document.get(project)
-        if not isinstance(entry, dict):
-            continue
-        mine = [record for record in records if record.project == project]
+    for name in sorted(registered):
+        project = registered[name]
+        mine = [record for record in records if record.project == name]
         if not mine:
             continue
         out.append(
             {
-                "project": project,
-                "repository": str(entry.get("repository", "")),
+                "project": name,
+                "repository": project.repository,
                 "groups": [
                     {
                         "service": record.service,
-                        "hosts": sorted(record.route_hosts.values()),
+                        "hosts": _addresses(record),
                     }
                     for record in sorted(mine, key=lambda row: row.service)
                 ],

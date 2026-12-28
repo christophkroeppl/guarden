@@ -398,7 +398,11 @@ _Avoid_: addons, base, plugins
   is `<name>:<publication>`.
 - An instance: `<service>/<ref>`, with the ref taken raw by every verb and escaped by
   `systemd-escape` for directories and unit names. `feature/x` and `feature-x` are different
-  instances.
+  instances. Its served path is one slug of the branch name: each `/` is written as `-`, so
+  `feature/x` is served at `/feature-x` (websecure and warpsecure routers, `X-Forwarded-Prefix`
+  and dashboard links all carry that slug). Two refs with one slug, such as `feat/a-b` and
+  `feat-a/b`, cannot both exist: the second preview is refused. The raw ref stays the instance's
+  identity; a path slug change is picked up on the next render.
 - A state volume's snapper configuration is named `<service>-<volume>`; a snapshot id is
   `<service>:<volume>@<number>`, and so is the pin file that protects it.
 - Guarden's own state is never a state volume. `/var/lib/guarden` is one btrfs subvolume and is

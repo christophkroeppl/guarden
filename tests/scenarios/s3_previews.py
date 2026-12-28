@@ -2,6 +2,7 @@ import re
 import tomllib
 
 from kit import (
+    HOST_TOML,
     R,
     cat,
     ev,
@@ -26,7 +27,11 @@ def next_sha(c, ref, files):
 
 
 def setup(c):
-    setup_host(c, environments=ENVS)
+    toml = HOST_TOML.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example.com"\n'
+                                 'tunnel_auth = "token"')
+    setup_host(c, environments=ENVS, toml=toml)
+    R(c, ["weedr", "module", "add", "cloudflared"], "module add cloudflared", timeout=300)
+    R(c, ["weedr", "module", "add", "homepage"], "module add homepage for links", timeout=300)
 
 
 def instances(c):
@@ -68,7 +73,35 @@ def routed(files):
 
 
 def preview_edge_path(ref):
-    return f"/{ref}/"
+    return f"/{ref.replace('/', '-')}/"
+
+
+ECHO_SERVE = """#!/bin/sh
+[ -e /data/marker ] || cat /srv/version.txt > /data/marker
+[ -e /bulk/bulkmarker ] || printf 'bulk-%s\\n' "$(cat /srv/version.txt)" > /bulk/bulkmarker
+cat > /tmp/echo.sh <<'EOS'
+#!/bin/sh
+prefix=none
+while IFS= read -r line; do
+  line=$(printf '%s' "$line" | tr -d '\\r')
+  case "$line" in
+    X-Forwarded-Prefix:*) prefix=$(printf '%s' "${line#*:}" | tr -d ' ') ;;
+  esac
+  [ -z "$line" ] && break
+done
+body=$(printf 'version=%s\\nmarker=%s\\nprefix=%s\\n' \\
+  "$(cat /srv/version.txt)" "$(cat /data/marker)" "$prefix")
+printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\nConnection: close\\r\\n\\r\\n%s' "$body"
+EOS
+chmod +x /tmp/echo.sh
+exec nc -lk -p 8080 -e /tmp/echo.sh
+"""
+
+
+def echo_tree(svc, version, **kw):
+    files = make_tree(svc, version, **kw)
+    files["src/serve.sh"] = ECHO_SERVE
+    return files
 
 
 def inst_dir(c, escaped):
@@ -101,14 +134,21 @@ def staging(c):
 
 
 def preview_x(c):
-    rc, out, err, _ = next_sha(c, "feature/x",
-                               routed(make_tree("shop-preview", "vx", config=False)))
+    ref = "feat/x-y"
+    rc, out, err, _ = next_sha(c, ref, routed(echo_tree("shop-preview", "vx", config=False)))
     c.check("preview x poke rc", rc == 0, ev(out, err))
-    text = wait_inst(c, "feature/x", ["version=vx", "marker=v1"])
+    text = wait_inst(c, ref, ["version=vx", "marker=v1"])
     c.check("preview x serves vx on forked staging data (marker=v1)",
             "version=vx" in text and "marker=v1" in text, ev(text))
     refs = inst_refs(c)
-    c.check("preview x registered alone", refs == ["feature/x"], str(refs))
+    c.check("preview x registered alone", refs == [ref], str(refs))
+    rc, out, err, _ = next_sha(c, "feat-x/y",
+                               routed(make_tree("shop-preview", "vcol", config=False)))
+    c.check("colliding branch feat-x/y refused at the same /feat-x-y path",
+            rc == 2 and ref in out + err and "feat-x/y" in out + err
+            and "/feat-x-y" in out + err, f"rc={rc} {ev(out, err)}")
+    c.check("refused colliding branch did not register", inst_refs(c) == [ref],
+            str(inst_refs(c)))
     R(c, ["soil", "sysctl", "--apply"], "sysctl apply (route_localnet for DNAT)",
       timeout=300)
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
@@ -134,23 +174,52 @@ def preview_x(c):
         return code.strip(), body, rc2
 
     def no_login_401():
-        code, _body, _rc = edge(preview_edge_path("feature/x"))
+        code, _body, _rc = edge(preview_edge_path(ref))
         return code == "401"
 
     c.check("preview via edge: 401 without login",
             bool(c.wait_for(no_login_401, timeout=120)), f"last={seen_edge}")
 
     def vx_via_edge():
-        code, body, _rc = edge(preview_edge_path("feature/x"), auth=True)
+        code, body, _rc = edge(preview_edge_path(ref), auth=True)
         return body if code == "200" and "version=vx" in body else None
 
     seen = c.wait_for(vx_via_edge, timeout=120)
     c.check("preview via edge with login serves vx", seen is not None,
             f"last={seen_edge} {ev(seen or '')}")
-    code, body, _rc = edge("/feature/x2/", auth=True)
-    c.check("sibling path /feature/x2/ not captured by preview x route",
+    code, body, _rc = edge(preview_edge_path(ref) + "cgi-bin/echo", auth=True)
+    c.check("dashed preview receives X-Forwarded-Prefix /feat-x-y",
+            code == "200" and "prefix=/feat-x-y" in body,
+            f"code={code} {ev(body)}")
+    code, body, _rc = edge("/feat/x-y/", auth=True)
+    c.check("old raw path /feat/x-y/ is no longer served",
             code == "404" and "version=vx" not in body, f"code={code} {ev(body)}")
-
+    code, body, _rc = edge("/feat-x-y2/", auth=True)
+    c.check("sibling path /feat-x-y2/ not captured by preview x route",
+            code == "404" and "version=vx" not in body, f"code={code} {ev(body)}")
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/twig", "sync"],
+      "twig sync for dashboard links", timeout=300)
+    links = cat(c, "/var/lib/guarden/shared/dashboard/links.yml")
+    c.check("dashboard links show the dashed preview under the same slug",
+            "preview.shop.example.com/feat-x-y" in links, ev(links))
+    R(c, ["weedr", "expose", "set", "shop-preview", "tunnel"],
+      "expose preview service to tunnel", timeout=300)
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
+      "roots sync after tunnel exposure", timeout=300)
+    warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
+    c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
+    dyn = cat(c, "/var/lib/guarden/edge/dynamic/shop-preview.yml")
+    c.check("dashed preview router on warpsecure carries the slug",
+            "warpsecure" in dyn and "Path(`/feat-x-y`)" in dyn
+            and "PathPrefix(`/feat-x-y/`)" in dyn and "/feat/x-y" not in dyn,
+            ev(dyn))
+    rc, out, err = c.vm.run(["curl", "-sk", "-m", "12", "-H",
+                             "Host: preview.shop.example.com",
+                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
+                            timeout=60)
+    c.check("dashed preview works via warpsecure with X-Forwarded-Prefix",
+            rc == 0 and "version=vx" in out and "prefix=/feat-x-y" in out,
+            f"rc={rc} warp={warp.group(1)} {ev(out, err)}")
 
 def preview_y(c):
     rc, out, err, _ = next_sha(c, "feature/y", make_tree("shop-preview", "vy", config=False))
@@ -171,11 +240,11 @@ def preview_y(c):
                 if ref.endswith(tail):
                     return ln
         return ""
-    xname = find_web("x")
+    xname = find_web("feat\\x2fx\\x2dy")
     c.check("preview x container discovered", rc == 0 and bool(xname), ev(out, err))
     rc, out, err = podman_as(c, "shop-preview", "exec", xname, "sh", "-c",
                              "printf only-x > /data/only-x")
-    xdir, ydir = inst_dir(c, "feature\\x2fx"), inst_dir(c, "feature\\x2fy")
+    xdir, ydir = inst_dir(c, "feat\\x2fx\\x2dy"), inst_dir(c, "feature\\x2fy")
     xpath = f"{INSTANCES}/{xdir}/state/data/data/only-x"
     ypath = f"{INSTANCES}/{ydir}/state/data/data/only-x"
     got = cat(c, xpath) if xdir else "no-x-dir"
@@ -266,7 +335,7 @@ def cap(c):
     S["backslash_snapper"] = (
         "#new: snapper cannot address instance configs whose names contain a "
         "backslash (paths.py:205 naming; volumes.py:295 delete-config Unknown "
-        "config), so cap eviction of feature/x fails and preview c is never created"
+        "config), so cap eviction of feat/x-y fails and preview c is never created"
         if symptom_cap else None)
     c.check("preview c poke rc", rc == 0, ev(out, err), defect=S["backslash_snapper"])
     refs = inst_refs(c)
@@ -274,7 +343,7 @@ def cap(c):
             str(refs),
             defect=S["backslash_snapper"]
             if symptom_cap and refs != ["b", "c", "feature/y"] else None)
-    xdir = inst_dir(c, "feature\\x2fx")
+    xdir = inst_dir(c, "feat\\x2fx\\x2dy")
     c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}",
             defect=S["backslash_snapper"] if symptom_cap and xdir != "" else None)
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
@@ -293,13 +362,13 @@ def drop(c):
             f"rc={rc} refs={refs_now} {ev(out, err)}",
             defect=S.get("backslash_snapper")
             if rc == 1 and "feature" in out + err
-            and refs_now == ["b", "feature/x", "feature/y"] else None)
+            and refs_now == ["b", "feat/x-y", "feature/y"] else None)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
     c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs),
             defect=S.get("backslash_snapper")
-            if refs == ["feature/x", "feature/y"] else None)
+            if refs == ["feat/x-y", "feature/y"] else None)
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
@@ -328,7 +397,7 @@ def drop(c):
 STEPS = [
     ("setup install and grant", setup),
     ("3.1 staging poke and snapshot A", staging),
-    ("3.4 preview feature/x forks staging", preview_x),
+    ("3.4 preview feat/x-y forks staging", preview_x),
     ("3.4 preview feature/y separate data", preview_y),
     ("3.5 cap evicts oldest preview", cap),
     ("3.6 drop previews over ssh", drop),

@@ -539,6 +539,8 @@ def _create(
     fresh = bool(resolved.escaped_ref) and (
         existing is None or resolved.escaped_ref not in existing.instances
     )
+    if fresh:
+        names.path_slug(str(resolved.ref))
     if fresh and existing is not None:
         outcome.notes += previews.admit(resolved, existing, now)
     outcome.fresh_instance = fresh

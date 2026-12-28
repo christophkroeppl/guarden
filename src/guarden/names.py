@@ -44,10 +44,11 @@ _REF_MATCHER_CHARACTERS = {
 def validate_ref_for_matcher(ref: str) -> None:
     """Refuse a ref that cannot be interpolated safely into a Traefik matcher.
 
-    A ref is a branch path rendered into `Path(`/<ref>`)` and `PathPrefix(`/<ref>/`)`;
-    a backtick ends the matcher string, a backslash or double quote can break the
-    YAML scalar around it, and control characters can break both. Refs are branch
-    names, so refusal is the correct policy rather than inventing an escaping form.
+    A ref is a branch path; the path it is served under is its slug
+    (`path_slug`). A backtick ends the matcher string, a backslash or double
+    quote can break the YAML scalar around it, and control characters can break
+    both. Refs are branch names, so refusal is the correct policy rather than
+    inventing an escaping form.
     """
     for character in ref:
         if character in _REF_MATCHER_CHARACTERS:
@@ -62,6 +63,21 @@ def validate_ref_for_matcher(ref: str) -> None:
             f"quotes or control characters",
             errors.REJECTED_INPUT,
         )
+
+
+_PATH_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def path_slug(ref: str) -> str:
+    """The one path segment an instance is served under: '/' becomes '-'."""
+    slug = ref.replace("/", "-")
+    if slug in ("", ".", "..") or not _PATH_SLUG_RE.fullmatch(slug):
+        raise errors.GuardenError(
+            f"ref {ref!r} has no usable path slug: the served path is the branch name with "
+            f"each '/' written as '-', and {slug!r} is not one path segment",
+            errors.REJECTED_INPUT,
+        )
+    return slug
 
 
 @dataclass(frozen=True)

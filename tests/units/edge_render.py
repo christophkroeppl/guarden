@@ -104,10 +104,10 @@ class EdgeRenderTest(unittest.TestCase):
                 self.assertIn(word, err)
 
     def test_instance_and_forward_auth(self):
-        with self.subTest(protects="instance strips raw ref prefix"):
+        with self.subTest(protects="instance strips ref slug prefix"):
             body = self.render([route("api", ["tunnel"], ref="feat/x")])
             self.assertIn("stripPrefix", body)
-            self.assertIn('"/feat/x"', body)
+            self.assertIn('"/feat-x"', body)
             self.assertNotIn("websecure", body)
         with self.subTest(protects="forward-auth exact endpoint, trusted proxy, no X-Guarden"):
             with mock.patch.object(roots, "provider_publication", return_value=20000):
