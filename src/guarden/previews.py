@@ -132,7 +132,11 @@ def _refuse_slug_collision(resolved, record) -> None:
     for key, other in record.instances.items():
         if key == escaped(resolved):
             continue
-        if names.path_slug(other.ref) == slug:
+        try:
+            other_slug = names.path_slug(other.ref)
+        except errors.GuardenError:
+            continue
+        if other_slug == slug:
             raise errors.GuardenError(
                 f"{resolved.name}: branch {resolved.ref!r} would be served at /{slug}, which "
                 f"is already the path of branch {other.ref!r}; the path is the branch name "

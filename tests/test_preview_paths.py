@@ -56,6 +56,18 @@ class PreviewSlugCollisionTest(unittest.TestCase):
         self.assertIn("/feat-a-b", message)
 
 
+    def test_an_unsluggable_legacy_instance_does_not_block_admission(self) -> None:
+        record = SimpleNamespace(
+            instances={
+                "feat\\x2ffoo+bar": registry.Instance(
+                    ref="feat/foo+bar", escaped_ref="feat\\x2ffoo+bar", created=""
+                )
+            }
+        )
+        resolved = SimpleNamespace(name="shop-preview", ref="feat/x-y", defaulted=False)
+        self.assertIsNone(previews._refuse_slug_collision(resolved, record))
+
+
 class RenderPreviewSlugTest(unittest.TestCase):
     def test_rule_and_strip_prefix_carry_the_slug_on_both_entrypoints(self) -> None:
         body = roots.render_service(
