@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import io
+import sys
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from guarden import errors, names, previews, registry, roots, twig
 
 
-def _route(ref: str, destinations: list[str]) -> dict:
+def _route(ref: str, destinations: list[str], host: str = "preview.shop.example.com") -> dict:
     return {
         "label": "web",
-        "host": "preview.shop.example.com",
+        "host": host,
         "target": "shop-preview:20006",
         "destinations": destinations,
         "ref": ref,
@@ -82,11 +85,56 @@ class RenderPreviewSlugTest(unittest.TestCase):
         self.assertIn("feat-a/b", message)
         self.assertIn("/feat-a-b", message)
 
+    def test_unrendered_routes_do_not_veto_the_edge_sync(self) -> None:
+        body = roots.render_service(
+            "shop-preview",
+            [
+                _route("feat/foo+bar", ["loopback"]),
+                _route("feat/a-b", ["loopback"]),
+                _route("feat-a/b", ["loopback"]),
+                _route("feat/foo+bar", ["tunnel"], host="preview2.shop.example.com")
+                | {"protocol": "tcp"},
+            ],
+            ["websecure"],
+            provider=None,
+            tunnel_entrypoints=["warpsecure"],
+        )
+        self.assertEqual(body, "")
+
+    def test_one_slug_on_different_hosts_is_not_a_rule_collision(self) -> None:
+        body = roots.render_service(
+            "shop-preview",
+            [
+                _route("feat/a-b", ["edge"], host="one.example.com"),
+                _route("feat-a/b", ["edge"], host="two.example.com"),
+            ],
+            ["websecure"],
+            provider=None,
+        )
+        self.assertIn("Host(`one.example.com`)", body)
+        self.assertIn("Host(`two.example.com`)", body)
+
 
 class DashboardAddressTest(unittest.TestCase):
     def test_slot_host_is_reported_without_a_path(self) -> None:
         record = SimpleNamespace(route_hosts={"web": "staging.shop.example.com"}, instances={})
         self.assertEqual(twig._addresses(record), ["staging.shop.example.com"])
+
+    def test_an_unsluggable_legacy_ref_falls_back_to_its_host(self) -> None:
+        record = SimpleNamespace(
+            route_hosts={"web": "preview.shop.example.com"},
+            instances={"bad": SimpleNamespace(ref="feat/foo+bar")},
+        )
+        self.assertEqual(twig._addresses(record), ["preview.shop.example.com"])
+
+    def test_unreadable_projects_warn_and_leave_links_empty(self) -> None:
+        stderr = io.StringIO()
+        with mock.patch.object(
+            twig.projects_mod, "load", side_effect=errors.GuardenError("projects.toml is broken")
+        ), mock.patch.object(sys, "stderr", stderr):
+            rows = twig.projects()
+        self.assertEqual(rows, [])
+        self.assertIn("could not be read", stderr.getvalue())
 
     def test_instance_address_carries_the_slug(self) -> None:
         record = SimpleNamespace(

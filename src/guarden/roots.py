@@ -458,13 +458,19 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
         seen_routers.add(chosen)
         return chosen
 
-    seen_slugs: dict[str, str] = {}
+    seen_slugs: dict[tuple[str, str], str] = {}
     for route in routes:
+        dests = _route_destinations(route)
         ref = route.get("ref", "")
-        if ref:
+        if (
+            ref
+            and route.get("protocol") != "tcp"
+            and ("edge" in dests or "tunnel" in dests)
+        ):
             names.validate_ref_for_matcher(ref)
             slug = names.path_slug(ref)
-            other = seen_slugs.get(slug)
+            key = (route.get("host", ""), slug)
+            other = seen_slugs.get(key)
             if other is not None and other != ref:
                 raise errors.GuardenError(
                     f"{service}: branches {other!r} and {ref!r} both use the preview path "
@@ -472,7 +478,7 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                     f"of the two branch names has to change",
                     errors.REJECTED_INPUT,
                 )
-            seen_slugs[slug] = ref
+            seen_slugs[key] = ref
     for route in routes:
         dests = _route_destinations(route)
         is_edge = "edge" in dests
@@ -481,11 +487,6 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
             continue
         label = route.get("label", route.get("host", ""))
         ref = route.get("ref", "")
-        slug = names.path_slug(ref) if ref else ""
-        strip = ""
-        if ref:
-            strip = f"{service}-strip-{names.systemd_escape(ref).encode().hex()}"
-            strip_middlewares[strip] = f"/{slug}"
         if route.get("protocol") == "tcp":
             slot = tcp_slots.get(label)
             target = route.get("target", "")
@@ -504,6 +505,11 @@ def render_service(service: str, routes: list[dict], entrypoints: list[str],
                     + "\n"
                 )
             continue
+        strip = ""
+        if ref:
+            slug = names.path_slug(ref)
+            strip = f"{service}-strip-{names.systemd_escape(ref).encode().hex()}"
+            strip_middlewares[strip] = f"/{slug}"
         if is_edge and not entrypoints:
             raise errors.GuardenError(
                 f"{service}: edge route {label!r} has no public entrypoint"

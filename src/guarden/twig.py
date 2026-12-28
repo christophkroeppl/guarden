@@ -189,11 +189,14 @@ def _addresses(record) -> list[str]:
     instances = getattr(record, "instances", None) or {}
     if not instances:
         return hosts
-    addresses = {
-        f"{host}/{names.path_slug(instance.ref)}"
-        for instance in instances.values()
-        for host in hosts
-    }
+    addresses: set[str] = set()
+    for instance in instances.values():
+        try:
+            slug = names.path_slug(instance.ref)
+        except errors.GuardenError:
+            addresses.update(hosts)
+            continue
+        addresses.update(f"{host}/{slug}" for host in hosts)
     return sorted(addresses) or hosts
 
 
@@ -205,7 +208,17 @@ def projects() -> list[dict]:
     card. The hosts are the ones the mutator allocated from each service's route
     labels, so a link here names a host the edge answers on.
     """
-    registered = projects_mod.load()
+    try:
+        registered = projects_mod.load()
+    except errors.GuardenError as exc:
+        sys.stderr.write(
+            errors.warn(
+                f"the projects configuration could not be read, so dashboard links are not "
+                f"updated: {exc.message}"
+            )
+            + "\n"
+        )
+        return []
     records = [record for record in map(registry.load, registry.names()) if record is not None]
     out: list[dict] = []
     for name in sorted(registered):
