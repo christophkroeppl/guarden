@@ -32,7 +32,7 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -3094,6 +3094,16 @@ def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None
         servicetree.link(wants_dir / unit, target, owner)
 
 
+def linked_units(name: str, escaped_ref: str | None = None) -> list[str]:
+    """The units of this identity that a boot starts."""
+    known = _identity_link_names(name, escaped_ref, registry.load(name))
+    return [
+        entry
+        for entry in servicetree.names(units.user_unit_dir(name) / "default.target.wants")
+        if entry in known and entry.endswith((".service", ".path"))
+    ]
+
+
 def _active_units(name: str) -> set[str] | None:
     """Every active unit name in this service's manager, or None when the
     manager could not be asked (reported, never guessed)."""
@@ -3188,7 +3198,7 @@ def autostart_repair(name: str) -> None:
 def start_units(
     name: str,
     escaped_ref: str | None = None,
-    only: Iterable[str] | None = None,
+    only: Collection[str] | None = None,
 ) -> None:
     """The other half of `stop_units`, and in the same user's manager.
 
@@ -3200,24 +3210,25 @@ def start_units(
     start, and `weedr service start` is the only one. `only` (full unit names)
     restricts the start to that subset — the rollback of a failed fork, which
     must not start units that were not running when it stopped them, and leaves
-    the boot links as they are.
+    the boot links as they are. Every unit is tried before the failures are raised as
+    one: a unit is not kept down by another one's.
     """
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
-    wanted = set(only) if only is not None else None
-    started: list[str] = []
-    for path_unit in _user_units(name, ".path", escaped_ref):
-        if wanted is not None and path_unit not in wanted:
-            continue
-        _unit(name, "start", path_unit)
-        started.append(path_unit)
+    declared = {path_unit: path_unit for path_unit in _user_units(name, ".path", escaped_ref)}
     for unit in units_of(name, escaped_ref):
         entered = units.entry_stem(unit, escaped_ref)
-        if wanted is not None and f"{entered}.service" not in wanted:
-            continue
-        _unit(name, "start", entered)
-        started.append(f"{entered}.service")
+        declared[f"{entered}.service"] = entered
+    wanted = [unit for unit in declared if only is None or unit in only]
+    failed = []
+    for unit in wanted:
+        try:
+            _unit(name, "start", declared[unit])
+        except errors.GuardenError as exc:
+            failed.append(exc.message)
+    if failed:
+        raise errors.GuardenError("; ".join(failed), errors.HOST_NOT_AS_ASSUMED)
     if only is None:
-        autostart(name, escaped_ref, started)
+        autostart(name, escaped_ref, wanted)
 
 
 def _unit(name: str, verb: str, unit: str) -> None:
