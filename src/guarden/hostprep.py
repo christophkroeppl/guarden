@@ -196,6 +196,7 @@ BOOT_UNITS = (
     "guarden-hosts.path",
 )
 BOOT_WAIT = 90
+BOOT_ANSWER = 10
 
 
 
@@ -3050,19 +3051,28 @@ def wait_for_boot() -> None:
 
     A unit that failed or that nothing starts has no job, so its item reports it at once.
     """
+    deadline = time.monotonic() + BOOT_WAIT
+    while starting := _still_starting():
+        if time.monotonic() > deadline:
+            h.warn(f"not started after {BOOT_WAIT} s of waiting: {', '.join(starting)}")
+            return
+        time.sleep(1)
+
+
+def _still_starting() -> list[str]:
     managers = []
     for user in PROGRAM_USERS:
         with suppress(KeyError):
             managers.append(f"user@{pwd.getpwnam(user).pw_uid}.service")
-    deadline = time.monotonic() + BOOT_WAIT
-    while time.monotonic() < deadline:
-        jobs = h.run("systemctl", "list-jobs", "--no-legend", "--plain").out.splitlines()
-        starting = [job.split()[1] for job in jobs if job.split()[2:3] == ["start"]]
-        if not any(unit in BOOT_UNITS or unit in managers or unit.endswith(".swap")
-                   for unit in starting):
-            return
-        time.sleep(1)
-
+    try:
+        listed = h.run("systemctl", "list-jobs", "--no-legend", "--plain", limit=BOOT_ANSWER)
+    except errors.GuardenError:
+        return ["the system manager"]
+    if not listed.ok:
+        return ["the system manager"]
+    jobs = [job.split() for job in listed.out.splitlines()]
+    return [job[1] for job in jobs if job[2:3] in (["start"], ["restart"])
+            and (job[1] in BOOT_UNITS or job[1] in managers or job[1].endswith(".swap"))]
 
 
 PHASES = ("packages", "storage", "sysctl", "install", "firewall", "units")

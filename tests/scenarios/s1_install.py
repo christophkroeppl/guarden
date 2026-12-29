@@ -404,6 +404,11 @@ def reboot(c):
     c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
     kit.wait_new_boot(c, boot_before)
     R(c, ["soil", "--check"], "soil --check clean as soon as the machine answers", timeout=600)
+    rc, out, err = c.vm.run("systemctl start guarden-share-reconcile.service; "
+                            "systemctl show -P ConditionResult -P Result "
+                            "guarden-share-reconcile.service", timeout=60)
+    c.check("the share job is skipped on a host that shares nothing",
+            sorted(out.split()) == ["no", "success"], ev(out, err))
     R(c, ["systemctl", "stop", "guarden-hosts.path"], "stop a unit the boot started")
     rc, out, err = c.vm.run(["soil", "install", "--check"], timeout=600)
     c.check("a unit that does not run after the boot is reported",

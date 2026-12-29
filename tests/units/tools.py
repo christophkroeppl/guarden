@@ -147,21 +147,28 @@ class SoilFinishTest(unittest.TestCase):
 
 
 class BootTest(unittest.TestCase):
-    def looks(self, *answers):
-        """How often soil asked, when the system manager had these jobs one after another."""
-        with mock.patch.object(hosttool, "run") as run, mock.patch.object(time, "sleep"):
-            run.side_effect = [hosttool.Result((), 0, answer, "") for answer in answers]
+    def looks(self, *answers, wait=60):
+        """How often soil asked for these answers of the system manager, and what it said."""
+        said = io.StringIO()
+        with mock.patch.object(hosttool, "run", side_effect=answers) as run, \
+             mock.patch.object(hostprep, "BOOT_WAIT", wait), \
+             mock.patch.object(time, "sleep"), contextlib.redirect_stderr(said):
             hostprep.wait_for_boot()
-        return run.call_count
+        return run.call_count, said.getvalue()
 
     def test_soil_waits_for_what_the_boot_still_starts_and_for_nothing_else(self):
+        def jobs(text, code=0):
+            return hosttool.Result((), code, text, "")
+
         firewall = "77 guarden-firewall.service start waiting\n"
-        swap = "78 dev-zram0.swap start running\n"
+        swap = "78 dev-zram0.swap restart running\n"
         other = "9 guarden-install.service start running\n10 guarden-hosts.path stop waiting\n"
-        self.assertEqual(self.looks(firewall + other, swap, other), 3)
-        self.assertEqual(self.looks("No jobs running.\n"), 1)
-        with mock.patch.object(hostprep, "BOOT_WAIT", 0):
-            self.assertEqual(self.looks(), 0)
+        self.assertEqual(self.looks(jobs(firewall + other), jobs(swap), jobs(other)), (3, ""))
+        self.assertEqual(self.looks(jobs("No jobs running.\n")), (1, ""))
+        silent = errors.GuardenError("no answer")
+        self.assertEqual(self.looks(silent, jobs("", 1), jobs("")), (3, ""))
+        self.assertEqual(self.looks(jobs(firewall), wait=-1), (
+            1, "warning: not started after -1 s of waiting: guarden-firewall.service\n"))
 
 
 class StateFileTest(unittest.TestCase):
