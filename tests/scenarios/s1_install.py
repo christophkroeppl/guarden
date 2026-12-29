@@ -173,7 +173,8 @@ def drift(c):
 
     def loaded():
         rc, text, err = c.vm.run(["iptables-legacy-save"], timeout=60)
-        lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+        lines = [re.sub(r" \[\d+:\d+\]", "", ln) for ln in text.splitlines()
+                 if not ln.startswith("#")]
         c.must(rc == 0 and lines, f"loaded ruleset unreadable rc={rc}: {ev(text, err)}")
         return "\n".join(lines)
 
