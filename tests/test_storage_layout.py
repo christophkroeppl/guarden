@@ -17,7 +17,10 @@ configuration with an opaque name whose subvolume *is* `/tmp` is.
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from guarden import hostprep
@@ -137,6 +140,33 @@ class HostConfigurationsTest(unittest.TestCase):
 
     def test_the_host_has_exactly_one_configuration(self) -> None:
         self.assertEqual({"root": "/"}, hostprep.HOST_CONFIGURATIONS)
+
+
+class CleanupUnitTest(unittest.TestCase):
+    def test_waits_for_the_lock_and_has_a_time_limit(self) -> None:
+        unit = hostprep._cleanup_unit()
+        self.assertIn("flock -w 900 -E 75 /run/guarden/locks/snapshots.lock", unit)
+        self.assertIn("TimeoutStartSec=2h", unit)
+
+    def test_every_pass_runs_and_each_failure_is_named(self) -> None:
+        line = next(
+            entry for entry in hostprep._cleanup_unit().splitlines()
+            if entry.startswith("ExecStart=")
+        )
+        script = line.removeprefix("ExecStart=/bin/sh -c '").removesuffix("'").replace("$$", "$")
+        with tempfile.TemporaryDirectory() as raw:
+            for name in ("one", "two"):
+                Path(raw, name).touch()
+            script = script.replace("/etc/snapper/configs", raw).replace(
+                "/run/guarden/locks/snapshots.lock /usr/bin/snapper", f"{raw}/.lock /bin/false"
+            )
+            ran = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual(1, ran.returncode)
+        self.assertEqual(
+            [f"error: guarden-snapper-cleanup: {name} {algo}: exited 1 (75: no lock within 900s)"
+             for name in ("one", "two") for algo in ("number", "timeline")],
+            ran.stderr.splitlines(),
+        )
 
 
 if __name__ == "__main__":

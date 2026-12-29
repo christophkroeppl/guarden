@@ -258,7 +258,7 @@ def create(config: str, description: str, algorithm: str) -> None:
     number to record or a list to read back.
     """
     result = tool.call(["snapper", "--config", config, "create", "--cleanup-algorithm", algorithm,
-                        "--description", description])
+                        "--description", description], limit=tool.LONG_LIMIT)
     if result.ok:
         return
     detail = (result.stderr or result.stdout).strip().splitlines()

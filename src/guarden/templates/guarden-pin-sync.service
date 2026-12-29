@@ -19,6 +19,7 @@ Environment=HOME=/root
 # key and the program then blocks against the wrapper's own hold forever. The
 # key is the cleanup unit's key and the reason it exists is unchanged: snapper
 # takes no lock that `snapper modify` participates in, and its cleaner reuses
-# one reference to the snapshot list across all three passes, so a mark written
-# during a running cleanup is lost silently with no error anywhere.
+# one reference to the snapshot list across both passes guarden runs (number
+# and timeline), so a mark written during a running cleanup is lost silently
+# with no error anywhere.
 ExecStart=/usr/lib/guarden/bin/weedr pin sync

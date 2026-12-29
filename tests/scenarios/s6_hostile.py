@@ -312,22 +312,13 @@ def abuse(c):
     ssh_argv = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22",
                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
-    def ssh63_defect(rc_, out_, err_):
-        broken = rc_ != 0 and ("hermes" in out_ + err_ or "bash" in out_ + err_
-                               or "does not exist" in out_ + err_
-                               or "No such file" in out_ + err_)
-        return ("#63: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
-                "absent from this service's image; expected exec as container user") \
-            if broken else None
-
     rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
     c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
-            f"rc={rc} {ev(out, err)}", defect=ssh63_defect(rc, out, err))
+            f"rc={rc} {ev(out, err)}")
     rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
     absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
     c.check("ssh exec touch /tmp/pwn leaves no file on host",
-            rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}",
-            defect=ssh63_defect(rc3, out3, err3))
+            rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}")
     rc, out, err = c.vm.run(
         ["sshd", "-T", "-C", "user=shop-exec,host=localhost,addr=127.0.0.1"], timeout=60)
     low = out.lower()
@@ -447,6 +438,11 @@ def abuse(c):
                                timeout=30)
     c.check("compose ports 9999 closed on host (connection refused)",
             rc9 == 7, f"rc={rc9} {ev(out9, err9)}")
+    R(c, "mv /usr/lib/guarden/bin/podlet /tmp/podlet.aside", "hide podlet from a build", timeout=60)
+    R(c, ["weedr", "service", "build", "shop-staging"], "compose build needs no podlet",
+      timeout=900)
+    R(c, "mv /tmp/podlet.aside /usr/lib/guarden/bin/podlet", "restore podlet after the build",
+      timeout=60)
     rc, out, err = c.vm.run(["weedr", "ssh", "enable", "--name", "shop-staging"],
                             timeout=120)
     c.check("ssh enable without ssh exposure refused rc=1 naming no ssh exposure",

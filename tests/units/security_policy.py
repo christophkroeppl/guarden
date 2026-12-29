@@ -10,8 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import config as config_mod
 from guarden import (
+    basicauth,
+    credentials,
     edges,
     errors,
     furrow,
@@ -33,6 +34,7 @@ from guarden import (
     volumes,
     weedr,
 )
+from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
 
@@ -601,6 +603,47 @@ class SecurityPolicyTest(unittest.TestCase):
                         verdict = gate.evaluate("svc-staging", empty, True, "2026-01-01T00:00:00Z")
             self.assertEqual(verdict.unsatisfied, ("UNDECLARED_KEY",))
 
+    def test_a_failed_login_change_is_undone_whatever_failed(self):
+        failures = [
+            (errors.GuardenError("the unit is masked"), "the unit is masked"),
+            (OSError(11, "Resource temporarily unavailable"), "Resource temporarily unavailable"),
+            (KeyboardInterrupt(), "interrupted"),
+        ]
+        for before in ("old", None):
+            for failure, reason in failures:
+                with self.subTest(before=before, failure=reason):
+                    self.failed_login_change(before, failure, reason)
+
+    def failed_login_change(self, before, failure, reason):
+        with tempfile.TemporaryDirectory() as directory:
+            blob, entry = Path(directory) / "blob", Path(directory) / "entry"
+            for held in (blob, entry):
+                if before:
+                    held.write_text(before)
+
+            def start(_edge, again=[failure]):  # noqa: B006 - fails the first time
+                if again:
+                    raise again.pop()
+
+            with mock.patch.object(paths, "cred_blob", return_value=blob), \
+                 mock.patch.object(credentials, "value", return_value=before), \
+                 mock.patch.object(credentials, "_write_blob",
+                                   lambda _service, _key, stored: blob.write_text(stored)), \
+                 mock.patch.object(basicauth, "owns", return_value=True), \
+                 mock.patch.object(basicauth, "host_file", return_value=entry), \
+                 mock.patch.object(basicauth, "write_entry",
+                                   lambda _service, stored: entry.write_text(stored)), \
+                 mock.patch.object(basicauth, "_edge_units", return_value=("edge", [])), \
+                 mock.patch.object(basicauth, "_edge_running", return_value=True), \
+                 mock.patch.object(service, "stop_units"), \
+                 mock.patch.object(service, "start_units", start):
+                refused_with(self, lambda: credentials.plant("shop", "GUARDEN_BASICAUTH",
+                                                             "new"),
+                             errors.HOST_NOT_AS_ASSUMED, reason, "was not rotated")
+            after = [held.read_text() if held.exists() else None
+                     for held in (blob, entry)]
+            self.assertEqual(after, [before, before])
+
     def test_ssh_accounts_keys_and_forced(self):
         for user, svc in [("root", "svc"), ("guarden", "svc"), ("hose", "svc"), ("mysvc", "mysvc")]:
             with self.subTest(protects="ssh login cannot be reserved/own", user=user):
@@ -620,6 +663,32 @@ class SecurityPolicyTest(unittest.TestCase):
             forced = ssh._forced_command(helper, "tui")
             self.assertIn("pty", forced)
             self.assertNotIn("SSH_ORIGINAL_COMMAND", forced)
+
+    def test_ssh_exec_runs_as_the_user_the_entry_names_or_the_image_has(self):
+        entry = ("project: shop\nunits: compose.yaml\nssh:\n  - container: web\n"
+                 "    user: shop-run\n    key: SSH_KEY\n    scope: exec\n")
+        ends = {"": "podman exec -i shop-web sh -c \"$cmd\"\n",
+                "    container_user: app_1\n": "podman exec --user app_1 -i shop-web sh -c"
+                                               " \"$cmd\"\n"}
+        with mock.patch.object(users, "passwd_entries", return_value={"shop": (990, 990)}):
+            for line, end in ends.items():
+                with self.subTest(entry=line):
+                    read = manifest_mod.loads((entry + line).encode(), Path("service.yml"))
+                    again = manifest_mod.loads(manifest_mod._dump(read).encode(), Path("x"))
+                    self.assertEqual(again.ssh, read.ssh)
+                    [one] = read.ssh
+                    text = ssh._helper_content("shop", one.container, one.user, one.scope,
+                                               one.container_user)
+                    self.assertTrue(text.endswith(end), text)
+            for name in ("''", "'a b'", "'a;id'", "'$(id)'", "'a\\nb'", "-x", "'0:0'", "7", "~"):
+                with self.subTest(refused=name):
+                    refused_with(self, lambda name=name: manifest_mod.loads(
+                        f"{entry}    container_user: {name}\n".encode(), Path("service.yml")),
+                        errors.REJECTED_INPUT, "container_user")
+            for name in ("a b", "a\n", "$(id)"):
+                with self.subTest(refused_by_the_helper=name):
+                    refused_with(self, lambda name=name: ssh._helper_content(
+                        "shop", "web", "shop-run", "exec", name), errors.REJECTED_INPUT)
 
     def test_servicetree_no_follow(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -723,7 +723,9 @@ def _filter_set(name: str) -> None:
         firewall.print_diff(firewall.install(config_mod.load()))
         firewall.load_set()
     except Exception as exc:
-        sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
+        sys.stderr.write(
+            errors.warn(f"firewall render failed for {name}: {errors.oneline(str(exc))}") + "\n"
+        )
 
 
 def _ingest(args) -> int:
@@ -758,7 +760,7 @@ def _become_root(verb: str, words: list[str]) -> None:
     refresh = ["sudo", "-v"] if sys.stdin.isatty() else ["sudo", "-n", "-v"]
     for argv in (refresh, ["sudo", "-n", "-l", "--", *command]):
         try:
-            result = tool.call(argv)
+            result = tool.call(argv, limit=None)
         except OSError as exc:
             raise errors.GuardenError(
                 f"{verb} requires root: {argv[0]} could not be run: {exc.strerror}",
@@ -1583,7 +1585,7 @@ def _build(args) -> int:
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
     manifest_path = _service_mod._manifest_in(base, record.environment)
     manifest = manifest_mod.read(manifest_path, domain=config.domain)
-    source = render.resolve_unit_source(base, manifest)
+    source = render.declared_source(base, manifest)
     render.check_containers(manifest, source)
 
     def accept(candidates: dict[str, str]) -> None:
@@ -1616,19 +1618,8 @@ def _build(args) -> int:
     else:
         built = []
         app_dir = paths.app_home(resolved.name, record.app)
-        if manifest.grouping == manifest_mod.GROUPING_ONE_SERVICE and not source.containers():
-            shipped = apps.discover(home, domain=config.domain)
-            for app in shipped:
-                app_dir = home / app.root.relative_to(home) if app.root != home else home
-                app_manifest = manifest_mod.read(
-                    app_dir / manifest_mod.MANIFEST_REL, domain=config.domain
-                )
-                app_source = render.resolve_unit_source(app_dir, app_manifest)
-                for container in app_source.containers():
-                    built.extend(_build_container(home, app_dir, resolved.name, container))
-        else:
-            for container in source.containers():
-                built.extend(_build_container(home, app_dir, resolved.name, container))
+        for container in source.containers():
+            built.extend(_build_container(home, app_dir, resolved.name, container))
 
     if not built:
         raise errors.GuardenError(
@@ -1728,7 +1719,9 @@ def _build_declared(
                 argv += ["--build-arg", f"{key}={value}"]
             argv.append(".")
             with servicetree.directory(context) as held:
-                result = tool.call(tool.runuser_as(service, "podman", *argv), cwd=held)
+                result = tool.call(
+                    tool.runuser_as(service, "podman", *argv), cwd=held, limit=tool.LONG_LIMIT
+                )
             if not result.ok:
                 detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
                 raise errors.GuardenError(
@@ -1754,12 +1747,14 @@ def _build_declared(
         except errors.GuardenError:
             for image in retagged:
                 before = previous.get(image)
-                if before:
-                    tool.call(
-                        tool.runuser_as(service, "podman", "tag", before, image), cwd=home
-                    )
-                else:
-                    tool.call(tool.runuser_as(service, "podman", "rmi", image), cwd=home)
+                undo = ("tag", before, image) if before else ("rmi", image)
+                try:
+                    tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
+                except (errors.GuardenError, OSError) as exc:
+                    sys.stderr.write(errors.warn(
+                        f"build {service}: {image} could not be put back: "
+                        f"{errors.oneline(str(exc))}"
+                    ) + "\n")
             raise
     finally:
         drop_scratch()
@@ -1792,7 +1787,7 @@ def _build_container(home: Path, app_dir: Path, service: str, container: str) ->
         ".",
     )
     with servicetree.directory(home) as held:
-        result = tool.call(podman, cwd=held)
+        result = tool.call(podman, cwd=held, limit=tool.LONG_LIMIT)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -2489,7 +2484,7 @@ def _converge_ingress() -> None:
     makes the rules stale, and `soil` re-reads `guarden.toml` and the module
     directory itself rather than trusting what this verb saw.
     """
-    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"])
+    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"], limit=tool.LONG_LIMIT)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
@@ -2596,34 +2591,6 @@ def _read_hosts_file(path: Path) -> tuple[bool, bytes, int, tuple[int, int]]:
             errors.HOST_NOT_AS_ASSUMED,
         ) from None
     return True, data, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)
-
-
-def _write_hosts_file(
-    path: Path, data: bytes, mode: int, owner: tuple[int, int]
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temp, mode)
-        if os.geteuid() == 0:
-            os.chown(temp, owner[0], owner[1])
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            temp.unlink()
-        except OSError:
-            pass
-        raise
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
 
 
 def _known_hosts_candidates(original: bytes) -> list[str]:
@@ -2766,7 +2733,7 @@ def _sync_hosts_locked() -> None:
     changed = desired != original
     if changed or not existed:
         try:
-            _write_hosts_file(
+            conf.write_file(
                 target,
                 desired,
                 mode if existed else 0o644,
@@ -2788,7 +2755,7 @@ def _sync_hosts_locked() -> None:
             if changed or not existed:
                 try:
                     if existed:
-                        _write_hosts_file(target, original, mode, owner)
+                        conf.write_file(target, original, mode, owner)
                     else:
                         target.unlink(missing_ok=True)
                 except Exception as restore_failure:  # noqa: BLE001
@@ -3371,7 +3338,8 @@ def _ssh_list(args) -> int:
         keys = row.get("authorized_keys", [])
         sys.stdout.write(
             f"{row['service']} {row['container']} {row['user']} "
-            f"{row.get('scope', 'tui')} keys={len(keys)}\n"
+            f"{row.get('scope', 'tui')} keys={len(keys)}"
+            + (f" container_user={row['container_user']}" if row["container_user"] else "") + "\n"
         )
     return 0
 

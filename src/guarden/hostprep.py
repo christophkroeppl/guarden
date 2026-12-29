@@ -56,6 +56,7 @@ from guarden import (
     ssh,
     sudoers,
     swap,
+    tool,
     users,
     volumes,
     zram,
@@ -308,7 +309,7 @@ def _fetch_artefact(name: str, fetched: Path, version: str, pin: dict[str, str])
     attempt = 0
     while True:
         attempt += 1
-        result = h.run(*argv)
+        result = h.run(*argv, limit=tool.LONG_LIMIT)
         if result.ok:
             return
         if result.code not in _TRANSIENT_CURL_CODES or attempt >= _FETCH_ATTEMPTS:
@@ -603,7 +604,7 @@ def _install_packages(packages: Iterable[str], row: dict | None = None) -> None:
     """
     _ensure_index(row)
     for package in packages:
-        h.run_or_die(*packagelist.install_argv([package], row))
+        h.run_or_die(*packagelist.install_argv([package], row), limit=tool.LONG_LIMIT)
 
 
 def _remove_packages(packages: Iterable[str], row: dict) -> None:
@@ -615,7 +616,7 @@ def _remove_packages(packages: Iterable[str], row: dict) -> None:
     """
     for package in packages:
         if _installed(package, row):
-            h.run_or_die(*packagelist.remove_argv([package], row))
+            h.run_or_die(*packagelist.remove_argv([package], row), limit=tool.LONG_LIMIT)
 
 
 def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | None:
@@ -675,14 +676,17 @@ def _reload_system_manager() -> None:
     did not happen so an operator is not told a unit is wanted when the manager
     has never heard of it.
     """
-    result = h.run("systemctl", "daemon-reload")
-    if not result.ok:
-        detail = result.err.strip().splitlines()
-        h.warn(
-            "systemctl daemon-reload did not succeed, so the units this phase "
-            "wrote are not read by the system manager: "
-            + (detail[0] if detail else f"exit {result.code}")
-        )
+    try:
+        result = h.run("systemctl", "daemon-reload")
+        if result.ok:
+            return
+        why = errors.oneline(result.err.strip()) or f"exit {result.code}"
+    except errors.GuardenError as exc:
+        why = exc.message
+    h.warn(
+        "systemctl daemon-reload did not succeed, so the units this phase "
+        f"wrote are not read by the system manager: {why}"
+    )
 
 
 _INDEX_REFRESHED = False
@@ -742,7 +746,7 @@ def _ensure_index(row: dict | None) -> None:
             f"mirror has moved past",
             errors.REJECTED_INPUT,
         )
-    result = h.run(*argv)
+    result = h.run(*argv, limit=tool.LONG_LIMIT)
     if result.ok:
         _INDEX_REFRESHED = True
         return
@@ -976,10 +980,12 @@ def _cleanup_unit() -> str:
     The list is globbed when the unit runs, not rendered from the host's
     configurations when the unit is written, so a configuration created
     later needs no re-render to be cleaned. Each cleanup takes the snapshots
-    lock; a failure in one does not stop the rest and does not vanish — the
-    loop continues to the last configuration and exits nonzero, so the unit
-    reports failed with every configuration attempted. The lock is the reason
-    the unit exists at all: spec 8.5, snapper takes none that `snapper
+    lock and waits up to 900 s for it; `flock` then exits 75. A failure in one
+    does not stop the rest and does not vanish: the loop names the
+    configuration, the algorithm and the exit code, continues to the last
+    configuration and exits nonzero. The time limit frees the lock when snapper
+    hangs, because everything else that takes it waits without one. The lock is
+    the reason the unit exists at all: spec 8.5, snapper takes none that `snapper
     modify` participates in and its cleaner reuses one reference to the
     snapshot list across its passes.
     """
@@ -993,14 +999,18 @@ def _cleanup_unit() -> str:
             "",
             "[Service]",
             "Type=oneshot",
+            "TimeoutStartSec=2h",
             "Environment=HOME=/root",
-            "# No space pass: snapper cleanup space crashes (139) in measured setups.",
+            "# No space pass: snapper 0.10.6 has no space cleanup algorithm (number,",
+            "# timeline, empty-pre-post, all); the unknown name crashes snapper (139).",
             "ExecStart=/bin/sh -c 'rc=0; for f in /etc/snapper/configs/*; do "
             "[ -f \"$$f\" ] || continue; cfg=\"$${f##*/}\"; "
             "echo \"guarden-snapper-cleanup: $$cfg\"; "
             "for algo in number timeline; do "
-            "flock -w 30 /run/guarden/locks/snapshots.lock "
-            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || rc=1; done; done; exit $$rc'",
+            "flock -w 900 -E 75 /run/guarden/locks/snapshots.lock "
+            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || { "
+            "echo \"error: guarden-snapper-cleanup: $$cfg $$algo: exited $$? "
+            "(75: no lock within 900s)\" >&2; rc=1; }; done; done; exit $$rc'",
         ]
     ) + "\n"
 
@@ -1059,7 +1069,7 @@ def _conversion_step() -> None:
         h.error("/boot is not on ext4: /boot shares the filesystem that becomes btrfs "
                 "and the next boot would not find a kernel")
         return
-    result = h.run(str(_conversion_script()), "--apply", "--yes")
+    result = h.run(str(_conversion_script()), "--apply", "--yes", limit=tool.LONG_LIMIT)
     if result.code == 75:
         h.error("the root filesystem conversion is staged: reboot now and run "
                 f"`soil storage --apply` again; the marker is {_conversion_marker()}")
@@ -1082,7 +1092,7 @@ def _finish_conversion() -> None:
     """
     if not _btrfs_layout_holds():
         return
-    result = h.run(str(_conversion_script()), "--apply", "--yes")
+    result = h.run(str(_conversion_script()), "--apply", "--yes", limit=tool.LONG_LIMIT)
     if result.code == 0:
         return
     reason = result.err.strip().splitlines()
@@ -1148,7 +1158,8 @@ def storage_items(family: str | None = None) -> list[Item]:
             _template("guarden-snapper-cleanup.timer"),
         ),
         Item(
-            "the snapper cleanup oneshot takes the snapshots lock, once per configuration",
+            "the snapper cleanup oneshot takes the snapshots lock, "
+            "once per configuration and algorithm",
             lambda: _cleanup_unit_holds(),
             lambda: h.write_file(
                 hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service"),

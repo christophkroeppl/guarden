@@ -84,9 +84,11 @@ def _curl(url: str, method: str, body: str | None) -> tool.Result:
     )
     if body is not None:
         config_file += f"data = {json.dumps(body)}\n"
-    return tool.call(
-        ["curl", "--silent", "--show-error", "--fail", "--config", "-"], stdin=config_file
-    )
+    argv = ["curl", "--silent", "--show-error", "--fail", "--config", "-"]
+    try:
+        return tool.call(argv, stdin=config_file)
+    except errors.GuardenError as exc:
+        return tool.Result(tuple(argv), 1, "", exc.message)
 
 
 def _policy_body(policy: dict) -> str:
