@@ -69,10 +69,31 @@ class ToolTest(unittest.TestCase):
         inner = tool.call(["sh", "-c", "ps -o sid= -p $$"], limit=None)
         self.assertEqual(int(inner.stdout), os.getsid(0))
 
-    def test_soil_reads_a_hang_as_a_failed_tool(self):
-        result = hosttool.run("sleep", "60", limit=1)
-        self.assertFalse(result.ok)
-        self.assertEqual(result.err, "sleep 60 did not answer within 1 s and was ended")
+    def test_a_hang_is_no_answer_to_a_question_soil_asks(self):
+        with self.assertRaises(errors.GuardenError) as caught:
+            hosttool.run("sleep", "60", limit=1)
+        self.assertEqual(caught.exception.message,
+                         "sleep 60 did not answer within 1 s and was ended")
+
+    def test_a_second_interrupt_does_not_save_the_command(self):
+        named = self.root / "pids"
+        waits = []
+
+        def wait(process, timeout=None, real=subprocess.Popen.wait):
+            waits.append(timeout)
+            if len(waits) == 1:
+                raise KeyboardInterrupt
+            return real(process, timeout)
+
+        def interrupted(process, *_args, **_kwargs):
+            pids(named)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(subprocess.Popen, "communicate", interrupted), \
+             mock.patch.object(subprocess.Popen, "wait", wait):
+            with self.assertRaises(KeyboardInterrupt):
+                tool.call(["sh", "-c", STUBBORN, str(named)])
+        self.assertEqual([pid for pid in pids(named) if not gone(pid)], [])
 
     def test_the_command_is_named_without_the_account_change_around_it(self):
         argv = tool.runuser_as("guarden", "podman", "pull", "x=y")

@@ -31,7 +31,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import errors, paths, tool
+from guarden import paths, tool
 
 PREFIX = Path(os.environ.get("GUARDEN_PREFIX", "/"))
 
@@ -105,6 +105,8 @@ class Result:
 def run(*argv: str, limit: float = tool.LIMIT) -> Result:
     """A tool that may be absent, and that has `limit` seconds to answer.
 
+    No answer in that time is not a no: it raises, so nothing is converged on it.
+
     **A missing tool is a host that is not in the assumed state, not a crash.**
     `subprocess.run` raises `FileNotFoundError` when the executable is not there,
     and that traceback reached the operator's terminal on the golden VM, where
@@ -118,8 +120,6 @@ def run(*argv: str, limit: float = tool.LIMIT) -> Result:
         done = tool.execute(
             argv, limit, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
         )
-    except errors.GuardenError as exc:
-        return Result(tuple(argv), 124, "", exc.message)
     except OSError as exc:
         return Result(tuple(argv), 127, "", f"{argv[0]} is not installed ({exc.strerror})")
     return Result(tuple(argv), done.returncode, done.stdout, done.stderr)

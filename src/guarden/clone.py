@@ -511,7 +511,10 @@ def _run_container(
     try:
         _wait_for_engine(source.name, container)
     except BaseException:
-        _remove_container(source, container)
+        try:
+            _remove_container(source, container)
+        except errors.GuardenError as exc:
+            sys.stderr.write(errors.warn(exc.message) + "\n")
         raise
 
 
@@ -553,7 +556,6 @@ def _wait_for_engine(account: str, container: str) -> None:
         ready = tool.call(
             tool.runuser_as(account, "podman", "exec", container, "pg_isready", "-U", PSQL_USER),
             cwd="/tmp",
-            bounded=f"{ENGINE} in {container}",
         )
         if ready.ok:
             return
@@ -561,7 +563,6 @@ def _wait_for_engine(account: str, container: str) -> None:
             tool.runuser_as(account, "podman", "inspect", container, "--format",
                             "{{.State.Status}} {{.State.ExitCode}}"),
             cwd="/tmp",
-            bounded=f"podman of {account}",
         )
         if state.ok and state.stdout.split()[:1] == ["exited"]:
             break
@@ -599,10 +600,7 @@ def _remove_container(source: Service, container: str) -> None:
     container holds the clone open and its removal would fail.
     """
     for verb in ("stop", "rm"):
-        try:
-            tool.call(tool.runuser_as(source.name, "podman", verb, container), cwd="/tmp")
-        except errors.GuardenError as exc:
-            sys.stderr.write(errors.warn(f"{container} was not removed: {exc.message}") + "\n")
+        tool.call(tool.runuser_as(source.name, "podman", verb, container), cwd="/tmp")
 
 
 

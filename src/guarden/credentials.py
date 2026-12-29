@@ -198,8 +198,9 @@ def plant(service: str, key: str, stored: str) -> Path:
         notes = []
         try:
             _restore_blob(service, key, previous, blob)
-            notes.append(f"{blob} holds the value it held before")
-        except Exception as undo:
+            notes.append(f"{blob} holds the value it held before" if previous is not None
+                         else f"{blob} is not there, as before")
+        except BaseException as undo:
             notes.append(f"{blob} could NOT be put back ({_why(undo)}), so it holds the value "
                          f"that was typed")
         else:
@@ -209,7 +210,7 @@ def plant(service: str, key: str, stored: str) -> Path:
                         owner.rotate(service, key, previous, decision)
                     elif hasattr(owner, "forget"):
                         owner.forget(service, key, decision)
-                except Exception as undo:
+                except BaseException as undo:
                     notes.append(f"the rollback could not restore the login: {_why(undo)}")
         raise errors.GuardenError(
             f"{service}: {key} was not rotated: {_why(exc)}; {'; '.join(notes)}",

@@ -1703,12 +1703,14 @@ def _build_declared(
         except errors.GuardenError:
             for image in retagged:
                 before = previous.get(image)
-                if before:
-                    tool.call(
-                        tool.runuser_as(service, "podman", "tag", before, image), cwd=home
-                    )
-                else:
-                    tool.call(tool.runuser_as(service, "podman", "rmi", image), cwd=home)
+                undo = ("tag", before, image) if before else ("rmi", image)
+                try:
+                    tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
+                except (errors.GuardenError, OSError) as exc:
+                    sys.stderr.write(errors.warn(
+                        f"build {service}: {image} could not be put back: "
+                        f"{errors.oneline(str(exc))}"
+                    ) + "\n")
             raise
     finally:
         drop_scratch()

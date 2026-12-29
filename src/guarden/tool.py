@@ -89,9 +89,14 @@ def _told_to_stop() -> Iterator[None]:
 def _end(process: subprocess.Popen) -> None:
     """The whole process group, asked and then killed. What even that does not end, a
     process stuck in the kernel, is left behind: the caller's lock is worth more."""
-    for number in (signal.SIGTERM, signal.SIGKILL):
+    try:
         with suppress(OSError):
-            os.killpg(process.pid, number)
+            os.killpg(process.pid, signal.SIGTERM)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=KILL_AFTER)
+    finally:
+        with suppress(OSError):
+            os.killpg(process.pid, signal.SIGKILL)
         with suppress(subprocess.TimeoutExpired):
             process.wait(timeout=KILL_AFTER)
     for stream in (process.stdin, process.stdout, process.stderr):
