@@ -44,6 +44,7 @@ import io
 import os
 import re
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -500,7 +501,7 @@ def _run_container(
         argv.extend(["--userns", pin])
     argv.extend(_environment(unit))
     argv.append(image)
-    result = tool.call(argv, cwd="/tmp")
+    result = tool.call(argv, cwd="/tmp", limit=tool.LONG_LIMIT)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -552,6 +553,7 @@ def _wait_for_engine(account: str, container: str) -> None:
         ready = tool.call(
             tool.runuser_as(account, "podman", "exec", container, "pg_isready", "-U", PSQL_USER),
             cwd="/tmp",
+            bounded=f"{ENGINE} in {container}",
         )
         if ready.ok:
             return
@@ -559,6 +561,7 @@ def _wait_for_engine(account: str, container: str) -> None:
             tool.runuser_as(account, "podman", "inspect", container, "--format",
                             "{{.State.Status}} {{.State.ExitCode}}"),
             cwd="/tmp",
+            bounded=f"podman of {account}",
         )
         if state.ok and state.stdout.split()[:1] == ["exited"]:
             break
@@ -596,7 +599,10 @@ def _remove_container(source: Service, container: str) -> None:
     container holds the clone open and its removal would fail.
     """
     for verb in ("stop", "rm"):
-        tool.call(tool.runuser_as(source.name, "podman", verb, container), cwd="/tmp")
+        try:
+            tool.call(tool.runuser_as(source.name, "podman", verb, container), cwd="/tmp")
+        except errors.GuardenError as exc:
+            sys.stderr.write(errors.warn(f"{container} was not removed: {exc.message}") + "\n")
 
 
 
@@ -675,10 +681,11 @@ def _pg_dump(
 
     def pour(stream: BinaryIO) -> None:
         nonlocal size
-        producer = subprocess.Popen(argv, stdout=stream, stderr=subprocess.PIPE, cwd="/tmp")
-        _, err = producer.communicate()
-        if producer.returncode != 0:
-            detail = errors.oneline(err.decode(errors="replace").strip())
+        done = tool.execute(
+            argv, tool.LONG_LIMIT, stdout=stream, stderr=subprocess.PIPE, cwd="/tmp"
+        )
+        if done.returncode != 0:
+            detail = errors.oneline(done.stderr.decode(errors="replace").strip())
             raise errors.GuardenError(
                 f"{ENGINE} could not dump the database {database} of {container}"
                 + (f": {detail}" if detail else ""),
@@ -943,13 +950,13 @@ def _restore(service: Service, container: str, database: str, dump: BinaryIO) ->
         "-f",
         "-",
     )
-    producer = subprocess.Popen(
-        argv, stdin=dump, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd="/tmp"
+    done = tool.execute(
+        argv, tool.LONG_LIMIT, stdin=dump, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd="/tmp",
     )
-    out, err = producer.communicate()
-    if producer.returncode != 0:
+    if done.returncode != 0:
         detail = errors.oneline(
-            err.decode(errors="replace").strip() or out.decode(errors="replace").strip()
+            (done.stderr.strip() or done.stdout.strip()).decode(errors="replace")
         )
         raise errors.GuardenError(
             f"{ENGINE} refused the dump into the database {database} of {service.name}"

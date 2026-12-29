@@ -394,6 +394,27 @@ def drop(c):
             ev(text))
 
 
+HANG = """
+from guarden import conf, errors, tool
+try:
+    with conf.lock("creds"):
+        tool.run(tool.runuser_as("shop-staging", "sh", "-c", "sleep 4242 & sleep 4242"), limit=2)
+except errors.GuardenError as exc:
+    print(exc.message)
+"""
+
+
+def hang(c):
+    rc, out, err = c.vm.run(["python3", "-c", HANG], timeout=60)
+    c.check("a service's command that hangs is one error line",
+            rc == 0 and "sleep 4242 did not answer within 2 s" in out
+            and len(out.splitlines()) == 1 and not err, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["pgrep", "-af", "sleep 4242"], timeout=30)
+    c.check("nothing the hanging command started is left", rc == 1, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "secret", "set", "shop-staging", "AFTER_HANG"],
+      "the lock is free: the next verb that takes it works", input="value\n", timeout=60)
+
+
 STEPS = [
     ("setup install and grant", setup),
     ("3.1 staging poke and snapshot A", staging),
@@ -403,4 +424,5 @@ STEPS = [
     ("3.6 drop previews over ssh", drop),
     ("3.5 pin A survives cleanup", pin_cleanup),
     ("3.5 rollback staging to snapshot A", rollback),
+    ("3.7 a hanging command frees its lock", hang),
 ]

@@ -93,7 +93,8 @@ def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
             f"`stakes list` names the snapshots this host holds",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"])
+    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"],
+                       limit=None)
     if not result.ok:
         raise errors.GuardenError(
             f"the configuration {config} could not be read, so whether {snapshot} exists is "

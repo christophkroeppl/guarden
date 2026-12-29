@@ -785,7 +785,7 @@ def _template_nonroot_uid(template_dir: Path) -> tuple[int, int] | None:
         reference = image.strip()
         result = tool.call(["podman", "image", "inspect", reference])
         if not result.ok:
-            result = tool.call(["podman", "pull", reference])
+            result = tool.call(["podman", "pull", reference], limit=tool.LONG_LIMIT)
             if not result.ok:
                 continue
             result = tool.call(["podman", "image", "inspect", reference])
@@ -1727,8 +1727,8 @@ def _reap_staging(parent: Path) -> None:
 
     **The pid check is about the creator and proves nothing about who is reading
     the tree.** The reader is not the run: `units.render_units` runs `loom` under
-    `runuser`, from `tool.call`'s bare `subprocess.run` — no `start_new_session`,
-    no timeout, nothing tying the child's life to the parent's — so a mutator
+    `runuser`, in a session of its own and with nothing tying its life to a
+    parent that cannot end it any more — so a mutator
     SIGKILLed mid-render (the OOM killer is the realistic one; it takes the
     parent and leaves the child) leaves that `loom` orphaned and still reading a
     tree whose creator pid no longer answers, and the next run to stage from
@@ -2817,7 +2817,10 @@ def _podman(name: str, record, *argv: str):
     second call site cannot miss the scrub."""
     home = paths.service_home(name)
     try:
-        return tool.call(tool.runuser_as(name, "podman", *argv), cwd=home)
+        return tool.call(
+            tool.runuser_as(name, "podman", *argv), cwd=home,
+            limit=tool.LONG_LIMIT if argv[0] == "pull" else tool.LIMIT,
+        )
     except errors.GuardenError as exc:
         raise errors.GuardenError(f"{name}: {exc.message}", exc.code) from None
 
@@ -3234,7 +3237,9 @@ def _unit(name: str, verb: str, unit: str) -> None:
     the desired state. For a start it would be a failure, but start reloads the
     manager first, so this case does not occur there.
     """
-    result = tool.call(["systemctl", "--user", "--machine", f"{name}@", verb, unit])
+    result = tool.call(
+        ["systemctl", "--user", "--machine", f"{name}@", verb, unit], limit=tool.LONG_LIMIT
+    )
     if result.returncode == 0:
         return
     if result.returncode == 5 and verb == "stop":

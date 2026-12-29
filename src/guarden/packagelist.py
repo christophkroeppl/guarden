@@ -45,9 +45,10 @@ separately, each under its own SHA256 check.
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tomllib
 from pathlib import Path
+
+from guarden import tool
 
 LIST_NAME = "packages.toml"
 
@@ -151,8 +152,8 @@ def detect_family(known: set[str]) -> str:
             family = _LIKE_TO_FAMILY.get(token.strip().lower())
             if family in known:
                 return family
-    for family, tool in _QUERY_TOOLS.items():
-        if family in known and shutil.which(tool):
+    for family, query in _QUERY_TOOLS.items():
+        if family in known and shutil.which(query):
             return family
     raise UnknownFamily(
         "no package family for this host: "
@@ -238,7 +239,7 @@ def is_installed(package: str, row: dict | None = None) -> bool:
     if not argv:
         return False
     answer = str(family_row.get("installed", ""))
-    result = subprocess.run([*argv, package], capture_output=True, text=True, check=False)
+    result = tool.call([*argv, package])
     if result.returncode != 0:
         return False
     return not answer or result.stdout.strip() == answer

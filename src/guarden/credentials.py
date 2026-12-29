@@ -426,7 +426,7 @@ def ask_materialiser(service: str, key: str, blob: Path) -> None:
             + "\n"
         )
         return
-    result = tool.call(["systemctl", "start", BOOT_UNIT])
+    result = tool.call(["systemctl", "start", BOOT_UNIT], limit=tool.LONG_LIMIT)
     if result.ok:
         return
     detail = result.stderr.strip() or result.stdout.strip()

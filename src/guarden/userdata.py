@@ -41,7 +41,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from guarden import packagelist, paths
+from guarden import errors, packagelist, paths, tool
 
 GOLDEN_VM = "golden-vm"
 VPS = "vps"
@@ -118,15 +118,8 @@ def own_branch() -> str:
 
     checkout = Path(__file__).resolve().parent.parent.parent
     try:
-        import subprocess
-
-        done = subprocess.run(
-            ["git", "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except OSError:
+        done = tool.call(["git", "-C", str(checkout), "rev-parse", "--abbrev-ref", "HEAD"])
+    except (OSError, errors.GuardenError):
         return _FALLBACK_BRANCH
     branch = done.stdout.strip()
     if done.returncode != 0 or not branch or branch == "HEAD":

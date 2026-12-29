@@ -22,15 +22,25 @@ from __future__ import annotations
 import logging
 import os
 import pwd
+import signal
 import subprocess
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from guarden import errors, paths
 
 log = logging.getLogger("guarden")
 
+# In seconds. A command nobody named a limit for has LIMIT, so none runs for ever.
+# LONG_LIMIT is for what moves an operator's data or fetches over the network.
 ANSWER_LIMIT = 60
+LIMIT = 600
+LONG_LIMIT = 6 * 60 * 60
+KILL_AFTER = 5
 
 
 @dataclass(frozen=True)
@@ -45,52 +55,107 @@ class Result:
         return self.returncode == 0
 
 
-def _unanswered(asked: str) -> errors.GuardenError:
-    return errors.GuardenError(
-        f"{asked} did not answer within {ANSWER_LIMIT} s, or was killed",
-        errors.HOST_NOT_AS_ASSUMED,
-    )
+def _asked(argv: Sequence[str]) -> str:
+    """The command as a diagnostic names it, without the `runuser_as` around it."""
+    words = list(argv)
+    if words[0] == "runuser" and "env" in words:
+        words = words[words.index("env"):]
+        words = words[words.index("--") + 1:]
+        while len(words) > 1 and "=" in words[0]:
+            words.pop(0)
+    return errors.oneline(" ".join(words))[:160]
+
+
+@contextmanager
+def _told_to_stop() -> Iterator[None]:
+    """A SIGTERM or a hangup raises here: the command has a session of its own, so
+    nothing else would end it with guarden."""
+
+    def leave(number: int, _frame: Any) -> None:
+        raise SystemExit(128 + number)
+
+    held = {}
+    if threading.current_thread() is threading.main_thread():
+        for number in (signal.SIGTERM, signal.SIGHUP):
+            if signal.getsignal(number) is signal.SIG_DFL:
+                held[number] = signal.signal(number, leave)
+    try:
+        yield
+    finally:
+        for number, handler in held.items():
+            signal.signal(number, handler)
+
+
+def _end(process: subprocess.Popen) -> None:
+    """The whole process group, asked and then killed. What even that does not end, a
+    process stuck in the kernel, is left behind: the caller's lock is worth more."""
+    for number in (signal.SIGTERM, signal.SIGKILL):
+        with suppress(OSError):
+            os.killpg(process.pid, number)
+        with suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=KILL_AFTER)
+    for stream in (process.stdin, process.stdout, process.stderr):
+        if stream is not None:
+            with suppress(OSError):
+                stream.close()
+
+
+def execute(argv: Sequence[str], limit: float | None, send: Any = None, asked: str = "",
+            **popen: Any) -> subprocess.CompletedProcess:
+    """`subprocess.run` whose limit reaches every process the command started.
+
+    `limit=None` is for a command that asks at the terminal and for guarden's own
+    programs behind `sudo`: each of those limits what it runs, and only root could end
+    it. It stays in this session, which is where sudo looks for its ticket.
+    """
+    log.debug("ran: %s", " ".join(argv))
+    if limit is None:
+        return subprocess.run(argv, input=send, check=False, **popen)
+    if send is not None:
+        popen["stdin"] = subprocess.PIPE
+    with _told_to_stop():
+        process = subprocess.Popen(argv, start_new_session=True, **popen)
+        try:
+            out, err = process.communicate(send, timeout=limit)
+        except subprocess.TimeoutExpired:
+            _end(process)
+            raise errors.GuardenError(
+                f"{asked or _asked(argv)} did not answer within {limit:g} s and was ended",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
+        except BaseException:
+            if process.returncode is None:
+                _end(process)
+            raise
+    return subprocess.CompletedProcess(argv, process.returncode, out, err)
 
 
 def call(argv: list[str] | tuple[str, ...], stdin: str | None = None,
          cwd: str | Path | None = None, bounded: str = "",
-         pass_fds: tuple[int, ...] = ()) -> Result:
-    """Run a tool and hand back what it answered.
+         pass_fds: tuple[int, ...] = (), limit: float | None = LIMIT) -> Result:
+    """Run a tool and hand back what it answered. No answer within `limit` is exit `1`.
 
-    `bounded` names what is asked, for a call made while a lock is held: one that
-    does not answer in `ANSWER_LIMIT` seconds is exit `1` instead of a lock nobody
-    gets. coreutils' `timeout` and not `subprocess`' own: that one kills `runuser`
-    alone, and the command it started would live on. `subprocess`' own comes after it,
-    for a child that left the process group and still holds the output open.
+    `bounded` names what is asked, for a call that is short on every host and is made
+    while a lock is held: it has `ANSWER_LIMIT` seconds.
     """
-    log.debug("ran: %s", " ".join(argv))
-    limit = ["timeout", "--kill-after=5", str(ANSWER_LIMIT)] if bounded else []
     try:
-        finished = subprocess.run(
-            [*limit, *argv],
-            input=stdin,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            check=False,
-            cwd=cwd,
-            timeout=ANSWER_LIMIT + 15 if bounded else None,
-            pass_fds=pass_fds,
+        finished = execute(
+            argv, ANSWER_LIMIT if bounded else limit, stdin, bounded,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            cwd=cwd, pass_fds=pass_fds,
         )
-    except subprocess.TimeoutExpired:
-        raise _unanswered(bounded) from None
     except UnicodeDecodeError as exc:
         raise errors.GuardenError(
             f"{argv[0]} printed output that is not UTF-8: {errors.oneline(str(exc))}"
         ) from None
-    if bounded and finished.returncode in (124, 137, -9):
-        raise _unanswered(bounded)
+    if bounded and finished.returncode in (137, -9):
+        raise errors.GuardenError(f"{bounded} was killed", errors.HOST_NOT_AS_ASSUMED)
     return Result(tuple(argv), finished.returncode, finished.stdout, finished.stderr)
 
 
 def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
         cwd: str | Path | None = None, bounded: str = "",
-        pass_fds: tuple[int, ...] = ()) -> Result:
+        pass_fds: tuple[int, ...] = (), limit: float | None = LIMIT) -> Result:
     """Run a tool whose success the caller assumes. A failure is exit `1`.
 
     `stdin` is for the one tool that takes a value on a pipe rather than an
@@ -104,7 +169,7 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
 
     `pass_fds` is for a tool given a `/proc/self/fd/<n>` path (`servicetree`).
     """
-    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded, pass_fds=pass_fds)
+    result = call(argv, stdin=stdin, cwd=cwd, bounded=bounded, pass_fds=pass_fds, limit=limit)
     if not result.ok:
         detail = result.stderr.strip() or result.stdout.strip()
         raise errors.GuardenError(

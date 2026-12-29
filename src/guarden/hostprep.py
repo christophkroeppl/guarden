@@ -55,6 +55,7 @@ from guarden import (
     ssh,
     sudoers,
     swap,
+    tool,
     users,
     volumes,
     zram,
@@ -307,7 +308,7 @@ def _fetch_artefact(name: str, fetched: Path, version: str, pin: dict[str, str])
     attempt = 0
     while True:
         attempt += 1
-        result = h.run(*argv)
+        result = h.run(*argv, limit=tool.LONG_LIMIT)
         if result.ok:
             return
         if result.code not in _TRANSIENT_CURL_CODES or attempt >= _FETCH_ATTEMPTS:
@@ -602,7 +603,7 @@ def _install_packages(packages: Iterable[str], row: dict | None = None) -> None:
     """
     _ensure_index(row)
     for package in packages:
-        h.run_or_die(*packagelist.install_argv([package], row))
+        h.run_or_die(*packagelist.install_argv([package], row), limit=tool.LONG_LIMIT)
 
 
 def _remove_packages(packages: Iterable[str], row: dict) -> None:
@@ -614,7 +615,7 @@ def _remove_packages(packages: Iterable[str], row: dict) -> None:
     """
     for package in packages:
         if _installed(package, row):
-            h.run_or_die(*packagelist.remove_argv([package], row))
+            h.run_or_die(*packagelist.remove_argv([package], row), limit=tool.LONG_LIMIT)
 
 
 def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | None:
@@ -741,7 +742,7 @@ def _ensure_index(row: dict | None) -> None:
             f"mirror has moved past",
             errors.REJECTED_INPUT,
         )
-    result = h.run(*argv)
+    result = h.run(*argv, limit=tool.LONG_LIMIT)
     if result.ok:
         _INDEX_REFRESHED = True
         return
@@ -1048,7 +1049,7 @@ def _conversion_step() -> None:
         h.error("/boot is not on ext4: /boot shares the filesystem that becomes btrfs "
                 "and the next boot would not find a kernel")
         return
-    result = h.run(str(_conversion_script()), "--apply", "--yes")
+    result = h.run(str(_conversion_script()), "--apply", "--yes", limit=tool.LONG_LIMIT)
     if result.code == 75:
         h.error("the root filesystem conversion is staged: reboot now and run "
                 f"`soil storage --apply` again; the marker is {_conversion_marker()}")
@@ -1071,7 +1072,7 @@ def _finish_conversion() -> None:
     """
     if not _btrfs_layout_holds():
         return
-    result = h.run(str(_conversion_script()), "--apply", "--yes")
+    result = h.run(str(_conversion_script()), "--apply", "--yes", limit=tool.LONG_LIMIT)
     if result.code == 0:
         return
     reason = result.err.strip().splitlines()

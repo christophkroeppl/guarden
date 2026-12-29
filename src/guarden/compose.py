@@ -25,13 +25,12 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import errors, paths
+from guarden import errors, paths, tool
 from guarden import manifest as manifest_mod
 
 COMPOSE_REL = Path("compose.yaml")
@@ -948,12 +947,7 @@ def convert(path: Path) -> list[Translation]:
             argv.append(scratch if token == "{outdir}" else token)
         argv.append(str(path))
         try:
-            result = subprocess.run(  # noqa: S603 - an argv, never a shell
-                argv,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            result = tool.call(argv)
         except OSError as failure:
             raise errors.GuardenError(
                 f"the pinned podlet at {PODLET} could not be run: "

@@ -757,7 +757,7 @@ def _become_root(verb: str, words: list[str]) -> None:
     refresh = ["sudo", "-v"] if sys.stdin.isatty() else ["sudo", "-n", "-v"]
     for argv in (refresh, ["sudo", "-n", "-l", "--", *command]):
         try:
-            result = tool.call(argv)
+            result = tool.call(argv, limit=None)
         except OSError as exc:
             raise errors.GuardenError(
                 f"{verb} requires root: {argv[0]} could not be run: {exc.strerror}",
@@ -1674,7 +1674,9 @@ def _build_declared(
                 argv += ["--build-arg", f"{key}={value}"]
             argv.append(".")
             with servicetree.directory(context) as held:
-                result = tool.call(tool.runuser_as(service, "podman", *argv), cwd=held)
+                result = tool.call(
+                    tool.runuser_as(service, "podman", *argv), cwd=held, limit=tool.LONG_LIMIT
+                )
             if not result.ok:
                 detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
                 raise errors.GuardenError(
@@ -1737,7 +1739,7 @@ def _build_container(home: Path, app_dir: Path, service: str, container: str) ->
         ".",
     )
     with servicetree.directory(home) as held:
-        result = tool.call(podman, cwd=held)
+        result = tool.call(podman, cwd=held, limit=tool.LONG_LIMIT)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -2433,7 +2435,7 @@ def _converge_ingress() -> None:
     makes the rules stale, and `soil` re-reads `guarden.toml` and the module
     directory itself rather than trusting what this verb saw.
     """
-    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"])
+    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"], limit=None)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
