@@ -669,9 +669,11 @@ def purge(c):
     c.check("purge after a killed rollback leaves no tree, clone, record, grant, pin or user",
             not left and user != 0, f"left={left} id_rc={user}")
     rc_sync, out_sync, err_sync = c.vm.run(["weedr", "pin", "sync"], timeout=300)
-    c.check("pin sync after the purge: rc=0 and not a word about the service",
-            rc_sync == 0 and STG not in out_sync + err_sync,
-            f"rc={rc_sync} {ev(out_sync, err_sync)}")
+    rc_again, out_again, err_again = c.vm.run(["weedr", "pin", "sync"], timeout=300)
+    c.check("pin sync after the purge releases the marks of its seeds, then never names it",
+            rc_sync == 0 and STG not in err_sync
+            and rc_again == 0 and STG not in out_again + err_again,
+            f"rc={rc_sync},{rc_again} {ev(out_sync, err_sync, out_again, err_again)}")
     c.check("purge destroys staging volumes (with payload) and snapper configs",
             rc == 0 and gone and f"{STG}-data" not in cfgs and f"{STG}-cache" not in cfgs
             and "destroyed every volume" in out,
