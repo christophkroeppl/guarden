@@ -26,7 +26,8 @@
 
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-runner=$GUARDEN_ROOT/tests/lxc.sh
+runner=$GUARDEN_FIXTURES/runner.sh
+cat "$GUARDEN_ROOT/tests/lxc.sh" "$GUARDEN_ROOT/tests/suites.sh" >"$runner"
 plan_sh=$GUARDEN_ROOT/tests/run_plan.sh
 
 [ -f "$runner" ] || _fail "the runner source is not in the machine at $runner"
@@ -303,7 +304,7 @@ assert_stderr_lacks "btrfs pool"
 
 # A checkout missing failure_messages.sh: the run is stopped by the file it
 # cannot name a failure without, before a flag or a machine.
-repo_no_messages=$(scratch_repo no-messages lxc.sh run_plan.sh aptlock.sh)
+repo_no_messages=$(scratch_repo no-messages lxc.sh suites.sh run_plan.sh aptlock.sh)
 lxc_child "$repo_no_messages" run t-any
 assert_exit 1
 assert_one_diagnostic "error:"
@@ -314,7 +315,7 @@ assert_stderr_lacks "btrfs pool"
 # refusal is the runner's own, and the usage arm still answers — which is the
 # property the tolerant source line exists for (the cleanup verbs must stay
 # reachable in a broken checkout).
-repo_no_plan=$(scratch_repo no-plan lxc.sh failure_messages.sh aptlock.sh)
+repo_no_plan=$(scratch_repo no-plan lxc.sh suites.sh failure_messages.sh aptlock.sh)
 lxc_child "$repo_no_plan" run t-any
 assert_exit 1
 assert_one_diagnostic "error:"
@@ -329,7 +330,7 @@ assert_one_diagnostic "usage:"
 # call: with /bin/false the storage show fails, the pool cannot be created, and
 # no machine can be cut. `--no-cache` parsed, or the message would be the
 # unknown-option one.
-repo_ok=$(scratch_repo ok lxc.sh run_plan.sh failure_messages.sh aptlock.sh probecut.sh)
+repo_ok=$(scratch_repo ok lxc.sh suites.sh run_plan.sh failure_messages.sh aptlock.sh probecut.sh)
 seed "$repo_ok/tests/t1-ok.sh" '# machine: shared'
 lxc_child "$repo_ok" run t1-ok --no-cache
 assert_exit 1

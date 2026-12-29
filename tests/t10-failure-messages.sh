@@ -102,7 +102,8 @@ unset SUITE_TIMEOUT
 # physical next line, which stripping would destroy — so prose quoting a pin
 # cannot break it, and a commented-out call cannot satisfy one; a trailing
 # `# …` naming a token would still count.
-runner=$GUARDEN_ROOT/tests/lxc.sh
+runner=$GUARDEN_FIXTURES/runner.sh
+cat "$GUARDEN_ROOT/tests/lxc.sh" "$GUARDEN_ROOT/tests/suites.sh" >"$runner"
 [ -f "$runner" ] || _fail "the runner source is not in the machine at $runner"
 calls=$(grep -vE '^[[:space:]]*#' "$runner" | grep -c '_failure_message "' || true)
 [ "$calls" = 2 ] || _fail "the runner has $calls _failure_message call sites; two is the set (the marker branch and the plain one)"
