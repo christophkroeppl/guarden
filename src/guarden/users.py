@@ -172,8 +172,8 @@ def ensure(name: str, home: Path, home_mode: int = 0o700) -> Identity:
     return Identity(
         uid=uid,
         gid=gid,
-        subuid=_require_range(name, paths.SUBUID),
-        subgid=_require_range(name, paths.SUBGID),
+        subuid=_require_range(name, uid, paths.SUBUID),
+        subgid=_require_range(name, uid, paths.SUBGID),
     )
 
 
@@ -239,10 +239,14 @@ def _enable_linger(name: str, uid: int) -> None:
     )
 
 
-def _require_range(name: str, path: Path) -> str:
-    """The range for this user, or exit `1` naming the service."""
+def _require_range(name: str, uid: int, path: Path) -> str:
+    """The range for this user, or exit `1` naming the service.
+
+    `subuid(5)` lets a line name its user by login or by uid, and both count.
+    """
+    itself = (name, str(uid))
     ranges = _subid_ranges(path)
-    own = [(first, count) for user, first, count in ranges if user == name]
+    own = [(first, count) for user, first, count in ranges if user in itself]
     if not own:
         raise errors.GuardenError(
             f"{name} has no subid range in {path}, so a container of its service could "
@@ -250,7 +254,7 @@ def _require_range(name: str, path: Path) -> str:
             errors.HOST_NOT_AS_ASSUMED,
         )
     for other, first, count in ranges:
-        if other == name:
+        if other in itself:
             continue
         for start, size in own:
             if _overlaps(start, size, first, count):

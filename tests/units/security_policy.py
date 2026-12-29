@@ -246,19 +246,27 @@ class SecurityPolicyTest(unittest.TestCase):
         ):
             with self.subTest(protects=protects):
                 path = ranges_file([f"app-staging:{own}", f"impostor:{other}"])
-                refused_with(self, lambda path=path: users._require_range("app-staging", path),
+                refused_with(self,
+                             lambda path=path: users._require_range("app-staging", 1001, path),
                              errors.HOST_NOT_AS_ASSUMED,
                              f"app-staging ({own}) and impostor ({other}) overlap")
         with self.subTest(protects="every line of a user counts"):
             path = ranges_file(["app-staging:100000:65536", "app-staging:300000:65536",
                                 "impostor:100000:65536", "impostor:500000:65536"])
-            refused_with(self, lambda: users._require_range("app-staging", path),
+            refused_with(self, lambda: users._require_range("app-staging", 1001, path),
+                         errors.HOST_NOT_AS_ASSUMED, "impostor (100000:65536) overlap")
+        with self.subTest(protects="a line may name the user by uid"):
+            path = ranges_file(["1001:100000:65536", "next:165536:65536"])
+            self.assertEqual(users._require_range("app-staging", 1001, path), "100000:65536")
+            path = ranges_file(["1001:100000:65536", "app-staging:165536:65536",
+                                "impostor:100000:65536"])
+            refused_with(self, lambda: users._require_range("app-staging", 1001, path),
                          errors.HOST_NOT_AS_ASSUMED, "impostor (100000:65536) overlap")
         with self.subTest(protects="adjacent and disjoint ranges accepted"):
             path = ranges_file(["app-staging:100000:65536", "next:165536:65536",
                                 "far:300000:65536", "empty:150000:0"])
-            self.assertEqual(users._require_range("app-staging", path), "100000:65536")
-            self.assertEqual(users._require_range("next", path), "165536:65536")
+            self.assertEqual(users._require_range("app-staging", 1001, path), "100000:65536")
+            self.assertEqual(users._require_range("next", 1002, path), "165536:65536")
         with self.subTest(protects="allocator skips a wide line covering the base"):
             path = ranges_file(["wide:90000:100000"])
             self.assertEqual(users.free_block(path), "231072-296607")
