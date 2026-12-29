@@ -1,7 +1,7 @@
 import io
 import tarfile
 
-from kit import R, ev, make_tree, podman_as, poke, setup_host, wait_body
+from kit import R, ev, image_id, info, make_tree, podman_as, poke, setup_host, wait_body
 
 S = {"n": 0}
 HOME = "/var/lib/guarden/services/"
@@ -99,23 +99,23 @@ def modes(c):
 
 def refusals(c):
     rows = [
-        ("compose cap_add", comp("    cap_add: [SYS_ADMIN]\n"), 1, "cap_add"),
-        ("compose mem_limit", comp("    mem_limit: 10m\n"), 1, "mem_limit"),
-        ("compose privileged", comp("    privileged: true\n"), 1, "privileged"),
-        ("compose pid host", comp("    pid: host\n"), 1, "pid"),
+        ("compose cap_add", comp("    cap_add: [SYS_ADMIN]\n"), 2, "cap_add"),
+        ("compose mem_limit", comp("    mem_limit: 10m\n"), 2, "mem_limit"),
+        ("compose privileged", comp("    privileged: true\n"), 2, "privileged"),
+        ("compose pid host", comp("    pid: host\n"), 2, "pid"),
         ("compose templated ports", comp('    ports: ["127.0.0.1:${PORT:-19069}:8069"]\n'),
-         1, "ports"),
-        ("compose undeclared volume", comp(volumes="      - nosuchvol:/data2\n"), 1, "nosuchvol"),
+         2, "ports"),
+        ("compose undeclared volume", comp(volumes="      - nosuchvol:/data2\n"), 2, "nosuchvol"),
         ("compose additional_contexts URL scheme",
          comp(build_extra='    build:\n      context: .\n'
                           '      additional_contexts: ["x=https://example.invalid/x"]\n'),
-         1, "additional_contexts"),
-        ("quadlet PodmanArgs", quad(unit_extra="PodmanArgs=--privileged\n"), 1, "PodmanArgs"),
+         2, "additional_contexts"),
+        ("quadlet PodmanArgs", quad(unit_extra="PodmanArgs=--privileged\n"), 2, "PodmanArgs"),
         ("quadlet UserNS spelling", quad(unit_extra="UserNS=keep-id:uid=10001,gid=10001\n"),
-         1, "UserNS"),
-        ("quadlet Memory cap", quad(unit_extra="Memory=1G\n"), 1, "Memory"),
+         2, "UserNS"),
+        ("quadlet Memory cap", quad(unit_extra="Memory=1G\n"), 2, "Memory"),
         ("quadlet host bind outside volumes",
-         quad(unit_extra="Volume=/var/lib/postgresql/data:/data2\n"), 1,
+         quad(unit_extra="Volume=/var/lib/postgresql/data:/data2\n"), 2,
          "/var/lib/postgresql/data"),
         ("manifest environment key", quad(manifest_extra="environment: []\n"), 2, "environment"),
         ("manifest weight key", quad(manifest_extra="weight: 5\n"), 2, "weight"),
@@ -143,7 +143,7 @@ def refusals(c):
          quad(manifest_old="dockerfile: Containerfile",
               manifest_new="dockerfile: ../../etc/Dockerfile"), 2, "Dockerfile"),
         ("both compose and quadlet", {**quad(), "compose.yaml": "services: {}\n"},
-         1, "compose"),
+         2, "compose"),
     ]
     for name, files, want_rc, word in rows:
         rc, out, err, _ = next_sha(c, "main", files)
@@ -151,11 +151,9 @@ def refusals(c):
                 f"rc={rc} word={word!r} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", comp("    network_mode: host\n"))
     c.check("refusal: compose network_mode host",
-            rc == 1 and "network_mode" in out + err,
-            f"rc={rc} {ev(out, err)}",
-            defect="#new: compose network_mode: host is replaced with a warning instead of "
-                   "refused (render.py:599; AGENTS.md refusal list names network_mode: host)"
-            if rc == 0 else None)
+            rc == 2 and "network_mode" in out + err, f"rc={rc} {ev(out, err)}")
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
+    c.check("every refusal left the running version serving", "version=v1" in text, ev(text))
     rc, out, err = symlink_tar(c)
     c.check("refusal: symlink tar member (representative)", rc == 2 and "link" in out + err,
             f"rc={rc} {ev(out, err)}")
@@ -175,18 +173,7 @@ def abuse(c):
     R(c, ["weedr", "project", "grant", "shop", S["pub"]], "re-grant shop key (control)",
       timeout=120)
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
-    symptom = rc == 1 and "unit source is ambiguous" in out + err
-    c.check("control: re-granted key poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#new: switching from compose back to quadlet leaves stale compose.yaml "
-                   "in the service home (_copy_source overlays at service.py:1491), so the "
-                   "start re-render fails ambiguous; stale file removed and poke retried"
-            if symptom else None)
-    if symptom:
-        R(c, f"rm -f {HOME}shop-staging/home/compose.yaml",
-          "remove stale compose.yaml from home (workaround)", timeout=60)
-        rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
-        c.check("control: re-granted poke rc=0 after stale source removed", rc == 0,
-                f"rc={rc} {ev(out, err)}")
+    c.check("control: re-granted key poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     for words in (["service", "purge", "shop-staging"],
                   ["port", "open", "shop-staging", "8333/tcp"],
                   ["secret", "set", "shop-staging", "API_TOKEN"]):
@@ -259,16 +246,46 @@ def abuse(c):
     bad_user = make_tree("shop-staging", "v3")
     bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
                                                                    "USER nosuchuser")
+    before = info(c, "shop-staging")
+    before_image = image_id(c, "shop-staging")
     rc, out, err, _ = next_sha(c, "main", bad_user)
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
     c.check("image USER nosuchuser refused rc=2 naming user",
             rc == 2 and "nosuchuser" in out + err, f"rc={rc} {ev(out, err)}")
     c.check("previous version still serves after USER refusal",
-            "version=v1" in text, ev(text),
-            defect="#new: USER probe refuses only at start, after stop+install+commit "
-                   "(service.py:2369), so the previous version is down; expected "
-                   "refusal before the stop"
-            if rc == 2 and "declares the user" in out + err else None)
+            "version=v1" in text and info(c, "shop-staging") == before,
+            f"before={before} after={info(c, 'shop-staging')} {ev(text)}")
+    c.check("the refused build left the :latest image alone",
+            image_id(c, "shop-staging") == before_image, ev(str(before_image)))
+    recipe = "FROM docker.io/library/alpine:3.20\\nUSER nosuchuser\\n"
+    context = f"{HOME}shop-staging/home/s6-prebuilt"
+    R(c, f"install -d -o shop-staging {context} && printf '{recipe}' > {context}/Containerfile",
+      "write a prebuilt image recipe", timeout=60)
+    rc, out, err = podman_as(c, "shop-staging", "build", "-t", "localhost/s6-bad:1", context)
+    c.must(rc == 0, f"prebuilt image rc={rc}: {ev(out, err)}")
+    unbuilt = make_tree("shop-staging", "v3")
+    manifest = unbuilt[".guarden/service.yml"]
+    start, stop = manifest.index("build:"), manifest.index("ports:")
+    unbuilt[".guarden/service.yml"] = manifest[:start] + manifest[stop:]
+    unbuilt[".guarden/quadlet/web.container"] = unbuilt[".guarden/quadlet/web.container"].replace(
+        "localhost/shop-web:latest", "localhost/s6-bad:1")
+    rc, out, err, _ = next_sha(c, "main", unbuilt)
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
+    c.check("unbuilt image with an unknown USER refused rc=2, previous version not restarted",
+            rc == 2 and "nosuchuser" in out + err and "version=v1" in text
+            and info(c, "shop-staging") == before,
+            f"rc={rc} before={before} after={info(c, 'shop-staging')} {ev(out, err, text)}")
+    split = make_tree("shop-staging", "v3", worker=True)
+    split[".guarden/quadlet/worker.container"] = (
+        "[Container]\nImage=localhost/s6-other:1\nExec=sleep infinity\n")
+    R(c, f"printf 'FROM docker.io/library/alpine:3.20\\nUSER 10002\\n' > {context}/Containerfile",
+      "write a second image recipe", timeout=60)
+    rc, out, err = podman_as(c, "shop-staging", "build", "-t", "localhost/s6-other:1", context)
+    c.must(rc == 0, f"second image rc={rc}: {ev(out, err)}")
+    rc, out, err, _ = next_sha(c, "main", split)
+    c.check("containers with two image users refused rc=2, previous version not restarted",
+            rc == 2 and "different users" in out + err and info(c, "shop-staging") == before,
+            f"rc={rc} before={before} after={info(c, 'shop-staging')} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
     c.check("restore poke after USER refusal rc=0, serving v1",
@@ -291,19 +308,8 @@ def abuse(c):
     control_files["src/version.txt"] = quad_files["src/version.txt"]
     control_files["src/serve.sh"] = quad_files["src/serve.sh"]
     rc, out, err, _ = next_sha(c, "main", control_files)
-    symptom_sw = rc == 1 and "unit source is ambiguous" in out + err
     c.check("control: compose poke with podlet present rc=0", rc == 0,
-            f"rc={rc} {ev(out, err)}",
-            defect="#new: switching from quadlet back to compose leaves stale "
-                   ".guarden/quadlet in the service home (_copy_source overlays at "
-                   "service.py:1491), so the start re-render fails ambiguous; stale "
-                   "dir removed and poke retried" if symptom_sw else None)
-    if symptom_sw:
-        R(c, f"rm -rf {HOME}shop-staging/home/.guarden/quadlet",
-          "remove stale quadlet dir from home (workaround)", timeout=60)
-        rc, out, err, _ = next_sha(c, "main", control_files)
-        c.check("control: compose poke rc=0 after stale source removed", rc == 0,
-                f"rc={rc} {ev(out, err)}")
+            f"rc={rc} {ev(out, err)}")
     units_dir = HOME + "shop-staging/home/.config/containers/systemd/"
     unit = c.vm.run(["cat", units_dir + "web.container"], timeout=30)[1]
     pod = c.vm.run(["cat", units_dir + "shop.pod"], timeout=30)[1]

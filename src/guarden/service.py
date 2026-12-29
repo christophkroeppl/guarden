@@ -42,6 +42,7 @@ import yaml
 from guarden import apps as apps_mod
 from guarden import basicauth as basicauth_mod
 from guarden import (
+    compose,
     conf,
     edges,
     errors,
@@ -520,6 +521,15 @@ def _create(
                     {path.name for path in (out / "units").glob("*.container")},
                     {path.name for path in (out / "units").glob("*.pod")},
                 )
+                rendered = _units_in(out / "units")
+            images_named = _images_of(resolved.name, rendered)
+            built = _built_images(directory, manifest, images_named)
+            refuse_image_users(
+                resolved.name,
+                existing,
+                rendered,
+                {stem: image for stem, image in images_named.items() if image not in built},
+            )
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
         return outcome, None
@@ -571,12 +581,21 @@ def _create(
     root_owner = (0, users.group_id(GUARDEN_GROUP))
 
     _make_tree(resolved.name, owner, resolved.escaped_ref)
-    _copy_source(tree, resolved.name, owner, manifest.config_files)
-
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
-    if manifest_path != base_manifest_path and manifest_path.is_file():
+    track_manifest = manifest_path != base_manifest_path and manifest_path.is_file()
+    copied = servicetree.files(tree, _excluded_from_source)
+    if track_manifest:
+        copied.add(manifest_mod.MANIFEST_REL)
+    own_home = tree == paths.service_home(resolved.name)
+    if not own_home:
+        _drop_stale_source(resolved.name, existing.app if existing is not None else "", copied)
+    _copy_source(tree, resolved.name, owner)
+
+    if track_manifest:
         home_manifest = paths.service_home(resolved.name) / ".guarden" / "service.yml"
         servicetree.copy(manifest_path, home_manifest, owner, from_anywhere=True)
+    if not own_home:
+        registry.save_source(resolved.name, copied)
     _resolve_home_manifests(paths.service_home(resolved.name), config.domain)
 
     with conf.lock("overrides"):
@@ -1506,7 +1525,28 @@ def _source_hash(directory: Path, config_files=()) -> str:
     return h.hexdigest()
 
 
-def _copy_source(directory: Path, name: str, owner: tuple[int, int], config_files=()) -> None:
+def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
+    """Take out of the home what an earlier deploy copied and this tree no longer ships.
+
+    What was copied is read from the root-owned list beside the registry entry, so a
+    file the service wrote itself stays. A home without a list was last deployed by a
+    guarden that kept none: there, only the places nothing but a unit source uses count.
+    """
+    home = paths.service_home(name)
+    held = registry.load_source(name)
+    if held is None:
+        root = paths.app_root(home, app)
+        guarden = root / ".guarden"
+        places = {root / compose.COMPOSE_REL}
+        if servicetree.is_directory(guarden):
+            places |= {guarden / relative for relative in servicetree.files(guarden)}
+        held = {place.relative_to(home) for place in places}
+    registry.save_source(name, held | copied)
+    for relative in sorted(held - copied):
+        servicetree.remove_file(home / relative, home)
+
+
+def _copy_source(directory: Path, name: str, owner: tuple[int, int]) -> None:
     """The repository's whole staged tree into a home.
 
     A repository ships either `compose.yaml` at its root or `.guarden/quadlet/`
@@ -2293,6 +2333,70 @@ def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
 ROOT_DECLARATIONS = frozenset({"", "0", "root"})
 
 
+def _units_in(directory: Path) -> dict[str, unitsource.Unit]:
+    return {
+        path.stem: unitsource.parse(path) for path in sorted(directory.glob("*.container"))
+    }
+
+
+def _images_of(name: str, declared: dict[str, unitsource.Unit]) -> dict[str, str]:
+    """The image each unit names, or the reference this service's build tags."""
+    return {
+        stem: (unit.one("Container", "Image") or "").strip() or images.reference_for(name)
+        for stem, unit in declared.items()
+    }
+
+
+def _built_images(
+    directory: Path, manifest: manifest_mod.Manifest, images_named: dict[str, str]
+) -> set[str]:
+    """The images this tree builds, which are not there to be read before the build."""
+    built = {entry.image for entry in manifest.build}
+    compose_file = directory / compose.COMPOSE_REL
+    if compose_file.is_file():
+        declared = compose.services(compose.document(compose_file), compose_file)
+        built |= {
+            images_named[stem]
+            for stem, body in declared.items()
+            if "build" in body and stem in images_named
+        }
+    return built
+
+
+def refuse_image_users(
+    name: str,
+    record,
+    declared: dict[str, unitsource.Unit],
+    images_named: dict[str, str],
+    candidates: dict[str, str] | None = None,
+) -> None:
+    """What a start would refuse about the images' users, asked while the old version runs.
+
+    `candidates` maps an image to the tag its build has just made. The answers are not
+    recorded: the start reads them from the image it runs.
+    """
+    candidates = candidates or {}
+    probed: dict[str, tuple[int, int]] = {}
+    answers = []
+    for stem, image in sorted(images_named.items()):
+        pair = None if image in candidates else record.answer_for(stem, image)
+        if pair is None:
+            if image not in probed:
+                tag = candidates.get(image, image)
+                try:
+                    probed[image] = probe_image(name, record, tag)
+                except errors.GuardenError as exc:
+                    raise errors.GuardenError(
+                        exc.message.replace(tag, image), exc.code
+                    ) from None
+            pair = probed[image]
+        answers.append((stem, image, pair))
+    pin = render.pin_of(answers)
+    if pin is not None:
+        for stem, unit in sorted(declared.items()):
+            render.refuse_pinned_user(unit, pin, f"{name}: the unit {stem}.container")
+
+
 def _is_root_declaration(declared: str) -> bool:
     """Whether `Config.User` declares container root, in any of its spellings."""
     return declared.partition(":")[0] in ROOT_DECLARATIONS
@@ -2308,14 +2412,7 @@ def _installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
     its own build tags (images.reference_for), which is the fallback the
     single-image probe gave the whole directory.
     """
-    found: dict[str, str] = {}
-    for path in sorted(units_dir(name, escaped_ref).glob("*.container")):
-        unit = unitsource.parse(path)
-        declared = unit.one("Container", "Image")
-        found[unit.stem()] = (
-            declared.strip() if declared and declared.strip() else images.reference_for(name)
-        )
-    return found
+    return _images_of(name, _units_in(units_dir(name, escaped_ref)))
 
 
 def _owner_plan(name: str, record, escaped_ref: str | None) -> list[str]:

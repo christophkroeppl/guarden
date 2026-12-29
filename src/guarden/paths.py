@@ -134,6 +134,11 @@ def registry(service: str) -> Path:
     return REGISTRY / f"{service}.toml"
 
 
+def registry_source(service: str) -> Path:
+    """The files guarden copied into the service's home, beside its registry entry."""
+    return REGISTRY / f"{service}.source"
+
+
 def service_tree(name: str) -> Path:
     return SERVICES / name
 

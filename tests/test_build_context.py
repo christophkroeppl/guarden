@@ -39,7 +39,7 @@ class BuildContextTest(unittest.TestCase):
             self.addCleanup(patched.stop)
 
     def build(self) -> list[str]:
-        return weedr._build_declared(self.home, self.home, "shop", [ENTRY])
+        return weedr._build_declared(self.home, self.home, "shop", [ENTRY], lambda _: None)
 
     def test_a_scratch_swapped_for_a_link_after_the_copy_is_refused(self) -> None:
         real = servicetree.copy

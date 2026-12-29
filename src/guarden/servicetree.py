@@ -271,6 +271,41 @@ def remove(path: Path) -> bool:
 
 
 @_one_line
+def files(path: Path, skip: Skip | None = None) -> set[Path]:
+    """Every file and link under a directory, by its path under it. `skip` is `copy`'s."""
+    with _parent(path, from_anywhere=True) as (parent, name):
+        top = _open_directory(parent, name, path)
+    with _closing(top):
+        return {
+            entry.relative
+            for entry in _walk(top, path, skip)
+            if not stat.S_ISDIR(entry.info.st_mode)
+        }
+
+
+@_one_line
+def remove_file(path: Path, top: Path) -> None:
+    """A file or a link, gone, with every directory below `top` that this leaves empty.
+
+    A directory at the path, or a link on the way to it, is the service's own doing:
+    the file is no longer there, and nothing is touched.
+    """
+    with suppress(FileNotFoundError, NotADirectoryError, Refused):
+        with _parent(path) as (parent, name):
+            info = _stat(parent, name)
+            if info is not None:
+                if stat.S_ISDIR(info.st_mode):
+                    return
+                os.unlink(name, dir_fd=parent)
+        for above in path.parents[: path.parents.index(top)]:
+            with _parent(above) as (parent, name):
+                try:
+                    os.rmdir(name, dir_fd=parent)
+                except OSError:
+                    return
+
+
+@_one_line
 def move(source: Path, target: Path) -> bool:
     """A directory renamed to a place whose parent exists. Whether there was one."""
     if not is_directory(source):

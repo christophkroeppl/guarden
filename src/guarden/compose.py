@@ -11,13 +11,10 @@ reason and named for what it is.
 
 The *translation* is podlet's, and it is **untrusted input rather than a finished
 unit** (spec 4). `loom` drives the pinned release, unprivileged, and then
-overwrites or removes every field the design has an opinion about. The
-`network_mode:` key is the one the spec says is replaced rather than refused —
-"`network_mode: host` that survived rendering would give a repository the host's
-whole network namespace" — so it is replaced with the `[network]` table's backend
-and reported as a `warning:`. Replacing it is as safe as refusing it, and
-refusing it would make a repository that asks for the host's network fail rather
-than render without it.
+overwrites or removes every field the design has an opinion about. A
+`network_mode:` that asks for the host's or another container's namespace is
+refused; any other value is replaced with the `[network]` table's backend and
+reported as a `warning:`.
 """
 
 from __future__ import annotations
@@ -64,6 +61,7 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "volumes_from": "any value",
     "use_api_socket": "any value",
     "storage_opt": "any value",
+    "network_mode": "host or container:",
 }
 
 SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -403,6 +401,8 @@ def refuse(body: dict[str, Any], container: str, path: Path, pod_name: str) -> N
         if key == "privileged" and not value:
             continue
         if key == "pid" and not str(value).strip():
+            continue
+        if key == "network_mode" and not re.match(r"\s*(host\s*$|container:)", str(value)):
             continue
         raise errors.GuardenError(
             f"the unit source {path}: the service {container!r} asks for {key}: "
