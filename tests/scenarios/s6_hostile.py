@@ -2,6 +2,7 @@ import io
 import tarfile
 
 from kit import (
+    IMAGE,
     R,
     cat,
     ev,
@@ -36,6 +37,12 @@ def quad(manifest_extra="", unit_extra="", manifest_old=None, manifest_new=None)
     if unit_extra:
         files[".guarden/quadlet/web.container"] += unit_extra
     return files
+
+
+def candidate_tags(c):
+    rc, out, err = podman_as(c, "shop-staging", "images", "--format", "{{.Repository}}:{{.Tag}}")
+    c.must(rc == 0 and "shop-web" in out, f"podman images rc={rc}: {ev(out, err)}")
+    return [tag for tag in out.split() if ":candidate-" in tag]
 
 
 def comp(service_extra="", volumes="      - data:/data\n", build_extra="", ports_line=""):
@@ -90,6 +97,7 @@ def setup(c):
     c.must(rc == 0, f"valid poke rc={rc}: {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
     c.must("version=v1" in text, f"valid service not serving: {ev(text)}")
+    c.check("a deploy leaves no candidate tag", candidate_tags(c) == [], str(candidate_tags(c)))
     R(c, ["weedr", "secret", "set", "shop-staging", "API_TOKEN"], "plant token for creds mode",
       input="tok-value-6\n", timeout=120)
 
@@ -349,7 +357,13 @@ def abuse(c):
                                                                    "USER nosuchuser")
     before = info(c, "shop-staging")
     before_image = image_id(c, "shop-staging")
+    killed, running = (f"localhost/shop-web:candidate-{pid}" for pid in (4194303, 1))
+    rc, out, err = podman_as(c, "shop-staging", "tag", IMAGE, killed, running)
+    c.must(rc == 0, f"plant candidate tags rc={rc}: {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", bad_user)
+    c.check("a failed build leaves no candidate tag, takes a killed build's, keeps a running one's",
+            candidate_tags(c) == [running], str(candidate_tags(c)))
+    podman_as(c, "shop-staging", "untag", running, running)
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
     c.check("image USER nosuchuser refused rc=2 naming user",
             rc == 2 and "nosuchuser" in out + err, f"rc={rc} {ev(out, err)}")
@@ -364,6 +378,20 @@ def abuse(c):
       "write a prebuilt image recipe", timeout=60)
     rc, out, err = podman_as(c, "shop-staging", "build", "-t", "localhost/s6-bad:1", context)
     c.must(rc == 0, f"prebuilt image rc={rc}: {ev(out, err)}")
+    podman_as(c, "shop-staging", "tag", "localhost/s6-bad:1", IMAGE)
+    rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-staging"], timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
+    c.check("restart onto an image with an unknown USER refused rc=2, service not stopped",
+            rc == 2 and "nosuchuser" in out + err and "version=v1" in text
+            and info(c, "shop-staging") == before,
+            f"rc={rc} before={before} after={info(c, 'shop-staging')} {ev(out, err, text)}")
+    podman_as(c, "shop-staging", "tag", before_image[1], IMAGE)
+    R(c, ["weedr", "service", "restart", "shop-staging"], "restart onto the good image",
+      timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
+    before = info(c, "shop-staging")
+    c.check("the service answers after the restart", "version=v1" in text and before[0],
+            ev(text, before[1]))
     unbuilt = make_tree("shop-staging", "v3")
     manifest = unbuilt[".guarden/service.yml"]
     start, stop = manifest.index("build:"), manifest.index("ports:")
@@ -391,6 +419,23 @@ def abuse(c):
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
     c.check("restore poke after USER refusal rc=0, serving v1",
             rc == 0 and "version=v1" in text, f"rc={rc} {ev(out, err, text)}")
+    dropped = make_tree("shop-staging", "v1")
+    dropped[".guarden/service.yml"] = dropped[".guarden/service.yml"].replace(
+        "bulk:\n  - chainstate\n", "")
+    dropped[".guarden/quadlet/web.container"] = dropped[
+        ".guarden/quadlet/web.container"].replace("Volume=chainstate:/bulk\n", "")
+    rc, out, err, _ = next_sha(c, "main", dropped)
+    text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
+    c.check("a manifest that drops a volume deploys", rc == 0 and "version=v1" in text,
+            f"rc={rc} {ev(out, err, text)}")
+    before = info(c, "shop-staging")
+    rc, out, err, _ = next_sha(c, "main", dropped)
+    c.check("the next poke of that tree does not restart the service",
+            rc == 0 and before[0] and info(c, "shop-staging") == before,
+            f"rc={rc} before={before} after={info(c, 'shop-staging')} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], timeout=120)
+    c.check("a purge still names the dropped volume",
+            rc == 1 and "bulk chainstate" in out and "terminal" in err, f"rc={rc} {ev(out, err)}")
     R(c, "mv /usr/lib/guarden/bin/podlet /tmp/podlet.aside", "hide pinned podlet", timeout=60)
     rc, out, err, _ = next_sha(c, "main", comp())
     c.check("compose poke without podlet refused naming podlet/packages",

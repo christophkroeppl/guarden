@@ -1279,7 +1279,8 @@ def _converged(
         return False
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
-    if declared != {volume.name: volume.kind for volume in record.volumes.values()}:
+    recorded = {volume.name: volume.kind for volume in record.volumes.values()}
+    if not declared.items() <= recorded.items():
         return False
     if any(
         not servicetree.is_directory(
