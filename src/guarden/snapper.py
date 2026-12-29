@@ -423,7 +423,7 @@ def end_daemon() -> None:
         if time.monotonic() > deadline:
             raise errors.GuardenError(
                 f"{DAEMON} did not end within {DAEMON_STOP_WAIT} s and still uses what "
-                f"it read before; run `systemctl restart {DAEMON}` and then the command again",
+                f"it read before; run `systemctl restart {DAEMON}`",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         time.sleep(0.2)
