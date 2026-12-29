@@ -512,19 +512,26 @@ def revoke(c):
 def purge(c):
     rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], input="", timeout=120)
     c.check("purge without terminal refused", rc == 1 and "needs a terminal" in out + err,
-            ev(out, err),
-            defect="#new: purge does not ask (empty line on a pipe proceeded)"
-            if rc == 0 else None)
+            ev(out, err))
     live = HOME + "shop-staging/state/data"
     rc_live, lst, lst_err = c.vm.run(["ls", "-a", live], timeout=30)
     c.check("volumes survive refused purge", rc_live == 0,
             f"ls {live} rc={rc_live}: {ev(lst, lst_err)}")
+    for answer, label in (("", "end of input"), ("yes\n", "yes")):
+        rc_a, out_a, err_a = c.vm.run(
+            ["script", "-qec", shlex.join(["weedr", "service", "purge", "shop-staging"]),
+             "/dev/null"], input=answer, timeout=300)
+        alive = c.vm.run(["test", "-e", live], timeout=30)[0]
+        c.check(f"purge answered with {label} refused rc=2, volumes survive",
+                rc_a == 2 and "error:" in out_a + err_a and alive == 0,
+                f"rc={rc_a} {ev(out_a, err_a)}")
     snap = c.vm.run("snapper --config shop-staging-data list 2>&1 | tail -n 8; "
                     "snapper list-configs 2>&1 | tail -n 8; "
                     f"ls -a {live}; test -d {live}/.snapshots && echo snapshots-present "
                     "|| echo snapshots-MISSING", timeout=120)[1]
     rc, out, err = c.vm.run(["script", "-qec", shlex.join(
-        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"], input="", timeout=300)
+        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"],
+        input="shop-staging\n", timeout=300)
     paths = (live, HOME + "shop-staging/bulk/chainstate", "/etc/snapper/configs/shop-staging-data")
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in paths)
     destroyed = rc == 0 and "destroyed every volume" in out + err and gone

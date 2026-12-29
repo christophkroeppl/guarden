@@ -6,7 +6,64 @@ export GUARDEN_PREFIX=/
 export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 export PYTHONPATH="$GUARDEN_ROOT/src"
 
-. "$GUARDEN_ROOT/tests/lib.sh"
+trap 'printf "error: failed at line %s: %s (exit %s)\n" "$LINENO" "$BASH_COMMAND" "$?" >&2' ERR
+
+captured=$(mktemp -d)
+GUARDEN_STDOUT=$captured/stdout
+GUARDEN_EXIT=0
+
+fail() {
+    printf 'error: %s\n' "$*" >&2
+    return 1
+}
+
+# Before `soil install --apply` there is no installed program to call.
+soil() { python3 -m guarden.soil "$@"; }
+weedr() { python3 -m guarden.weedr "$@"; }
+
+run() {
+    GUARDEN_EXIT=0
+    ("$@" >"$GUARDEN_STDOUT" 2>"$captured/stderr") || GUARDEN_EXIT=$?
+}
+
+run_in() {
+    local dir=$1
+    shift
+    run env -C "$dir" "$@"
+}
+
+assert_exit() {
+    [ "$GUARDEN_EXIT" = "$1" ] \
+        || fail "expected exit $1, got $GUARDEN_EXIT: $(cat "$captured/stderr")"
+}
+
+assert_not_rejected() {
+    [ "$GUARDEN_EXIT" -le 1 ] \
+        || fail "expected exit 0 or 1, got $GUARDEN_EXIT: $(cat "$captured/stderr")"
+}
+
+assert_file_exists() { [ -e "$1" ] || fail "$1 did not appear"; }
+assert_file_missing() { [ ! -e "$1" ] || fail "$1 is still there"; }
+assert_dir_exists() { [ -d "$1" ] || fail "$1 is not a directory"; }
+assert_file_has() { grep -qF -- "$2" "$1" || fail "$1 does not name $2"; }
+
+assert_file_lacks() {
+    [ -f "$1" ] || fail "$1 is not a regular file"
+    if grep -vE '^[[:space:]]*(#|;)' -- "$1" | grep -F -- "$2" >/dev/null; then
+        fail "$1 names $2 and should not"
+    fi
+}
+
+assert_stdout_has() { grep -qF -- "$1" "$GUARDEN_STDOUT" || fail "stdout does not name $1"; }
+
+assert_stdout_lacks() {
+    if grep -qF -- "$1" "$GUARDEN_STDOUT"; then
+        fail "stdout names $1 and should not"
+    fi
+}
+
+assert_enabled() { [ "$(systemctl is-enabled "$1")" = enabled ] || fail "unit $1 is not enabled"; }
+assert_active() { systemctl is-active "$1" >/dev/null || fail "unit $1 is not active"; }
 
 phase=${1:-}
 nonce=${2:-}
@@ -60,7 +117,9 @@ if [ "$phase" = setup ]; then
         getent group operator >/dev/null 2>&1 || groupadd --system operator
         useradd --system --no-create-home --gid operator --shell /usr/sbin/nologin operator
     }
-    ensure_accounts
+    getent group guarden >/dev/null || groupadd --system guarden
+    id -u guarden >/dev/null 2>&1 \
+        || useradd --system --no-create-home --gid guarden --shell /usr/sbin/nologin guarden
 
     cat >"$GUARDEN_PREFIX/etc/guarden/guarden.toml" <<TOML
 [host]
@@ -104,7 +163,8 @@ TOML
         printf 'precedence ::ffff:0:0/96 100\n' >> /etc/gai.conf
     fi
 
-    stage_podlet_release
+    install -D -m 0644 "$GUARDEN_ROOT/src/guarden/templates/podlet.release" \
+        /etc/guarden/podlet.release
     run soil packages --apply
     assert_not_rejected
     run soil install --apply

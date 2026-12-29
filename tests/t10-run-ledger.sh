@@ -109,7 +109,8 @@ assert_stdout_has "1 of 3 suites were inherited, not run"
 # pruned that directory out from under a live gate. The run's state directory is
 # the suite cache's sibling and is created by the run, so a fresh clone needs
 # nothing and no pruner owns it.
-runner=$GUARDEN_ROOT/tests/lxc.sh
+runner=$GUARDEN_FIXTURES/runner.sh
+cat "$GUARDEN_ROOT/tests/lxc.sh" "$GUARDEN_ROOT/tests/suites.sh" >"$runner"
 [ -f "$runner" ] || _fail "the runner source is not in the machine at $runner"
 
 under_tmp=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cE '^[[:space:]]*ledger=.*mktemp' || true)
