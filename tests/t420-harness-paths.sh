@@ -280,8 +280,14 @@ assert_stdout_empty
 lxc_child "$GUARDEN_ROOT" nonsense-verb
 assert_exit 2
 assert_one_diagnostic "usage:"
-assert_stderr_has "provision|run"
-assert_stderr_has "shell|destroy|clean"
+# Each verb of the dispatch is named in the usage, in whatever order the
+# runner lists them; a literal ordering here broke when `cut` and `remove`
+# joined the dispatch between `shell` and `destroy`.
+dispatch_verbs=$(sed -n 's/^[[:space:]]*\([a-z][a-z]*\)) shift; cmd_.*/\1/p' "$runner")
+[ -n "$dispatch_verbs" ] || _fail "no dispatch verbs were read from $runner"
+for verb in $dispatch_verbs; do
+    assert_stderr_has "$verb"
+done
 assert_stdout_empty
 
 # An unknown flag, refused before the plan and before provisioning. The

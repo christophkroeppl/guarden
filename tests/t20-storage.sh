@@ -365,10 +365,10 @@ seed /etc/guarden/guarden.toml \
     'kind = "instance"'
 seed /var/lib/guarden/registry/myapp-preview.toml \
     'name = "myapp-preview"' 'environment = "preview"'
-seed_snapper_config 'myapp-preview-feature\x2dx-data' 0-7
+seed_snapper_config 'myapp-preview-feature+2dx-data' 0-7
 run soil storage --apply
-assert_snapper_config 'myapp-preview-feature\x2dx-data' TIMELINE_LIMIT_DAILY 0-1
-assert_snapper_config 'myapp-preview-feature\x2dx-data' FREE_LIMIT 0.2
+assert_snapper_config 'myapp-preview-feature+2dx-data' TIMELINE_LIMIT_DAILY 0-1
+assert_snapper_config 'myapp-preview-feature+2dx-data' FREE_LIMIT 0.2
 
 # A registry entry naming a track the table no longer holds is the no-row
 # branch of the converge, and it has to spell the create path's default:

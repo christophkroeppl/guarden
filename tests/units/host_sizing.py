@@ -140,6 +140,54 @@ class HostSizingTest(unittest.TestCase):
                 with mock.patch.object(hostprep.h, "run", return_value=result):
                     self.assertEqual(hostprep._tmp_configuration(), wanted)
 
+    def test_track_table(self):
+        def load(body):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "guarden.toml"
+                path.write_text(body)
+                return config_mod.load(path)
+
+        def refused_track(body, code, *words):
+            with self.assertRaises(errors.GuardenError) as caught:
+                load(body)
+            self.assertEqual(caught.exception.code, code)
+            self.assertNotIn("\n", caught.exception.message)
+            for word in words:
+                self.assertIn(word, caught.exception.message)
+
+        rows = [
+            ("cap on a slot track", '[[environments]]\nname = "staging"\nkind = "slot"\ncap = 3\n',
+             errors.REJECTED_INPUT, ('track \'staging\'', 'kind = "slot" must not carry a cap')),
+            ("instance track without cap",
+             '[[environments]]\nname = "preview"\nkind = "instance"\n',
+             errors.REJECTED_INPUT, ('track \'preview\'', 'kind = "instance" must carry a cap')),
+            ("fork_from naming no track",
+             '[[environments]]\nname = "staging"\nkind = "slot"\nfork_from = "nosuch"\n',
+             errors.REJECTED_INPUT, ("fork_from 'nosuch' names no track",)),
+            ("fork_from naming itself",
+             '[[environments]]\nname = "staging"\nkind = "slot"\nfork_from = "staging"\n',
+             errors.REJECTED_INPUT, ("fork_from names its own track",)),
+            ("expose production refused",
+             '[[environments]]\nname = "production"\nkind = "slot"\nexpose = "production"\n',
+             errors.REJECTED_INPUT, ("expose is 'production'",)),
+            ("string weight is the host",
+             '[[environments]]\nname = "staging"\nkind = "slot"\nweight = "100"\n',
+             errors.HOST_NOT_AS_ASSUMED, ("weight is not an integer",)),
+            ("string free_limit is the host",
+             '[[environments]]\nname = "staging"\nkind = "slot"\nfree_limit = "0.1"\n',
+             errors.HOST_NOT_AS_ASSUMED, ("free_limit is not a number",)),
+        ]
+        for protects, body, code, words in rows:
+            with self.subTest(protects=protects):
+                refused_track(body, code, *words)
+        with self.subTest(protects="instance with cap forking a slot track loads"):
+            config = load(
+                '[[environments]]\nname = "staging"\nkind = "slot"\n'
+                '[[environments]]\nname = "preview"\nkind = "instance"\ncap = 9\n'
+                'fork_from = "staging"\n')
+            self.assertEqual(config.track("preview").cap, 9)
+            self.assertEqual(config.track("preview").fork_from, "staging")
+
     def test_cfranges(self):
         def run_main(v4, v6="", existing=None, failing=False):
             return _run_main(v4, v6, existing, failing)

@@ -581,7 +581,7 @@ class ProvisionTest(unittest.TestCase):
              mock.patch.object(edges.tool, "runuser_as",
                                return_value=["sh", "-c", "sleep 20 & wait"]), \
              self.assertRaises(errors.GuardenError) as caught:
-            edges.provision(CONSUMER, record(service=PROVIDER), "db", "secret")
+            edges.provision(CONSUMER, record(service=PROVIDER), "db", "secret", (), 5432)
         self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
         self.assertIn(f"{PROVIDER}-db", caught.exception.message)
         self.assertNotIn("\n", caught.exception.message)
