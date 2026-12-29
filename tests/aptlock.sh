@@ -1,13 +1,9 @@
 #!/bin/sh
 # tests/aptlock.sh — the guest half of a cut's apt-lock wait (ticket 271).
 #
-# Two callers, one file, and that is the point of the file: the runner ships
-# these bytes into the machine with `sh -c "$(cat …)" aptlock probe`, because
-# `_wait_cloud_init` runs *before* the checkout is pushed into the cut, and
-# `tests/t370-apt-lock-wait.sh` runs this file directly in the machine. What the
-# suite asserts about the measurement is therefore the measurement a cut runs,
-# not a copy of it. The runner reads the file once, at load, the way it reads
-# `failure_messages.sh`.
+# `tests/lxc.sh` reads this file once, at load, and ships its bytes into the
+# machine with `sh -c "$(cat …)" aptlock probe`, because `_wait_cloud_init` runs
+# *before* the checkout is pushed into the cut.
 #
 # Verbs, each taking the lock files to ask about (default: apt's two):
 #
