@@ -137,7 +137,8 @@ assert_exit 0
 # assertion is on the text it runs, the way `t210` pins the venv exclusion in
 # the same file. What must hold is that the computation's status is checked and
 # that neither call site uses a key it has not checked.
-runner=$GUARDEN_ROOT/tests/lxc.sh
+runner=$GUARDEN_FIXTURES/runner.sh
+cat "$GUARDEN_ROOT/tests/lxc.sh" "$GUARDEN_ROOT/tests/suites.sh" >"$runner"
 [ -f "$runner" ] || _fail "the runner source is not in the machine at $runner"
 
 # A bare `key=$(...)` with nothing after it is the shape the hole has: the

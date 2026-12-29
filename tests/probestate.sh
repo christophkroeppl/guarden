@@ -16,10 +16,8 @@
 # because the evidence is what a failure has to name: "the storage is wrong",
 # with no answer under it, is the report ticket 352 was filed against.
 #
-# **Two callers, one file.** `tests/probecut.sh` ships these bytes into the
-# machine with `sh -c`, the way the runner ships `tests/aptlock.sh` into a cut,
-# and `tests/t352-probe-cut-storage.sh` runs this file directly in a machine. So
-# what provision asks about a probe is what a suite asserts, and not a copy.
+# `tests/probecut.sh` ships these bytes into the machine with `sh -c`, the way
+# the runner ships `tests/aptlock.sh` into a cut.
 #
 # It reads and touches nothing: no file is created, no configuration modified.
 #

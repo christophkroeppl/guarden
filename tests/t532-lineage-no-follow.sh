@@ -413,7 +413,7 @@ run weedr service snapshot "$other"
 assert_exit 0
 run weedr service fork "$other" --from "$prod"
 assert_exit 0
-: >"$GUARDEN_FIXTURES/no-answers"
+printf '%s\n' "$other" >"$GUARDEN_FIXTURES/no-answers"
 run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" -- \
     python3 -m guarden.weedr service purge "$other"
 check "purge: it succeeds after a fork" succeeded

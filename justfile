@@ -6,13 +6,14 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 default:
     @just --list
 
-# run the test suite in a throwaway VM against the real tools (the first run builds the golden VM)
+# run every scenario, each in a throwaway VM with the real tools (the first run builds the golden VM)
 test:
-    tests/lxc.sh run
+    tests/lxc.sh provision
+    python3 tests/scenarios/driver.py
 
-# run one test file in the VM: just test-one t30-create
+# run one scenario: just test-one s3 (or one old suite: just test-one t30-create)
 test-one pattern *args:
-    @case "{{pattern}}" in s[1-8]) python3 tests/scenarios/driver.py "{{pattern}}" {{args}} ;; *) tests/lxc.sh run "{{pattern}}" {{args}} ;; esac
+    @case "{{pattern}}" in s[0-9]) python3 tests/scenarios/driver.py "{{pattern}}" {{args}} ;; *) tests/lxc.sh run "{{pattern}}" {{args}} ;; esac
 
 # cut a fresh machine per test file, whatever any suite declares
 test-fresh:

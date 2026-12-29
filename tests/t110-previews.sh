@@ -363,7 +363,9 @@ stage_config guarden.toml
 # Planted so the purge's configuration-first ordering is what this run proves.
 run snapper --config myapp-staging-data create --cleanup-algorithm number --description 'planted for the purge'
 assert_exit 0
-run script -qec 'weedr service purge myapp-staging' /dev/null
+printf '%s\n' myapp-staging >"$GUARDEN_FIXTURES/purge-answers"
+run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/purge-answers" -- \
+    python3 -m guarden.weedr service purge myapp-staging
 assert_exit 0
 assert_stdout_has "destroyed every volume of myapp-staging"
 assert_file_missing /var/lib/guarden/services/myapp-staging/state/data
