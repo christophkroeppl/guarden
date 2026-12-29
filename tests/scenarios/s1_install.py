@@ -95,7 +95,7 @@ def drift(c):
     R(c, ["soil", "--check"], "check clean before tamper", timeout=600)
     zeros = "0" * 64
     tamper = ("mkdir -p /usr/local/src && cp -a /home/ubuntu/guarden /usr/local/src/guarden && "
-              "printf '\\nMARKER_S1 = 1\\n' >> /usr/local/src/guarden/src/guarden/soil.py && "
+              "echo 'MARKER_S1 = 1' >> /usr/local/src/guarden/src/guarden/soil.py && "
               f"sed -i 's/^binary_sha256 = .*/binary_sha256 = \"{zeros}\"/' "
               "/etc/guarden/podlet.release && chmod 0644 /etc/guarden/guarden.toml")
     R(c, tamper, "tamper: checkout soil byte, podlet pin, config mode", timeout=120)
@@ -110,15 +110,21 @@ def drift(c):
          "rm -f /etc/guarden/podlet.release", "unmark checkout, drop corrupt pin", timeout=60)
     R(c, "env -u PYTHONPATH /usr/bin/soil install --apply", "apply repairs programs+podlet",
       timeout=900)
-    R(c, ["chmod", "0644", "/etc/guarden/guarden.toml"], "re-tamper config mode only", timeout=60)
-    mode = c.vm.run(["stat", "-c", "%a", "/etc/guarden/guarden.toml"], timeout=30)[1].strip()
-    rc, out, err = c.vm.run("env -u PYTHONPATH /usr/bin/soil install --check", timeout=600)
-    symptom = rc == 0 and mode == "644"
-    c.check("install check reports guarden.toml mode drift",
-            rc != 0 and "guarden.toml" in (out + err).lower(),
-            f"rc={rc} mode={mode} {ev(out, err)}",
-            defect="#30: soil --check does not report guarden.toml mode drift "
-                   "(config is seed-only; 0644 passes clean)" if symptom else None)
+    config = "/etc/guarden/guarden.toml"
+    R(c, f"echo '# the operator wrote this' >> {config}", "operator edits the config", timeout=60)
+    for tamper in ("chmod 0644", "chown operator", "chgrp operator"):
+        R(c, f"{tamper} {config}", f"config: {tamper}", timeout=60)
+        rc, out, err = c.vm.run("env -u PYTHONPATH /usr/bin/soil install --check", timeout=600)
+        c.check(f"install check reports guarden.toml after {tamper}, and nothing else",
+                rc == 1 and (out + err).count("drift:") == 1
+                and "guarden.toml is 0640 root:guarden" in out + err, f"rc={rc} {ev(out, err)}")
+        R(c, "env -u PYTHONPATH /usr/bin/soil install --apply", f"apply after {tamper}",
+          timeout=900)
+    rc, out, err = c.vm.run(f"stat -c '%a %U:%G' {config}; tail -n 1 {config}", timeout=30)
+    c.check("owner and mode of guarden.toml are back, the operator's edit is still there",
+            out.splitlines() == ["640 root:guarden", "# the operator wrote this"], ev(out, err))
+    R(c, "env -u PYTHONPATH /usr/bin/soil install --check",
+      "the operator's edit of the config is not drift", timeout=600)
     R(c, "mv /etc/systemd/system/guarden-firewall.service /tmp/guarden-firewall.service.aside",
       "remove firewall unit", timeout=60)
     rc, out, err = c.vm.run(["soil", "firewall", "--check"], timeout=300)
@@ -392,10 +398,18 @@ def guided(c):
 
 
 def reboot(c):
+    R(c, ["soil", "--check"], "soil --check clean before the reboot", timeout=600)
     before = hash_tree(c)
     boot_before = kit.boot_id(c)
     c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
     kit.wait_new_boot(c, boot_before)
+    R(c, ["soil", "--check"], "soil --check clean as soon as the machine answers", timeout=600)
+    R(c, ["systemctl", "stop", "guarden-hosts.path"], "stop a unit the boot started")
+    rc, out, err = c.vm.run(["soil", "install", "--check"], timeout=600)
+    c.check("a unit that does not run after the boot is reported",
+            rc == 1 and (out + err).count("drift:") == 1
+            and "the hosts fence sync path unit is running" in out + err, f"rc={rc} {ev(out, err)}")
+    R(c, ["systemctl", "start", "guarden-hosts.path"], "start it again")
     c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
 
     def probe():

@@ -10,6 +10,7 @@ Documentation=file:///usr/share/doc/guarden/
 # expired still has its email in the policy, and a live session still ends when
 # `session_duration` does but the customer can re-authenticate while the email
 # remains. That is the failure the runbook states.
+ConditionPathExistsGlob=/var/lib/guarden/share/*.toml
 
 [Service]
 Type=oneshot

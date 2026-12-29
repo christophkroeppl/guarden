@@ -1,9 +1,14 @@
 [families.debian]
-install = ["apt-get", "install", "-y"]
-remove = ["apt-get", "purge", "-y"]
+install = [
+    "env", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "apt-get",
+    "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold",
+    "install", "-y",
+]
+remove = ["env", "LC_ALL=C", "DEBIAN_FRONTEND=noninteractive", "apt-get", "purge", "-y"]
 query = ["dpkg-query", "-W", "-f=${db:Status-Status}"]
 installed = "installed"
-update = ["apt-get", "update"]
+update = ["env", "LC_ALL=C", "apt-get", "update"]
+locked = "Could not get lock"
 packages = [
     "btrfs-progs",
     "snapper",

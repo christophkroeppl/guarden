@@ -288,6 +288,14 @@ def update_argv(row: dict | None = None) -> list[str]:
     return [str(part) for part in family_row.get("update", [])]
 
 
+def locked(row: dict | None = None) -> str:
+    """What this family's tool prints when it gives up because another program holds
+    its lock. Empty for a family that states no such text: its tool is run once.
+    """
+    family_row = family() if row is None else row
+    return str(family_row.get("locked", ""))
+
+
 VARIANT_NAMES = ("legacy", "nft")
 
 VARIANT_FIELDS = ("name", "set", "report")
