@@ -631,13 +631,11 @@ class RecordLockTest(unittest.TestCase):
         with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
              mock.patch.object(weedr.names, "resolve", return_value=resolved), \
              mock.patch.object(weedr.registry, "load", return_value=held), \
-             mock.patch.object(weedr.units, "owner_of", return_value=(1, 1)), \
              mock.patch.object(weedr.sys, "stdin") as stdin, \
              mock.patch.object(weedr.volumes, "refuse_planted"), \
              mock.patch.object(weedr.volumes, "replaced", return_value=[]), \
-             mock.patch.object(weedr.volumes, "delete_config",
-                               side_effect=self.assert_held()) as deleted, \
-             mock.patch.object(weedr.servicetree, "remove", side_effect=self.assert_held()), \
+             mock.patch.object(service, "purge", side_effect=self.assert_held([])) as deleted, \
+             mock.patch.object(weedr, "_removed", return_value=0), \
              mock.patch("builtins.input", return_value=CONSUMER), \
              contextlib.redirect_stdout(io.StringIO()):
             stdin.isatty.return_value = True
