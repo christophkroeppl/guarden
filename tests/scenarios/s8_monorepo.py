@@ -118,6 +118,7 @@ def shop_tree(version, track="staging", missing=False):
 
 
 def twoapp_tree(needs_unshipped=False, failing_build=False):
+    broken = {"apps/db/Containerfile": "FROM scratch\nCOPY not-here /not-here\n"}
     db_manifest = ("project: shop\nunits: .guarden/quadlet/\nprovides:\n  - db\nstate:\n"
                    "  - pgdata\nports:\n  - container: db\n    port: 5432\n")
     db_image = "docker.io/library/postgres:17-alpine"
@@ -133,9 +134,8 @@ def twoapp_tree(needs_unshipped=False, failing_build=False):
                     + ("  - app: worker\n    as: worker\n    port: 3000\n    auth: none\n"
                        if needs_unshipped else "") +
                     "ports:\n  - container: web\n    port: 8080\n")
-    return {
+    return (broken if failing_build else {}) | {
         "apps/db/.guarden/service.yml": db_manifest,
-        "apps/db/Containerfile": "FROM scratch\nCOPY not-here /not-here\n",
         "apps/db/.guarden/quadlet/db.container": (
             f"[Container]\nImage={db_image}\n"
             "Volume=pgdata:/var/lib/postgresql/data\n"
@@ -339,8 +339,10 @@ def edge_address(c, svc, container):
 def starts(c, name, target, act):
     since = c.vm.run(["date", "+%s"], timeout=30)[1].strip()
     rc, out, err = act()[:3]
+    uid = c.vm.run(["id", "-u", target.split("/")[0]], timeout=30)[1].strip()
     raced = rc != 0 and "no secret with name or id" in c.vm.run(
-        ["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}"], timeout=120)[1]
+        ["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}", f"_UID={uid}"],
+        timeout=120)[1]
     c.check(name, rc == 0, f"rc={rc} {ev(out, err)}",
             defect="#new: a start that plants a new URL wakes guarden-creds.path, which removes "
                    "and creates each podman secret again while the containers are being created"
@@ -413,7 +415,7 @@ def credential_in_no_file(c):
     home = "/var/lib/guarden/services/shop-staging/home"
     registry, generated = "/var/lib/guarden/registry", f"/run/user/{uid}/systemd"
     where = ["/etc/guarden", "/etc/containers", registry, "/var/lib/guarden/shared",
-             generated, f"{home}/.config", f"{home}/.guarden"]
+             "/var/lib/guarden/render", generated, f"{home}/.config", f"{home}/.guarden"]
     named = c.vm.run(["grep", "-rlsF", "-e", "DB_URL", "--", *where], timeout=60)[1]
     c.must(all(root in named for root in (registry, generated, f"{home}/.config")),
            f"the search does not reach the files that name DB_URL: {ev(named)}")
@@ -441,7 +443,7 @@ def previews_share_url(c):
     rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree("postgres-production"))
     c.check("second preview dialling another provider refused rc=2 naming both",
             rc == 2 and all(word in out + err for word in (
-                "DB_URL", "postgres-staging:5432", "postgres-production:5432")),
+                "DB_URL", "postgres-staging:5432", "postgres-production:5432", "another `as:`")),
             f"rc={rc} {ev(out, err)}")
     made = c.vm.run(["ls", "-1", "/var/lib/guarden/services/shop-preview/instances"],
                     timeout=30)[1]
@@ -551,8 +553,12 @@ def two_apps(c):
             ok, *seen)
     roles = pg_admin(c, "shop-db-staging", "SELECT string_agg(rolname, ',') FROM pg_roles "
                                            "WHERE rolname LIKE 'shop-web-staging%'")
+    owners = pg_admin(c, "shop-db-staging", "SELECT datname || ':' || pg_get_userbyid(datdba) "
+                      "FROM pg_database WHERE datname LIKE 'shop-web-staging%' ORDER BY datname")
     c.check("both databases belong to one role named after the consumer",
-            roles == "shop-web-staging", roles)
+            roles == "shop-web-staging" and owners.split() == [
+                "shop-web-staging-btcpay:shop-web-staging",
+                "shop-web-staging-odoo:shop-web-staging"], f"roles={roles} owners={owners}")
 
     ok, before = info(c, "shop-db-staging", "db")
     c.must(ok, f"inspect db: {before}")
