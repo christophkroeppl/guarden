@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from guarden import cfranges, conf, errors, hosttool, paths, ssh, tool
+from guarden import cfranges, conf, errors, hostprep, hosttool, paths, ssh, tool
 
 SRC = Path(tool.__file__).resolve().parent.parent
 # Two processes that ignore SIGTERM, whose ids the first writes down.
@@ -113,6 +113,18 @@ class ToolTest(unittest.TestCase):
                 guarden.send_signal(number)
                 self.assertEqual(guarden.wait(timeout=20), 128 + number)
                 self.assertEqual([pid for pid in children if not gone(pid)], [])
+
+
+class SoilFinishTest(unittest.TestCase):
+    def test_a_system_manager_that_does_not_answer_is_a_warning(self):
+        said = io.StringIO()
+        with mock.patch.object(hosttool, "run", side_effect=errors.GuardenError("no answer")), \
+             mock.patch.object(hostprep.ssh, "reload_poke_sshd") as sshd, \
+             contextlib.redirect_stderr(said):
+            hostprep._finish_install()
+        self.assertIn("warning: systemctl daemon-reload did not succeed", said.getvalue())
+        self.assertIn("no answer", said.getvalue())
+        sshd.assert_called_once_with()
 
 
 class StateFileTest(unittest.TestCase):

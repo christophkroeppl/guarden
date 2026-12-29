@@ -676,14 +676,17 @@ def _reload_system_manager() -> None:
     did not happen so an operator is not told a unit is wanted when the manager
     has never heard of it.
     """
-    result = h.run("systemctl", "daemon-reload")
-    if not result.ok:
-        detail = result.err.strip().splitlines()
-        h.warn(
-            "systemctl daemon-reload did not succeed, so the units this phase "
-            "wrote are not read by the system manager: "
-            + (detail[0] if detail else f"exit {result.code}")
-        )
+    try:
+        result = h.run("systemctl", "daemon-reload")
+        if result.ok:
+            return
+        why = errors.oneline(result.err.strip()) or f"exit {result.code}"
+    except errors.GuardenError as exc:
+        why = exc.message
+    h.warn(
+        "systemctl daemon-reload did not succeed, so the units this phase "
+        f"wrote are not read by the system manager: {why}"
+    )
 
 
 _INDEX_REFRESHED = False
