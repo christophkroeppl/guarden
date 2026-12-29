@@ -404,7 +404,7 @@ def cap(c):
 def held_lock(c, name):
     """One of guarden's locks, held by another process until the block ends."""
     lock, unit = f"/run/guarden/locks/{name}.lock", "guarden-s3-lockholder"
-    rc, out, err = c.vm.run(["systemd-run", f"--unit={unit}", "--collect",
+    rc, out, err = c.vm.run(["systemd-run", f"--unit={unit}", "--collect", "--uid=guarden",
                              "/usr/bin/flock", lock, "sleep", "900"], timeout=60)
     c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
     try:
@@ -572,7 +572,8 @@ def drop_running(c):
     with held_lock(c, f"deploy-shop-preview-{ref}"):
         files = make_tree("shop-preview", "vlate", config=False)
         deploy = spawn(lambda: poke(c, ref, files, new_sha()))
-        c.must(c.wait_for(running, timeout=120), f"the deploy of {ref} never ran: {seen}")
+        c.must(c.wait_for(running, timeout=120),
+               f"the deploy of {ref} never ran: {seen} {deploy[1]}")
         gone = spawn(lambda: local_run(drop_argv, timeout=900))
         c.wait_for(lambda: not gone[0].is_alive(), timeout=10, interval=1)
         c.check("a drop waits for the deploy that runs", gone[0].is_alive(),
