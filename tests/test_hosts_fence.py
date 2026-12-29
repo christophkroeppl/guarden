@@ -258,7 +258,7 @@ class HostSyncTest(unittest.TestCase):
         before = os.stat(self.hosts)
         with (
             mock.patch.object(hostfence, "probe_name"),
-            mock.patch.object(weedr, "_write_hosts_file", side_effect=AssertionError("wrote")),
+            mock.patch.object(weedr.conf, "write_file", side_effect=AssertionError("wrote")),
         ):
             weedr._sync_hosts()
         after = os.stat(self.hosts)
@@ -373,7 +373,7 @@ class HostSyncTest(unittest.TestCase):
         self.hosts.write_bytes(original)
         self.resolv.write_text("nameserver 127.0.0.53\n", encoding="utf-8")
         self.canonical.write_bytes(b"10.0.2.2 web.example\n")
-        real_write = weedr._write_hosts_file
+        real_write = weedr.conf.write_file
         calls = {"n": 0}
 
         def flaky_write(*args, **kwargs):
@@ -389,7 +389,7 @@ class HostSyncTest(unittest.TestCase):
 
         with (
             mock.patch.object(hostfence, "probe_name", side_effect=probe),
-            mock.patch.object(weedr, "_write_hosts_file", side_effect=flaky_write),
+            mock.patch.object(weedr.conf, "write_file", side_effect=flaky_write),
             mock.patch.object(weedr, "HOSTS_VERIFY_TIMEOUT", 0.0),
         ):
             with self.assertRaises(errors.GuardenError) as caught:
@@ -445,7 +445,7 @@ class HostSyncTest(unittest.TestCase):
         self.hosts.write_bytes(b"127.0.0.1 localhost\n")
         with (
             mock.patch.object(hostfence, "probe_name"),
-            mock.patch.object(weedr, "_write_hosts_file", side_effect=OSError("disk full")),
+            mock.patch.object(weedr.conf, "write_file", side_effect=OSError("disk full")),
         ):
             with self.assertRaises(errors.GuardenError) as caught:
                 weedr._sync_hosts()

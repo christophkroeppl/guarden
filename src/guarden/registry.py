@@ -21,6 +21,7 @@ name.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -675,7 +676,27 @@ def load(service: str) -> Registry | None:
 def save(registry: Registry, owner: tuple[int, int]) -> None:
     conf.write_toml(path_for(registry.service), registry.to_document(), REGISTRY_MODE, owner)
 
+def load_source(service: str) -> set[Path] | None:
+    """The files the last deploy copied into the home, or `None` when none was recorded."""
+    target = paths.registry_source(service)
+    try:
+        return {Path(entry) for entry in json.loads(target.read_text(encoding="utf-8"))}
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, TypeError) as exc:
+        raise errors.GuardenError(
+            f"{target} could not be read: {errors.oneline(str(exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
+
+
+def save_source(service: str, copied: set[Path]) -> None:
+    text = json.dumps(sorted(str(relative) for relative in copied), indent=0) + "\n"
+    conf.write_file(paths.registry_source(service), text, 0o600, (0, 0))
+
+
 def delete(service: str) -> bool:
+    paths.registry_source(service).unlink(missing_ok=True)
     target = path_for(service)
     if not target.exists():
         return False

@@ -265,16 +265,12 @@ run loom check "$volumed"
 assert_exit 0
 assert_stderr_empty
 
-# **`network_mode:` is still REPLACED rather than refused**, which is what spec
-# 6.3 says and what makes it different from `networks:`: the backend is
-# guarden's and is written over whatever the source asked for, while a
-# membership claim resolves to nothing and is refused by name.
+# `network_mode: host` is refused like the other host settings.
 seed "$project/compose.yaml" "services:" "  web:" \
     "    image: docker.io/library/nginx:1.27" "    network_mode: host"
 run loom check "$project"
-assert_exit 0
+assert_exit 2
 assert_stderr_has "network_mode"
-assert_stderr_has "replaced rather than passed through"
 
 # --- and the refusal is total ------------------------------------------------
 #

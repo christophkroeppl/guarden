@@ -138,7 +138,16 @@ def render_units(source: Path, service: str, escaped_ref: str | None = None) -> 
     )
     if escaped_ref:
         argv.extend(["--instance", escaped_ref])
-    tool.run(argv, cwd="/tmp")
+    result = tool.call(argv, cwd="/tmp")
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"rendering {service}: loom exited {result.returncode}"
+            + (f": {detail}" if detail else ""),
+            errors.REJECTED_INPUT
+            if result.returncode == errors.REJECTED_INPUT
+            else errors.HOST_NOT_AS_ASSUMED,
+        )
     if not out.is_dir():
         raise errors.GuardenError(
             f"{source} rendered nothing for {service}: {LOOM} wrote no units into {out}",

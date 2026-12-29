@@ -3,11 +3,11 @@
 spec: a service's manifest may declare `ssh:` entries, each naming a container,
 an SSH user, a credential, and a scope. `weedr ssh enable` writes the root-owned
 sshd config that exposes exactly that container over SSH: `tui` opens the
-container's TUI with no client argv, `exec` runs one client command inside the
-container as uid 10000. The helper that runs is root-owned with the service and
-container hardcoded into it. The container is the boundary; /opt/data is mounted
-and mutable, /opt/data/.env is readable, podman exec inherits container secret
-env, the helper sets HOME/HERMES_HOME, and the host does not re-parse the
+container's TUI with no client argv, `exec` runs one client command with the
+container's own `sh`, as the entry's `container_user` or else as the image's
+configured user. The helper that runs is root-owned with the service, the
+container and that user hardcoded into it. The container is the boundary: podman
+exec inherits its secrets and its volumes, and the host does not re-parse the
 client command.
 """
 
@@ -17,6 +17,7 @@ import hashlib
 import os
 import re
 import stat
+import sys
 import tempfile
 from builtins import list as _list
 from collections.abc import Callable
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from guarden import conf, errors, names, paths, registry, tool, users
+from guarden import conf, errors, names, paths, registry, servicetree, tool, users
 from guarden import hosttool as h
 from guarden import manifest as manifest_mod
 
@@ -178,25 +179,12 @@ def _remove_legacy_tui_files(service: str, user: str, container: str) -> bool:
 KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 
 
-def _record(name: str):
-    try:
-        return registry.load(name)
-    except Exception:
-        return None
-
-
-def _manifest(name: str, escaped_ref=None):
-    record = _record(name)
-    app = getattr(record, "app", "") if record is not None else ""
-    app_dir = paths.app_home(name, app)
-    return record, manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
-
-
 def entries(name: str, escaped_ref=None):
     """Every `ssh:` entry in a service's installed manifest."""
-    _record_obj, manifest = _manifest(name, escaped_ref)
-    return _list(manifest.ssh)
-
+    record = registry.load(name)
+    path = paths.app_home(name, record.app if record else "") / manifest_mod.MANIFEST_REL
+    raw = servicetree.read(path)
+    return [] if raw is None else _list(manifest_mod.loads(raw, path).ssh)
 
 
 def _filter(entries_list, container=None, user=None, scope=None):
@@ -409,8 +397,10 @@ def validate_key(pubkey: str):
 
 
 
-def _helper_content(service: str, container: str, user: str, scope: str) -> str:
-    """A fixed command: service, container and runtime dir are baked in at write time.
+def _helper_content(
+    service: str, container: str, user: str, scope: str, container_user: str = ""
+) -> str:
+    """A fixed command: service, container, user and runtime dir are baked in at write time.
 
     Guarden names the podman container `<service>-<container>`, and the service
     user's podman socket lives in its own runtime dir. `env -i` clears both PATH
@@ -420,6 +410,10 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
     names.validate(container, "ssh container")
     names.validate(user, "ssh user")
     _validate_scope(scope)
+    if container_user and not manifest_mod.CONTAINER_USER.fullmatch(container_user):
+        raise errors.GuardenError(
+            f"{container_user!r} is not a container user", errors.REJECTED_INPUT
+        )
     pair = users.passwd_entries().get(service)
     if pair is None:
         raise errors.GuardenError(
@@ -427,6 +421,7 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
             errors.HOST_NOT_AS_ASSUMED,
         )
     full_container = f"{service}-{container}"
+    as_user = f"--user {container_user} " if container_user else ""
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if scope == "exec":
         return (
@@ -434,14 +429,13 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
             "cmd=$1\n"
             f"exec env -i PATH={path} runuser -u {service} -- "
             f"env PATH={path} XDG_RUNTIME_DIR=/run/user/{pair[0]} "
-            f"podman exec --user hermes -e HOME=/opt/data -e HERMES_HOME=/opt/data "
-            f"-w /opt/data -i {full_container} bash -c \"$cmd\"\n"
+            f"podman exec {as_user}-i {full_container} sh -c \"$cmd\"\n"
         )
     return (
         "#!/bin/sh\n"
         f"exec env -i PATH={path} runuser -u {service} -- "
         f"env PATH={path} XDG_RUNTIME_DIR=/run/user/{pair[0]} "
-        f"podman exec -it {full_container} hermes --tui\n"
+        f"podman exec {as_user}-it {full_container} hermes --tui\n"
     )
 
 
@@ -857,7 +851,9 @@ def enable(name=None, container=None, user=None, scope=None, escaped_ref=None, *
             helper = _helper_path(name, entry.user, entry.container, entry.scope)
             changed |= _write_if_changed(
                 helper,
-                _helper_content(name, entry.container, entry.user, entry.scope),
+                _helper_content(
+                    name, entry.container, entry.user, entry.scope, entry.container_user
+                ),
                 0o755,
                 (0, 0),
             )
@@ -991,7 +987,10 @@ def authorize(
         changed = False
         helper = _helper_path(name, user, entry.container, entry.scope)
         changed |= _write_if_changed(
-            helper, _helper_content(name, entry.container, user, entry.scope), 0o755, (0, 0)
+            helper,
+            _helper_content(name, entry.container, user, entry.scope, entry.container_user),
+            0o755,
+            (0, 0),
         )
         changed |= _remove_legacy_tui_files(name, user, entry.container)
         legacy_helper = _legacy_tui_helper_path(name, user, entry.container)
@@ -1084,18 +1083,14 @@ def list_entries(name=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     scope = _normalise_scope(scope, **kwargs)
     if name is None:
-        names_list = []
-        try:
-            names_list = registry.names()
-        except Exception:
-            names_list = []
         result = []
-        for svc in names_list:
+        for svc in registry.names():
             try:
                 svc_entries = entries(svc, escaped_ref)
-            except Exception:
-                svc_entries = []
-            if not svc_entries:
+            except (errors.GuardenError, OSError) as exc:
+                sys.stderr.write(errors.warn(
+                    f"the ssh entries of {svc} could not be read: {errors.oneline(str(exc))}"
+                ) + "\n")
                 continue
             for e in svc_entries:
                 if e.scope != scope:
@@ -1125,5 +1120,6 @@ def _entry_status(name, entry):
         "user": entry.user,
         "key": entry.key,
         "scope": entry.scope,
+        "container_user": entry.container_user,
         "authorized_keys": keys,
     }

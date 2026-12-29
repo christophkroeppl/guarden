@@ -11,13 +11,10 @@ reason and named for what it is.
 
 The *translation* is podlet's, and it is **untrusted input rather than a finished
 unit** (spec 4). `loom` drives the pinned release, unprivileged, and then
-overwrites or removes every field the design has an opinion about. The
-`network_mode:` key is the one the spec says is replaced rather than refused —
-"`network_mode: host` that survived rendering would give a repository the host's
-whole network namespace" — so it is replaced with the `[network]` table's backend
-and reported as a `warning:`. Replacing it is as safe as refusing it, and
-refusing it would make a repository that asks for the host's network fail rather
-than render without it.
+overwrites or removes every field the design has an opinion about. A
+`network_mode:` that asks for the host's or another container's namespace is
+refused; any other value is replaced with the `[network]` table's backend and
+reported as a `warning:`.
 """
 
 from __future__ import annotations
@@ -25,13 +22,12 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import errors, paths
+from guarden import errors, paths, tool
 from guarden import manifest as manifest_mod
 
 COMPOSE_REL = Path("compose.yaml")
@@ -64,6 +60,7 @@ REFUSED_COMPOSE_KEYS: dict[str, str] = {
     "volumes_from": "any value",
     "use_api_socket": "any value",
     "storage_opt": "any value",
+    "network_mode": "host or container:",
 }
 
 SCHEME_PREFIX = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
@@ -403,6 +400,8 @@ def refuse(body: dict[str, Any], container: str, path: Path, pod_name: str) -> N
         if key == "privileged" and not value:
             continue
         if key == "pid" and not str(value).strip():
+            continue
+        if key == "network_mode" and not re.match(r"\s*(host\s*$|container:)", str(value)):
             continue
         raise errors.GuardenError(
             f"the unit source {path}: the service {container!r} asks for {key}: "
@@ -948,12 +947,7 @@ def convert(path: Path) -> list[Translation]:
             argv.append(scratch if token == "{outdir}" else token)
         argv.append(str(path))
         try:
-            result = subprocess.run(  # noqa: S603 - an argv, never a shell
-                argv,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
+            result = tool.call(argv)
         except OSError as failure:
             raise errors.GuardenError(
                 f"the pinned podlet at {PODLET} could not be run: "

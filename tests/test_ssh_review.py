@@ -46,7 +46,8 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         call.assert_called_once_with(["passwd", "--lock", "hermes-exec"])
 
     def test_enable_takes_ssh_lock(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui",
+                                container_user="")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_ensure_user"), \
              mock.patch.object(ssh_mod, "_helper_content", return_value="#!/bin/sh\n"), \
@@ -62,7 +63,8 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         lock.assert_called_once_with("ssh")
 
     def test_disable_takes_ssh_lock(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui",
+                                container_user="")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
@@ -77,7 +79,8 @@ class SshLockAndReservedNamesTest(unittest.TestCase):
         lock.assert_called_once_with("ssh")
 
     def test_disable_without_enable_does_not_crash(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui",
+                                container_user="")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \
@@ -108,7 +111,8 @@ class SshDisableAndMatchBlockTest(unittest.TestCase):
         self.assertEqual(ssh_mod._render_dropin(""), "")
 
     def test_disable_twice_in_a_row_is_a_clean_noop(self):
-        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui")
+        entry = SimpleNamespace(user="alice", container="web", key="SSH_KEY", scope="tui",
+                                container_user="")
         with mock.patch.object(ssh_mod, "entries", return_value=[entry]), \
              mock.patch.object(ssh_mod, "_write_if_changed", return_value=False), \
              mock.patch.object(ssh_mod, "_ssh_allow_command", return_value=False), \

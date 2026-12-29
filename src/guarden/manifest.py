@@ -60,6 +60,8 @@ TOP_LEVEL_KEYS = {
     "env",
 }
 
+CONTAINER_USER = re.compile(r"[a-z0-9_][a-z0-9_-]{0,31}")
+
 BLOCK_KEYS = {
     "needs": {"service", "app", "as", "port", "auth", "databases", "url", "via", "hostname"},
     "ports": {"container", "port"},
@@ -69,7 +71,7 @@ BLOCK_KEYS = {
     "widgets": {"container", "file"},
     "firewall": {"name", "chain", "rule"},
     "config_files": {"source", "target"},
-    "ssh": {"container", "user", "key", "scope"},
+    "ssh": {"container", "user", "key", "scope", "container_user"},
 }
 
 
@@ -289,13 +291,16 @@ class SshExposure:
     """One `ssh:` entry: a container exposed over SSH.
 
     `container` is a container of this service, `user` the SSH user, `key` the
-    name of a credential, and `scope` is `tui` or `exec`.
+    name of a credential, and `scope` is `tui` or `exec`. `container_user` is the
+    account inside the container that the command runs as, for an image whose own
+    configured user is the wrong one; without it the image's user runs it.
     """
 
     container: str
     user: str
     key: str
     scope: str
+    container_user: str = ""
 
 
 def _check_widget_file(value: str, path: Path, container: str) -> None:
@@ -1620,7 +1625,16 @@ def _ssh(value: Any, path: Path) -> list[SshExposure]:
                 f"the manifest {path}: the ssh entry for {container!r} has `scope: {scope!r}`, "
                 f"and scope must be \"tui\" or \"exec\""
             )
-        out.append(SshExposure(container=container, user=user, key=key, scope=scope))
+        account = entry.get("container_user", "")
+        if not isinstance(account, str) or (
+            "container_user" in entry and not CONTAINER_USER.fullmatch(account)
+        ):
+            raise errors.GuardenError(
+                f"the manifest {path}: the ssh entry for {container!r} names {account!r} as its "
+                f"container_user, which must match {CONTAINER_USER.pattern}"
+            )
+        out.append(SshExposure(container=container, user=user, key=key, scope=scope,
+                               container_user=account))
     return out
 
 
@@ -1982,6 +1996,7 @@ def _dump(document: Manifest) -> str:
                 "user": entry.user,
                 "key": entry.key,
                 "scope": entry.scope,
+                **({"container_user": entry.container_user} if entry.container_user else {}),
             }
             for entry in document.ssh
         ]
