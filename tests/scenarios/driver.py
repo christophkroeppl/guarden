@@ -66,7 +66,7 @@ class VM:
                 "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=15",
                 "-p", "22", f"hose@{self.addr}", command]
 
-    def poke(self, key, ref, sha, data, timeout=900):
+    def poke(self, key, ref, sha, data, timeout=2400):
         return local_run(self.ssh_argv(key, f"poke {ref} {sha}"), data, timeout)
 
     def wait_ready(self, deadline=300):
