@@ -194,32 +194,34 @@ def plant(service: str, key: str, stored: str) -> Path:
     try:
         for owner, decision in zip(owners, decisions, strict=True):
             owner.rotate(service, key, stored, decision)
-    except errors.GuardenError as exc:
-        undone = _restore_blob(service, key, previous, blob)
-        rollback_note = ""
-        if undone:
+    except BaseException as exc:
+        notes = []
+        try:
+            _restore_blob(service, key, previous, blob)
+            notes.append(f"{blob} holds the value it held before")
+        except Exception as undo:
+            notes.append(f"{blob} could NOT be put back ({_why(undo)}), so it holds the value "
+                         f"that was typed")
+        else:
             for owner, decision in zip(owners, decisions, strict=True):
                 try:
                     if previous is not None:
                         owner.rotate(service, key, previous, decision)
                     elif hasattr(owner, "forget"):
                         owner.forget(service, key, decision)
-                except errors.GuardenError as rollback_exc:
-                    rollback_note += (
-                        f"; the rollback could not restore the login: {rollback_exc.message}"
-                    )
+                except Exception as undo:
+                    notes.append(f"the rollback could not restore the login: {_why(undo)}")
         raise errors.GuardenError(
-            f"{service}: {key} was not rotated: {exc.message}; the value typed is not on the "
-            f"host, and {blob} "
-            + (
-                "holds the value it held before"
-                if undone
-                else "could NOT be put back, so it holds the value that was typed"
-            )
-            + rollback_note,
+            f"{service}: {key} was not rotated: {_why(exc)}; {'; '.join(notes)}",
             errors.HOST_NOT_AS_ASSUMED,
-        ) from None
+        ) from exc
     return blob
+
+
+def _why(failure: BaseException) -> str:
+    if not isinstance(failure, Exception):
+        return "guarden was interrupted"
+    return errors.oneline(str(failure)) or type(failure).__name__
 
 
 def _write_blob(service: str, key: str, stored: str) -> Path:
@@ -236,31 +238,18 @@ def _write_blob(service: str, key: str, stored: str) -> Path:
     return blob
 
 
-def _restore_blob(service: str, key: str, previous: str | None, blob: Path) -> bool:
+def _restore_blob(service: str, key: str, previous: str | None, blob: Path) -> None:
     """Put the value the blob held before back into the blob.
 
     A blob that was not there before is taken away again, so a failed first
     plant leaves no half of a credential behind — a blob holding a value
     nothing else holds is a value nobody can log in with and nobody can
     find.
-
-    **A rollback that fails does not replace the diagnostic that caused it.**
-    The caller is already reporting that the rotation failed and why; a
-    rollback that raises its own error would replace that with one about the
-    rollback, and the operator would be told about the second thing that went
-    wrong instead of the first. So the rollback is best effort and says
-    whether it worked, and the caller's message says which of the two states
-    the host is in — because "the value typed is on the host and the old one
-    is not" is a fact the operator has to be told, not one to leave implied.
     """
-    try:
-        if previous is None:
-            blob.unlink(missing_ok=True)
-            return True
+    if previous is None:
+        blob.unlink(missing_ok=True)
+    else:
         _write_blob(service, key, previous)
-    except (OSError, errors.GuardenError):
-        return False
-    return True
 
 
 def _owners() -> list:

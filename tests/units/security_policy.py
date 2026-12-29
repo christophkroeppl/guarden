@@ -10,8 +10,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import config as config_mod
 from guarden import (
+    basicauth,
+    credentials,
     edges,
     errors,
     furrow,
@@ -33,6 +34,7 @@ from guarden import (
     volumes,
     weedr,
 )
+from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
 
@@ -600,6 +602,47 @@ class SecurityPolicyTest(unittest.TestCase):
                     with mock.patch.object(gate.credentials, "value", return_value=None):
                         verdict = gate.evaluate("svc-staging", empty, True, "2026-01-01T00:00:00Z")
             self.assertEqual(verdict.unsatisfied, ("UNDECLARED_KEY",))
+
+    def test_a_failed_login_change_is_undone_whatever_failed(self):
+        failures = [
+            (errors.GuardenError("the unit is masked"), "the unit is masked"),
+            (OSError(11, "Resource temporarily unavailable"), "Resource temporarily unavailable"),
+            (KeyboardInterrupt(), "interrupted"),
+        ]
+        for before in ("old", None):
+            for failure, reason in failures:
+                with self.subTest(before=before, failure=reason):
+                    self.failed_login_change(before, failure, reason)
+
+    def failed_login_change(self, before, failure, reason):
+        with tempfile.TemporaryDirectory() as directory:
+            blob, entry = Path(directory) / "blob", Path(directory) / "entry"
+            for held in (blob, entry):
+                if before:
+                    held.write_text(before)
+
+            def start(_edge, again=[failure]):  # noqa: B006 - fails the first time
+                if again:
+                    raise again.pop()
+
+            with mock.patch.object(paths, "cred_blob", return_value=blob), \
+                 mock.patch.object(credentials, "value", return_value=before), \
+                 mock.patch.object(credentials, "_write_blob",
+                                   lambda _service, _key, stored: blob.write_text(stored)), \
+                 mock.patch.object(basicauth, "owns", return_value=True), \
+                 mock.patch.object(basicauth, "host_file", return_value=entry), \
+                 mock.patch.object(basicauth, "write_entry",
+                                   lambda _service, stored: entry.write_text(stored)), \
+                 mock.patch.object(basicauth, "_edge_units", return_value=("edge", [])), \
+                 mock.patch.object(basicauth, "_edge_running", return_value=True), \
+                 mock.patch.object(service, "stop_units"), \
+                 mock.patch.object(service, "start_units", start):
+                refused_with(self, lambda: credentials.plant("shop", "GUARDEN_BASICAUTH",
+                                                             "new"),
+                             errors.HOST_NOT_AS_ASSUMED, reason, "was not rotated")
+            after = [held.read_text() if held.exists() else None
+                     for held in (blob, entry)]
+            self.assertEqual(after, [before, before])
 
     def test_ssh_accounts_keys_and_forced(self):
         for user, svc in [("root", "svc"), ("guarden", "svc"), ("hose", "svc"), ("mysvc", "mysvc")]:
