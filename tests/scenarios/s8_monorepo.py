@@ -301,23 +301,17 @@ def missing_key(c):
     rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree())
     uid_db = c.vm.run(["id", "-u", "shop-db-staging"], timeout=30)[1].strip()
     uid_web = c.vm.run(["id", "-u", "shop-web-staging"], timeout=30)[1].strip()
-    symptom_race = rc != 0 and "did not answer its version" in out + err
-    race_defect = ("#new: same-poke database provisioning races provider initdb "
-                   "(edges.py:694 _check_version has no readiness wait; provision "
-                   "defers only when the container is absent from ps, not while "
-                   "postgres is still initialising)") if symptom_race else None
-    c.check("two-app poke rc=0: two services, different uids",
+    c.check("two-app poke rc=0 first try: two services, different uids",
             rc == 0 and uid_db.isdigit() and uid_web.isdigit() and uid_db != uid_web,
-            f"rc={rc} uid_db={uid_db} uid_web={uid_web} {ev(out, err)}",
-            defect=race_defect)
+            f"rc={rc} uid_db={uid_db} uid_web={uid_web} {ev(out, err)}")
 
     def select_one():
         rc2, out2, err2 = psql(c, "shop-web-staging", "shop-web-staging-web", "select 1")
         return out2 if rc2 == 0 and out2.strip() == "1" else None
 
-    seen = None if symptom_race else c.wait_for(select_one, timeout=300)
+    seen = c.wait_for(select_one, timeout=300)
     c.check("web SELECT 1 via DATABASE_URL from the same poke (db never started by hand)",
-            seen is not None, ev(seen or ""), defect=race_defect)
+            seen is not None, ev(seen or ""))
 
 
 STEPS = [

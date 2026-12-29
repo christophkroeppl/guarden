@@ -14,7 +14,8 @@ against, so the variable, the rule and the bind cannot disagree.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from guarden import apps as apps_mod
@@ -32,6 +33,9 @@ TUNNEL_PORT = manifest_mod.TUNNEL_PORT
 ENGINE = "postgres"
 PSQL_USER = "postgres"
 MIN_VERSION = 100000
+READY_WAIT = 60.0
+READY_POLL = 0.5
+NOT_READY = (1, 2)  # pg_isready: refuses connections, does not answer
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
@@ -643,12 +647,12 @@ def _credential(entry: registry.Registry, edge, provider, container, publication
     if edge.auth == AUTH_SECRET and not credentials.planted(provider.service, key):
         credentials.plant(provider.service, key, stored)
     if edge.auth == AUTH_DATABASE:
-        return provision(entry.service, provider, container, stored, edge.databases)
+        return provision(entry.service, provider, container, stored, edge.databases, edge.port)
     return []
 
 
 def provision(consumer: str, provider: registry.Registry, container: str,
-              password: str, databases: tuple[str, ...] = ()) -> list[str]:
+              password: str, databases: tuple[str, ...], port: int) -> list[str]:
     """One role named after the consumer, and one database per name the edge declares.
 
     **One role, several databases** (spec 5.3 step 10). The role is the
@@ -690,6 +694,10 @@ def provision(consumer: str, provider: registry.Registry, container: str,
                 f"that starts {provider.service} creates them"
             )
         ]
+    late = _wait_ready(
+        container_name,
+        [*podman, "exec", container_name, "pg_isready", "-q", "-h", "127.0.0.1", "-p", str(port)],
+    )
     psql = [*podman, "exec", "-i", container_name, "psql", "-U", PSQL_USER, "-d", PSQL_USER]
     _check_version(container_name, [*psql, "-Atc", "SHOW server_version_num"])
     _refuse_foreign(container_name, psql, role, names)
@@ -703,6 +711,13 @@ def provision(consumer: str, provider: registry.Registry, container: str,
             f"{errors.oneline(done.stderr.strip() or done.stdout.strip())}",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    if late:
+        return [
+            errors.warn(
+                f"{container_name} did not answer on port {port} in {READY_WAIT:.0f} s, so "
+                f"{consumer} cannot reach its database there; the role was created all the same"
+            )
+        ]
     return []
 
 
@@ -769,7 +784,7 @@ def provision_pending(record: registry.Registry) -> list[str]:
             )
             continue
         databases = tuple(str(name) for name in (entry.get("databases") or ()))
-        warnings += provision(record.service, provider, container, password, databases)
+        warnings += provision(record.service, provider, container, password, databases, port)
     compose_urls(record)
     return warnings
 
@@ -806,6 +821,25 @@ def _refuse_foreign(name: str, psql: list[str], role: str, databases: tuple[str,
             f"it rather than taking it over",
             errors.HOST_NOT_AS_ASSUMED,
         )
+
+
+def _wait_ready(name: str, argv: list[str], *,
+                clock: Callable[[], float] = time.monotonic,
+                sleep: Callable[[float], None] = time.sleep) -> bool:
+    """Wait while `pg_isready` answers that the server is not up yet.
+
+    On its first start the postgres image sets the cluster up with a server on the
+    unix socket alone and stops it again, and what is asked of that one is cut off.
+    So the port is what is waited for. Any other answer, and one that stays away for
+    `READY_WAIT` seconds, is left to the next question, which has the reason. Whether
+    it stayed away.
+    """
+    deadline = clock() + READY_WAIT
+    while _ask(name, argv).returncode in NOT_READY:
+        if clock() >= deadline:
+            return True
+        sleep(READY_POLL)
+    return False
 
 
 def _check_version(name: str, argv: list[str]) -> None:
