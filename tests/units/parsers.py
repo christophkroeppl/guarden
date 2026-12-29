@@ -1,9 +1,30 @@
+import os
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
-from guarden import apps, compose, edges, errors, manifest, render, secretschema, unitsource
+from guarden import (
+    apps,
+    compose,
+    edges,
+    errors,
+    manifest,
+    names,
+    overrides,
+    paths,
+    registry,
+    render,
+    roots,
+    secretschema,
+    service,
+    unitsource,
+)
+from guarden import (
+    config as config_mod,
+)
 
 
 def read_manifest(text, domain=None):
@@ -22,12 +43,87 @@ def refused(case, fn, *words):
         case.assertIn(word, caught.exception.message)
 
 
+def refused_with(case, fn, code, *words):
+    with case.assertRaises(errors.GuardenError) as caught:
+        fn()
+    case.assertEqual(caught.exception.code, code)
+    case.assertNotIn("\n", caught.exception.message)
+    for word in words:
+        case.assertIn(word, caught.exception.message)
+    return caught.exception
+
+
 def route_text(host):
     head = "units: compose.yaml\nroutes:\n  - container: web\n"
     return head + f"    port: 3000\n    host: \"{host}\"\n"
 
 
+def make_context(granted=None, record=None):
+    track = config_mod.Track(
+        name="staging", host_prefix="", gated=False, weight=100, free_limit=0.1,
+        keep_last=0, kind="slot", fork_from="", cap=None, expose="")
+    config = config_mod.Config(
+        path="guarden.toml", domain="example.com", interface="", admin_user="operator",
+        alias="10.0.2.2", tunnel_domain="", tunnel_id="",
+        publication_range=(20000, 32767), modules=(), lanes=1, tracks=(track,),
+        share=config_mod.Share(max_seconds=0, account="", app="", token_name="", scopes=()),
+        firewall=config_mod.Firewall(admin_dropin=False))
+    if record is None:
+        record = registry.Registry(
+            service="app-staging", workload="app", project="app",
+            environment="staging", uid=1001, created="2026-09-30T09:00:00Z")
+    return render.Context(
+        service="app-staging", instance=None, record=record, config=config,
+        granted=granted or overrides.Overrides(), track=track)
+
+
 class ParsersTest(unittest.TestCase):
+    def test_pasta_options(self):
+        def load(options, backend="pasta"):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "guarden.toml"
+                rendered = ", ".join(f'"{o}"' for o in options)
+                path.write_text(
+                    '[[environments]]\nname = "staging"\nkind = "slot"\n'
+                    f'[network]\nbackend = "{backend}"\npasta_options = [ {rendered} ]\n')
+                return config_mod.load(path)
+
+        pinned = list(config_mod.PASTA_OPTIONS)
+        self.assertEqual(load(pinned).pasta_options, tuple(pinned))
+
+        def without(piece):
+            out = []
+            skip = False
+            for option in pinned:
+                if skip:
+                    skip = False
+                    continue
+                if option == piece:
+                    skip = piece in ("-a", "-n", "-g")
+                    continue
+                out.append(option)
+            return out
+
+        rows = [
+            ("missing --map-gw", without("--map-gw"), "pasta", "'--map-gw'"),
+            ("missing --ipv4-only", without("--ipv4-only"), "pasta", "'--ipv4-only'"),
+            ("missing -a", without("-a"), "pasta", "'-a' with its value"),
+            ("missing -n", without("-n"), "pasta", "'-n' with its value"),
+            ("missing -g", without("-g"), "pasta", "'-g' with its value"),
+            ("--no-map-gw alone", [*pinned, "--no-map-gw"], "pasta", "'--no-map-gw'"),
+            ("--no-map-gw behind a comma",
+             ["--map-gw,--no-map-gw", *pinned[1:]], "pasta", "'--no-map-gw'"),
+            ("--map-host-loopback none", [*pinned, "--map-host-loopback", "none"],
+             "pasta", "'--map-host-loopback none'"),
+            ("--map-host-loopback=none", [*pinned, "--map-host-loopback=none"],
+             "pasta", "'--map-host-loopback=none'"),
+            ("non-pasta backend", pinned, "slirp4netns", "only backend"),
+        ]
+        for protects, options, backend, word in rows:
+            with self.subTest(protects=protects):
+                refused(self, lambda o=options, b=backend: load(o, b),
+                        "pasta_options" if backend == "pasta" else "[network] backend", word)
+
     def test_route_hosts(self):
         self.assertEqual(read_manifest(route_text("example.com")).routes[0].host, "example.com")
         doc = read_manifest(route_text("web.${domain}"), domain="example.com")
@@ -38,6 +134,31 @@ class ParsersTest(unittest.TestCase):
         text = route_text("web.${domain}")
         with self.subTest(protects="empty domain refused, names route"):
             refused(self, lambda: read_manifest(text, domain=""), "web", "[host] domain")
+        with self.subTest(protects="shared routes: edge, tunnel, loopback in separate tables"):
+            def row(host, publication, destination):
+                return {"container": "web", "port": 8080, "publication": publication,
+                        "host": host, "label": "web", "auth": False,
+                        "target": f"svc:{publication}", "destination": destination, "ref": ""}
+
+            body = render.render_template(
+                "shared-routes.toml.j2", service="svc", project="proj", track="staging",
+                basicauth=False,
+                rows=[row("web.example.com", 21000, "edge"),
+                      row("web-tunnel.example.com", 22000, "tunnel"),
+                      row("web.example.com", 21000, "loopback")])
+            parsed = tomllib.loads(body)
+            self.assertEqual(
+                {name: parsed[name][0]["destination"]
+                 for name in ("traefik", "cloudflared", "loopback")},
+                {"traefik": "edge", "cloudflared": "tunnel", "loopback": "loopback"})
+            normalised = roots._normalize_routes({
+                "traefik": [{"host": "web.example.com", "label": "web",
+                             "target": "svc:21000", "destination": "edge"}],
+                "cloudflared": [{"host": "web-tunnel.example.com", "label": "web",
+                                 "target": "svc:22000", "destination": "tunnel"}],
+                "loopback": [{"destination": "loopback"}]})
+            self.assertEqual({r["destination"] for r in normalised},
+                             {"edge", "tunnel", "loopback"})
 
     def test_build_and_widgets(self):
         doc = read_manifest(
@@ -64,6 +185,24 @@ class ParsersTest(unittest.TestCase):
                 refused(self, lambda t=text: read_manifest(t))
         text = "project: demo\nwidgets:\n  - container: web\n    file: web..toml\n"
         self.assertEqual(read_manifest(text).widgets[0].file, "web..toml")
+        config_rows = [
+            ("config_files source absolute refused", "/etc/passwd", "templates/a.j2",
+             "path inside the repository"),
+            ("config_files source with .. refused", "../secret.j2", "templates/a.j2",
+             "path inside the repository"),
+            ("config_files source with .. component refused", "templates/../secret.j2",
+             "templates/a.j2", "path inside the repository"),
+        ]
+        for protects, source, _target, word in config_rows:
+            with self.subTest(protects=protects, source=source):
+                text = ("project: app\nunits: .guarden/quadlet/\nconfig_files:\n"
+                        f"  - source: {source}\n    target: /etc/app/app.conf\n")
+                refused(self, lambda t=text: read_manifest(t), word)
+        with self.subTest(protects="two config_files entries, one target refused"):
+            text = ("project: app\nunits: .guarden/quadlet/\nconfig_files:\n"
+                    "  - source: templates/a.j2\n    target: /etc/app/app.conf\n"
+                    "  - source: templates/b.j2\n    target: /etc/app/app.conf\n")
+            refused(self, lambda: read_manifest(text), "both name the target")
 
     def test_manifest_selection(self):
         def tree(files):
@@ -100,6 +239,29 @@ class ParsersTest(unittest.TestCase):
                     path = root / ".guarden" / f"service{suffix}.yml"
                     path.write_text(f"project: {project}\nunits: compose.yaml\n")
                 self.assertEqual(render.load_manifest(root, "preview").project, "preview")
+        with self.subTest(protects="volume names refused, both-lists refused"):
+            volume_rows = [
+                ("state:\n  - ../escape\n", "matching"),
+                ("state:\n  - _x\n", "matching"),
+                ("state:\n  - data\nbulk:\n  - data\n", "both a state and a bulk volume"),
+            ]
+            for text, word in volume_rows:
+                refused(self, lambda t=text: read_manifest(t), word)
+        with self.subTest(protects="unknown overrides table and key refused by name"):
+            with tempfile.TemporaryDirectory() as directory:
+                services = Path(directory) / "services" / "app-staging"
+                services.mkdir(parents=True)
+                (services / "overrides.toml").write_text('[routes]\nx = 1\n')
+                with mock.patch.object(paths, "ETC_SERVICES", Path(directory) / "services"):
+                    refused_with(self, lambda: overrides.load("app-staging"),
+                                 errors.HOST_NOT_AS_ASSUMED, "unknown key 'routes'")
+                (services / "overrides.toml").write_text('[ports]\nopen = []\nextra = 1\n')
+                with mock.patch.object(paths, "ETC_SERVICES", Path(directory) / "services"):
+                    refused_with(self, lambda: overrides.load("app-staging"),
+                                 errors.HOST_NOT_AS_ASSUMED, "[ports] has an unknown key 'extra'")
+        with self.subTest(protects="escaped refs do not collide"):
+            self.assertNotEqual(names.systemd_escape("a/b"), names.systemd_escape("a-b"))
+            self.assertEqual(names.systemd_escape("a/b"), "a\\x2fb")
 
     def test_yaml_limits(self):
         lines = ['a0: &a0 ["lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol", "lol"]']
@@ -111,6 +273,33 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="alias bomb refused"):
             bomb = "\n".join(lines)
             refused(self, lambda: manifest.load_yaml(bomb, "the manifest"), "expands past")
+        with self.subTest(protects="python/object tag in service.yml refused, canary not created"):
+            with tempfile.TemporaryDirectory() as directory:
+                canary = Path(directory) / "pwned"
+                text = ("project: !!python/object/apply:os.system "
+                        f"['touch {canary}']\n")
+                refused(self, lambda: read_manifest(text), "not valid YAML")
+                self.assertFalse(canary.exists())
+        with self.subTest(protects="python/object tag in compose.yaml refused, canary not created"):
+            with tempfile.TemporaryDirectory() as directory:
+                canary = Path(directory) / "pwned"
+                path = Path(directory) / "compose.yaml"
+                path.write_text(
+                    "services:\n  web:\n    image: !!python/object/apply:os.system "
+                    f"['touch {canary}']\n")
+                refused(self, lambda: compose.document(path), "not valid YAML")
+                self.assertFalse(canary.exists())
+        with self.subTest(protects="merge-key bomb refused"):
+            merge = ['m0: &m0 {k0: ["lol", "lol", "lol", "lol", "lol",'
+                     ' "lol", "lol", "lol", "lol"]}']
+            prev = "m0"
+            for index in range(1, 7):
+                body = ", ".join(f"k{j}: *{prev}" for j in range(9))
+                merge.append(f"m{index}: &m{index} {{{body}}}")
+                prev = f"m{index}"
+            merge.append(f"state: [*{prev}]")
+            refused(self, lambda: manifest.load_yaml("\n".join(merge), "the manifest"),
+                    "expands past")
 
     def test_loom_quadlet(self):
         def source(text):
@@ -135,6 +324,20 @@ class ParsersTest(unittest.TestCase):
             ("non-pasta network", "[Container]\nImage=x\nNetwork=slirp4netns\n", "pasta"),
             ("bad name", "[Container]\nImage=x\nContainerName=../../evil\n", "ContainerName"),
             ("[Pod] section", "[Container]\nImage=x\n[Pod]\nNetwork=pasta\n", "[Pod]"),
+            ("[Service] EnvironmentFile",
+             "[Container]\nImage=x\n[Service]\nEnvironmentFile=/etc/x\n", "EnvironmentFile"),
+            ("[Service] ExecStartPre",
+             "[Container]\nImage=x\n[Service]\nExecStartPre=/bin/sh\n", "ExecStartPre"),
+            ("SeccompProfile",
+             "[Container]\nImage=x\nSeccompProfile=/usr/share/containers/seccomp.json\n",
+             "SeccompProfile"),
+            ("Annotation outside edge module",
+             "[Container]\nImage=x\nAnnotation=probe=one\n", "Annotation"),
+            ("GlobalArgs", "[Container]\nImage=x\nGlobalArgs=--log-level=debug\n", "GlobalArgs"),
+            ("ContainersConfModule",
+             "[Container]\nImage=x\nContainersConfModule=/etc/containers.conf\n",
+             "ContainersConfModule"),
+            ("Rootfs", "[Container]\nImage=x\nRootfs=/\n", "Rootfs"),
         ]
         for protects, text, word in rows:
             with self.subTest(protects=protects):
@@ -142,6 +345,47 @@ class ParsersTest(unittest.TestCase):
         for char in ("\u2028", "\u2029", "\u0085"):
             text = f"[Container]\nImage=x{char}y\n"
             refused(self, lambda t=text: unitsource.loads(t, Path("w.container")))
+        with self.subTest(protects="tab, CR and newline in a unit key or value refused"):
+            control_rows = [
+                ("[Container]\nImage=x\nBad\tKey=1\n", "control character"),
+                ("[Container]\nImage=x\ty\n", "control character"),
+                ("[Container]\nImage=x\ry\n", "control character"),
+                ("[Container]\nImage=a\nb\n", "neither a section header"),
+            ]
+            for text, word in control_rows:
+                refused(self, lambda t=text: unitsource.loads(t, Path("w.container")), word)
+        with self.subTest(protects="trailing backslash in a formatted value refused"):
+            refused(self, lambda: unitsource.format_line("Image", "x\\", Path("w.container")),
+                    "backslash")
+        with self.subTest(protects="repository module.toml emits no user units"):
+            with tempfile.TemporaryDirectory() as directory:
+                modules = Path(directory) / "modules"
+                modules.mkdir()
+
+                def tree(base, module, service_name):
+                    service_dir = base / module / service_name
+                    quadlet = service_dir / ".guarden" / "quadlet"
+                    quadlet.mkdir(parents=True)
+                    (base / module / "module.toml").write_text(f'name = "{module}"\n')
+                    (quadlet / "restart.path").write_text("[Path]\nPathChanged=/run/x\n")
+                    (quadlet / "restart.service").write_text("[Service]\nType=oneshot\n")
+                    (quadlet / "web.container").write_text("[Container]\nImage=x\n")
+                    return service_dir, quadlet
+
+                src_repo, quad_repo = tree(Path(directory) / "repo", "mod", "app-staging")
+                src_mod, quad_mod = tree(modules, "mod", "app-staging")
+                repo_source = render.Source(kind="quadlet", origin=quad_repo, units={}, mounts={})
+                mod_source = render.Source(kind="quadlet", origin=quad_mod, units={}, mounts={})
+                with mock.patch.object(paths, "MODULES", modules):
+                    self.assertEqual(
+                        render._module_user_units(src_repo, repo_source, "", "app-staging"), [])
+                    emitted = render._module_user_units(src_mod, mod_source, "", "app-staging")
+                self.assertEqual(sorted(name for name, _ in emitted),
+                                 ["restart.path", "restart.service"])
+        with self.subTest(protects="two Exec= lines refused, quadlet keeps only the last"):
+            unit = unitsource.loads("[Container]\nImage=x\nExec=a\nExec=b\n", Path("web.container"))
+            refused(self, lambda: render.check_exec(unit, "web.container"),
+                    "sets `Exec=` 2 times", "quadlet keeps only the last")
         with self.subTest(protects="whole-word $NAME shifts values, refused"):
             refused(self, lambda: render._refuse_shifting_lines(["Entrypoint=$NOPE"]))
             render._refuse_shifting_lines(["HealthCmd=pg_isready -U $POSTGRES_USER"])
@@ -158,7 +402,8 @@ class ParsersTest(unittest.TestCase):
                                         units={"web": unit}, mounts={"web": []})
                     return render.build(root, doc, src, None)
 
-            for image in ("--privileged", "--volume=/:/host", "img;rm"):
+            for image in ("--privileged", "--volume=/:/host", "img;rm",
+                          "docker-archive:/tmp/x.tar", "oci-archive:/tmp/x.tar"):
                 refused(self, lambda i=image: build(i), "not an image reference")
             build("docker.io/library/nginx:1.27")
 
@@ -184,6 +429,104 @@ class ParsersTest(unittest.TestCase):
             near = compose.Mount("bind", "/etc/guarden-ssh/config", "/c", "ro")
             refused(self, lambda: render.check_mount_paths([near], src, None), "[mounts] allow")
         self.assertEqual(compose.mount_option_refusal(["ro", "idmap"]), "idmap")
+        with self.subTest(protects="sibling host refused without siblings:, accepted with it"):
+            sibling_rows = [
+                ("environment", "Environment=API_HOST=api:6379\n", True),
+                ("command", "Exec=curl api:6379\n", True),
+                ("health check", "HealthCmd=curl -f http://api:6379/health\n", True),
+            ]
+            for _where, line, accepted in sibling_rows:
+                with tempfile.TemporaryDirectory() as directory:
+                    quadlet = Path(directory) / "quadlet"
+                    quadlet.mkdir()
+                    (quadlet / "api.container").write_text("[Container]\nImage=x\n")
+                    (quadlet / "web.container").write_text(f"[Container]\nImage=x\n{line}")
+                    refused(self, lambda q=quadlet: render._quadlet_source(q, set()),
+                            "api", "siblings:")
+                    if accepted:
+                        render._quadlet_source(quadlet, {"api"})
+            with self.subTest(protects="extra_hosts is the renderer's, refused either way"):
+                with tempfile.TemporaryDirectory() as directory:
+                    quadlet = Path(directory) / "quadlet"
+                    quadlet.mkdir()
+                    (quadlet / "api.container").write_text("[Container]\nImage=x\n")
+                    (quadlet / "web.container").write_text(
+                        "[Container]\nImage=x\nAddHost=api:10.0.2.2\n")
+                    for known in (set(), {"api"}):
+                        refused(self, lambda q=quadlet, k=known: render._quadlet_source(q, k),
+                                "host entries are the renderer's")
+        with self.subTest(protects="mount specifier, .. and upperdir refused"):
+            quadlet_mount_rows = [
+                ("Volume=%h/data:/data\n", "specifier or a variable"),
+                ("Volume=data:$X/data\n", "specifier or a variable"),
+                ("Volume=data:/data:$X\n", "specifier or a variable"),
+                ("Volume=/etc/guarden/../shadow:/shadow\n", "`..` component"),
+                ("Volume=data:/data:upperdir=/evil\n", "upperdir=/evil"),
+            ]
+            for line, word in quadlet_mount_rows:
+                unit = unitsource.loads(f"[Container]\nImage=x\n{line}", Path("web.container"))
+                refused(self, lambda u=unit: render._mounts_of_unit(u), word)
+            compose_mount_rows = [
+                ("data:/data:upperdir=/evil", "upperdir=/evil"),
+                ("%h/data:/data", "specifier"),
+                ("data:$X", "specifier"),
+            ]
+            for entry, word in compose_mount_rows:
+                refused(self, lambda e=entry: compose.mounts(
+                    {"volumes": [e]}, "web", Path("compose.yaml")), word)
+        with self.subTest(protects="bind of the service tree or its home refused"):
+            for source in ("/var/lib/guarden/services/app-staging",
+                           "/var/lib/guarden/services/app-staging/home"):
+                refused(
+                    self,
+                    lambda s=source: render.check_mount_paths(
+                        [compose.Mount("bind", s, "/c", "ro")], src, None),
+                    "[mounts] allow")
+        with self.subTest(protects="/dev/dri accepted only with the mounts grant"):
+            mount = compose.Mount("bind", "/dev/dri", "/dev/dri", "ro")
+            refused(self, lambda: render.check_mount_paths([mount], src, make_context()),
+                    "[mounts] allow")
+            granted = make_context(overrides.Overrides(mounts=["/dev/dri"]))
+            render.check_mount_paths([mount], src, granted)
+            render.check_mount_paths(
+                [compose.Mount("bind", "/dev/dri/renderD128", "/dev/dri/renderD128", "ro")],
+                src, granted)
+        with self.subTest(protects="templated $PORT in ports refused, short and long form"):
+            port_rows = [
+                {"ports": ["127.0.0.1:$PORT:8069"]},
+                {"ports": [{"target": 8069, "published": "${X}"}]},
+                {"ports": ["127.0.0.1:${PORT}:8069"]},
+            ]
+            for body in port_rows:
+                refused(self, lambda b=body: compose.refuse(
+                    b, "web", Path("compose.yaml"), "app"), "carrying a $")
+        with self.subTest(protects="compose include/secrets/env_file/build refused"):
+            refused(self, lambda: compose.refuse_document(
+                {"include": ["other.yaml"]}, Path("compose.yaml"), "app"), "include:")
+            refused(self, lambda: compose.refuse_document(
+                {"secrets": {"s": {"file": "/etc/passwd"}}}, Path("compose.yaml"), "app"),
+                "backed by file")
+            refused(self, lambda: compose.refuse(
+                {"env_file": "/etc/passwd"}, "web", Path("compose.yaml"), "app"),
+                "leaves the tree")
+            refused(self, lambda: compose.refuse(
+                {"env_file": "../outside.env"}, "web", Path("compose.yaml"), "app"),
+                "leaves the tree")
+            refused(self, lambda: compose.refuse(
+                {"build": {"context": "/tmp/x"}}, "web", Path("compose.yaml"), "app"),
+                "build context")
+            refused(self, lambda: compose.refuse(
+                {"build": {"context": "../x"}}, "web", Path("compose.yaml"), "app"),
+                "build context")
+        with self.subTest(protects="compose duplicate key and second document refused"):
+            with tempfile.TemporaryDirectory() as directory:
+                dup = Path(directory) / "compose.yaml"
+                dup.write_text("services:\n  web:\n    image: a\n    image: b\n")
+                refused(self, lambda: compose.document(dup), "declared twice")
+                two = Path(directory) / "two.yaml"
+                two.write_text("services:\n  web:\n    image: a\n---\n"
+                               "services:\n  db:\n    image: b\n")
+                refused(self, lambda: compose.document(two), "not valid YAML")
 
     def test_schema_imports_and_failclosed(self):
         def tree(files):
@@ -228,6 +571,68 @@ class ParsersTest(unittest.TestCase):
                      for i in range(12)}
             files["c12.env.schema"] = "# ---\nK12=\n"
             refused(self, lambda: read(tree(files), "c0.env.schema"))
+        with self.subTest(protects="entry schema link, FIFO, oversize refused"):
+            root = tree({})
+            outside = root.parent / "outside.env.schema"
+            outside.write_text("# ---\nCANARY_KEY=hunter2canary\n")
+            (root / ".env.schema").symlink_to(outside)
+            caught = refused_with(self, lambda: read(root), errors.REJECTED_INPUT, "link")
+            self.assertNotIn("hunter2canary", caught.message)
+            fifo_root = tree({})
+            os.mkfifo(fifo_root / ".env.schema")
+            refused(self, lambda: read(fifo_root), "not a regular file")
+            big = tree({".env.schema": "# ---\nA=\n#" + "x" * 300000})
+            refused(self, lambda: read(big), "larger than")
+        with self.subTest(protects="native schema refusals name the fault, never the value"):
+            plain = "# @defaultSensitive=false @defaultRequired=false\n# ---\n"
+            rows = [
+                ("import after declaration", "# ---\nA=x\n# @import(./o.env.schema)\n",
+                 "@import belongs in the header"),
+                ("defaults after header", "# ---\nA=x\n# @defaultSensitive=false\nB=y\n",
+                 "@defaultSensitive is attached to a key"),
+                ("createMissing=true",
+                 "# @setValuesBulk(`{}`, format=json, createMissing=true)\n# ---\nA=\n",
+                 "createMissing"),
+                ("unclosed quote", '# ---\nA="hunter2canary\n', "a quote is not closed"),
+                ("bad comment annotation", "// A_CANARY\n// @required=hunter2canary\n",
+                 "neither true nor false"),
+                ("blank between decorator and key", plain + "# @sensitive\n\nA=\n",
+                 "@sensitive is attached to no key"),
+                ("no divider", "# @defaultSensitive=false\nA=plain-text-1\n",
+                 "@defaultSensitive is attached to a key"),
+                ("defaults after a key", "A=\n# @defaultSensitive=false\nB=\n",
+                 "@defaultSensitive is attached to a key"),
+                ("key with no =", plain + "# @sensitive\nA\nB=plain-text-1\n",
+                 "neither a comment nor KEY="),
+                ("sensitive=yes", plain + "# @sensitive=yes\nA=plain-text-1\n",
+                 "@sensitive is neither true nor false"),
+                ("defaultRequired=TRUE", "# @defaultRequired=TRUE\n# ---\nA=\n",
+                 "@defaultRequired is neither true nor false"),
+                ("sensitive, with comma", plain + "# @sensitive, @required\nA=\n",
+                 "an unreadable decorator name"),
+                ("sensitive: with colon", plain + "# @sensitive: x\nA=\n",
+                 "an unreadable decorator name"),
+                ("wrong-case decorator", plain + "# @Sensitive\nA=plain-text-1\n",
+                 "is spelled @sensitive"),
+                ("sensitive=False", "# ---\n# @sensitive=False\nA=plain-text-1\n",
+                 "@sensitive is neither true nor false"),
+                ("indented comment", "# ---\n  # note\nA=plain-text-1\n",
+                 "neither a comment nor KEY="),
+                ("text after quoted value", 'A="plain-text-1" tail\n',
+                 "a value is followed by other text"),
+                ("divider after value", "# ---\nA=plain-text-1 # ---\n",
+                 "a divider needs a line of its own"),
+                ("bad call value", "# ---\nA=fn(foo bar)\nB=plain-text-1\n", "is not closed"),
+                ("dotted key", plain + "# @sensitive\nA.B=plain-text-1\n",
+                 "no environment variable"),
+            ]
+            for protects, text, word in rows:
+                with self.subTest(protects=protects):
+                    caught = refused_with(
+                        self, lambda t=text: secretschema.loads(t, Path("s")),
+                        errors.REJECTED_INPUT, word)
+                    self.assertNotIn("hunter2canary", caught.message)
+                    self.assertNotIn("plain-text-1", caught.message)
         with self.subTest(protects="undecidable conflict resolves strict"):
             rows = [("# ---\n# @optional @required=true\nCONF_KEY=\n", "required"),
                     ("# ---\n# @optional=forEnv(production)\nOPT_KEY=\n", "required"),
@@ -266,6 +671,66 @@ class ParsersTest(unittest.TestCase):
         self.assertTrue(edges.unquotable("a\rb"))
         got = edges.connection_url("app_role", "p@ss:word/x", "pg", 20001, "shop db")
         self.assertEqual(got, "postgres://app_role:p%40ss%3Aword%2Fx@pg:20001/shop%20db")
+        tunnel_rows = [
+            ("tunnel without hostname refused",
+             "project: app\nneeds:\n  - service: postgres\n    as: db\n"
+             "    auth: secret\n    via: tunnel\n",
+             "hostname:"),
+            ("tunnel port other than 443 refused",
+             "project: app\nneeds:\n  - service: postgres\n    as: db\n"
+             "    auth: secret\n    via: tunnel\n    hostname: db.example.com\n    port: 8443\n",
+             "answers https on 443"),
+            ("tunnel with auth database refused",
+             "project: app\nneeds:\n  - service: postgres\n    as: db\n"
+             "    auth: database\n    via: tunnel\n    hostname: db.example.com\n",
+             "auth: secret"),
+            ("unknown transport refused",
+             "project: app\nneeds:\n  - service: postgres\n    as: db\n"
+             "    auth: secret\n    via: pigeon\n    hostname: db.example.com\n",
+             "transport is one of"),
+        ]
+        for protects, text, word in tunnel_rows:
+            with self.subTest(protects=protects):
+                refused(self, lambda t=text: read_manifest(t), word)
+        with self.subTest(protects="tunnel renders HOST and PORT=443, no local publication"):
+            text = ("project: app\nneeds:\n  - service: postgres\n    as: db\n"
+                    "    auth: secret\n    via: tunnel\n    hostname: db.example.com\n")
+            edge = read_manifest(text).needs[0]
+            self.assertEqual((edge.port, edge.hostname), (443, "db.example.com"))
+            self.assertEqual(edges.variables("app-staging", edge, edge.hostname, edge.port),
+                             {"DB_HOST": "db.example.com", "DB_PORT": "443"})
+            record = registry.Registry(
+                service="app-staging", workload="app", project="app",
+                environment="staging", uid=1001, created="2026-09-30T09:00:00Z",
+                edges={edges.edge_key("postgres", 443, "db"):
+                       {"port": 443, "as": "db", "hostname": "db.example.com"}})
+            context = make_context(record=record)
+            doc = read_manifest(text)
+            self.assertEqual(render.tunnel_hosts(doc, context),
+                             [(doc.needs[0], "db.example.com")])
+            self.assertEqual(render.edge_publications(doc, context), [])
+            env = render._environment_file(doc, [], "app-staging", [],
+                                           [(doc.needs[0], "db.example.com")])
+            self.assertIn("DB_HOST=db.example.com", env)
+            self.assertIn("DB_PORT=443", env)
+            self.assertNotIn("AddHost", env)
+        with self.subTest(protects="web.container link refused by name, target not quoted"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory) / "tree"
+                quadlet_dir = root / ".guarden" / "quadlet"
+                quadlet_dir.mkdir(parents=True)
+                target = Path(directory) / "outside"
+                target.mkdir()
+                (target / "web.container").write_text("root-only-canary\n")
+                (quadlet_dir / "web.container").symlink_to(target / "web.container")
+                text = ("project: app\nunits: .guarden/quadlet/\nneeds:\n"
+                        "  - service: postgres\n    as: db\n    port: 5432\n"
+                        "    auth: database\n    url: [DATABASE_URL]\n")
+                doc = read_manifest(text)
+                caught = refused_with(
+                    self, lambda: service._check_url_names(doc, [root], [doc], "staging"),
+                    errors.REJECTED_INPUT, "web.container", "symlink")
+                self.assertNotIn("root-only-canary", caught.message)
 
     def test_env_rules(self):
         rows = [

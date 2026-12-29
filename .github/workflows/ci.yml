@@ -43,6 +43,14 @@ jobs:
       - name: Package deb
         run: just package-deb
 
+      - name: Packages carry modules, templates and package list
+        run: |
+          set -euo pipefail
+          for needle in "modules/gate-traefik/module.toml" "templates/guarden.toml" "packages/packages.toml"; do
+            dpkg-deb -c dist/*.deb | grep -Fq "$needle"
+            tar -tzf dist/*.tar.gz | grep -Fq "$needle"
+          done
+
       - name: Upload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

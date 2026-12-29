@@ -1,28 +1,49 @@
+import hashlib
 import io
 import os
 import stat
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from guarden import config as config_mod
 from guarden import (
+    edges,
     errors,
     furrow,
     gate,
     hose,
+    hostprep,
+    hosttool,
     paths,
+    projects,
     publications,
+    registry,
     secretschema,
     service,
     servicetree,
     ssh,
     sudoers,
+    units,
+    users,
+    volumes,
     weedr,
 )
+from guarden import manifest as manifest_mod
+
+
+def refused_with(case, fn, code, *words):
+    with case.assertRaises(errors.GuardenError) as caught:
+        fn()
+    case.assertEqual(caught.exception.code, code)
+    case.assertNotIn("\n", caught.exception.message)
+    for word in words:
+        case.assertIn(word, caught.exception.message)
+    return caught.exception
 
 
 class SecurityPolicyTest(unittest.TestCase):
@@ -175,6 +196,169 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="unbalanced client quotes refused"):
             with self.assertRaises(errors.GuardenError):
                 hose._client_words([], "poke 'unterminated")
+        with self.subTest(protects="staging link not followed; old mode is drift hose refuses"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                staging = root / "staging"
+                target = staging / "solo"
+                target.mkdir(parents=True)
+                os.chmod(target, 0o755)
+                patches = [
+                    mock.patch.object(paths, "STAGING", staging),
+                    mock.patch.object(projects, "load", return_value={"solo": object()}),
+                    mock.patch.object(projects.pwd, "getpwnam",
+                                      return_value=SimpleNamespace(pw_uid=os.getuid())),
+                    mock.patch.object(projects.grp, "getgrnam",
+                                      return_value=SimpleNamespace(gr_gid=os.getgid())),
+                ]
+                for patch in patches:
+                    patch.start()
+                    self.addCleanup(patch.stop)
+                self.assertFalse(projects.staging_converged())
+                refused_with(self, lambda: hose._staging_ready(SimpleNamespace(name="solo")),
+                             errors.HOST_NOT_AS_ASSUMED, "soil install --apply")
+                projects.converge_staging()
+                self.assertTrue(projects.staging_converged())
+                outside = root / "outside"
+                outside.mkdir()
+                os.chmod(outside, 0o755)
+                target.rmdir()
+                target.symlink_to(outside, target_is_directory=True)
+                self.assertFalse(projects.staging_converged())
+                refused_with(self, lambda: projects.converge_staging(),
+                             errors.HOST_NOT_AS_ASSUMED, "without following it")
+                self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o755)
+
+    def test_subid_ranges(self):
+        def ranges_file(lines):
+            held = tempfile.TemporaryDirectory()
+            self.addCleanup(held.cleanup)
+            path = Path(held.name) / "subuid"
+            path.write_text("".join(f"{line}\n" for line in lines))
+            return path
+
+        for protects, own, other in (
+            ("same range", "100000:65536", "100000:65536"),
+            ("other inside own", "100000:65536", "100100:1000"),
+            ("own inside other", "100000:1000", "90000:100000"),
+            ("other ends inside own", "100000:65536", "90000:10001"),
+            ("other starts at the last id", "100000:65536", "165535:10"),
+        ):
+            with self.subTest(protects=protects):
+                path = ranges_file([f"app-staging:{own}", f"impostor:{other}"])
+                refused_with(self, lambda path=path: users._require_range("app-staging", path),
+                             errors.HOST_NOT_AS_ASSUMED,
+                             f"app-staging ({own}) and impostor ({other}) overlap")
+        with self.subTest(protects="every line of a user counts"):
+            path = ranges_file(["app-staging:100000:65536", "app-staging:300000:65536",
+                                "impostor:100000:65536", "impostor:500000:65536"])
+            refused_with(self, lambda: users._require_range("app-staging", path),
+                         errors.HOST_NOT_AS_ASSUMED, "impostor (100000:65536) overlap")
+        with self.subTest(protects="adjacent and disjoint ranges accepted"):
+            path = ranges_file(["app-staging:100000:65536", "next:165536:65536",
+                                "far:300000:65536"])
+            self.assertEqual(users._require_range("app-staging", path), "100000:65536")
+            self.assertEqual(users._require_range("next", path), "165536:65536")
+        with self.subTest(protects="allocator skips a wide line covering the base"):
+            path = ranges_file(["wide:90000:100000"])
+            self.assertEqual(users.free_block(path), "231072-296607")
+        with self.subTest(protects="allocator skips a block inside another range"):
+            path = ranges_file(["owner:100000:65536"])
+            self.assertEqual(users.free_block(path), "165536-231071")
+        with self.subTest(protects="allocator takes the base when it is free"):
+            path = ranges_file(["far:300000:65536"])
+            self.assertEqual(users.free_block(path), "100000-165535")
+
+    def test_pinned_artefact(self):
+        def digest(data):
+            return hashlib.sha256(data).hexdigest()
+
+        def tar_bytes(kind, payload=b"prog-bytes"):
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:xz") as stream:
+                if kind == "regular":
+                    info = tarfile.TarInfo("podlet")
+                    info.size = len(payload)
+                    stream.addfile(info, io.BytesIO(payload))
+                elif kind == "absent":
+                    info = tarfile.TarInfo("other")
+                    info.size = len(payload)
+                    stream.addfile(info, io.BytesIO(payload))
+                else:
+                    types = {"symlink": tarfile.SYMTYPE, "hardlink": tarfile.LNKTYPE,
+                             "directory": tarfile.DIRTYPE, "fifo": tarfile.FIFOTYPE}
+                    info = tarfile.TarInfo("podlet")
+                    info.type = types[kind]
+                    if kind in ("symlink", "hardlink"):
+                        info.linkname = "other"
+                    stream.addfile(info)
+            return buf.getvalue()
+
+        def zip_symlink():
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as archive:
+                info = zipfile.ZipInfo("podlet")
+                info.external_attr = (stat.S_IFLNK | 0o777) << 16
+                archive.writestr(info, "/usr/bin/curl")
+            return buf.getvalue()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            prefix = root / "prefix"
+            bindir = prefix / "usr" / "lib" / "guarden" / "bin"
+            bindir.mkdir(parents=True)
+            installed = bindir / "podlet"
+            installed.write_bytes(b"old-program")
+            os.chmod(installed, 0o755)
+            record_dir = prefix / "etc" / "guarden"
+            record_dir.mkdir(parents=True)
+            machine = hostprep._machine()
+
+            def converge(archive_bytes, fmt="tar.xz", sha=None):
+                artefact = root / f"artefact.{fmt}"
+                artefact.write_bytes(archive_bytes)
+                record = (
+                    'version = "9.9.9"\n'
+                    f"[artefacts.{machine}]\n"
+                    f'format = "{fmt}"\n'
+                    f'url = "file://{artefact}"\n'
+                    f'sha256 = "{sha or digest(archive_bytes)}"\n'
+                    f'binary_sha256 = "{digest(b"prog-bytes")}"\n')
+                (record_dir / "podlet.release").write_text(record)
+                with mock.patch.object(paths, "BIN", bindir), \
+                     mock.patch.object(hosttool, "PREFIX", prefix):
+                    items = hostprep.packages_items("debian")
+                    item = next(i for i in items if "pinned podlet" in i.what)
+                    item.converge()
+
+            with self.subTest(protects="regular member installs its bytes"):
+                converge(tar_bytes("regular"))
+                self.assertEqual(installed.read_bytes(), b"prog-bytes")
+                self.assertEqual(sorted(p.name for p in bindir.iterdir()), ["podlet"])
+                installed.write_bytes(b"old-program")
+            rows = [
+                ("wrong artefact digest refused", tar_bytes("regular"), "tar.xz", "0" * 64,
+                 "the SHA256 does not match"),
+                ("symlink member refused", tar_bytes("symlink"), "tar.xz", None,
+                 "no regular member named podlet"),
+                ("hardlink member refused", tar_bytes("hardlink"), "tar.xz", None,
+                 "no regular member named podlet"),
+                ("directory member refused", tar_bytes("directory"), "tar.xz", None,
+                 "no regular member named podlet"),
+                ("fifo member refused", tar_bytes("fifo"), "tar.xz", None,
+                 "no regular member named podlet"),
+                ("member absent refused", tar_bytes("absent"), "tar.xz", None,
+                 "no regular member named podlet"),
+                ("zip symlink member refused", zip_symlink(), "zip", None,
+                 "no regular member named podlet"),
+            ]
+            for protects, archive_bytes, fmt, sha, word in rows:
+                with self.subTest(protects=protects):
+                    with self.assertRaises(hostprep.IncompleteRecord) as caught:
+                        converge(archive_bytes, fmt, sha)
+                    self.assertIn(word, str(caught.exception))
+                    self.assertEqual(installed.read_bytes(), b"old-program")
+                    self.assertEqual(sorted(p.name for p in bindir.iterdir()), ["podlet"])
 
     def test_hose_unpack(self):
         def archive(members, gz=False, pax=0):
@@ -257,6 +441,87 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="pax record limit refused"):
             err, _target = attempt([("a.txt", b"x", 0o644)], pax=5, MAX_PAX_RECORDS=2)
             self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
+        custom_rows = []
+
+        def custom(protects, build, word, empty):
+            custom_rows.append((protects, build, word, empty))
+
+        def sparse_build():
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as stream:
+                info = tarfile.TarInfo("big")
+                info.size = 5
+                info.pax_headers = {"GNU.sparse.map": "0,5",
+                                    "GNU.sparse.realsize": "1000000"}
+                stream.addfile(info, io.BytesIO(b"hello"))
+            buf.seek(0)
+            return buf
+
+        def oversize_header_build():
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as stream:
+                info = tarfile.TarInfo("big")
+                info.size = 1
+                info.pax_headers = {"comment": "x" * 9000}
+                stream.addfile(info, io.BytesIO(b"x"))
+            buf.seek(0)
+            return buf
+
+        def pax_size_build():
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as stream:
+                for name in ("a", "b"):
+                    info = tarfile.TarInfo(name)
+                    info.size = 5
+                    info.pax_headers = {"size": "0"}
+                    stream.addfile(info, io.BytesIO(b"hello"))
+            buf.seek(0)
+            return buf
+
+        def nul_build():
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w", format=tarfile.PAX_FORMAT) as stream:
+                info = tarfile.TarInfo("x")
+                info.size = 1
+                info.pax_headers = {"path": "a\x00b"}
+                stream.addfile(info, io.BytesIO(b"x"))
+            buf.seek(0)
+            return buf
+
+        custom("sparse member refused", sparse_build, "sparse", True)
+        custom("oversize extended header refused", oversize_header_build, "header limit", True)
+        custom("pax size differing from body refused", pax_size_build, "could not be read", False)
+        custom("NUL in member name refused", nul_build, "NUL", True)
+        for protects, build, word, empty in custom_rows:
+            with self.subTest(protects=protects):
+                held = tempfile.TemporaryDirectory()
+                self.addCleanup(held.cleanup)
+                target = Path(held.name) / "tree"
+                with self.assertRaises(errors.GuardenError) as caught:
+                    hose.unpack(build(), target)
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+                self.assertIn(word, caught.exception.message)
+                if empty:
+                    self.assertEqual(sorted(p.name for p in target.iterdir()), [])
+        with self.subTest(protects="over-long component refused, name shortened"):
+            err, target = attempt([("a" * 300, b"x", 0o644)])
+            self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
+            self.assertIn("255", err.message)
+            self.assertIn("...", err.message)
+            self.assertEqual(sorted(p.name for p in target.iterdir()), [])
+        conflict_rows = [
+            ("file where a directory is needed refused",
+             [("a", b"x", 0o644), ("a/b", b"y", 0o644)]),
+            ("file where a directory member was refused",
+             [("a/b", b"x", 0o644), ("a", b"y", 0o644)]),
+            ("directory where a file was refused",
+             [("a", b"x", 0o644), ("a", None, 0o755)]),
+        ]
+        for protects, members in conflict_rows:
+            with self.subTest(protects=protects):
+                err, _target = attempt(members)
+                self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
+                self.assertIn("conflicts with a member already unpacked", err.message)
 
     def test_gate_subject(self):
         def evaluate(text, requested, stored, gated=True):
@@ -403,6 +668,100 @@ class SecurityPolicyTest(unittest.TestCase):
                 with self.subTest(protects="path with .. refused"):
                     with self.assertRaises(servicetree.Refused):
                         servicetree.write(home / ".." / "evil", "x", 0o600, me)
+                with self.subTest(protects="sealed levels 0710 inside, restored after/on raise"):
+                    svc = root / "services" / "shop"
+                    state = svc / "state"
+                    data = state / "data"
+                    for level in (svc, svc / "state", data):
+                        level.mkdir(parents=True, exist_ok=True)
+                        os.chmod(level, 0o700)
+
+                    def modes():
+                        return [stat.S_IMODE(p.stat().st_mode) for p in (svc, state, data)]
+
+                    with servicetree.sealed(data):
+                        self.assertEqual(modes(), [0o710, 0o710, 0o710])
+                    self.assertEqual(modes(), [0o700, 0o700, 0o700])
+                    with self.assertRaises(RuntimeError):
+                        with servicetree.sealed(data):
+                            raise RuntimeError("boom")
+                    self.assertEqual(modes(), [0o700, 0o700, 0o700])
+                with self.subTest(protects="a link met while sealing undoes what was sealed"):
+                    svc = root / "services" / "linksvc"
+                    (svc / "state").mkdir(parents=True)
+                    os.chmod(svc, 0o700)
+                    outside_dir = root / "outside-dir"
+                    (outside_dir / "data").mkdir(parents=True)
+                    (svc / "state").rmdir()
+                    (svc / "state").symlink_to(outside_dir, target_is_directory=True)
+                    def enter():
+                        with servicetree.sealed(svc / "state" / "data"):
+                            pass
+
+                    refused_with(self, enter, errors.HOST_NOT_AS_ASSUMED,
+                                 "is a symbolic link")
+                    self.assertEqual(stat.S_IMODE(svc.stat().st_mode), 0o700)
+                with self.subTest(protects="snapper create and delete run only inside the seal"):
+                    svc = root / "services" / "snapshop"
+                    target = svc / "state" / "data"
+                    target.mkdir(parents=True)
+                    for level in (svc, svc / "state", target):
+                        os.chmod(level, 0o700)
+                    configs = root / "snapper-configs"
+                    configs.mkdir()
+                    seen = []
+
+                    def recording_run(argv, **_kw):
+                        seen.append((argv[3], stat.S_IMODE(target.stat().st_mode)))
+                        if argv[:2] == ["btrfs", "subvolume"]:
+                            os.mkdir(argv[-1])
+                        return None
+
+                    with mock.patch.object(paths, "SNAPPER_CONFIGS", configs), \
+                         mock.patch.object(paths, "LOCKS", root / "locks"), \
+                         mock.patch.object(volumes.tool, "run", side_effect=recording_run):
+                        volumes.create_state(
+                            "snapshop", "data", volumes.Retention(7, 0.1), me)
+                        self.assertIn(("create-config", 0o710), seen)
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+                    seen.clear()
+                    (configs / "snapshop-data").write_text("config")
+                    with mock.patch.object(paths, "SNAPPER_CONFIGS", configs), \
+                         mock.patch.object(paths, "LOCKS", root / "locks"), \
+                         mock.patch.object(volumes.tool, "run", side_effect=recording_run):
+                        volumes.delete_config("snapshop", "data", me)
+                    self.assertIn(("delete-config", 0o710), seen)
+                    self.assertFalse((configs / "snapshop-data").exists())
+                    self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o700)
+                with self.subTest(protects="volume root link refused by ownership walk"):
+                    svc = root / "services" / "ownsvc"
+                    bulk = svc / "bulk"
+                    bulk.mkdir(parents=True)
+                    elsewhere = root / "elsewhere"
+                    elsewhere.mkdir()
+                    (elsewhere / "victim").write_text("x")
+                    link = bulk / "data"
+                    link.symlink_to(elsewhere, target_is_directory=True)
+                    refused_with(self, lambda: volumes.own_tree(link, me),
+                                 errors.HOST_NOT_AS_ASSUMED, "is a symbolic link")
+                    self.assertEqual((elsewhere / "victim").read_text(), "x")
+                with self.subTest(protects="base unit collides with a preview entry unit"):
+                    service_name = "web-staging"
+                    preview_dir = (root / "services" / service_name / "home" / "api"
+                                   / ".config" / "containers" / "systemd")
+                    preview_dir.mkdir(parents=True)
+                    (preview_dir / "web.container").write_text("[Container]\nImage=x\n")
+                    record = registry.Registry(
+                        service=service_name, workload="web", project="web",
+                        environment="staging", uid=1001, created="2026-09-30T09:00:00Z",
+                        instances={"api": registry.Instance(
+                            ref="api", escaped_ref="api", created="2026-09-30T09:00:00Z")})
+                    refused_with(
+                        self,
+                        lambda: units._refuse_collisions(
+                            service_name, None, record, {"web-api.container"}, set()),
+                        errors.REJECTED_INPUT, "base unit web-api.container",
+                        "preview api's unit web.container")
 
     def test_providers_and_publications(self):
         def load_cfg(text):
@@ -461,5 +820,75 @@ class SecurityPolicyTest(unittest.TestCase):
             self.assertIn("other-staging", str(caught.exception))
             got = publications.claim_host("example.com", "staging.", {}, "app-staging")
             self.assertEqual(got, "staging.example.com")
+        with self.subTest(protects="edges.check refuses absent, unkind, unserved and self edges"):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                services_root = root / "services"
+                registry_root = root / "registry"
+                provider_home = services_root / "postgres-staging" / "home"
+                (provider_home / ".guarden").mkdir(parents=True)
+                (provider_home / ".guarden" / "service.yml").write_text(
+                    "project: postgres\nunits: compose.yaml\n"
+                    "ports:\n  - container: db\n    port: 5432\n")
+                config = load_cfg(base)
+                edge = manifest_mod.Edge(
+                    service="postgres-staging", prefix="db", port=5432, auth="secret")
+                consumer = manifest_mod.Manifest(
+                    source=Path("service.yml"), project="app",
+                    units="compose.yaml", needs=[edge])
+
+                def save_provider(provides, publication):
+                    record = registry.Registry(
+                        service="postgres-staging", workload="postgres", project="postgres",
+                        environment="staging", uid=1002, created="2026-09-30T09:00:00Z",
+                        provides=provides, publication=publication)
+                    with mock.patch.object(paths, "REGISTRY", registry_root):
+                        registry.save(record, (os.getuid(), os.getgid()))
+
+                patches = [mock.patch.object(paths, "SERVICES", services_root),
+                           mock.patch.object(paths, "REGISTRY", registry_root)]
+                for patch in patches:
+                    patch.start()
+                    self.addCleanup(patch.stop)
+                rows = [
+                    ("absent provider", None, None, errors.HOST_NOT_AS_ASSUMED,
+                     ("no registry entry for postgres-staging", "app-staging")),
+                    ("provider without the kind", [], {"db": 20001},
+                     errors.HOST_NOT_AS_ASSUMED, ("postgres-staging offers", "'db'")),
+                    ("port with no container", ["db"], {"db": 20001},
+                     errors.HOST_NOT_AS_ASSUMED, None),
+                    ("no publication for the serving container", ["db"], {},
+                     errors.HOST_NOT_AS_ASSUMED, ("allocates no publication", "db")),
+                ]
+                for protects, provides, publication, code, words in rows:
+                    with self.subTest(protects=protects):
+                        if provides is None:
+                            target = registry_root / "postgres-staging.toml"
+                            target.unlink(missing_ok=True)
+                            words = words or ("no registry entry",)
+                        else:
+                            serving = 9999 if protects == "port with no container" else 5432
+                            (provider_home / ".guarden" / "service.yml").write_text(
+                                "project: postgres\nunits: compose.yaml\n"
+                                f"ports:\n  - container: db\n    port: {serving}\n")
+                            save_provider(provides, publication)
+                            if protects == "port with no container":
+                                words = ("names no container on port 5432",
+                                         "app-staging")
+                        refused_with(
+                            self,
+                            lambda: edges.check("app-staging", consumer, "staging", config),
+                            code, *words)
+                with self.subTest(protects="self-edge refused as rejected input"):
+                    refused_with(
+                        self,
+                        lambda: edges.check("postgres-staging", consumer, "staging", config),
+                        errors.REJECTED_INPUT, "postgres-staging", "self-edge")
+                with self.subTest(protects="a served edge with a publication passes"):
+                    (provider_home / ".guarden" / "service.yml").write_text(
+                        "project: postgres\nunits: compose.yaml\n"
+                        "ports:\n  - container: db\n    port: 5432\n")
+                    save_provider(["db"], {"db": 20001})
+                    edges.check("app-staging", consumer, "staging", config)
 
 
