@@ -628,6 +628,7 @@ def lost_record(c):
 
 
 def purge(c):
+    snapshot_moment(c)
     pin = f"{STG}:data@{snap_entries(c, f'{STG}-data')[-1]['number']}"
     R(c, ["stakes", "pin", pin], "a snapshot of staging is pinned before the purge", timeout=120)
     payload = vol_path(STG, "data") + "/data/payload.bin"
