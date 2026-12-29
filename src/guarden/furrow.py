@@ -203,24 +203,25 @@ def _reclaim(entries: list[dict]) -> list[dict]:
     with nobody behind it is a lane nothing will ever free.
     """
     for entry in entries:
-        if entry.get("state") in RUNNING and not _alive(entry.get("pid")):
+        if entry.get("state") in RUNNING and not _alive(entry):
             entry["state"] = QUEUED
             entry["lane"] = None
-            entry["pid"] = None
+            _claimed_by(entry, None)
             _write(entry)
     return entries
 
 
-def _alive(pid: object) -> bool:
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+def _alive(entry: dict) -> bool:
+    """Whether the process that claimed this request still runs. The queue outlives a
+    reboot, so another process may have the claim's pid by now."""
+    pid = entry.get("pid")
+    began = tool.began(pid) if isinstance(pid, int) else None
+    return began is not None and entry.get("pid_began") in (None, began)
+
+
+def _claimed_by(entry: dict, pid: int | None) -> None:
+    entry["pid"] = pid
+    entry["pid_began"] = tool.began(pid) if pid else None
 
 
 def _ordered(entries: list[dict]) -> list[dict]:
@@ -273,7 +274,7 @@ def _claim() -> dict | None:
             if not entry.get("build"):
                 entry["state"] = DEPLOYING
                 entry["lane"] = None
-                entry["pid"] = os.getpid()
+                _claimed_by(entry, os.getpid())
                 _write(entry)
                 return entry
             if len(builders) >= lanes or any(
@@ -285,7 +286,7 @@ def _claim() -> dict | None:
             entry["lane"] = next(
                 (number for number in range(1, lanes + 1) if number not in taken), None
             )
-            entry["pid"] = os.getpid()
+            _claimed_by(entry, os.getpid())
             _write(entry)
             return entry
     return None
@@ -306,7 +307,7 @@ def _retire(entry: dict) -> None:
             return
         entry["state"] = FAILED
         entry["lane"] = None
-        entry["pid"] = None
+        _claimed_by(entry, None)
         entry["finished_at"] = _now()
         _write(entry)
 
@@ -535,7 +536,7 @@ def _write_request(resolved: names.Resolved, project: str, sha: str, position: i
             "escaped_ref": resolved.escaped_ref,
             "queued_at": _now(),
         }
-        if entry.get("state") in RUNNING and _alive(entry.get("pid")):
+        if entry.get("state") in RUNNING and _alive(entry):
             return entry
         entry["sha"] = sha
         entry["project"] = project
@@ -545,7 +546,7 @@ def _write_request(resolved: names.Resolved, project: str, sha: str, position: i
         entry["build"] = build
         entry["state"] = QUEUED
         entry["lane"] = None
-        entry["pid"] = None
+        _claimed_by(entry, None)
         entry["error"] = None
         _write(entry)
     return entry

@@ -2289,6 +2289,15 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
     _pin_pods(record, escaped_ref, pin)
 
 
+def _refuse_no_pod(name: str, pods: list[str], pin: str | None) -> None:
+    if pin is not None and not pods:
+        raise errors.GuardenError(
+            f"{name}: its image user needs the line UserNS={pin}, and its units declare no "
+            f"pod to carry it; deploy it again from a manifest",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
 def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
     """Guarden's own drop-in on each installed pod: exactly this pin, or no file.
 
@@ -2297,12 +2306,7 @@ def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
     """
     name = record.service
     pods = pods_of(name, escaped_ref)
-    if pin is not None and not pods:
-        raise errors.GuardenError(
-            f"{name}: its image user needs the line UserNS={pin}, and its units declare no "
-            f"pod to carry it; deploy it again from a manifest",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
+    _refuse_no_pod(name, pods, pin)
     for pod in pods:
         entry = units.entry_stem(pod, escaped_ref)
         target = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
@@ -2376,8 +2380,9 @@ def refuse_image_users(
     declared: dict[str, unitsource.Unit],
     images_named: dict[str, str],
     candidates: dict[str, str] | None = None,
-) -> None:
+) -> str | None:
     """What a start would refuse about the images' users, asked while the old version runs.
+    Returns the pin that start would write.
 
     `candidates` maps an image to the tag its build has just made. The answers are not
     recorded: the start reads them from the image it runs.
@@ -2402,16 +2407,18 @@ def refuse_image_users(
     if pin is not None:
         for stem, unit in sorted(declared.items()):
             render.refuse_pinned_user(unit, pin, f"{name}: the unit {stem}.container")
+    return pin
 
 
 def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
     """`refuse_image_users` for the installed units. Every image is read again: the
     record's answer may be from the image a reference named before."""
     named = _installed_images(name, escaped_ref)
-    refuse_image_users(
+    pin = refuse_image_users(
         name, record, _units_in(units_dir(name, escaped_ref)), named,
         {image: image for image in named.values()},
     )
+    _refuse_no_pod(name, pods_of(name, escaped_ref), pin)
 
 
 def _is_root_declaration(declared: str) -> bool:

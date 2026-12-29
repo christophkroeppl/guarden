@@ -357,8 +357,9 @@ def abuse(c):
                                                                    "USER nosuchuser")
     before = info(c, "shop-staging")
     before_image = image_id(c, "shop-staging")
-    killed, running = (f"localhost/shop-web:candidate-{pid}" for pid in (4194303, 1))
-    rc, out, err = podman_as(c, "shop-staging", "tag", IMAGE, killed, running)
+    killed, reused, running = (f"localhost/shop-web:candidate-{process}"
+                               for process in ("4194303-5", "1-999999999", "1"))
+    rc, out, err = podman_as(c, "shop-staging", "tag", IMAGE, killed, reused, running)
     c.must(rc == 0, f"plant candidate tags rc={rc}: {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", bad_user)
     c.check("a failed build leaves no candidate tag, takes a killed build's, keeps a running one's",

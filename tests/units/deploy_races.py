@@ -118,6 +118,14 @@ class QueueTest(Host):
             self.put("shop-staging", "")
             self.assertEqual(furrow._claim()["service"], "shop-staging")
 
+    def test_a_claim_whose_pid_is_another_process_by_now_is_queued_again(self) -> None:
+        self.put(NAME, "one")
+        with mock.patch.object(furrow, "_lanes", return_value=1):
+            claimed = furrow._claim()
+        self.assertEqual(furrow._entries_fresh()[0]["state"], furrow.BUILDING)
+        furrow._write({**claimed, "pid_began": claimed["pid_began"] - 1})
+        self.assertEqual(furrow._entries_fresh()[0]["state"], furrow.QUEUED)
+
     def drop(self, states: list[str | None]) -> tuple[int | None, str]:
         """Drop the ref while its request goes through `states`, one for each look."""
         track = SimpleNamespace(name="preview", kind="instance")

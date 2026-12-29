@@ -1648,26 +1648,32 @@ def _build(args) -> int:
     return 0
 
 
-CANDIDATE_TAG = re.compile(r":candidate-(\d+)$")
+CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+))?$")
 
 
 def _candidate(reference: str) -> str:
     base, separator, tag = reference.rpartition(":")
-    suffix = f"candidate-{os.getpid()}"
+    suffix = f"candidate-{os.getpid()}-{tool.began(os.getpid())}"
     if not separator or "/" in tag:
         return f"{reference}:{suffix}"
     return f"{base}:{suffix}"
 
 
 def _drop_leftover_candidates(service: str, home: Path) -> None:
-    """The tags of builds that were killed: the process each one names is gone."""
+    """The tags of builds that were killed: the process each one names is gone. A tag
+    from before the start time was part of it names its process by the pid alone."""
+
+    def runs(pid: str, began: str | None) -> bool:
+        now = tool.began(int(pid))
+        return now is not None and began in (None, str(now))
+
     result = tool.call(
         tool.runuser_as(service, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}"),
         cwd=home,
     )
     _drop_candidates(service, home, [
         tag for tag in tool.lines(result)
-        if (found := CANDIDATE_TAG.search(tag)) and not Path(f"/proc/{found[1]}").exists()
+        if (found := CANDIDATE_TAG.search(tag)) and not runs(*found.groups())
     ])
 
 
