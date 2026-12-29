@@ -118,6 +118,10 @@ def _seeds(document: Any) -> dict[str, Seed]:
     }
 
 
+def _swap(document: dict) -> dict[str, str]:
+    return {str(key): str(aside) for key, aside in (document.get("swap") or {}).items()}
+
+
 @dataclass
 class Instance:
     ref: str
@@ -126,6 +130,7 @@ class Instance:
     publication: dict[str, int] = field(default_factory=dict)
     seed: dict[str, Seed] = field(default_factory=dict)
     source_hash: str | None = None
+    swap: dict[str, str] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
         document: dict[str, Any] = {"ref": self.ref, "created": self.created}
@@ -135,6 +140,8 @@ class Instance:
             document["seed"] = {name: seed.to_document() for name, seed in self.seed.items()}
         if self.source_hash:
             document["source_hash"] = self.source_hash
+        if self.swap:
+            document["swap"] = dict(self.swap)
         return document
 
     @classmethod
@@ -156,6 +163,7 @@ class Instance:
             publication=dict(publication),
             seed=_seeds(document.get("seed")),
             source_hash=document.get("source_hash"),
+            swap=_swap(document),
         )
 
 
@@ -384,6 +392,13 @@ class Registry:
     immutable: dict[str, str] = field(default_factory=dict)
     basicauth: bool = False
     exposure: str | None = None
+    swap: dict[str, str] = field(default_factory=dict)
+
+    def half_swapped(self, escaped_ref: str | None = None) -> bool:
+        """Whether a fork or rollback of this service, or of one instance, was cut off
+        and its volumes may be of two different times."""
+        holder = self.instances.get(escaped_ref) if escaped_ref else self
+        return bool(holder and holder.swap)
 
     def volume_list(self) -> list[Volume]:
         """`state` before `bulk`, then by name: a fixed order, so a regenerated
@@ -497,6 +512,8 @@ class Registry:
             document["basicauth"] = True
         if self.exposure:
             document["exposure"] = {"value": self.exposure}
+        if self.swap:
+            document["swap"] = dict(self.swap)
         return document
 
     @classmethod
@@ -564,6 +581,7 @@ class Registry:
             immutable=dict(document.get("immutable") or {}),
             basicauth=bool(document.get("basicauth")),
             exposure=_exposure(document.get("exposure")),
+            swap=_swap(document),
         )
 
 

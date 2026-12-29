@@ -621,6 +621,8 @@ def _create(args, allow_default: bool, verb: str) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default)
     now = _now()
     check = bool(getattr(args, "check", False))
+    if not check:
+        lineage.take_back(resolved)
     outcome = service.create(resolved, source, config, now, check=check)
     if check:
         return _checked(outcome)
@@ -1353,6 +1355,7 @@ def _start(args) -> int:
     credential and ran this starts the service with no second push (spec 6.6)."""
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
@@ -1459,6 +1462,7 @@ def _restart(args) -> int:
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     now = _now()

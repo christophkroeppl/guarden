@@ -21,6 +21,23 @@ SERVE = ("#!/bin/sh\n"
          "\"$(cat /bulk/bulkmarker)\"; } | nc -l -p 8080; done\n")
 
 
+KILL_AFTER = """
+import os, signal, sys
+from guarden import servicetree, weedr
+left, real = int(sys.argv[1]), servicetree.move
+def move(source, target):
+    global left
+    done = real(source, target)
+    left -= 1
+    if left == 0:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return done
+servicetree.move = move
+sys.argv = ["weedr", *sys.argv[2:]]
+raise SystemExit(weedr.main())
+"""
+
+
 def data_tree(version):
     man = ("project: dataapp\nunits: .guarden/quadlet/\nstate:\n  - data\n  - cache\n"
            "bulk:\n  - chainstate\nbuild:\n  - container: web\n"
@@ -305,6 +322,11 @@ def rollback(c):
             rc == 0 and f"rolled {STG} back to" in out and f"data@{number}" in out
             and got == {"data": "v1", "cache": "v1"},
             f"rc={rc} got={got} {ev(out, err)}")
+    listed = {e["number"] for e in snap_entries(c, f"{STG}-data")}
+    there = {int(n) for n in c.vm.run(["ls", vol_path(STG, "data") + "/.snapshots"],
+                                      timeout=30)[1].split()}
+    c.check("snapper lists the snapshots of the volume that is there now",
+            listed == there, f"listed={sorted(listed)} there={sorted(there)}")
     c.check("bulk marker still bulk-v3 after rollback (bulk untouched)",
             bulk == "bulk-v3", f"bulk={bulk}")
     rc, out, err = c.vm.run(["weedr", "service", "rollback", PROD, "--to", when], timeout=120)
@@ -348,7 +370,7 @@ def undone(c):
     said = [ln for ln in err.splitlines() if ln.startswith(("warning:", "error:"))]
     c.check("a failed restart of the undo is one warning with the start command, and the "
             "first error stays the error",
-            rc == 1 and len(said) == 2 and said[0].startswith(f"warning: {STG} is not running")
+            rc == 1 and len(said) == 2 and said[0].startswith(f"warning: {STG} does not run")
             and f"weedr service start {STG}" in said[0] and said[1].startswith("error:")
             and held in said[1], f"rc={rc} {ev(out, err)}")
     R(c, ["umount", "-l", held], "the mount is gone")
@@ -364,6 +386,53 @@ def undone(c):
     R(c, ["weedr", "service", "start", STG], "staging starts", timeout=300)
     text = wait_body(c, STG, ["data=v1", "cache=v1"])
     c.check("and serves the rolled-back data", "data=v1" in text and "cache=v1" in text, ev(text))
+
+
+def killed(c):
+    when = snapshot_moment(c)
+    back = ["weedr", "service", "rollback", STG, "--to", when]
+    for renames in (1, 2, 3, 4):
+        now = f"k{renames}"
+        exec_write(c, STG, now, now, f"bulk-{now}")
+        rc, out, err = c.vm.run(["python3", "-c", KILL_AFTER, str(renames), *back[1:]],
+                                timeout=600)
+        c.check(f"rollback killed after rename {renames}: the swap is on record, nothing runs",
+                rc == 137 and "[swap]" in reg(c, STG) and running(c) == [],
+                f"rc={rc} {ev(out, err, reg(c, STG))} {running(c)}")
+        want = [f"data={now}", f"cache={now}", f"bulk=bulk-{now}"]
+        if renames == 3:
+            rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
+            c.check("a half-swapped service is not snapshotted",
+                    rc == 1 and "cut off" in err, f"rc={rc} {ev(out, err)}")
+            before = kit.boot_id(c)
+            c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
+            kit.wait_new_boot(c, before)
+            c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
+            text = wait_body(c, PROD, ["data=v1"], timeout=300)
+            c.check("a reboot starts production and not the half-swapped staging",
+                    "data=v1" in text and running(c) == [], f"{ev(text)} {running(c)}")
+        if renames == 2:
+            rc, out, err, _ = next_poke(c, "main", data_tree("vstage2"))
+            want.append("version=vstage2")
+        elif renames == 4:
+            rc, out, err = c.vm.run(back, timeout=600)
+            c.check("the next rollback takes the killed one back, and then rolls back",
+                    rc == 0 and "was cut off" in err and "stays stopped" in out
+                    and "[swap]" not in reg(c, STG), f"rc={rc} {ev(out, err)}")
+            want = ["data=v1", "cache=v1", "bulk=bulk-k4"]
+            rc, out, err = c.vm.run(["weedr", "service", "start", STG], timeout=300)
+        else:
+            rc, out, err = c.vm.run(["weedr", "service", "start", STG], timeout=300)
+            c.check(f"killed after rename {renames}: the start says what it took back",
+                    "was cut off" in err, ev(out, err))
+        text = wait_body(c, STG, want)
+        c.check(f"killed after rename {renames}: one command brings back data of one time",
+                rc == 0 and all(m in text for m in want) and "[swap]" not in reg(c, STG),
+                f"rc={rc} want={want} {ev(out, err, text)}")
+    wants = f"{HOME}{STG}/home/.config/systemd/user/default.target.wants"
+    c.check("and staging starts at boot again",
+            "web.service" in c.vm.run(["ls", wants], timeout=30)[1],
+            ev(*c.vm.run(["ls", "-l", wants], timeout=30)[1:]))
 
 
 def missing(c):
@@ -620,6 +689,7 @@ STEPS = [
     ("5.4 preview instance seeded from staging", preview),
     ("5.5 rollback staging to snapshot time", rollback),
     ("5.5 rollback undone, and of a stopped service", undone),
+    ("5.5 rollback killed at every rename", killed),
     ("5.6 fork with missing volume snapshot refused", missing),
     ("5.7 clone chain postgres to staging", clone),
     ("5.7 deploy without a record keeps the volumes", lost_record),

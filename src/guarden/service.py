@@ -3059,7 +3059,8 @@ def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None
     gate is closed unlinks what is there. Containers pull their pod in
     (`BindsTo=` in the generated unit), so pods are never linked themselves.
     A recorded blocked gate adds no links: the next start that passes the
-    gate links them again.
+    gate links them again. Nor does a swap that was cut off, so no boot starts
+    a service on volumes of two different times.
 
     Generated units refuse `systemctl enable` ("transient or generated") and
     the generator makes no wants links, so the link is made by hand: named by
@@ -3077,7 +3078,7 @@ def autostart(name: str, escaped_ref: str | None, wanted: Iterable[str]) -> None
     servicetree.own(wants_dir, owner)
     generator = f"/run/user/{owner[0]}/systemd/generator"
     links: dict[str, str] = {}
-    if not _gate_blocked(record):
+    if not _gate_blocked(record) and not half_swapped(name, escaped_ref):
         for unit in wanted:
             if unit.endswith(".path"):
                 links[unit] = str(units.user_unit_dir(name, escaped_ref) / unit)
@@ -3102,6 +3103,11 @@ def linked_units(name: str, escaped_ref: str | None = None) -> list[str]:
         for entry in servicetree.names(units.user_unit_dir(name) / "default.target.wants")
         if entry in known and entry.endswith((".service", ".path"))
     ]
+
+
+def half_swapped(name: str, escaped_ref: str | None = None) -> bool:
+    record = registry.load(name)
+    return record is not None and record.half_swapped(escaped_ref)
 
 
 def _active_units(name: str) -> set[str] | None:
@@ -3213,6 +3219,12 @@ def start_units(
     the boot links as they are. Every unit is tried before the failures are raised as
     one: a unit is not kept down by another one's.
     """
+    if half_swapped(name, escaped_ref):
+        raise errors.GuardenError(
+            f"{name}: a fork or rollback was cut off, so its volumes may be of two different "
+            f"times and nothing starts them; `weedr service start <name>[/<ref>]` takes it back",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
     declared = {path_unit: path_unit for path_unit in _user_units(name, ".path", escaped_ref)}
     for unit in units_of(name, escaped_ref):

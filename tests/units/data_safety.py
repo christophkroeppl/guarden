@@ -14,6 +14,7 @@ from guarden import (
     pins,
     reconcile,
     registry,
+    service,
     servicetree,
     snapper,
     users,
@@ -305,6 +306,131 @@ class SeedNewTest(unittest.TestCase):
                 self.assertEqual(len(said), 1)
                 self.assertIn(why, said[0])
                 self.assertIn("starts empty", said[0])
+
+
+class Killed(BaseException):
+    pass
+
+
+class TakeBackTest(unittest.TestCase):
+    KEYS = ("state.cache", "state.data", "bulk.scratch", "bulk.new")
+    SWAP = {"state.cache": "cache.replaced.1", "state.data": "data.replaced.1",
+            "bulk.scratch": "scratch.replaced.1", "bulk.new": ""}
+
+    def moves(self, limit):
+        made, real = [], servicetree.move
+
+        def move(source, target):
+            if len(made) == limit:
+                raise Killed
+            made.append(target)
+            return real(source, target)
+        return made, mock.patch.object(servicetree, "move", side_effect=move)
+
+    def run_to(self, killed_exchange, killed_undo):
+        """Whether each run got to its end, and what is on the disk after a last, whole undo."""
+        resolved = SimpleNamespace(name=NAME, escaped_ref=None)
+        target = record_with("cache", "data")
+        target.swap = dict(self.SWAP)
+        with tempfile.TemporaryDirectory() as directory:
+            services = pathlib.Path(directory) / "services"
+            cloning = pathlib.Path(directory) / "cloning"
+            live = {key: services / NAME / key.replace(".", "/") for key in self.KEYS}
+            for key, path in live.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                (cloning / "a" / key).mkdir(parents=True)
+                (cloning / "a" / key / "new").touch()
+                if self.SWAP[key]:
+                    path.mkdir()
+                    (path / "old").touch()
+            ended = []
+            with mock.patch.object(paths, "SERVICES", services), \
+                 mock.patch.object(paths, "CLONING", cloning), \
+                 mock.patch.object(volumes, "holding", lambda *_: contextlib.nullcontext()), \
+                 mock.patch.object(lineage.users, "service_owner", return_value=(1, 1)):
+                for shop, limit, act in (
+                    ("a", killed_exchange,
+                     lambda shop: lineage._exchange(shop, live, target.swap)),
+                    ("b", killed_undo, lambda shop: lineage._move_back(resolved, target, shop)),
+                    ("c", None, lambda shop: lineage._move_back(resolved, target, shop)),
+                ):
+                    (cloning / shop).mkdir(exist_ok=True)
+                    made, patched = self.moves(limit)
+                    with patched, contextlib.suppress(Killed):
+                        act(cloning / shop)
+                        ended.append(shop)
+            left = sorted(str(path.relative_to(services / NAME))
+                          for path in (services / NAME).glob("*/*/*"))
+            return ended, left
+
+    def test_a_kill_at_any_rename_of_the_swap_or_of_its_undo_ends_with_the_old_volumes(self):
+        old = ["bulk/scratch/old", "state/cache/old", "state/data/old"]
+        undone = set()
+        for killed_exchange in range(8):
+            for killed_undo in range(8):
+                with self.subTest(exchange=killed_exchange, undo=killed_undo):
+                    ended, left = self.run_to(killed_exchange, killed_undo)
+                    self.assertEqual(left, old)
+                    undone.add(tuple(ended))
+        self.assertEqual(undone, {("c",), ("b", "c"), ("a", "c"), ("a", "b", "c")})
+
+    def test_a_cut_off_swap_is_in_the_record_and_starts_nothing(self):
+        record = record_with("data")
+        record.instances["x"] = registry.Instance(
+            ref="x", escaped_ref="x", created="", swap={"state.data": "data.replaced.1"})
+        read = registry.Registry.from_document(record.to_document())
+        self.assertFalse(read.half_swapped())
+        self.assertTrue(read.half_swapped("x"))
+        self.assertEqual(read.instances["x"].swap, {"state.data": "data.replaced.1"})
+        with mock.patch.object(service.registry, "load", return_value=read), \
+             mock.patch.object(service.tool, "call") as call, \
+             self.assertRaises(errors.GuardenError) as caught:
+            service.start_units(NAME, "x")
+        call.assert_not_called()
+        self.assertIn("cut off", caught.exception.message)
+
+
+class StartAgainTest(unittest.TestCase):
+    def start_again(self, was_running, linked, broken=()):
+        started = []
+
+        def call(command, **how):
+            unit = command[-1]
+            if command[-2] == "start":
+                started.append(unit)
+            return SimpleNamespace(
+                returncode=int(unit in broken), ok=True, stdout="", stderr=f"{unit} timed out")
+
+        held = lineage._Units(SimpleNamespace(name=NAME, ref=None, escaped_ref=None))
+        held._was_running, held._linked = was_running, linked
+        with mock.patch.object(service.registry, "load", return_value=None), \
+             mock.patch.object(service, "_user_units", return_value=[]), \
+             mock.patch.object(service, "autostart"), \
+             mock.patch.object(service, "units_of",
+                               return_value=["db", "node", "web"]), \
+             mock.patch.object(service.tool, "call", side_effect=call):
+            try:
+                held.start_again()
+                return started, held.said
+            except errors.GuardenError as exc:
+                return started, exc.message
+
+    def test_a_unit_that_does_not_start_keeps_no_other_one_down(self):
+        units = ["db.service", "node.service", "web.service"]
+        started, said = self.start_again(units, units, broken=("db", "node"))
+        self.assertEqual(started, ["db", "node", "web"])
+        self.assertIn("unit db exited", said)
+        self.assertIn("unit node exited", said)
+        self.assertNotIn("unit web", said)
+        self.assertTrue(said.endswith(f"start it with `weedr service start {NAME}`"))
+
+    def test_a_unit_that_did_not_run_is_not_started_and_is_named(self):
+        started, said = self.start_again(["web.service"], ["node.service", "web.service"])
+        self.assertEqual(started, ["web"])
+        self.assertIn("without node.service", said)
+        started, said = self.start_again([], [])
+        self.assertEqual(started, [])
+        self.assertIn("stays stopped", said)
 
 
 class SnapshotAllTest(unittest.TestCase):
