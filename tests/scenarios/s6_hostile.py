@@ -447,6 +447,11 @@ def abuse(c):
                                timeout=30)
     c.check("compose ports 9999 closed on host (connection refused)",
             rc9 == 7, f"rc={rc9} {ev(out9, err9)}")
+    R(c, "mv /usr/lib/guarden/bin/podlet /tmp/podlet.aside", "hide podlet from a build", timeout=60)
+    R(c, ["weedr", "service", "build", "shop-staging"], "compose build needs no podlet",
+      timeout=900)
+    R(c, "mv /tmp/podlet.aside /usr/lib/guarden/bin/podlet", "restore podlet after the build",
+      timeout=60)
     rc, out, err = c.vm.run(["weedr", "ssh", "enable", "--name", "shop-staging"],
                             timeout=120)
     c.check("ssh enable without ssh exposure refused rc=1 naming no ssh exposure",
