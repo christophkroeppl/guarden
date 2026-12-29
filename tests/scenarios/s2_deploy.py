@@ -181,16 +181,20 @@ def source_switch(c):
             f"'echo own > {home}/own.txt && rm -rf {home}/extra && ln -sfn {outside} {home}/extra'",
             timeout=60)
         c.must(rc == 0, f"service writes in its home rc={rc}: {ev(out, err)}")
+        if round_ == 2:
+            R(c, "rm /var/lib/guarden/registry/shop-staging.source",
+              "forget the copied files, as after an upgrade", timeout=30)
         rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
         text = wait_body(c, "shop-staging", ["version=v2", "config=mode=cfg2"], timeout=120)
         c.check(f"switch {round_}: compose to quadlet starts at the first poke",
                 rc == 0 and "version=v2" in text and "config=mode=cfg2" in text,
                 f"rc={rc} {ev(out, err, text)}")
+        old = "-e" if round_ == 2 else "! -e"
         rc, out, err = c.vm.run(
-            f"test ! -e {home}/compose.yaml && test ! -e {home}/old && "
+            f"test ! -e {home}/compose.yaml && test {old} {home}/old && "
             f"grep -qx own {home}/own.txt && grep -qx keep {outside}/note.txt", timeout=30)
-        c.check(f"switch {round_}: files the tree dropped are gone, the service's own and a "
-                "planted link's target stay", rc == 0, f"rc={rc} {ev(out, err)}")
+        c.check(f"switch {round_}: the dropped files known to be copied are gone, the service's "
+                "own and a planted link's target stay", rc == 0, f"rc={rc} {ev(out, err)}")
         R(c, f"rm -f {home}/extra", "remove the planted link", timeout=30)
 
 

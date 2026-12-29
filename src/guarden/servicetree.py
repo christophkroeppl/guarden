@@ -279,7 +279,7 @@ def files(path: Path, skip: Skip | None = None) -> set[Path]:
         return {
             entry.relative
             for entry in _walk(top, path, skip)
-            if not stat.S_ISDIR(entry.info.st_mode)
+            if stat.S_ISREG(entry.info.st_mode) or stat.S_ISLNK(entry.info.st_mode)
         }
 
 

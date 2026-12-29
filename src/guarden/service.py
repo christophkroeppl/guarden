@@ -1530,16 +1530,16 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
 
     What was copied is read from the root-owned list beside the registry entry, so a
     file the service wrote itself stays. A home without a list was last deployed by a
-    guarden that kept none: there, only the places nothing but a unit source uses count.
+    guarden that kept none: there, only the unit source itself counts.
     """
     home = paths.service_home(name)
     held = registry.load_source(name)
     if held is None:
         root = paths.app_root(home, app)
-        guarden = root / ".guarden"
+        quadlet = root / render.QUADLET_DIR
         places = {root / compose.COMPOSE_REL}
-        if servicetree.is_directory(guarden):
-            places |= {guarden / relative for relative in servicetree.files(guarden)}
+        if servicetree.is_directory(quadlet):
+            places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
