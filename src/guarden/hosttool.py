@@ -20,6 +20,7 @@ import fcntl
 import grp
 import os
 import pwd
+import secrets
 import shutil
 import stat
 import subprocess
@@ -270,27 +271,30 @@ def write_file(target: Path, content: str, mode: int = MODE_CONFIG) -> None:
     write_bytes(target, content.encode("utf-8"), mode)
 
 
-def write_bytes(target: Path, payload: bytes, mode: int = MODE_CONFIG) -> None:
-    """spec 3.5: flock, a temporary file in the same directory, fsync, rename.
+def write_bytes(target: Path, payload: bytes, mode: int = MODE_CONFIG,
+                owner: tuple[int, int] | None = None) -> None:
+    """spec 3.5: a temporary file in the same directory, fsync, rename.
 
     The temporary file is a sibling rather than a path elsewhere because rename
     is only atomic within a filesystem, and because a temporary file in /tmp
-    would be a file another process could see.
-
-    One implementation for text and for bytes rather than two, because the pinned
-    program is bytes -- it arrives out of an archive and is never decoded -- and a
-    second copy of this protocol would be a second thing to keep true. The caller
-    takes the lock; this is the write half of it.
+    would be a file another process could see. Its name is new every time, so one
+    a killed run left behind stops no later write. The caller takes the lock.
     """
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.parent / f".{target.name}.{os.getpid()}.new"
+    temporary = target.parent / f".{target.name}.{secrets.token_hex(8)}.new"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    with os.fdopen(descriptor, "wb") as handle:
-        handle.write(payload)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.chmod(temporary, mode)
-    os.replace(temporary, target)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            if owner is not None and os.geteuid() == 0:
+                os.fchown(handle.fileno(), *owner)
+            os.fchmod(handle.fileno(), mode)
+            os.fsync(handle.fileno())
+        os.replace(temporary, target)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
     directory = os.open(target.parent, os.O_RDONLY)
     try:
         os.fsync(directory)

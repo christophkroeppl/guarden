@@ -722,7 +722,9 @@ def _filter_set(name: str) -> None:
         firewall.print_diff(firewall.install(config_mod.load()))
         firewall.load_set()
     except Exception as exc:
-        sys.stderr.write(f"warning: firewall render failed for {name}: {exc}\n")
+        sys.stderr.write(
+            errors.warn(f"firewall render failed for {name}: {errors.oneline(str(exc))}") + "\n"
+        )
 
 
 def _ingest(args) -> int:
@@ -2544,34 +2546,6 @@ def _read_hosts_file(path: Path) -> tuple[bool, bytes, int, tuple[int, int]]:
     return True, data, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)
 
 
-def _write_hosts_file(
-    path: Path, data: bytes, mode: int, owner: tuple[int, int]
-) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / f".{path.name}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        with os.fdopen(fd, "wb") as stream:
-            stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.chmod(temp, mode)
-        if os.geteuid() == 0:
-            os.chown(temp, owner[0], owner[1])
-        os.replace(temp, path)
-    except BaseException:
-        try:
-            temp.unlink()
-        except OSError:
-            pass
-        raise
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
-
-
 def _known_hosts_candidates(original: bytes) -> list[str]:
     names = hostfence.outside_hostnames(original)
     try:
@@ -2712,7 +2686,7 @@ def _sync_hosts_locked() -> None:
     changed = desired != original
     if changed or not existed:
         try:
-            _write_hosts_file(
+            conf.write_file(
                 target,
                 desired,
                 mode if existed else 0o644,
@@ -2734,7 +2708,7 @@ def _sync_hosts_locked() -> None:
             if changed or not existed:
                 try:
                     if existed:
-                        _write_hosts_file(target, original, mode, owner)
+                        conf.write_file(target, original, mode, owner)
                     else:
                         target.unlink(missing_ok=True)
                 except Exception as restore_failure:  # noqa: BLE001

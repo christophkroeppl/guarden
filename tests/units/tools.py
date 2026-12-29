@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import signal
 import subprocess
@@ -8,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from guarden import conf, errors, hosttool, paths, tool
+from guarden import cfranges, conf, errors, hosttool, paths, pins, snapshotid, ssh, tool, users
 
 SRC = Path(tool.__file__).resolve().parent.parent
 # Two processes that ignore SIGTERM, whose ids the first writes down.
@@ -90,6 +92,60 @@ class ToolTest(unittest.TestCase):
                 guarden.send_signal(number)
                 self.assertEqual(guarden.wait(timeout=20), 128 + number)
                 self.assertEqual([pid for pid in children if not gone(pid)], [])
+
+
+class StateFileTest(unittest.TestCase):
+    def setUp(self):
+        held = tempfile.TemporaryDirectory()
+        self.addCleanup(held.cleanup)
+        self.root = Path(held.name)
+
+    def test_a_writer_that_dies_leaves_the_old_file_and_nothing_else(self):
+        snapshot = snapshotid.parse("shop-staging:data@3", "snapshot")
+        ranges = self.root / "ranges.conf"
+        writers = {
+            "pin": (self.root / str(snapshot), lambda: pins.write(snapshot, "new")),
+            "ranges": (ranges, lambda: cfranges.main([])),
+            "bytes": (self.root / "hosts", lambda: conf.write_file(
+                self.root / "hosts", b"\xff new", 0o644)),
+        }
+        for name, (target, write) in writers.items():
+            with self.subTest(writer=name), \
+                 mock.patch.object(paths, "STAKES", self.root), \
+                 mock.patch.object(paths, "CLOUDFLARE_IPS", ranges), \
+                 mock.patch.object(cfranges, "_fetch", return_value=["192.0.2.0/24"]), \
+                 mock.patch.object(users, "group_id", return_value=os.getgid()), \
+                 mock.patch.object(pins.os, "geteuid", return_value=0), \
+                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]), \
+                 mock.patch.object(os, "fchown"):
+                target.write_text("old")
+                with mock.patch.object(os, "fsync", side_effect=OSError("disk full")):
+                    with self.assertRaises(OSError):
+                        write()
+                self.assertEqual(target.read_text(), "old")
+                write()
+                self.assertIn("new" if name != "ranges" else "192.0.2.0/24",
+                              target.read_text(errors="replace"))
+                self.assertEqual([entry.name for entry in self.root.iterdir()], [target.name])
+                target.unlink()
+
+    def test_a_link_in_the_place_of_a_state_file_is_replaced(self):
+        outside, target = self.root / "outside", self.root / "state"
+        outside.write_text("theirs")
+        target.symlink_to(outside)
+        conf.write_file(target, "ours", 0o640)
+        self.assertEqual((outside.read_text(), target.read_text()), ("theirs", "ours"))
+        self.assertFalse(target.is_symlink())
+
+    def test_ssh_list_names_the_service_it_could_not_read(self):
+        said = io.StringIO()
+        with mock.patch.object(ssh.registry, "names", return_value=["shop-staging"]), \
+             mock.patch.object(ssh.registry, "load",
+                               side_effect=errors.GuardenError("the record is broken")), \
+             contextlib.redirect_stderr(said):
+            self.assertEqual(ssh.list_entries(), [])
+        self.assertEqual(said.getvalue(), "warning: the ssh entries of shop-staging could not "
+                                          "be read: the record is broken\n")
 
 
 if __name__ == "__main__":

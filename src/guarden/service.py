@@ -3445,7 +3445,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         config = config_mod.load()
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not read the host configuration: {exc}",
+            f"{name}: firewall convergence could not read the host configuration: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     try:
@@ -3453,7 +3454,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         accept_map = firewall_mod._service_accept_map(config, services)
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not derive the accept map: {exc}",
+            f"{name}: firewall convergence could not derive the accept map: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     service_map: dict[int, dict[int, str]] = accept_map.get(record.service, {})
@@ -3461,7 +3463,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         nat_rules = firewall_mod.tunnel_nat_rules(config, services=services)
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",
+            f"{name}: firewall convergence could not derive the nat OUTPUT targets: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     for _pub_name, port in pub_dict.items():
@@ -3596,7 +3599,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         firewall_mod.sync()
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not render or load the ruleset: {exc}",
+            f"{name}: firewall convergence could not render or load the ruleset: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
 

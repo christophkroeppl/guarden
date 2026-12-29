@@ -17,6 +17,7 @@ import hashlib
 import os
 import re
 import stat
+import sys
 import tempfile
 from builtins import list as _list
 from collections.abc import Callable
@@ -24,7 +25,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from guarden import conf, errors, names, paths, registry, tool, users
+from guarden import conf, errors, names, paths, registry, servicetree, tool, users
 from guarden import hosttool as h
 from guarden import manifest as manifest_mod
 
@@ -178,25 +179,12 @@ def _remove_legacy_tui_files(service: str, user: str, container: str) -> bool:
 KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 
 
-def _record(name: str):
-    try:
-        return registry.load(name)
-    except Exception:
-        return None
-
-
-def _manifest(name: str, escaped_ref=None):
-    record = _record(name)
-    app = getattr(record, "app", "") if record is not None else ""
-    app_dir = paths.app_home(name, app)
-    return record, manifest_mod.read(app_dir / manifest_mod.MANIFEST_REL)
-
-
 def entries(name: str, escaped_ref=None):
     """Every `ssh:` entry in a service's installed manifest."""
-    _record_obj, manifest = _manifest(name, escaped_ref)
-    return _list(manifest.ssh)
-
+    record = registry.load(name)
+    path = paths.app_home(name, record.app if record else "") / manifest_mod.MANIFEST_REL
+    raw = servicetree.read(path)
+    return [] if raw is None else _list(manifest_mod.loads(raw, path).ssh)
 
 
 def _filter(entries_list, container=None, user=None, scope=None):
@@ -1084,18 +1072,14 @@ def list_entries(name=None, scope=None, escaped_ref=None, **kwargs):
     name = _normalise_name(name, **kwargs)
     scope = _normalise_scope(scope, **kwargs)
     if name is None:
-        names_list = []
-        try:
-            names_list = registry.names()
-        except Exception:
-            names_list = []
         result = []
-        for svc in names_list:
+        for svc in registry.names():
             try:
                 svc_entries = entries(svc, escaped_ref)
-            except Exception:
-                svc_entries = []
-            if not svc_entries:
+            except (errors.GuardenError, OSError) as exc:
+                sys.stderr.write(errors.warn(
+                    f"the ssh entries of {svc} could not be read: {errors.oneline(str(exc))}"
+                ) + "\n")
                 continue
             for e in svc_entries:
                 if e.scope != scope:

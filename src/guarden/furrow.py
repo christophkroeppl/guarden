@@ -1122,7 +1122,9 @@ def _drain(mine: str) -> int:
             _deploy(entry)
         except Exception as failure:  # noqa: BLE001 - one line is the whole report
             entry["outcome"] = errors.HOST_NOT_AS_ASSUMED
-            entry["error"] = f"the deploy of {entry['service']} failed: {failure}"
+            entry["error"] = (
+                f"the deploy of {entry['service']} failed: {errors.oneline(str(failure))}"
+            )
         _retire(entry)
     settled = _settled(mine)
     if settled is None:
