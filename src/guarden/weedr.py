@@ -2439,7 +2439,7 @@ def _converge_ingress() -> None:
     makes the rules stale, and `soil` re-reads `guarden.toml` and the module
     directory itself rather than trusting what this verb saw.
     """
-    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"], limit=None)
+    result = tool.call([str(paths.BIN / "soil"), "firewall", "--apply"], limit=tool.LONG_LIMIT)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
