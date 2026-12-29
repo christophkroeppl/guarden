@@ -166,7 +166,7 @@ assert_exit 0
 # mutator created says which of the two it is, by naming the subvolume it is for.
 assert_subvolume "/var/lib/guarden/services/myapp-preview/instances/feature\\x2dlogin/state/data"
 assert_file_exists "/var/lib/guarden/services/myapp-preview/home/feature\\x2dlogin"
-assert_snapper_config 'myapp-preview-feature\x2dlogin-data' SUBVOLUME \
+assert_snapper_config 'myapp-preview-feature+2dlogin-data' SUBVOLUME \
     "/var/lib/guarden/services/myapp-preview/instances/feature\\x2dlogin/state/data"
 assert_file_missing /var/lib/guarden/services/myapp-preview/state/data
 

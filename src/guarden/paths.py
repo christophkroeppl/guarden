@@ -40,6 +40,7 @@ FIREWALL_SERVICES = FIREWALL / "services"
 CREDS = ETC_GUARDEN / "creds"
 ALLOW_GATED_DROP = ETC_GUARDEN / "allow-gated-drop"
 SNAPPER_CONFIGS = ETC / "snapper" / "configs"
+SNAPPER_LISTS = (ETC / "default" / "snapper", ETC / "sysconfig" / "snapper")
 SUBUID = ETC / "subuid"
 SUBGID = ETC / "subgid"
 GROUP = ETC / "group"
@@ -196,14 +197,19 @@ def volume(name: str, kind: str, vol: str, escaped_ref: str | None = None) -> Pa
     return base / kind / vol
 
 
+def snapper_name(name: str) -> str:
+    return name.replace("\\x", "+")
+
+
 def snapper_config(name: str, vol: str, escaped_ref: str | None = None) -> str:
     """`<service>-<volume>`, or `<service>-<escaped-ref>-<volume>` on an instance track.
 
     spec 8.1: the name is opaque and nothing parses it, because workload and
-    volume names may both contain `-`.
+    volume names may both contain `-`. snapper 0.10.6 drops a name with a backslash
+    from its list, so `\\x2f` becomes `+2f`; an escaped ref never holds a `+`.
     """
     if escaped_ref:
-        return f"{name}-{escaped_ref}-{vol}"
+        return snapper_name(f"{name}-{escaped_ref}-{vol}")
     return f"{name}-{vol}"
 
 
