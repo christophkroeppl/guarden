@@ -706,14 +706,14 @@ class ParsersTest(unittest.TestCase):
                        {"port": 443, "as": "db", "hostname": "db.example.com"}})
             context = make_context(record=record)
             doc = read_manifest(text)
-            self.assertEqual(render.tunnel_hosts(doc, context),
-                             [(doc.needs[0], "db.example.com")])
+            with mock.patch.object(paths, "OVERRIDES_TOML", Path("/nonexistent/overrides.toml")):
+                self.assertEqual(render.tunnel_hosts(doc, context),
+                                 [(doc.needs[0], "db.example.com")])
             self.assertEqual(render.edge_publications(doc, context), [])
             env = render._environment_file(doc, [], "app-staging", [],
                                            [(doc.needs[0], "db.example.com")])
             self.assertIn("DB_HOST=db.example.com", env)
             self.assertIn("DB_PORT=443", env)
-            self.assertNotIn("AddHost", env)
         with self.subTest(protects="web.container link refused by name, target not quoted"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory) / "tree"

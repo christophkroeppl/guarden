@@ -268,6 +268,10 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="allocator takes the base when it is free"):
             path = ranges_file(["far:300000:65536"])
             self.assertEqual(users.free_block(path), "100000-165535")
+        with self.subTest(protects="allocator needs the block free in both files"):
+            users_file = ranges_file(["owner:100000:65536"])
+            groups_file = ranges_file(["owner:165536:65536"])
+            self.assertEqual(users.free_block(users_file, groups_file), "231072-296607")
 
     def test_pinned_artefact(self):
         def digest(data):
@@ -846,6 +850,7 @@ class SecurityPolicyTest(unittest.TestCase):
                         registry.save(record, (os.getuid(), os.getgid()))
 
                 patches = [mock.patch.object(paths, "SERVICES", services_root),
+                           mock.patch.object(paths, "OVERRIDES_TOML", root / "overrides.toml"),
                            mock.patch.object(paths, "REGISTRY", registry_root)]
                 for patch in patches:
                     patch.start()

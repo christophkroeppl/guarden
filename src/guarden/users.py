@@ -138,10 +138,10 @@ def _overlaps(start: int, size: int, first: int, count: int) -> bool:
     return start < first + count and first < start + size
 
 
-def free_block(path: Path) -> str:
-    """The first free `<first>-<last>` at the system's base, for the fallback path.
+def free_block(*files: Path) -> str:
+    """The first `<first>-<last>` at the system's base that is free in every file.
 
-    **The bound is the file.** A candidate overlaps a line in it only while the
+    **The bound is the files.** A candidate overlaps a line in them only while the
     candidate starts below that line's end, and the lines are finite, so the walk
     stops at the latest the first slot past the highest end in the file — it is a
     walk, not a search that can come back. The staged harness empties
@@ -149,7 +149,7 @@ def free_block(path: Path) -> str:
     host whose `/etc/subuid` holds one range at the system's base has always run
     it, which is why the defect that lived here could only be seen on a machine.
     """
-    taken = _subid_ranges(path)
+    taken = [entry for path in files for entry in _subid_ranges(path)]
     start = SUBUID_BASE
     while any(_overlaps(start, SUBUID_SIZE, first, count) for _, first, count in taken):
         start += SUBUID_SIZE
@@ -190,7 +190,7 @@ def _create(name: str, home: Path, home_mode: int) -> None:
     if tool.check([*base, "--add-subuids-for-system", name]):
         return
     tool.run([*base, name])
-    span = free_block(paths.SUBUID)
+    span = free_block(paths.SUBUID, paths.SUBGID)
     tool.run(["usermod", "--add-subuids", span, name])
     tool.run(["usermod", "--add-subgids", span, name])
 

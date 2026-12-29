@@ -46,9 +46,11 @@ jobs:
       - name: Packages carry modules, templates and package list
         run: |
           set -euo pipefail
+          dpkg-deb -c dist/*.deb > deb.list
+          tar -tzf dist/*.tar.gz > tar.list
           for needle in "modules/gate-traefik/module.toml" "templates/guarden.toml" "packages/packages.toml"; do
-            dpkg-deb -c dist/*.deb | grep -Fq "$needle"
-            tar -tzf dist/*.tar.gz | grep -Fq "$needle"
+            grep -F "$needle" deb.list
+            grep -F "$needle" tar.list
           done
 
       - name: Upload packages
