@@ -1651,11 +1651,7 @@ def build(
     if pin is not None:
         plan.add(
             f"admin/{pod}.pod.d/{paths.KEEPID_DROPIN}",
-            render_template(
-                "quadlet-keepid-dropin.j2",
-                service=context.service if context else "",
-                owner=pin,
-            ),
+            pin_dropin(context.service if context else "", pin),
         )
 
     if (edge_ports or sibling_ports or tunnelled) and context is not None:
@@ -1675,6 +1671,10 @@ def build(
     ):
         plan.add(relative, text)
     return plan
+
+
+def pin_dropin(service: str, pin: str) -> str:
+    return render_template("quadlet-keepid-dropin.j2", service=service, owner=pin)
 
 
 def _module_user_units(

@@ -102,7 +102,7 @@ SERVICE = (
     ("mutable", "clear chattr +i on a snapshot and its record, in one act"),
     ("build", "podman build, as the service user"),
     ("commit", "record the deployed sha after a successful build (option B)"),
-    ("reprobe", "re-probe a service's image owner and re-render its units"),
+    ("reprobe", "re-probe a service's image owner and write its keep-id line"),
 )
 
 PROGRAM_GROUP = "guarden"

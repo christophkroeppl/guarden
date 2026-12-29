@@ -794,9 +794,6 @@ def _install_admin_dropins(
         for path in sorted(_files(admin))
         if path.relative_to(admin).parts[0].endswith(".pod.d")
     }
-    for parent in paths.admin_parents():
-        parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(parent, ADMIN_DIR_MODE)
     for path in sorted(_files(admin)):
         relative = path.relative_to(admin)
         stem = relative.parts[0]
@@ -812,13 +809,18 @@ def _install_admin_dropins(
             directory = paths.admin_pod_dropin_dir(record.uid, unit)
         else:
             continue
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, ADMIN_DIR_MODE)
         target = directory / path.name
-        conf.write_file(target, path.read_text(encoding="utf-8"), ADMIN_DROPIN_MODE)
+        write_admin_dropin(target, path.read_text(encoding="utf-8"))
         written.append(str(target))
     _drop_stale_admin_dropins(record.uid, rendered, escaped_ref, pinned, ".container")
     _drop_stale_admin_dropins(record.uid, rendered_pods, escaped_ref, pinned_pods, ".pod")
+
+
+def write_admin_dropin(target: Path, text: str) -> None:
+    for parent in [*paths.admin_parents(), target.parent]:
+        parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(parent, ADMIN_DIR_MODE)
+    conf.write_file(target, text, ADMIN_DROPIN_MODE)
 
 
 def _drop_stale_admin_dropins(

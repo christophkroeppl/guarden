@@ -260,6 +260,8 @@ def _claim() -> dict | None:
     A request that needs a build waits for a free lane; one that pulls a
     prebuilt image never does, because it competes for no resource with anything
     and putting it behind a lane would make the box feel broken for no reason.
+    Two builds of one service never run at once, whatever the lanes allow: its previews
+    build the same image reference, and the lane is held until the start has read it.
     The claim and the lane are one act because both are the state of
     the queue directory and nothing else takes this lock.
     """
@@ -274,7 +276,9 @@ def _claim() -> dict | None:
                 entry["pid"] = os.getpid()
                 _write(entry)
                 return entry
-            if len(builders) >= lanes:
+            if len(builders) >= lanes or any(
+                row.get("service") == entry.get("service") for row in builders
+            ):
                 continue
             taken = {row.get("lane") for row in builders}
             entry["state"] = BUILDING

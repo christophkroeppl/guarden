@@ -2238,34 +2238,27 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
 
     `weedr service start` calls this in front of `start_units`. A first start
     probes each DISTINCT image the installed units name, as the service user,
-    writes the answers into the registry — `owner_uid`/`owner_gid` for a
+    and writes the answers into the registry — `owner_uid`/`owner_gid` for a
     service whose units name one image, those plus a per-unit `owner_units` map
-    when they name several — and re-renders so the POD's drop-in carries the
-    `UserNS=keep-id:uid=...,gid=...` of the one pair its containers agree on
-    before the containers are started. A service whose images disagree is
-    refused, because a pod shares one user namespace. The line is rendered,
-    never hand-written, so the refusal of a repository's own `Userns=` is
-    untouched (spec 6.3), and a unit whose image cannot be read or resolved
-    raises the probe's one line rather than being skipped.
+    when they name several. A service whose images disagree is refused, because
+    a pod shares one user namespace, and a unit whose image cannot be read or
+    resolved raises the probe's one line rather than being skipped.
 
     **The line is a DROP-IN on the pod, and not a line in either base unit**
-    (`<pod>.pod.d/50-guarden-keepid.conf` in the uid-scoped search path). The
-    pod's base unit carries no `UserNS=` line at all, which is what makes the
-    pin survive a regeneration of the unit and lets an admin's own
-    `90-admin.conf` override it by name order alone.
+    (`<pod>.pod.d/50-guarden-keepid.conf` in the uid-scoped search path), which
+    is what lets an admin's own `90-admin.conf` override it by name order alone.
+    It is all an answer changes, so it is written here and nothing is rendered:
+    the instances of a service share one home and one record, and a render at the
+    start would read the files and the answer of whichever deployed last.
 
-    A later start finds every unit answered and does not probe again, and
-    re-renders when the drop-in guarden owns does not hold exactly the line the
-    record renders for that unit — so the line is stable across starts,
-    re-renders and re-ingests, an edited record is rendered through rather than
-    overwritten by a second probe, a unit a re-ingest added (or an image that
-    changed) is the probe's condition again, and a record with the probe
-    removed is probed again.
+    A later start finds every unit answered and does not probe again. An edited
+    record is written through rather than overwritten by a second probe, a unit
+    a re-ingest added (or an image that changed) is the probe's condition again,
+    and a record with the probe removed is probed again.
 
-    A matching drop-in does not suppress a module upgrade: a module-installed
-    service also re-renders when the shipped module source's wanted container
-    set, source fingerprint, or host-path mount allows differ from what is
-    installed. The drop-in remains the pin-only condition for ordinary services.
+    A module-installed service is rendered first when the shipped module source's
+    wanted container set, source fingerprint, or host-path mount allows differ
+    from what is installed.
     """
     record = registry.load(name)
     if record is None:
@@ -2273,6 +2266,8 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
             f"{name} has no registry entry, so there is nothing to start",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    if _module_render_needed(name, record, escaped_ref):
+        units.install(modules_mod.source_of(record.installed_by, name), name, escaped_ref)
     plan = _owner_plan(name, record, escaped_ref)
     if plan:
         probed = {reference: probe_image(name, record, reference) for reference in plan}
@@ -2297,12 +2292,30 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
         for path in sorted(units_dir(name, escaped_ref).glob("*.container")):
             unit = unitsource.parse(path)
             render.refuse_pinned_user(unit, pin, f"{name}: the unit {path.name}")
-    if (
-        not _carries_pod_pin(name, escaped_ref, record)
-        or _module_render_needed(name, record, escaped_ref)
-    ):
-        with _unit_source(name, record, escaped_ref) as source:
-            units.install(source, name, escaped_ref)
+    _pin_pods(record, escaped_ref, pin)
+
+
+def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
+    """Guarden's own drop-in on each installed pod: exactly this pin, or no file.
+
+    A template-created service has no pod, and none is needed while its images run
+    as root.
+    """
+    name = record.service
+    pods = pods_of(name, escaped_ref)
+    if pin is not None and not pods:
+        raise errors.GuardenError(
+            f"{name}: its image user needs the line UserNS={pin}, and its units declare no "
+            f"pod to carry it; deploy it again from a manifest",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    for pod in pods:
+        entry = units.entry_stem(pod, escaped_ref)
+        target = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
+        if pin is None:
+            target.unlink(missing_ok=True)
+        else:
+            units.write_admin_dropin(target, render.pin_dropin(name, pin))
 
 
 def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
@@ -2920,104 +2933,6 @@ def _podman(name: str, record, *argv: str):
         )
     except errors.GuardenError as exc:
         raise errors.GuardenError(f"{name}: {exc.message}", exc.code) from None
-
-
-def _carries_pod_pin(name: str, escaped_ref: str | None, record) -> bool:
-    """Whether the installed pod's own drop-in holds exactly the line the record
-    renders — or the record renders no line and guarden's drop-in is not there.
-
-    **A service with no `.pod` of its own is answered on the PIN and not on the
-    file.** A template-created service ships the template's own `.container`
-    files and no manifest, so nothing can re-render it: a record that owes no
-    line is a state an install would not change, and asking for a pod file it can
-    never have made every start of one try to re-render and fail on the missing
-    manifest. A record that DOES owe a line and has no pod to carry it is a
-    render that has not happened yet, and the install that follows is what
-    renders it.
-
-    A stale line is as wrong as a missing one (`_installed_pod_pin` returns it,
-    the record's is `None`, and they disagree), so the drop-in is compared rather
-    than merely looked for.
-    """
-    directory = units_dir(name, escaped_ref)
-    if not directory.is_dir():
-        return False
-    if not sorted(directory.glob("*.container")):
-        return False
-    unit_images = _installed_images(name, escaped_ref)
-    want = render.pin_of(
-        [
-            (stem, image, record.answer_for(stem, image))
-            for stem, image in sorted(unit_images.items())
-        ]
-    )
-    pods = sorted(directory.glob("*.pod"))
-    if not pods:
-        return want is None
-    return _installed_pod_pin(record, pods[0].stem, escaped_ref) == want
-
-
-def _installed_pod_pin(record, pod: str, escaped_ref: str | None) -> str | None:
-    """The `[Pod] UserNS=` line guarden's own drop-in carries, or `None`."""
-    if not record.uid:
-        return None
-    entry = units.entry_stem(pod, escaped_ref)
-    dropin = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
-    if not dropin.is_file():
-        return None
-    try:
-        parsed = unitsource.parse(dropin)
-    except errors.GuardenError:
-        return None
-    return parsed.one("Pod", "UserNS")
-
-
-@contextmanager
-def _unit_source(name: str, record, escaped_ref: str | None = None) -> Iterator[Path]:
-    """Where `units.install` gets its source for this service: the module's
-    shipped tree first for a service a module created, so a guarden upgrade's
-    changed unit source and mount allows reach the existing service without
-    re-adding the module; otherwise the tree the units were installed from —
-    an instance's own home first when this start is an instance's, then the
-    service's home.
-
-    A CONTEXT MANAGER, because the service's own home is not readable by the
-    renderer (it is `0700` to that service) and has to be staged for it
-    (ticket 301): the staged tree must exist for the whole install
-    and go away with it. Handing the caller the staged PATH without staging it
-    would read a tree that is not there, and handing over the manager object
-    instead of entering it would read a path named
-    "<contextlib._GeneratorContextManager object at 0x…>" — a manifest that
-    "does not exist" for a reason that has nothing to do with the manifest.
-    """
-    if record.installed_by:
-        shipped = modules_mod.source_of(record.installed_by, name)
-        if _manifest_in(shipped).is_file():
-            yield shipped
-            return
-    homes = [paths.service_home(name)]
-    if escaped_ref:
-        homes.insert(0, paths.instance_home(name, escaped_ref))
-    for home in homes:
-        root = paths.app_root(home, record.app)
-        if _manifest_in(root).is_file():
-            try:
-                entries = [
-                    entry.source
-                    for entry in manifest_mod.read(
-                        _manifest_in(root, record.environment)
-                    ).config_files
-                ]
-            except errors.GuardenError:
-                entries = []
-            with _render_source(root, record.environment, entries) as staged:
-                yield staged
-            return
-    raise errors.GuardenError(
-        f"{name}: no manifest in {homes[-1]} and no module source, so its units cannot be "
-        "re-rendered with the probed line",
-        errors.HOST_NOT_AS_ASSUMED,
-    )
 
 
 def _user_units(
