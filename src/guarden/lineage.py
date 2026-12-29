@@ -228,33 +228,66 @@ def lineage_of(resolved) -> Source:
 
 
 
+class _Units:
+    """The units of the service or instance a fork or rollback works on."""
+
+    def __init__(self, resolved) -> None:
+        self._resolved = resolved
+        self._was_running: list[str] | None = None
+        self.said = ""
+
+    def stop(self) -> None:
+        name, ref = self._resolved.name, self._resolved.escaped_ref
+        self._was_running = service.running_units(name, ref)
+        service.stop_units(name, ref)
+
+    def start_again(self) -> None:
+        """Start what ran when it was stopped, and nothing that did not."""
+        if self._was_running is None:
+            return
+        label = _label(self._resolved)
+        command = f"start it with `weedr service start {label}`"
+        if not self._was_running:
+            self.said = f"{label} was stopped before and stays stopped; {command}"
+            return
+        try:
+            service.start_units(
+                self._resolved.name, self._resolved.escaped_ref, only=self._was_running
+            )
+        except (errors.GuardenError, OSError) as exc:
+            raise errors.GuardenError(
+                f"{label} is not running: {errors.oneline(str(exc))}; {command}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from exc
+        self.said = f"started {label} again"
+
+
+def _label(resolved) -> str:
+    return f"{resolved.name}/{resolved.ref}" if resolved.ref else resolved.name
+
+
 @contextmanager
-def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
-    """The locks one fork or rollback holds, and the call that stops the units.
+def _acting(resolved, *sources: str) -> Iterator[_Units]:
+    """The locks one fork or rollback holds, and the units it may stop.
 
-    A block that fails after it stopped them has them started again, once the records
-    are free: a start probes images and writes the record itself. Only the units
-    that were running when they were stopped are started again — a service that
-    was stopped before the fork stays stopped, and unlinked. This never starts
-    units on volumes of two different instants; a reboot or a later deploy still would.
+    The units that ran are started again once the records are free, whether the block
+    succeeded or not: a start probes images and writes the record itself. After a failure
+    they are not started on volumes of two different instants; a reboot or a later deploy
+    still would.
     """
-    stopped = False
-    was_running: list[str] = []
-
-    def stop() -> None:
-        nonlocal stopped, was_running
-        was_running = service.running_units(resolved.name, resolved.escaped_ref)
-        stopped = True
-        service.stop_units(resolved.name, resolved.escaped_ref)
-
+    held = _Units(resolved)
     with conf.lock(resolved.deploy_lock):
         try:
             with _records(resolved.name, *sources):
-                yield stop
+                yield held
         except BaseException as failure:
-            if stopped and not _is_mixed(failure):
-                _start_again(resolved, was_running)
+            if not _is_mixed(failure):
+                try:
+                    held.start_again()
+                except errors.GuardenError as exc:
+                    sys.stderr.write(errors.warn(exc.message) + "\n")
             raise
+        held.start_again()
 
 
 class _Mixed(errors.GuardenError):
@@ -271,15 +304,8 @@ def _records(*services: str):
     return conf.lock(*(f"record-{name}" for name in sorted(set(services))))
 
 
-def _start_again(resolved, was_running: list[str]) -> None:
-    try:
-        service.start_units(resolved.name, resolved.escaped_ref, only=was_running)
-    except errors.GuardenError as exc:
-        sys.stderr.write(errors.warn(f"the units were not started again: {exc}") + "\n")
-
-
 def fork(resolved, source: Source, now: str) -> list[str]:
-    with _acting(resolved, source.service) as stop:
+    with _acting(resolved, source.service) as held:
         target = _target_of(resolved)
         state = _state(target)
         if not state:
@@ -295,11 +321,13 @@ def fork(resolved, source: Source, now: str) -> list[str]:
                 with volumes.holding_volume(item.service, item.volume):
                     if pins.write_new(item, f"held for a fork of {resolved.name}"):
                         created.append(item)
-            warnings = _swap(resolved, target, plan, now, stop, fork=True)
+            warnings = _swap(resolved, target, plan, now, held.stop, fork=True)
         finally:
             for item in created:
                 pins.remove(item)
-    return [f"forked {resolved.name} from {source.service}", *warnings, *_swap_lines(plan)]
+    return [
+        f"forked {resolved.name} from {source.service}", *warnings, *_swap_lines(plan), held.said
+    ]
 
 
 def _target_of(resolved):
@@ -633,9 +661,7 @@ def seed_instance(resolved, now: str) -> list[str]:
 
 
 def rollback(resolved, when: datetime, now: str) -> list[str]:
-    """A stop and a swap — through `_swap`. It restores **data** and nothing else.
-
-    Nothing in this path starts units again, unless it fails after it stopped them.
+    """A stop, a swap and a start. It restores **data** and nothing else.
 
     Refused outright on a track with `gated = true`, with no flag that overrides
     it: the verb is not on the `guarden` sudoers rule at all, so this is a
@@ -649,7 +675,7 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
             f"rule. An operator who wants it does it by hand, deliberately.",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    with _acting(resolved) as stop:
+    with _acting(resolved) as held:
         target = _target_of(resolved)
         state = _state(target)
         if not state:
@@ -673,8 +699,13 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
                     number=number,
                 )
             )
-        warnings = _swap(resolved, target, plan, now, stop)
-    return [f"rolled {resolved.name} back to {_describe(plan)}", *warnings, *_swap_lines(plan)]
+        warnings = _swap(resolved, target, plan, now, held.stop)
+    return [
+        f"rolled {resolved.name} back to {_describe(plan)}",
+        *warnings,
+        *_swap_lines(plan),
+        held.said,
+    ]
 
 
 def _describe(plan: list[Plan]) -> str:
