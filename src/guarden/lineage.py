@@ -609,9 +609,18 @@ def _move_back(resolved, target, shop: Path) -> None:
 
 
 def _settle(target, holder, seed: dict[str, registry.Seed]) -> None:
-    """The record without the swap, once the renames are on the disk to stay."""
+    """The record without the swap, once the renames are on the disk to stay.
+
+    snapperd keeps a volume open by its inode, so until it ends it lists and snapshots
+    the one that was moved aside.
+    """
     swap, before = holder.swap, holder.seed
     tool.run(["btrfs", "filesystem", "sync", str(paths.SERVICES)])
+    try:
+        with conf.lock("snapshots"):
+            snapper.end_daemon()
+    except errors.GuardenError as exc:
+        sys.stderr.write(errors.warn(exc.message) + "\n")
     holder.swap, holder.seed = {}, seed
     try:
         _save(target)
