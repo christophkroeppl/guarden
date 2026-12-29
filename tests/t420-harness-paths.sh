@@ -134,7 +134,7 @@ assert_exit 0
 # it starts dies at the pool guard — no daemon answers /bin/false — which is
 # also the first proof that a child cannot get past provisioning.
 run env GUARDEN_LXC="$false_lxc" GUARDEN_LXC_POOL_SOURCE="$GUARDEN_FIXTURES/pool" \
-    bash -c '. "$1" run t-nothing-matches-this-pattern' plan "$runner"
+    bash -c '. "$1" run t-nothing-matches-this-pattern' plan "$GUARDEN_ROOT/tests/lxc.sh"
 assert_exit 1
 assert_stderr_has "cannot create the btrfs pool"
 assert_stdout_empty
@@ -270,7 +270,7 @@ assert_stderr_has "is not a run mode"
 
 # The load guard: with no executable at the configured path the runner refuses
 # before it dispatches anything, and the usage arm never runs.
-run env GUARDEN_LXC="$GUARDEN_FIXTURES/no-such-lxc" bash "$runner" run t420-harness-paths --no-cache
+run env GUARDEN_LXC="$GUARDEN_FIXTURES/no-such-lxc" bash "$GUARDEN_ROOT/tests/lxc.sh" run t420-harness-paths --no-cache
 assert_exit 1
 assert_one_diagnostic "error:"
 assert_stderr_has "$GUARDEN_FIXTURES/no-such-lxc not found; the LXD snap is not installed at that path"

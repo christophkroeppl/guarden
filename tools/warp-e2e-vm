@@ -48,7 +48,7 @@ assert_dir_exists() { [ -d "$1" ] || fail "$1 is not a directory"; }
 assert_file_has() { grep -qF -- "$2" "$1" || fail "$1 does not name $2"; }
 
 assert_file_lacks() {
-    assert_file_exists "$1"
+    [ -f "$1" ] || fail "$1 is not a regular file"
     if grep -vE '^[[:space:]]*(#|;)' -- "$1" | grep -F -- "$2" >/dev/null; then
         fail "$1 names $2 and should not"
     fi
@@ -62,7 +62,7 @@ assert_stdout_lacks() {
     fi
 }
 
-assert_enabled() { systemctl is-enabled "$1" >/dev/null || fail "unit $1 is not enabled"; }
+assert_enabled() { [ "$(systemctl is-enabled "$1")" = enabled ] || fail "unit $1 is not enabled"; }
 assert_active() { systemctl is-active "$1" >/dev/null || fail "unit $1 is not active"; }
 
 phase=${1:-}

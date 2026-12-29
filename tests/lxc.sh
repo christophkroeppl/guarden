@@ -887,10 +887,11 @@ cmd_remove() {
         *[!A-Za-z0-9-]*|'') die "invalid runner instance name: $name" ;;
     esac
     $LXC list >/dev/null 2>&1 || die "cannot reach LXD to remove $name"
-    if _exists "$name" && [ "$($LXC config get "$name" "$OWNER_KEY" 2>/dev/null)" != "$REPO_HASH" ]; then
-        die "$name was not cut by the checkout $REPO; it stays"
+    if _exists "$name"; then
+        [ "$($LXC config get "$name" "$OWNER_KEY" 2>/dev/null)" = "$REPO_HASH" ] \
+            || die "$name was not cut by the checkout $REPO; it stays"
+        _teardown_named "$name"
     fi
-    _teardown_named "$name"
     if _exists "$name"; then
         printf 'error: %s still exists after remove\n' "$name" >&2
         exit 1

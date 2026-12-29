@@ -203,7 +203,7 @@ def run_all(args):
         print(f"FAIL {name} (not run)", flush=True)
     failed = len(names) - sum(1 for _, rc, _ in results if rc == 0)
     print(f"{len(names)} scenarios, {failed} failed", flush=True)
-    return 1 if failed else 0
+    return 1 if failed or not names else 0
 
 
 def run_scenario(args, steps):

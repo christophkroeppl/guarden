@@ -288,7 +288,7 @@ def preview_y(c):
             f"missing_rc={missing}")
     tree = "/var/lib/guarden/services/shop-preview"
     rc, out, err = c.vm.run(["find", tree, "-xdev", "-uid", "0"], timeout=120)
-    foreign = [p for p in out.splitlines() if "/.snapshots" not in p]
+    foreign = [p for p in out.splitlines() if ".snapshots" not in p.split("/")]
     c.check("root owns nothing but .snapshots in the preview service's tree",
             rc == 0 and not foreign, f"rc={rc} {ev(err)} root-owned={foreign[:10]}")
 
@@ -428,7 +428,8 @@ def queue_order(c):
         rc, out, err, *_ = finish_thread(c, thread, box, 900, what)
         c.check(f"{what} finishes once the lane is free", rc == 0, f"rc={rc} {ev(out, err)}")
     left = [r for r in requests() if r["sha"] in pokes.values()]
-    c.check("no request of the four is left in the queue", not left, f"{left} {seen}")
+    c.check("no request of the four is left in the queue",
+            seen["last"].startswith("rc=0") and not left, f"{left} {seen}")
     for svc, needles in (("shop-production", ["version=vp"]),
                          ("shop-staging", ["version=v1", "marker=v1"])):
         text = wait_body(c, svc, needles)
