@@ -1157,8 +1157,7 @@ def _remove(args) -> int:
     return 0
 
 
-def _purge_volumes(resolved) -> None:
-    """The caller holds the record lock, so no ingest walks the tree meanwhile."""
+def _purge_record(resolved):
     record = registry.load(resolved.name)
     if record is None:
         raise errors.GuardenError(
@@ -1167,9 +1166,19 @@ def _purge_volumes(resolved) -> None:
         )
     if resolved.track.gated:
         service._gated_refusal(resolved.name, resolved.track.name)
-
     volumes.refuse_planted(resolved.name, record)
-    owner = units.owner_of(record)
+    for volume in record.volume_list():
+        where = paths.volume(resolved.name, volume.kind, volume.name)
+        if where.name in servicetree.names(where.parent) and not servicetree.is_directory(where):
+            raise errors.GuardenError(
+                f"{where} is not a directory, so it is not a volume and nothing was destroyed",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+    return record
+
+
+def _purge_shown(resolved) -> tuple[frozenset, tuple]:
+    record = _purge_record(resolved)
     sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1182,6 +1191,21 @@ def _purge_volumes(resolved) -> None:
             "weedr service purge needs a terminal to confirm at, and stdin is not one",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    shown = frozenset((volume.kind, volume.name) for volume in record.volume_list())
+    return shown, tuple(asides)
+
+
+def _purge_volumes(resolved, shown) -> None:
+    record = _purge_record(resolved)
+    asides = volumes.replaced(resolved.name, record)
+    current = frozenset((volume.kind, volume.name) for volume in record.volume_list())
+    if current != shown[0] or tuple(asides) != shown[1]:
+        raise errors.GuardenError(
+            f"the volumes of {resolved.name} changed since they were shown, so nothing was "
+            f"destroyed; run the purge again",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    owner = units.owner_of(record)
     for volume in record.volume_list():
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, volume.name, owner)
@@ -1198,8 +1222,23 @@ def _purge(args) -> int:
             f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
             f"the service's data, so purging one would destroy it"
         )
+    shown = _purge_shown(resolved)
+    try:
+        answer = input(f"type {resolved.name} to destroy every volume of it: ")
+    except EOFError:
+        raise errors.GuardenError(
+            f"purge of {resolved.name} was not confirmed: stdin ended before the service "
+            f"name was typed",
+            errors.REJECTED_INPUT,
+        ) from None
+    if answer != resolved.name:
+        raise errors.GuardenError(
+            f"purge of {resolved.name} was not confirmed: type the full service name "
+            f"exactly to destroy its volumes",
+            errors.REJECTED_INPUT,
+        )
     with conf.lock(f"record-{resolved.name}"):
-        _purge_volumes(resolved)
+        _purge_volumes(resolved, shown)
     sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
     return 0
 
@@ -1970,8 +2009,9 @@ def _snapshot(args) -> int:
             "every service, so naming one of them would be a service the caller has to "
             "believe was excluded"
         )
+    failed = False
     if args.all:
-        lines = lineage.snapshot_all(now)
+        lines, failed = lineage.snapshot_all(now)
     else:
         if not args.name:
             raise errors.GuardenError(
@@ -1992,7 +2032,7 @@ def _snapshot(args) -> int:
                 registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
     for line in lines:
         sys.stdout.write(f"{line}\n")
-    return 0
+    return 1 if failed else 0
 
 
 def _fork(args) -> int:

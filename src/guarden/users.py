@@ -135,6 +135,45 @@ def _subid_ranges(path: Path) -> list[tuple[str, int, int]]:
     return out
 
 
+def _ranges_of(name: str, uid: int, path: Path) -> list[tuple[int, int]]:
+    """The user's own ranges. `subuid(5)` lets a line name its user by login or by uid."""
+    itself = (name, str(uid))
+    return [(first, count) for user, first, count in _subid_ranges(path) if user in itself]
+
+
+def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int] | None]:
+    """The owner a file of one service gets in another; `None` when an id is not the source's.
+
+    An id inside the source's range goes to the same place in the target's. A
+    service with several ranges gets no answer for them: how they line up inside
+    its containers is podman's choice, and a guess would hand files to the wrong id.
+    """
+    source_uid, source_gid = service_owner(source)
+    target_uid, target_gid = service_owner(target)
+
+    def mapping(path: Path, own: int, new_own: int) -> Callable[[int], int | None]:
+        old, new = _ranges_of(source, source_uid, path), _ranges_of(target, target_uid, path)
+        one_each = len(old) == len(new) == 1
+
+        def one(value: int) -> int | None:
+            if value == own:
+                return new_own
+            if one_each and 0 <= value - old[0][0] < min(old[0][1], new[0][1]):
+                return new[0][0] + value - old[0][0]
+            return None
+
+        return one
+
+    new_uid = mapping(paths.SUBUID, source_uid, target_uid)
+    new_gid = mapping(paths.SUBGID, source_gid, target_gid)
+
+    def mapper(uid: int, gid: int) -> tuple[int, int] | None:
+        owner = new_uid(uid), new_gid(gid)
+        return None if None in owner else owner
+
+    return mapper
+
+
 def _overlaps(start: int, size: int, first: int, count: int) -> bool:
     """Whether two ranges claim an id in common, wherever either of them begins."""
     return start < first + count and first < start + size
@@ -246,17 +285,15 @@ def _require_range(name: str, uid: int, path: Path) -> str:
 
     `subuid(5)` lets a line name its user by login or by uid, and both count.
     """
-    itself = (name, str(uid))
-    ranges = _subid_ranges(path)
-    own = [(first, count) for user, first, count in ranges if user in itself]
+    own = _ranges_of(name, uid, path)
     if not own:
         raise errors.GuardenError(
             f"{name} has no subid range in {path}, so a container of its service could "
             f"not map its own root",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    for other, first, count in ranges:
-        if other in itself:
+    for other, first, count in _subid_ranges(path):
+        if other in (name, str(uid)):
             continue
         for start, size in own:
             if _overlaps(start, size, first, count):
