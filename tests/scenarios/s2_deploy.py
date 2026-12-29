@@ -154,6 +154,52 @@ def config_change(c):
             ev(out, err, text))
 
 
+def compose_tree(version):
+    files = make_tree("shop-staging", version, config=False)
+    del files[".guarden/quadlet/web.container"]
+    files[".guarden/service.yml"] = files[".guarden/service.yml"].replace(
+        "units: .guarden/quadlet/", "units: compose.yaml")
+    files["compose.yaml"] = (f"services:\n  web:\n    image: {kit.IMAGE}\n    volumes:\n"
+                             "      - data:/data\n      - chainstate:/bulk\n")
+    files["extra/note.txt"] = "from the tree\n"
+    files["old/deep/gone.txt"] = "from the tree\n"
+    return files
+
+
+def source_switch(c):
+    home = HOME + "shop-staging/home"
+    for round_ in (1, 2):
+        rc, out, err, _ = next_sha(c, "main", compose_tree("vcompose"))
+        text = wait_body(c, "shop-staging", ["version=vcompose", "marker=v1"], timeout=120)
+        c.check(f"switch {round_}: quadlet to compose starts at the first poke",
+                rc == 0 and "version=vcompose" in text and "marker=v1" in text,
+                f"rc={rc} {ev(out, err, text)}")
+        outside = "/srv/s2-outside"
+        rc, out, err = c.vm.run(
+            f"install -d -m 0777 {outside} && echo keep > {outside}/note.txt && "
+            f"chmod 0666 {outside}/note.txt && runuser -u shop-staging -- sh -c "
+            f"'echo own > {home}/own.txt && rm -rf {home}/extra && ln -sfn {outside} {home}/extra'",
+            timeout=60)
+        c.must(rc == 0, f"service writes in its home rc={rc}: {ev(out, err)}")
+        if round_ == 2:
+            R(c, "rm /var/lib/guarden/registry/shop-staging.source; "
+                 f"echo 'project: old' > {home}/.guarden/service.staging.yml",
+              "forget the copied files, as after an upgrade", timeout=30)
+        rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
+        text = wait_body(c, "shop-staging", ["version=v2", "config=mode=cfg2"], timeout=120)
+        c.check(f"switch {round_}: compose to quadlet starts at the first poke",
+                rc == 0 and "version=v2" in text and "config=mode=cfg2" in text,
+                f"rc={rc} {ev(out, err, text)}")
+        old = "-e" if round_ == 2 else "! -e"
+        rc, out, err = c.vm.run(
+            f"test ! -e {home}/compose.yaml && test {old} {home}/old && "
+            f"test ! -e {home}/.guarden/service.staging.yml && "
+            f"grep -qx own {home}/own.txt && grep -qx keep {outside}/note.txt", timeout=30)
+        c.check(f"switch {round_}: the dropped files known to be copied are gone, the service's "
+                "own and a planted link's target stay", rc == 0, f"rc={rc} {ev(out, err)}")
+        R(c, f"rm -f {home}/extra", "remove the planted link", timeout=30)
+
+
 def plain_var(c):
     R(c, ["weedr", "secret", "set", "shop-staging", "API_TOKEN"], "plant staging token",
       input="tok-value-1\n", timeout=120)
@@ -466,19 +512,26 @@ def revoke(c):
 def purge(c):
     rc, out, err = c.vm.run(["weedr", "service", "purge", "shop-staging"], input="", timeout=120)
     c.check("purge without terminal refused", rc == 1 and "needs a terminal" in out + err,
-            ev(out, err),
-            defect="#new: purge does not ask (empty line on a pipe proceeded)"
-            if rc == 0 else None)
+            ev(out, err))
     live = HOME + "shop-staging/state/data"
     rc_live, lst, lst_err = c.vm.run(["ls", "-a", live], timeout=30)
     c.check("volumes survive refused purge", rc_live == 0,
             f"ls {live} rc={rc_live}: {ev(lst, lst_err)}")
+    for answer, label in (("", "end of input"), ("yes\n", "yes")):
+        rc_a, out_a, err_a = c.vm.run(
+            ["script", "-qec", shlex.join(["weedr", "service", "purge", "shop-staging"]),
+             "/dev/null"], input=answer, timeout=300)
+        alive = c.vm.run(["test", "-e", live], timeout=30)[0]
+        c.check(f"purge answered with {label} refused rc=2, volumes survive",
+                rc_a == 2 and "error:" in out_a + err_a and alive == 0,
+                f"rc={rc_a} {ev(out_a, err_a)}")
     snap = c.vm.run("snapper --config shop-staging-data list 2>&1 | tail -n 8; "
                     "snapper list-configs 2>&1 | tail -n 8; "
                     f"ls -a {live}; test -d {live}/.snapshots && echo snapshots-present "
                     "|| echo snapshots-MISSING", timeout=120)[1]
     rc, out, err = c.vm.run(["script", "-qec", shlex.join(
-        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"], input="", timeout=300)
+        ["weedr", "service", "purge", "shop-staging"]), "/dev/null"],
+        input="shop-staging\n", timeout=300)
     paths = (live, HOME + "shop-staging/bulk/chainstate", "/etc/snapper/configs/shop-staging-data")
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in paths)
     destroyed = rc == 0 and "destroyed every volume" in out + err and gone
@@ -503,6 +556,7 @@ STEPS = [
     ("2.3 concurrent pokes one waits", concurrent),
     ("2.4 code change serves v2", code_change),
     ("2.4 config change rendered and served", config_change),
+    ("2.4 switch between quadlet and compose", source_switch),
     ("2.5 plain variable and staging secret", plain_var),
     ("2.5 remove plain variable and token", plain_remove),
     ("2.6 production gate blocks missing secret", gate),

@@ -1,3 +1,4 @@
+import json
 import re
 import tomllib
 
@@ -6,6 +7,7 @@ from kit import (
     R,
     cat,
     ev,
+    finish_thread,
     local_run,
     make_tree,
     podman_as,
@@ -13,6 +15,7 @@ from kit import (
     reg,
     setup_host,
     snap_entries,
+    spawn,
     wait_body,
 )
 
@@ -21,9 +24,13 @@ ENVS = "main=staging,release=production,*=preview"
 INSTANCES = "/var/lib/guarden/services/shop-preview/instances"
 
 
-def next_sha(c, ref, files):
+def new_sha():
     S["n"] += 1
-    return poke(c, ref, files, f"{0xB2000 + S['n']:07x}")
+    return f"{0xB2000 + S['n']:07x}"
+
+
+def next_sha(c, ref, files):
+    return poke(c, ref, files, new_sha())
 
 
 def setup(c):
@@ -198,6 +205,31 @@ def preview_x(c):
     code, body, _rc = edge("/feat-x-y2/", auth=True)
     c.check("sibling path /feat-x-y2/ not captured by preview x route",
             code == "404" and "version=vx" not in body, f"code={code} {ev(body)}")
+    rc, out, err, sha = next_sha(c, "dot.x",
+                                 routed(echo_tree("shop-preview", "vdot", config=False)))
+    c.check("preview dot.x poke rc", rc == 0, ev(out, err))
+
+    def dot_via_edge():
+        code, body, _rc = edge("/dot.x/", auth=True)
+        return code == "200" and "version=vdot" in body
+
+    c.check("preview dot.x served under its own path", bool(c.wait_for(dot_via_edge, timeout=120)),
+            f"last={seen_edge}")
+    code, body, _rc = edge("/dotAx/", auth=True)
+    c.check("the dot in the path is a dot: /dotAx/ answers 404", code == "404",
+            f"code={code} {ev(body)}")
+    rc, out, err = c.vm.run(["weedr", "service", "ingest", "shop-preview/bad`ref",
+                             "--from", "poke", f"shop@{sha}"], timeout=300)
+    c.check("a ref with a backtick is refused and not registered",
+            rc == 2 and "backtick" in out + err and inst_refs(c) == ["dot.x", ref],
+            f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
+      "roots sync after the refused ref", timeout=300)
+    c.check("the other previews keep answering", bool(vx_via_edge()) and dot_via_edge(),
+            f"last={seen_edge}")
+    rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop dot.x"), timeout=300)
+    c.check("drop dot.x", rc == 0 and inst_refs(c) == [ref],
+            f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/twig", "sync"],
       "twig sync for dashboard links", timeout=300)
     links = cat(c, "/var/lib/guarden/shared/dashboard/links.yml")
@@ -221,6 +253,7 @@ def preview_x(c):
     c.check("dashed preview works via warpsecure with X-Forwarded-Prefix",
             rc == 0 and "version=vx" in out and "prefix=/feat-x-y" in out,
             f"rc={rc} warp={warp.group(1)} {ev(out, err)}")
+
 
 def preview_y(c):
     rc, out, err, _ = next_sha(c, "feature/y", make_tree("shop-preview", "vy", config=False))
@@ -254,6 +287,11 @@ def preview_y(c):
             rc == 0 and got.strip() == "only-x" and missing == 0,
             f"exec_rc={rc} {ev(out, err)} xdir={xdir} got={got!r} ydir={ydir} "
             f"missing_rc={missing}")
+    tree = "/var/lib/guarden/services/shop-preview"
+    rc, out, err = c.vm.run(["find", tree, "-xdev", "-uid", "0"], timeout=120)
+    foreign = [p for p in out.splitlines() if ".snapshots" not in p.split("/")]
+    c.check("root owns nothing but .snapshots in the preview service's tree",
+            rc == 0 and not foreign, f"rc={rc} {ev(err)} root-owned={foreign[:10]}")
 
 
 def rollback(c):
@@ -275,9 +313,14 @@ def rollback(c):
     c.check("staging serves v1 after rollback", "version=v1" in text and "marker=v1" in text,
             ev(text))
     ctext = inst_body(c, "c")
-    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext),
-            defect=S.get("backslash_snapper")
-            if "no publication for instance c" in ctext else None)
+    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext))
+    rc, out, err, _ = next_sha(c, "r", make_tree("shop-preview", "vr", config=False))
+    c.check("the next preview poke after a rollback rc=0 (#27)", rc == 0, f"rc={rc} {ev(out, err)}")
+    text = wait_inst(c, "r", ["version=vr", "marker=v1"])
+    absent = c.vm.run(["test", "!", "-e", f"{INSTANCES}/r/state/data/data/proof2"], timeout=30)[0]
+    c.check("that preview is created from the rolled-back data",
+            "version=vr" in text and "marker=v1" in text and absent == 0,
+            f"absent_rc={absent} {ev(text)}")
 
 
 def pin_cleanup(c):
@@ -294,17 +337,12 @@ def pin_cleanup(c):
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
-    symptom_pin = rc != 0 and "would not list" in out + err and "\\x2f" in out + err
-    defect_pin = ("#new: pin sync cannot list a backslash-named instance snapper "
-                  "config (shop-preview-feature\\x2fx-data), so no marks are "
-                  "recomputed" if symptom_pin else None)
-    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect=defect_pin)
+    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}", defect=defect_pin if symptom_pin and marks != "yes" else None)
+            f"n1={n1_entry}")
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -315,17 +353,10 @@ def pin_cleanup(c):
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
-            defect=defect_pin
-            if symptom_pin and not (n1 in nums and important == "yes") else None)
-    symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
-                                  for ln in effective.splitlines())
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
             f"nums={nums} get-config: "
-            f"{[ln.strip() for ln in effective.splitlines() if 'NUMBER' in ln or 'CLEANUP' in ln]}",
-            defect="#new: snapper cleanup number reaps nothing in this VM (limit 2-10, "
-                   "MIN_AGE=0, rc=0); guarden cleanup unit segfaults (139)"
-            if symptom else None)
+            f"{[ln.strip() for ln in effective.splitlines() if 'NUMBER' in ln or 'CLEANUP' in ln]}")
 
 
 def snapperd_forgets(c):
@@ -355,27 +386,74 @@ def cap(c):
     c.check("preview b poke rc", rc == 0, ev(out, err))
     snapperd_forgets(c)
     rc, out, err, _ = next_sha(c, "c", make_tree("shop-preview", "vc", config=False))
-    symptom_cap = rc != 0 and "Unknown config" in out + err
-    S["backslash_snapper"] = (
-        "#new: snapper cannot address instance configs whose names contain a "
-        "backslash (paths.py:205 naming; volumes.py:295 delete-config Unknown "
-        "config), so cap eviction of feat/x-y fails and preview c is never created"
-        if symptom_cap else None)
-    c.check("preview c poke rc", rc == 0, ev(out, err), defect=S["backslash_snapper"])
+    c.check("preview c poke rc", rc == 0, ev(out, err))
     refs = inst_refs(c)
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
-            str(refs),
-            defect=S["backslash_snapper"]
-            if symptom_cap and refs != ["b", "c", "feature/y"] else None)
+            str(refs))
     xdir = inst_dir(c, "feat\\x2fx\\x2dy")
-    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}",
-            defect=S["backslash_snapper"] if symptom_cap and xdir != "" else None)
+    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}")
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
-        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text),
-                defect=S["backslash_snapper"]
-                if ref == "c" and symptom_cap
-                and "no publication for instance c" in text else None)
+        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text))
+
+
+def queue_order(c):
+    """One build lane, held by a deploy of preview c that waits on its deploy lock."""
+    lock, unit = "/run/guarden/locks/deploy-shop-preview-c.lock", "guarden-s3-lockholder"
+    furrow = ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/furrow"]
+    pokes, threads, seen = {}, [], {}
+
+    def requests():
+        rc, out, err = c.vm.run([*furrow, "queue", "list", "--json"], timeout=60)
+        seen["last"] = f"rc={rc} {ev(out, err)}"
+        return json.loads(out)["requests"] if rc == 0 else []
+
+    def waiting():
+        return [r["service"] for r in requests() if r["state"] == "queued"]
+
+    def send(service, ref, files):
+        sha = pokes[service] = new_sha()
+        threads.append((f"{ref} poke", *spawn(lambda: poke(c, ref, files, sha))))
+
+    rc, out, err = c.vm.run(["systemd-run", f"--unit={unit}", "--collect",
+                             "/usr/bin/flock", lock, "sleep", "900"], timeout=60)
+    c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
+    try:
+        c.must(c.wait_for(lambda: c.vm.run(["flock", "-n", lock, "true"], timeout=30)[0] == 1,
+                          timeout=60), f"{lock} never held")
+        send("lane", "c", make_tree("shop-preview", "vc", config=False))
+        c.must(c.wait_for(lambda: any(r["sha"] == pokes["lane"] and r["state"] == "building"
+                                      for r in requests()), timeout=120),
+               f"preview c never took the build lane: {seen}")
+        for service, ref, files in (
+                ("shop-preview", "b", make_tree("shop-preview", "vb", config=False)),
+                ("shop-staging", "main", make_tree("shop-staging", "v1")),
+                ("shop-production", "release", make_tree("shop-production", "vp"))):
+            send(service, ref, files)
+            c.must(c.wait_for(lambda service=service: service in waiting(), timeout=120),
+                   f"{service} never queued: {seen}")
+        order = waiting()
+        c.check("queued preview, staging, production; waiting by track weight",
+                order == ["shop-production", "shop-staging", "shop-preview"], f"{order} {seen}")
+        threads.append(("deploy --now", *spawn(lambda: c.vm.run(
+            [*furrow, "deploy", "shop-preview/b", "--from", "poke",
+             f"shop@{pokes['shop-preview']}", "--now"], timeout=900))))
+        want = ["shop-preview", "shop-production", "shop-staging"]
+        c.check("--now moves one request first and no other",
+                bool(c.wait_for(lambda: waiting() == want, timeout=60)), f"want={want} {seen}")
+    finally:
+        c.vm.run(["systemctl", "stop", unit], timeout=60)
+    for what, thread, box in threads:
+        rc, out, err, *_ = finish_thread(c, thread, box, 900, what)
+        c.check(f"{what} finishes once the lane is free", rc == 0, f"rc={rc} {ev(out, err)}")
+    left = [r for r in requests() if r["sha"] in pokes.values()]
+    c.check("no request of the four is left in the queue",
+            seen["last"].startswith("rc=0") and not left, f"{left} {seen}")
+    for svc, needles in (("shop-production", ["version=vp"]),
+                         ("shop-staging", ["version=v1", "marker=v1"])):
+        text = wait_body(c, svc, needles)
+        c.check(f"{svc} answers after the queue drained", all(n in text for n in needles),
+                ev(text))
 
 
 def drop(c):
@@ -383,16 +461,11 @@ def drop(c):
     refs_now = inst_refs(c)
     c.check("remove service with live instances refused naming them, instances intact",
             rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
-            f"rc={rc} refs={refs_now} {ev(out, err)}",
-            defect=S.get("backslash_snapper")
-            if rc == 1 and "feature" in out + err
-            and refs_now == ["b", "feat/x-y", "feature/y"] else None)
+            f"rc={rc} refs={refs_now} {ev(out, err)}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
-    c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs),
-            defect=S.get("backslash_snapper")
-            if refs == ["feat/x-y", "feature/y"] else None)
+    c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs))
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     name_as_before_59(c)
@@ -404,27 +477,39 @@ def drop(c):
     name_as_before_59(c)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
                              timeout=300)
-    symptom = rc != 0 and ("Failed to set locale" in out + err
-                            or "Unknown config" in out + err)
-    drop_defect = ("dropping an instance whose escaped ref contains a backslash fails in "
-                   "snapper delete-config (Failed to set locale / Unknown config)"
-                   if symptom else None)
-    c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect=drop_defect)
+    c.check("hose drop escaped-ref feature/y over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
-    c.check("feature/y ref gone after drop", "feature/y" not in refs, str(refs),
-            defect=drop_defect)
+    c.check("feature/y ref gone after drop", "feature/y" not in refs, str(refs))
     ydir = inst_dir(c, "feature\\x2fy")
-    c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}", defect=drop_defect)
+    c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}")
     left = escaped_configs(c)
     c.check("no snapper configuration name has a backslash", left == [], str(left))
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
-    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
-            defect=S.get("backslash_snapper")
-            if "no publication for instance c" in text else None)
+    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging untouched by preview churn", "version=v1" in text and "marker=v1" in text,
             ev(text))
+
+
+HANG = """
+from guarden import conf, errors, tool
+try:
+    with conf.lock("creds"):
+        tool.run(tool.runuser_as("shop-staging", "sh", "-c", "sleep 4242 & sleep 4242"), limit=2)
+except errors.GuardenError as exc:
+    print(exc.message)
+"""
+
+
+def hang(c):
+    rc, out, err = c.vm.run(["python3", "-c", HANG], timeout=60)
+    c.check("a service's command that hangs is one error line",
+            rc == 0 and "sleep 4242 did not answer within 2 s" in out
+            and len(out.splitlines()) == 1 and not err, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["pgrep", "-af", "sleep 4242"], timeout=30)
+    c.check("nothing the hanging command started is left", rc == 1, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "secret", "set", "shop-staging", "AFTER_HANG"],
+      "the lock is free: the next verb that takes it works", input="value\n", timeout=60)
 
 
 STEPS = [
@@ -433,7 +518,9 @@ STEPS = [
     ("3.4 preview feat/x-y forks staging", preview_x),
     ("3.4 preview feature/y separate data", preview_y),
     ("3.5 cap evicts oldest preview", cap),
+    ("3.5 queue goes by track weight", queue_order),
     ("3.6 drop previews over ssh", drop),
     ("3.5 pin A survives cleanup", pin_cleanup),
     ("3.5 rollback staging to snapshot A", rollback),
+    ("3.7 a hanging command frees its lock", hang),
 ]

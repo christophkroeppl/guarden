@@ -304,7 +304,7 @@ def _give_back(target, owner: tuple[int, int]) -> list:
 
 
 def _delete_configuration(config: str) -> None:
-    tool.run(["snapper", "--config", config, "delete-config"])
+    tool.run(["snapper", "--config", config, "delete-config"], limit=tool.LONG_LIMIT)
     leftover = paths.SNAPPER_CONFIGS / config
     if leftover.exists():
         try:
@@ -385,7 +385,7 @@ def destroy(path: Path, owner: tuple[int, int]) -> None:
         for number in servicetree.names(path / paths.SNAPSHOTS):
             snapshot = path / paths.SNAPSHOTS / number / "snapshot"
             if servicetree.is_directory(snapshot):
-                tool.run(["btrfs", "subvolume", "delete", str(snapshot)])
+                tool.run(["btrfs", "subvolume", "delete", str(snapshot)], limit=tool.LONG_LIMIT)
     servicetree.remove(path)
 
 
@@ -403,7 +403,7 @@ def clone(name: str, vol: str, number: int, place: Path, owner: tuple[int, int])
                 errors.HOST_NOT_AS_ASSUMED,
             )
         servicetree.is_directory(source / paths.DATA)  # refuses a link in the payload's place
-        tool.run(["btrfs", "subvolume", "snapshot", str(source), str(place)])
+        tool.run(["btrfs", "subvolume", "snapshot", str(source), str(place)], limit=tool.LONG_LIMIT)
     own(place, owner)
 
 
@@ -459,6 +459,16 @@ def own_tree(target, owner: tuple[int, int]) -> list[str]:
         return []
     servicetree.own_tree(target, owner)
     return [f"handed {target} to {owner[0]}:{owner[1]}"]
+
+
+def remap_tree(target, source_name: str, target_name: str) -> int:
+    """A clone's files given from the source's ids to the target's, snapper's own left out."""
+    if source_name == target_name:
+        return 0
+    mapper = users.owner_map(source_name, target_name)
+    return servicetree.remap_tree(
+        target, mapper, skip=lambda relative: relative.parts[:1] == (paths.SNAPSHOTS,)
+    )
 
 
 def retention_from(track, overrides) -> Retention:

@@ -330,7 +330,7 @@ version:
 - **One lock, because snapper's own will not do.** `soil storage` disables the distribution's
   packaged snapper cleanup timer and installs its own oneshot, and both it and the reconciler take
   `/run/guarden/locks/snapshots.lock`. snapper takes no lock that `snapper modify` participates
-  in, and its cleaner reuses one reference to the snapshot list across all three passes, so a mark
+  in, and its cleaner reuses one reference to the snapshot list across both passes, so a mark
   written during a running cleanup is silently lost with no error anywhere. `snapper list` holds
   the configuration lock for its whole duration, so a reconciler that lists in a loop can stall
   cleanup.

@@ -130,6 +130,45 @@ def own_tree(
 
 
 @_one_line
+def remap_tree(
+    path: Path,
+    mapper: Callable[[int, int], Owner | None],
+    skip: Skip | None = None,
+) -> int:
+    """Every entry under a directory given the owner `mapper` answers for its own.
+
+    An entry it has no answer for stays as it is, and the number of those is
+    returned. Changing an owner clears setuid and setgid, so the mode is set again.
+    """
+    with _parent(path) as (parent, name):
+        top = _open_directory(parent, name, path)
+    with _closing(top):
+        seen: set[tuple[int, int]] = set()
+        unmapped = 0
+        for entry in _walk(top, path, skip):
+            if _shared(entry.info):
+                key = (entry.info.st_dev, entry.info.st_ino)
+                if key in seen:
+                    continue
+                seen.add(key)
+            owner = mapper(entry.info.st_uid, entry.info.st_gid)
+            if owner is None:
+                unmapped += 1
+                continue
+            if stat.S_ISLNK(entry.info.st_mode):
+                _give_link(entry.parent, entry.name, owner)
+                continue
+            with _closing(os.open(entry.name, _ENTRY, dir_fd=entry.parent)) as held:
+                info = os.fstat(held)
+                if stat.S_ISLNK(info.st_mode):
+                    raise _planted(entry.path)
+                if os.geteuid() == 0:
+                    os.chown(_held(held), *owner)
+                    os.chmod(_held(held), stat.S_IMODE(info.st_mode))
+        return unmapped
+
+
+@_one_line
 def write(path: Path, text: str, mode: int, owner: Owner) -> None:
     """A file with the spec 3.5 protocol, its missing parents made."""
     body = text.encode("utf-8")
@@ -268,6 +307,41 @@ def remove(path: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     return True
+
+
+@_one_line
+def files(path: Path, skip: Skip | None = None) -> set[Path]:
+    """Every file and link under a directory, by its path under it. `skip` is `copy`'s."""
+    with _parent(path, from_anywhere=True) as (parent, name):
+        top = _open_directory(parent, name, path)
+    with _closing(top):
+        return {
+            entry.relative
+            for entry in _walk(top, path, skip)
+            if stat.S_ISREG(entry.info.st_mode) or stat.S_ISLNK(entry.info.st_mode)
+        }
+
+
+@_one_line
+def remove_file(path: Path, top: Path) -> None:
+    """A file or a link, gone, with every directory below `top` that this leaves empty.
+
+    A directory at the path, or a link on the way to it, is the service's own doing:
+    the file is no longer there, and nothing is touched.
+    """
+    with suppress(FileNotFoundError, NotADirectoryError, Refused):
+        with _parent(path) as (parent, name):
+            info = _stat(parent, name)
+            if info is not None:
+                if stat.S_ISDIR(info.st_mode):
+                    return
+                os.unlink(name, dir_fd=parent)
+        for above in path.parents[: path.parents.index(top)]:
+            with _parent(above) as (parent, name):
+                try:
+                    os.rmdir(name, dir_fd=parent)
+                except OSError:
+                    return
 
 
 @_one_line
@@ -503,7 +577,8 @@ def _walk(top: int, path: Path, skip: Skip | None) -> Iterator[_Entry]:
             is_dir = stat.S_ISDIR(info.st_mode)
             if skip is not None and skip(relative):
                 continue
-            yield _Entry(shown / name, relative, handle, name, info)
+            entry = _Entry(shown / name, relative, handle, name, info)
+            yield entry
             if not is_dir:
                 continue
             with suppress(FileNotFoundError):

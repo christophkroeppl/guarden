@@ -310,9 +310,9 @@ def _start_edge(edge: str) -> None:
     try:
         service_mod.stop_units(edge)
         service_mod.start_units(edge)
-    except errors.GuardenError as exc:
+    except (errors.GuardenError, OSError) as exc:
         raise errors.GuardenError(
-            f"the edge {edge} is down: {exc.message}; "
+            f"the edge {edge} is down: {exc}; "
             f"start it with `weedr service start {edge}`",
             errors.HOST_NOT_AS_ASSUMED,
         ) from None

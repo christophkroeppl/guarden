@@ -412,12 +412,16 @@ class ParsersTest(unittest.TestCase):
             refused_keys = {"cap_add", "cap_drop", "devices", "userns_mode", "privileged", "pid",
                             "podman_args", "security_opt", "tmpfs", "extends", "group_add",
                             "annotations", "ipc", "uts", "cgroup", "device_cgroup_rules",
-                            "volumes_from", "use_api_socket", "storage_opt"}
+                            "volumes_from", "use_api_socket", "storage_opt", "network_mode"}
             self.assertEqual(set(compose.REFUSED_COMPOSE_KEYS), refused_keys)
             for key in compose.REFUSED_COMPOSE_KEYS:
                 with self.subTest(key=key):
                     refused(self, lambda k=key: compose.refuse(
-                        {k: True}, "web", Path("compose.yaml"), "app"))
+                        {k: "host" if k == "network_mode" else True},
+                        "web", Path("compose.yaml"), "app"))
+            refused(self, lambda: compose.refuse(
+                {"network_mode": "container:other"}, "web", Path("compose.yaml"), "app"))
+            compose.refuse({"network_mode": "bridge"}, "web", Path("compose.yaml"), "app")
             allowed = frozenset({"ro", "rw", "z", "Z", "noexec", "nosuid", "nodev"})
             self.assertEqual(compose.MOUNT_OPTIONS, allowed)
             self.assertEqual(set(compose.REFUSED_COMPOSE_HOST), {"zram", "swap", "sysctls"})

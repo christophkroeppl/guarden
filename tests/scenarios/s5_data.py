@@ -1,5 +1,6 @@
 import re
 import shlex
+import time
 from pathlib import Path
 
 import kit
@@ -70,7 +71,8 @@ def marked(e):
 
 def setup(c):
     setup_host(c, project="dataapp", environments="main=staging,release=production,*=preview",
-               repository="https://example.invalid/dataapp.git")
+               repository="https://example.invalid/dataapp.git",
+               toml=kit.HOST_TOML + "[swap]\nmax_gib = 1\n")
     rc, out, err, _ = next_poke(c, "release", data_tree("v1"))
     c.must(rc == 0, f"production poke rc={rc}: {ev(out, err)}")
     rc, out, err, _ = next_poke(c, "main", data_tree("vstage1"))
@@ -162,7 +164,7 @@ def retention(c):
     timeline = [e["number"] for e in snap_entries(c, cfg) if e.get("cleanup") == "timeline"]
     c.must(timeline, f"no timeline snapshots in snapper config {cfg} for retention step")
     victim = timeline[0]
-    for key, val in (("TIMELINE_LIMIT_DAILY", "0-1"), ("TIMELINE_LIMIT_WEEKLY", "0-0"),
+    for key, val in (("TIMELINE_LIMIT_DAILY", "0-0"), ("TIMELINE_LIMIT_WEEKLY", "0-0"),
                      ("TIMELINE_LIMIT_MONTHLY", "0-0"), ("TIMELINE_LIMIT_QUARTERLY", "0-0"),
                      ("TIMELINE_MIN_AGE", "0")):
         c.vm.run(["snapper", "-c", cfg, "set-config", f"{key}={val}"], timeout=120)
@@ -174,16 +176,11 @@ def retention(c):
             f"rc={rc} attrs={attrs} {ev(out, err)}")
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "timeline"], timeout=600)
     alive = [e["number"] for e in snap_entries(c, cfg)]
-    skip_symptom = rc == 0 and victim in alive
-    skip_defect = ("#new: snapper timeline cleanup skips the immutable snapshot "
-                   "and exits 0 instead of aborting on it (victim survives, "
-                   "others reaped); the survivor is then the sole timeline "
-                   "snapshot the daily limit keeps"
-                   if skip_symptom else None)
+    aborted = (rc == 1 and "Deleting snapshot failed." in out + err
+               and victim in alive and S["n1"] in alive)
     c.check("cleanup aborts on immutable snapshot; victim and pinned survive",
-            rc != 0 and victim in alive and S["n1"] in alive,
-            f"rc={rc} alive={alive} victim={victim} {ev(out, err)}",
-            defect=skip_defect)
+            aborted,
+            f"rc={rc} alive={alive} victim={victim} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "mutable", sid], timeout=180)
     attrs = c.vm.run(["lsattr", "-d", sub], timeout=30)[1].split()[0]
     c.check("mutable clears flag and record",
@@ -195,15 +192,85 @@ def retention(c):
     c.check("cleanup proceeds: victim reaped, pinned survives, timeline count shrank",
             rc == 0 and victim not in [e["number"] for e in rows]
             and marked(entry(c, cfg, S["n1"])) and len(kept) < len(timeline),
-            f"rc={rc} kept={kept} {ev(out, err)}",
-            defect=skip_defect
-            if skip_symptom and victim in [e["number"] for e in rows] else None)
+            f"rc={rc} kept={kept} {ev(out, err)}")
     rc, out, err = c.vm.run(["snapper", "-c", cfg, "cleanup", "number"], timeout=600)
     c.check("number cleanup keeps marked snapshot",
             rc == 0 and marked(entry(c, cfg, S["n1"])), f"rc={rc} {ev(out, err)}")
 
 
+def lockwait(c):
+    rc, out, err = c.vm.run(["soil", "storage", "--apply"], timeout=600)
+    c.must(rc == 0, f"soil storage --apply rc={rc}: {ev(out, err)}")
+    rc, out, err = c.vm.run(["systemctl", "daemon-reload"], timeout=120)
+    c.must(rc == 0, f"daemon-reload rc={rc}: {ev(out, err)}")
+    unit = host_read(c, "/etc/systemd/system/guarden-snapper-cleanup.service")
+    c.must("flock -w 900 -E 75" in unit and "TimeoutStartSec=2h" in unit,
+           f"installed cleanup unit is not the converged one: {ev(unit)}")
+    cfg = f"{PROD}-data"
+    for key, val in (("TIMELINE_LIMIT_DAILY", "0-0"), ("TIMELINE_LIMIT_WEEKLY", "0-0"),
+                     ("TIMELINE_LIMIT_MONTHLY", "0-0"), ("TIMELINE_LIMIT_QUARTERLY", "0-0"),
+                     ("TIMELINE_MIN_AGE", "0")):
+        c.vm.run(["snapper", "-c", cfg, "set-config", f"{key}={val}"], timeout=120)
+    before = {e["number"] for e in snap_entries(c, cfg) if e.get("cleanup") == "timeline"}
+    rc, out, err = c.vm.run(["snapper", "-c", cfg, "create", "--cleanup-algorithm", "timeline",
+                             "--description", "s5 lock wait probe"], timeout=300)
+    c.must(rc == 0, f"lock wait probe snapshot rc={rc}: {ev(out, err)}")
+    created = {e["number"] for e in snap_entries(c, cfg) if e.get("cleanup") == "timeline"}
+    probe = max(created - before, default=0)
+    c.must(probe and probe in created, f"no new timeline probe snapshot: {sorted(created)}")
+    src, since_out, serr = c.vm.run(["date", "-d", "2 minutes ago", "+%Y-%m-%d %H:%M:%S"],
+                                    timeout=30)
+    since = since_out.strip()
+    c.must(src == 0 and since, f"journal since stamp rc={src}: {ev(since_out, serr)}")
+    holder, cleanup = "guarden-s5-lockholder.service", "guarden-snapper-cleanup.service"
+    rc, out, err = c.vm.run(["systemd-run", f"--unit={holder}", "--collect",
+                             "/usr/bin/flock", "/run/guarden/locks/snapshots.lock",
+                             "/usr/bin/sleep", "infinity"], timeout=60)
+    c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
+
+    def journal():
+        return c.vm.run(["journalctl", "-u", cleanup, "--since", since, "--no-pager"],
+                        timeout=120)[1]
+
+    def state():
+        return c.vm.run(["systemctl", "show", cleanup, "-p", "ActiveState", "--value"],
+                        timeout=60)[1].strip()
+
+    c.must(c.wait_for(lambda: c.vm.run(["flock", "-n", "/run/guarden/locks/snapshots.lock",
+                                        "/usr/bin/true"], timeout=60)[0] == 1, timeout=60),
+           "the background holder never got snapshots.lock")
+    c.vm.run(["systemctl", "start", "--no-block", cleanup], timeout=60)
+    c.must(c.wait_for(lambda: "guarden-snapper-cleanup: " in journal(), timeout=300),
+           f"the cleanup never reached a configuration: {ev(journal())}")
+    time.sleep(40)
+    waiting, said = state(), journal()
+    c.vm.run(["systemctl", "stop", holder], timeout=60)
+    c.check("cleanup still waits 40 s after it met the held lock",
+            waiting == "activating" and "error:" not in said, f"{waiting} {ev(said)}")
+    ended = c.wait_for(lambda: state() in ("inactive", "failed"), timeout=900)
+    result = c.vm.run(["systemctl", "show", cleanup, "-p", "Result", "--value"],
+                      timeout=60)[1].strip()
+    alive = [e["number"] for e in snap_entries(c, cfg)]
+    c.check("cleanup goes on when the lock is free and reaps the expired snapshot",
+            ended and result == "success" and probe not in alive,
+            f"result={result} probe={probe} alive={alive} {ev(journal())}")
+    R(c, ["soil", "storage", "--apply"], "the shipped snapper limits are back", timeout=600)
+
+
 def fork(c):
+    rc, out, err = podman_as(c, PROD, "exec", f"{PROD}-web", "sh", "-c",
+                             "printf 'shared\\n' > /data/shared.txt")
+    c.must(rc == 0, f"production container writes shared.txt rc={rc}: {ev(out, err)}")
+    R(c, ["weedr", "service", "snapshot", PROD], "production snapshot carrying shared.txt",
+      timeout=300)
+    pinned = {}
+    for vol in ("data", "cache"):
+        rows = snap_entries(c, f"{PROD}-{vol}")
+        c.must(rows, f"no production {vol} snapshot to pin before fork")
+        sid = f"{PROD}:{vol}@{rows[-1]['number']}"
+        pinned[vol] = sid
+        R(c, ["stakes", "pin", sid, "operator keep"], f"operator pin {sid} before fork",
+          timeout=120)
     rc, out, err = c.vm.run(["weedr", "service", "fork", STG], timeout=600)
     cloned = {k: int(v) for k, v in re.findall(rf"cloned {PROD}:(\w+)@(\d+)", out)}
     rc_b, listing, err_b = c.vm.run(["ls", "-A", vol_path(STG, "chainstate")], timeout=30)
@@ -224,6 +291,18 @@ def fork(c):
     R(c, ["weedr", "service", "start", STG], "staging starts after fork", timeout=300)
     text = wait_body(c, STG, ["data=v1", "cache=v1"])
     c.check("staging serves forked v1", "data=v1" in text and "cache=v1" in text, ev(text))
+    notes = {vol: host_read(c, f"/var/lib/guarden/stakes/{sid}")
+             for vol, sid in pinned.items()}
+    shared_owner = owner_of(c, vol_path(STG, "data") + "/data/shared.txt")
+    rc, out, err = podman_as(c, STG, "exec", f"{STG}-web", "sh", "-c",
+                             "printf 'more\\n' >> /data/shared.txt")
+    shared = host_read(c, vol_path(STG, "data") + "/data/shared.txt")
+    c.check("operator pins on the fork source survive the fork with their note",
+            notes == {"data": "operator keep", "cache": "operator keep"}, str(notes))
+    c.check("file written by a non-root container user in production is staging-owned "
+            "in the fork and writable from the staging container",
+            shared_owner == STG and rc == 0 and shared == "shared\nmore",
+            f"owner={shared_owner} rc={rc} shared={shared!r} {ev(out, err)}")
     before_all = {(svc, vol): max((e["number"] for e in snap_entries(c, f"{svc}-{vol}")),
                                   default=0)
                   for svc in (PROD, STG) for vol in ("data", "cache")}
@@ -234,6 +313,27 @@ def fork(c):
             and set(made) == {(s, v) for s in (PROD, STG) for v in ("data", "cache")}
             and all(made[k] > before_all[k] for k in made),
             f"rc={rc} made={made} before={before_all} {ev(out, err)}")
+    cache_before = max(e["number"] for e in snap_entries(c, f"{PROD}-cache"))
+    R(c, ["weedr", "service", "stop", PROD], "production stopped to break its data volume",
+      timeout=300)
+    broken = vol_path(PROD, "data") + ".broken34"
+    c.vm.run(["mv", vol_path(PROD, "data"), broken], timeout=30)
+    rc, out, err = c.vm.run(["weedr", "service", "snapshot", "--all"], timeout=600)
+    c.vm.run(["mv", broken, vol_path(PROD, "data")], timeout=30)
+    R(c, ["weedr", "service", "start", PROD], "production restarted after snapshot --all",
+      timeout=300)
+    made = {(s, v): int(n) for s, v, n in re.findall(r"snapshotted ([\w-]+):(\w+)@(\d+)", out)}
+    cache_rows = snap_entries(c, f"{PROD}-cache")
+    cache_new = max((e["number"] for e in cache_rows), default=0)
+    errors_out = [ln for ln in (out + err).splitlines() if ln.startswith("error:")]
+    c.check("snapshot --all continues past a failing service, exits 1, and saves the "
+            "successful volume of the partly failing service",
+            rc == 1 and len(errors_out) == 1 and PROD in errors_out[0]
+            and (STG, "data") in made and (STG, "cache") in made
+            and (PROD, "data") not in made and made.get((PROD, "cache"), 0) > cache_before
+            and cache_new == made.get((PROD, "cache"))
+            and f"snapshots = {cache_new}" in reg(c, PROD),
+            f"rc={rc} made={made} errors={errors_out} {ev(out, err)}")
 
 
 def rollback(c):
@@ -461,11 +561,20 @@ def purge(c):
     rc, out, err = c.vm.run(["weedr", "service", "purge", STG], input="", timeout=120)
     alive = c.vm.run(["test", "-e", vol_path(STG, "data")], timeout=30)[0]
     c.check("purge without terminal refused, volumes survive",
-            rc == 1 and "terminal" in out + err and alive == 0, f"rc={rc} {ev(out, err)}",
-            defect="#new: purge does not ask (empty line on a pipe proceeded)"
-            if rc == 0 else None)
-    rc, out, err = c.vm.run(["script", "-qec", shlex.join(["weedr", "service", "purge", STG]),
-                             "/dev/null"], input="", timeout=300)
+            rc == 1 and "terminal" in out + err and alive == 0, f"rc={rc} {ev(out, err)}")
+
+    def scripted(answer):
+        return c.vm.run(["script", "-qec", shlex.join(["weedr", "service", "purge", STG]),
+                         "/dev/null"], input=answer, timeout=300)
+
+    for answer, label in (("", "end of input"), ("\n", "an empty line"),
+                          ("yes\n", "yes"), ("dataapp\n", "a wrong name")):
+        rc_a, out_a, err_a = scripted(answer)
+        alive = c.vm.run(["test", "-e", vol_path(STG, "data")], timeout=30)[0]
+        c.check(f"purge answered with {label} refused rc=2, volumes survive",
+                rc_a == 2 and "error:" in out_a + err_a and alive == 0,
+                f"rc={rc_a} {ev(out_a, err_a)}")
+    rc, out, err = scripted(STG + "\n")
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in
                (vol_path(STG, "data"), vol_path(STG, "cache"), vol_path(STG, "chainstate"),
                 payload))
@@ -503,6 +612,7 @@ STEPS = [
     ("5.1 routine snapshots per state volume", snapshot),
     ("5.2 pin sync marks only pinned", pins),
     ("5.3 retention reaps unmarked, immutable aborts", retention),
+    ("5.3b cleanup waits out a held snapshots lock", lockwait),
     ("5.4 fork staging from production", fork),
     ("5.4 preview instance seeded from staging", preview),
     ("5.5 rollback staging to snapshot time", rollback),

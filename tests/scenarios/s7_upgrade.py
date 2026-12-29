@@ -191,6 +191,10 @@ def upgrade(c):
                             "/etc/guarden/guarden.toml", timeout=60)
     c.check("swap cap the existing swapfile was sized by is in the config", rc == 0,
             f"rc={rc} {ev(out, err)}")
+    # soil never waits for apt's lock, and the image's own upgrades take it after a boot.
+    apt = c.wait_for(lambda: c.vm.run(["sh", "/home/ubuntu/guarden/tests/aptlock.sh", "probe"],
+                                      timeout=30)[1].strip() == "free", timeout=600, interval=5)
+    c.must(apt, "apt's locks never came free before the upgrade")
     rc, out, err = c.vm.run("cd /usr/local/src/guarden && env -u PYTHONPATH -u GUARDEN_ROOT "
                             "GUARDEN_REPO_DIR=/usr/local/src/guarden GUARDEN_REPO_BRANCH=develop "
                             "bash tools/install.sh", timeout=1800)
@@ -250,13 +254,9 @@ def after_reboot(c):
                               f"--format {{{{.Names}}}}", timeout=120)
     unit_ac = c.vm.run(["systemctl", "--user", "--machine", f"{SVC}@", "is-active",
                         "web.service"], timeout=60)
-    symptom24 = (rc == 0 and f"{SVC}-web" not in names
-                 and unit_ac[1].strip() != "active")
     c.check("service answers v2 after reboot unaided (#24)", "version=v2" in text,
             f"{ev(text)} containers={ev(names, err)} "
-            f"unit_active_rc={unit_ac[0]} out={unit_ac[1].strip()!r}",
-            defect="#24: service unit enabled but container absent after reboot"
-            if symptom24 else None)
+            f"unit_active_rc={unit_ac[0]} out={unit_ac[1].strip()!r}")
     rc, out, err = c.vm.run("iptables-legacy-save 2>/dev/null || iptables-save", timeout=120)
     rules = [ln for ln in out.splitlines() if ln.startswith("-A guarden-svc ")]
     last = rules[-1] if rules else ""

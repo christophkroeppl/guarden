@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 LXC = os.environ.get("GUARDEN_LXC", "/snap/bin/lxc")
 VM_REPO = "/home/ubuntu/guarden"
+INTERRUPTED = 130
 
 
 def tree(files):
@@ -177,12 +178,41 @@ def load_scenario(pattern):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser()
-    for dest, kw in (("scenario", {}), ("--keep", {"action": "store_true"}), ("--vm", {}),
-                     ("--from", {"dest": "from_step"})):
+    parser = argparse.ArgumentParser(description="run one scenario, or every scenario in turn")
+    for dest, kw in (("scenario", {"nargs": "?"}), ("--keep", {"action": "store_true"}),
+                     ("--vm", {}), ("--from", {"dest": "from_step"})):
         parser.add_argument(dest, **kw)
     args = parser.parse_args(argv)
-    steps = load_scenario(args.scenario).STEPS
+    if args.scenario:
+        return run_scenario(args, load_scenario(args.scenario).STEPS)
+    if args.keep or args.vm or args.from_step:
+        parser.error("--keep, --vm and --from need a scenario")
+    return run_all(args)
+
+
+def run_all(args):
+    # Every file is loaded first: one that does not import stops the run before a VM is cut.
+    names = sorted(path.name.split("_")[0] for path in HERE.glob("s[0-9]*_*.py"))
+    scenarios = [(name, load_scenario(name).STEPS) for name in names]
+    results = []
+    for args.scenario, steps in scenarios:
+        print(f"== {args.scenario}", flush=True)
+        t0 = time.time()
+        rc = run_scenario(args, steps)
+        results.append((args.scenario, rc, time.time() - t0))
+        if rc == INTERRUPTED:
+            break
+    print("== results", flush=True)
+    for name, rc, took in results:
+        print(f"{'FAIL' if rc else 'ok'} {name} ({took:.0f}s)", flush=True)
+    for name in names[len(results):]:
+        print(f"FAIL {name} (not run)", flush=True)
+    failed = len(names) - sum(1 for _, rc, _ in results if rc == 0)
+    print(f"{len(names)} scenarios, {failed} failed", flush=True)
+    return 1 if failed or not names else 0
+
+
+def run_scenario(args, steps):
     if args.from_step and not any(args.from_step in n for n, _ in steps):
         print(f"error: --from {args.from_step!r} matches no step", file=sys.stderr)
         return 2
@@ -202,6 +232,7 @@ def main(argv=None):
     old = {s: signal.signal(s, on_signal) for s in
            (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)}
     started, fatal, ran, reached = time.time(), "", set(), args.from_step is None
+    interrupted = False
     remove_failed, created = False, False
     try:
         if not args.vm:
@@ -245,7 +276,7 @@ def main(argv=None):
                 break
     except KeyboardInterrupt as exc:
         print(f"error: interrupted by signal {exc.args}", file=sys.stderr)
-        fatal = fatal or "interrupted"
+        interrupted = True
     finally:
         if created and not args.keep:
             for sig in old:
@@ -272,6 +303,8 @@ def main(argv=None):
     state = ("preserved" if not created else "kept" if args.keep
              else "remove-failed" if remove_failed else "removed")
     print(f"VM {name} {state}", flush=True)
+    if interrupted:
+        return INTERRUPTED
     return 1 if (ctx.failures or not_ran or fatal or remove_failed) else 0
 
 

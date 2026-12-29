@@ -49,7 +49,7 @@ class SudoRunAsTest(unittest.TestCase):
                     with mock.patch.object(hose.tool, "call", return_value=result) as call:
                         hose._sudo(["status"])
             call.assert_called_once_with(
-                ["sudo", "-n", "-u", "guarden", str(furrow), "status"]
+                ["sudo", "-n", "-u", "guarden", str(furrow), "status"], limit=None
             )
 
 

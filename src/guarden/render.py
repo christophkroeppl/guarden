@@ -601,8 +601,7 @@ def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "
             warnings.append(
                 f"the unit source {path} asks for network_mode: {wanted} on the service "
                 f"{container!r}, and it is replaced rather than passed through: a guarden unit "
-                f"always carries the host's own [network] backend, because a surviving "
-                f"network_mode: host would give a repository the host's network namespace"
+                f"always carries the host's own [network] backend"
             )
         mounts[container] = compose.mounts(body, container, path)
 
@@ -892,8 +891,7 @@ def refuse_directives(source: Source) -> None:
     is untrusted input (spec 4): a newline in a Compose string that podlet
     emits unescaped arrives as extra quadlet lines, and only this check
     stands between that file and the generator. The owned keys are skipped
-    because the opinionated pass drops or replaces them anyway —
-    `network_mode: host` stays replaced, as the spec says — and everything
+    because the opinionated pass drops or replaces them anyway, and everything
     else outside the tables is refused naming the Compose file and the key.
     The caps and the `Network=` backend keep their quadlet-only messages,
     because a translated unit states neither in its own vocabulary.

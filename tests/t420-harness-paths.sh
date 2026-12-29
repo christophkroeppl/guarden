@@ -26,7 +26,8 @@
 
 . "$(dirname "$(readlink -f "$0")")/lib.sh"
 
-runner=$GUARDEN_ROOT/tests/lxc.sh
+runner=$GUARDEN_FIXTURES/runner.sh
+cat "$GUARDEN_ROOT/tests/lxc.sh" "$GUARDEN_ROOT/tests/suites.sh" >"$runner"
 plan_sh=$GUARDEN_ROOT/tests/run_plan.sh
 
 [ -f "$runner" ] || _fail "the runner source is not in the machine at $runner"
@@ -133,7 +134,7 @@ assert_exit 0
 # it starts dies at the pool guard — no daemon answers /bin/false — which is
 # also the first proof that a child cannot get past provisioning.
 run env GUARDEN_LXC="$false_lxc" GUARDEN_LXC_POOL_SOURCE="$GUARDEN_FIXTURES/pool" \
-    bash -c '. "$1" run t-nothing-matches-this-pattern' plan "$runner"
+    bash -c '. "$1" run t-nothing-matches-this-pattern' plan "$GUARDEN_ROOT/tests/lxc.sh"
 assert_exit 1
 assert_stderr_has "cannot create the btrfs pool"
 assert_stdout_empty
@@ -269,7 +270,7 @@ assert_stderr_has "is not a run mode"
 
 # The load guard: with no executable at the configured path the runner refuses
 # before it dispatches anything, and the usage arm never runs.
-run env GUARDEN_LXC="$GUARDEN_FIXTURES/no-such-lxc" bash "$runner" run t420-harness-paths --no-cache
+run env GUARDEN_LXC="$GUARDEN_FIXTURES/no-such-lxc" bash "$GUARDEN_ROOT/tests/lxc.sh" run t420-harness-paths --no-cache
 assert_exit 1
 assert_one_diagnostic "error:"
 assert_stderr_has "$GUARDEN_FIXTURES/no-such-lxc not found; the LXD snap is not installed at that path"
@@ -283,7 +284,7 @@ assert_one_diagnostic "usage:"
 # Each verb of the dispatch is named in the usage, in whatever order the
 # runner lists them; a literal ordering here broke when `cut` and `remove`
 # joined the dispatch between `shell` and `destroy`.
-dispatch_verbs=$(sed -n 's/^[[:space:]]*\([a-z][a-z]*\)) shift; cmd_.*/\1/p' "$runner")
+dispatch_verbs=$(sed -n 's/^[[:space:]]*\([a-z][a-z]*\)) shift; .*cmd_.*/\1/p' "$runner")
 [ -n "$dispatch_verbs" ] || _fail "no dispatch verbs were read from $runner"
 for verb in $dispatch_verbs; do
     assert_stderr_has "$verb"
@@ -309,7 +310,7 @@ assert_stderr_lacks "btrfs pool"
 
 # A checkout missing failure_messages.sh: the run is stopped by the file it
 # cannot name a failure without, before a flag or a machine.
-repo_no_messages=$(scratch_repo no-messages lxc.sh run_plan.sh aptlock.sh)
+repo_no_messages=$(scratch_repo no-messages lxc.sh suites.sh run_plan.sh aptlock.sh)
 lxc_child "$repo_no_messages" run t-any
 assert_exit 1
 assert_one_diagnostic "error:"
@@ -320,7 +321,7 @@ assert_stderr_lacks "btrfs pool"
 # refusal is the runner's own, and the usage arm still answers — which is the
 # property the tolerant source line exists for (the cleanup verbs must stay
 # reachable in a broken checkout).
-repo_no_plan=$(scratch_repo no-plan lxc.sh failure_messages.sh aptlock.sh)
+repo_no_plan=$(scratch_repo no-plan lxc.sh suites.sh failure_messages.sh aptlock.sh)
 lxc_child "$repo_no_plan" run t-any
 assert_exit 1
 assert_one_diagnostic "error:"
@@ -335,7 +336,7 @@ assert_one_diagnostic "usage:"
 # call: with /bin/false the storage show fails, the pool cannot be created, and
 # no machine can be cut. `--no-cache` parsed, or the message would be the
 # unknown-option one.
-repo_ok=$(scratch_repo ok lxc.sh run_plan.sh failure_messages.sh aptlock.sh probecut.sh)
+repo_ok=$(scratch_repo ok lxc.sh suites.sh run_plan.sh failure_messages.sh aptlock.sh probecut.sh)
 seed "$repo_ok/tests/t1-ok.sh" '# machine: shared'
 lxc_child "$repo_ok" run t1-ok --no-cache
 assert_exit 1

@@ -110,8 +110,6 @@ refuse_quadlet "Userns" "Userns=keep-id"
 refuse_quadlet "UserNS" "UserNS=keep-id:uid=200,gid=210"
 
 # A unit source naming a backend other than pasta is refused with the key named.
-# On the Compose path `network_mode` is *replaced* rather than refused, which is
-# what the spec says and is checked in t40-untrusted.sh.
 seed "$quadlet/.guarden/quadlet/web.container" "[Container]" \
     "Image=docker.io/library/nginx:1.27" "Network=slirp4netns"
 run loom check "$quadlet"
