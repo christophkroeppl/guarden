@@ -50,8 +50,9 @@ LIST_MODE = 0o644
 
 DAEMON = "snapperd.service"
 DAEMON_STOP_WAIT = 30
+NO_DAEMON = "0"
 
-_LIST_LINE = re.compile(r'^SNAPPER_CONFIGS="([^"]*)"', re.MULTILINE)
+_LIST_LINE = re.compile(r'^SNAPPER_CONFIGS="?([^"\n]*)"?', re.MULTILINE)
 
 LIMIT_KEYS = (
     "NUMBER_LIMIT",
@@ -353,27 +354,8 @@ def configuration_exists(config: str) -> bool:
     return (paths.SNAPPER_CONFIGS / config).exists()
 
 
-def rename_escaped() -> None:
-    """Give every instance configuration of an older guarden a name snapper can hold.
-
-    Call it with the `snapshots` lock held. The older names have a backslash, and
-    snapper forgets those once another configuration is created: the instance can then
-    be neither deployed nor removed, and neither the pin sync nor the cleanup finishes.
-    A run that was cut off is finished by the next one, because the old file goes last.
-    """
-    old = _escaped_names()
-    if not old:
-        return
-    for name in old:
-        text = (paths.SNAPPER_CONFIGS / name).read_text(encoding="utf-8")
-        conf.write_file(paths.SNAPPER_CONFIGS / paths.snapper_name(name), text, CONFIG_MODE)
-    _list_instead(old)
-    for name in old:
-        (paths.SNAPPER_CONFIGS / name).unlink()
-    _end_daemon()
-
-
-def _escaped_names() -> list[str]:
+def escaped_names() -> list[str]:
+    """guarden's configurations whose name has a backslash, as guarden once wrote them."""
     if not paths.SNAPPER_CONFIGS.is_dir():
         return []
     ours = f'SUBVOLUME="{paths.SERVICES}/'
@@ -385,22 +367,42 @@ def _escaped_names() -> list[str]:
     )
 
 
+def rename_escaped() -> None:
+    """Give every instance configuration of an older guarden a name snapper can hold.
+
+    Call it with the `snapshots` lock held. snapper forgets a name with a backslash once
+    another configuration is created: the instance can then be neither deployed nor
+    removed, and neither the pin sync nor the cleanup finishes. A run that was cut off
+    is finished by the next one, because the old files go last.
+    """
+    old = escaped_names()
+    if not old:
+        return
+    for name in old:
+        text = (paths.SNAPPER_CONFIGS / name).read_text(encoding="utf-8")
+        conf.write_file(paths.SNAPPER_CONFIGS / paths.snapper_name(name), text, CONFIG_MODE)
+    _list_instead(old)
+    _end_daemon()
+    for name in old:
+        (paths.SNAPPER_CONFIGS / name).unlink()
+
+
 def _list_instead(old: list[str]) -> None:
-    text = paths.SNAPPER_LIST.read_text(encoding="utf-8")
+    where = next((path for path in paths.SNAPPER_LISTS if path.is_file()), paths.SNAPPER_LISTS[0])
+    text = where.read_text(encoding="utf-8") if where.is_file() else ""
     found = _LIST_LINE.search(text)
     if found is None:
         raise errors.GuardenError(
-            f"{paths.SNAPPER_LIST} has no line SNAPPER_CONFIGS=\"...\", so snapper's "
-            f"configurations cannot be renamed; add it with the names in "
-            f"{paths.SNAPPER_CONFIGS} that have no backslash, and run the command again",
+            f"{where} has no line SNAPPER_CONFIGS=\"...\", so snapper's configurations "
+            f"cannot be renamed; add it with the names in {paths.SNAPPER_CONFIGS} that have "
+            f"no backslash, and run the command again",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    names = [name for name in found[1].split() if "\\" not in name]
+    gone = {*old, *(name.replace("\\", "\\\\") for name in old)}
+    names = [name for name in found[1].split() if name not in gone]
     names += [new for new in map(paths.snapper_name, old) if new not in names]
     line = f'SNAPPER_CONFIGS="{" ".join(names)}"'
-    conf.write_file(
-        paths.SNAPPER_LIST, text[: found.start()] + line + text[found.end():], LIST_MODE
-    )
+    conf.write_file(where, text[: found.start()] + line + text[found.end():], LIST_MODE)
 
 
 def _end_daemon() -> None:
@@ -409,11 +411,12 @@ def _end_daemon() -> None:
     It is sent a signal and not stopped, because a stop also stops the units that
     require it, and the pin sync that called this may be one of them.
     """
-    if not tool.check(["systemctl", "is-active", "--quiet", DAEMON]):
+    before = _daemon()
+    if before == NO_DAEMON:
         return
     tool.run(["systemctl", "kill", DAEMON])
     deadline = time.monotonic() + DAEMON_STOP_WAIT
-    while tool.check(["systemctl", "is-active", "--quiet", DAEMON]):
+    while _daemon() == before:
         if time.monotonic() > deadline:
             raise errors.GuardenError(
                 f"{DAEMON} did not end within {DAEMON_STOP_WAIT} s and still uses the old "
@@ -421,3 +424,8 @@ def _end_daemon() -> None:
                 errors.HOST_NOT_AS_ASSUMED,
             )
         time.sleep(0.2)
+
+
+def _daemon() -> str:
+    asked = ["systemctl", "show", DAEMON, "--property=MainPID", "--value"]
+    return tool.run(asked).stdout.strip()

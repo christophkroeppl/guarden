@@ -395,6 +395,12 @@ def drop(c):
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
     name_as_before_59(c)
+    R(c, ["soil", "storage", "--apply"], "soil storage gives an old configuration its new name",
+      timeout=600)
+    c.check("snapper answers for the renamed configuration",
+            c.vm.run(["snapper", "-c", "shop-preview-feature+2fy-data", "get-config"],
+                     timeout=120)[0] == 0 and escaped_configs(c) == [], str(escaped_configs(c)))
+    name_as_before_59(c)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
                              timeout=300)
     symptom = rc != 0 and ("Failed to set locale" in out + err

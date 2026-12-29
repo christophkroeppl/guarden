@@ -21,7 +21,8 @@ class SnapperNamesTest(unittest.TestCase):
         self.list = root / "snapper"
         self.ours = config(paths.SERVICES / "shop-preview/instances/feature\\x2fy/state/data")
         self.enterContext(mock.patch.object(paths, "SNAPPER_CONFIGS", self.configs))
-        self.enterContext(mock.patch.object(paths, "SNAPPER_LIST", self.list))
+        lists = (root / "absent", self.list)
+        self.enterContext(mock.patch.object(paths, "SNAPPER_LISTS", lists))
         self.ended = self.enterContext(mock.patch.object(snapper, "_end_daemon"))
 
     def files(self):
@@ -61,6 +62,26 @@ class SnapperNamesTest(unittest.TestCase):
         snapper.rename_escaped()
         self.assertEqual(self.files(), ["own\\x2fname", "root"])
         self.ended.assert_not_called()
+
+    def test_a_run_cut_off_before_snapperd_ended_is_finished_by_the_next(self):
+        (self.configs / OLD).write_text(self.ours)
+        self.list.write_text('SNAPPER_CONFIGS="root"\n')
+        self.ended.side_effect = [errors.GuardenError("still there"), None]
+        with self.assertRaises(errors.GuardenError):
+            snapper.rename_escaped()
+        snapper.rename_escaped()
+        self.assertEqual(self.ended.call_count, 2)
+        self.assertEqual(self.files(), [NEW])
+        self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="root {NEW}"\n')
+
+    def test_the_list_keeps_what_guarden_does_not_own(self):
+        (self.configs / OLD).write_text(self.ours)
+        for listed in (r"root own\\x2fname my\ config", r"root own\x2fname"):
+            with self.subTest(listed=listed):
+                (self.configs / OLD).write_text(self.ours)
+                self.list.write_text(f"SNAPPER_CONFIGS={listed}\n")
+                snapper.rename_escaped()
+                self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="{listed} {NEW}"\n')
 
     def test_without_the_list_line_the_old_file_stays(self):
         (self.configs / OLD).write_text(self.ours)
