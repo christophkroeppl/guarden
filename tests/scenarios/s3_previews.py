@@ -351,7 +351,7 @@ def pin_cleanup(c):
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}", defect=gap)
+            f"n1={n1_entry}", defect=gap if marks != "yes" else None)
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -388,7 +388,8 @@ def cap(c):
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
             str(refs), defect=gap if refs == ["b", "feat/x-y", "feature/y"] else None)
     xdir = inst_dir(c, "feat\\x2fx\\x2dy")
-    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}", defect=gap)
+    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}",
+            defect=gap if xdir else None)
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
         c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text),
@@ -477,7 +478,8 @@ def drop(c):
         c.check(f"refs after drop {ref} are exactly {left}", refs == left, str(refs),
                 defect=S.get("gap") if refs == left_gap else None)
         gone = inst_dir(c, escaped)
-        c.check(f"dropped {ref} instance dir gone", gone == "", f"dir={gone!r}", defect=gap)
+        c.check(f"dropped {ref} instance dir gone", gone == "", f"dir={gone!r}",
+                defect=gap if gone else None)
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
     c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
             defect=no_c(text))
