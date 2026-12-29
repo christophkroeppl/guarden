@@ -67,7 +67,13 @@ class VM:
                 "-p", "22", f"hose@{self.addr}", command]
 
     def poke(self, key, ref, sha, data, timeout=2400):
-        return local_run(self.ssh_argv(key, f"poke {ref} {sha}"), data, timeout)
+        rc, out, err = local_run(self.ssh_argv(key, f"poke {ref} {sha}"), data, timeout)
+        if rc == 124:
+            _, busy, _ = self.run("ps -eo pid,ppid,user:20,etimes,stat,wchan:20,args --forest "
+                                  "| grep -v '\\[.*\\]$' | tail -n 90; cat /proc/locks; "
+                                  "journalctl -n 40 --no-pager", timeout=60)
+            print(f"poke {ref} {sha} timed out; the machine was running:\n{busy}", flush=True)
+        return rc, out, err
 
     def wait_ready(self, deadline=300):
         end = time.time() + deadline
