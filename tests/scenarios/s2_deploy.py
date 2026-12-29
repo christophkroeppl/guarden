@@ -182,7 +182,8 @@ def source_switch(c):
             timeout=60)
         c.must(rc == 0, f"service writes in its home rc={rc}: {ev(out, err)}")
         if round_ == 2:
-            R(c, "rm /var/lib/guarden/registry/shop-staging.source",
+            R(c, "rm /var/lib/guarden/registry/shop-staging.source; "
+                 f"echo 'project: old' > {home}/.guarden/service.staging.yml",
               "forget the copied files, as after an upgrade", timeout=30)
         rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))
         text = wait_body(c, "shop-staging", ["version=v2", "config=mode=cfg2"], timeout=120)
@@ -192,6 +193,7 @@ def source_switch(c):
         old = "-e" if round_ == 2 else "! -e"
         rc, out, err = c.vm.run(
             f"test ! -e {home}/compose.yaml && test {old} {home}/old && "
+            f"test ! -e {home}/.guarden/service.staging.yml && "
             f"grep -qx own {home}/own.txt && grep -qx keep {outside}/note.txt", timeout=30)
         c.check(f"switch {round_}: the dropped files known to be copied are gone, the service's "
                 "own and a planted link's target stay", rc == 0, f"rc={rc} {ev(out, err)}")
