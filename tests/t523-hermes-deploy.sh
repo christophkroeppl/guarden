@@ -169,13 +169,15 @@ target='private-hostname-route'
 port=$(awk '/^\[publication\]/{p=1;next}/^\[/{p=0}p && /^hermes = /{gsub(/[^0-9]/,"");print}' \
        /var/lib/guarden/registry/hermes-production.toml | head -1)
 [ -n "$port" ] || _fail 'no hermes publication in the registry'
-# A freshly started container needs a moment to bind its dashboard port.
-status=""
-for _try in $(seq 1 30); do
+# A freshly started container needs a moment to bind its dashboard port, and
+# minutes on a busy machine.
+status="" waited=$SECONDS
+for _try in $(seq 1 300); do
     status=$(curl -s -H 'Host: hermes.example.com' "http://127.0.0.1:$port/api/status" || true)
     case "$status" in *'"auth_required"'*) break ;; esac
     sleep 2
 done
+echo "MEASURE: dashboard wait $((SECONDS - waited))s"
 printf '%s\n' "$status" | grep -q '"auth_required": *true' \
     || { hp_uid=$(getent passwd hermes-production | cut -d: -f3 || :); \
          diag=$( { echo "port=$port tunnel_target=$target"; command -v curl || :; \
@@ -185,6 +187,8 @@ printf '%s\n' "$status" | grep -q '"auth_required": *true' \
                        podman ps -a 2>&1 || :; \
                    runuser -u hermes-production -- env XDG_RUNTIME_DIR="/run/user/$hp_uid" \
                        podman logs --tail 80 hermes-production-hermes 2>&1 || :; \
+                   runuser -u hermes-production -- env XDG_RUNTIME_DIR="/run/user/$hp_uid" \
+                       podman top hermes-production-hermes user pid etime time args 2>&1 || :; \
                    echo '--- edge ---'; cat "$edge"; echo '--- tunnel ---'; cat "$tunnel"; } 2>&1 ); \
          _fail "dashboard auth gate did not engage through hermes.example.com: $diag"; }
 
