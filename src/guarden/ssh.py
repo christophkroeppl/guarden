@@ -3,11 +3,11 @@
 spec: a service's manifest may declare `ssh:` entries, each naming a container,
 an SSH user, a credential, and a scope. `weedr ssh enable` writes the root-owned
 sshd config that exposes exactly that container over SSH: `tui` opens the
-container's TUI with no client argv, `exec` runs one client command inside the
-container as uid 10000. The helper that runs is root-owned with the service and
-container hardcoded into it. The container is the boundary; /opt/data is mounted
-and mutable, /opt/data/.env is readable, podman exec inherits container secret
-env, the helper sets HOME/HERMES_HOME, and the host does not re-parse the
+container's TUI with no client argv, `exec` runs one client command with the
+container's own `sh`, as the entry's `container_user` or else as the image's
+configured user. The helper that runs is root-owned with the service, the
+container and that user hardcoded into it. The container is the boundary: podman
+exec inherits its secrets and its volumes, and the host does not re-parse the
 client command.
 """
 
@@ -397,8 +397,10 @@ def validate_key(pubkey: str):
 
 
 
-def _helper_content(service: str, container: str, user: str, scope: str) -> str:
-    """A fixed command: service, container and runtime dir are baked in at write time.
+def _helper_content(
+    service: str, container: str, user: str, scope: str, container_user: str = ""
+) -> str:
+    """A fixed command: service, container, user and runtime dir are baked in at write time.
 
     Guarden names the podman container `<service>-<container>`, and the service
     user's podman socket lives in its own runtime dir. `env -i` clears both PATH
@@ -408,6 +410,10 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
     names.validate(container, "ssh container")
     names.validate(user, "ssh user")
     _validate_scope(scope)
+    if container_user and not manifest_mod.CONTAINER_USER.fullmatch(container_user):
+        raise errors.GuardenError(
+            f"{container_user!r} is not a container user", errors.REJECTED_INPUT
+        )
     pair = users.passwd_entries().get(service)
     if pair is None:
         raise errors.GuardenError(
@@ -415,6 +421,7 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
             errors.HOST_NOT_AS_ASSUMED,
         )
     full_container = f"{service}-{container}"
+    as_user = f"--user {container_user} " if container_user else ""
     path = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
     if scope == "exec":
         return (
@@ -422,14 +429,13 @@ def _helper_content(service: str, container: str, user: str, scope: str) -> str:
             "cmd=$1\n"
             f"exec env -i PATH={path} runuser -u {service} -- "
             f"env PATH={path} XDG_RUNTIME_DIR=/run/user/{pair[0]} "
-            f"podman exec --user hermes -e HOME=/opt/data -e HERMES_HOME=/opt/data "
-            f"-w /opt/data -i {full_container} bash -c \"$cmd\"\n"
+            f"podman exec {as_user}-i {full_container} sh -c \"$cmd\"\n"
         )
     return (
         "#!/bin/sh\n"
         f"exec env -i PATH={path} runuser -u {service} -- "
         f"env PATH={path} XDG_RUNTIME_DIR=/run/user/{pair[0]} "
-        f"podman exec -it {full_container} hermes --tui\n"
+        f"podman exec {as_user}-it {full_container} hermes --tui\n"
     )
 
 
@@ -845,7 +851,9 @@ def enable(name=None, container=None, user=None, scope=None, escaped_ref=None, *
             helper = _helper_path(name, entry.user, entry.container, entry.scope)
             changed |= _write_if_changed(
                 helper,
-                _helper_content(name, entry.container, entry.user, entry.scope),
+                _helper_content(
+                    name, entry.container, entry.user, entry.scope, entry.container_user
+                ),
                 0o755,
                 (0, 0),
             )
@@ -979,7 +987,10 @@ def authorize(
         changed = False
         helper = _helper_path(name, user, entry.container, entry.scope)
         changed |= _write_if_changed(
-            helper, _helper_content(name, entry.container, user, entry.scope), 0o755, (0, 0)
+            helper,
+            _helper_content(name, entry.container, user, entry.scope, entry.container_user),
+            0o755,
+            (0, 0),
         )
         changed |= _remove_legacy_tui_files(name, user, entry.container)
         legacy_helper = _legacy_tui_helper_path(name, user, entry.container)
@@ -1109,5 +1120,6 @@ def _entry_status(name, entry):
         "user": entry.user,
         "key": entry.key,
         "scope": entry.scope,
+        "container_user": entry.container_user,
         "authorized_keys": keys,
     }

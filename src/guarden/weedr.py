@@ -3291,7 +3291,8 @@ def _ssh_list(args) -> int:
         keys = row.get("authorized_keys", [])
         sys.stdout.write(
             f"{row['service']} {row['container']} {row['user']} "
-            f"{row.get('scope', 'tui')} keys={len(keys)}\n"
+            f"{row.get('scope', 'tui')} keys={len(keys)}"
+            + (f" container_user={row['container_user']}" if row["container_user"] else "") + "\n"
         )
     return 0
 

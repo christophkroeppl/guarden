@@ -35,3 +35,5 @@ ssh:
     user: hermes-run
     key: SSH_ACCESS_KEY
     scope: exec
+    # The image itself runs as root and drops to this account.
+    container_user: hermes

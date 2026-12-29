@@ -244,18 +244,12 @@ def abuse(c):
                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
     rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
-    ssh_broken = rc != 0 and ("hermes" in out + err or "bash" in out + err
-                              or "does not exist" in out + err or "No such file" in out + err)
-    ssh_defect = ("#new: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
-                  "absent from this service's image; expected exec as container user") \
-        if ssh_broken else None
     c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
-            f"rc={rc} {ev(out, err)}", defect=ssh_defect)
+            f"rc={rc} {ev(out, err)}")
     rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
     absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
     c.check("ssh exec touch /tmp/pwn leaves no file on host",
-            rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}",
-            defect=ssh_defect)
+            rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}")
     bad_user = make_tree("shop-staging", "v3")
     bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
                                                                    "USER nosuchuser")

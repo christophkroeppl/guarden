@@ -664,6 +664,32 @@ class SecurityPolicyTest(unittest.TestCase):
             self.assertIn("pty", forced)
             self.assertNotIn("SSH_ORIGINAL_COMMAND", forced)
 
+    def test_ssh_exec_runs_as_the_user_the_entry_names_or_the_image_has(self):
+        entry = ("project: shop\nunits: compose.yaml\nssh:\n  - container: web\n"
+                 "    user: shop-run\n    key: SSH_KEY\n    scope: exec\n")
+        ends = {"": "podman exec -i shop-web sh -c \"$cmd\"\n",
+                "    container_user: app_1\n": "podman exec --user app_1 -i shop-web sh -c"
+                                               " \"$cmd\"\n"}
+        with mock.patch.object(users, "passwd_entries", return_value={"shop": (990, 990)}):
+            for line, end in ends.items():
+                with self.subTest(entry=line):
+                    read = manifest_mod.loads((entry + line).encode(), Path("service.yml"))
+                    again = manifest_mod.loads(manifest_mod._dump(read).encode(), Path("x"))
+                    self.assertEqual(again.ssh, read.ssh)
+                    [one] = read.ssh
+                    text = ssh._helper_content("shop", one.container, one.user, one.scope,
+                                               one.container_user)
+                    self.assertTrue(text.endswith(end), text)
+            for name in ("''", "'a b'", "'a;id'", "'$(id)'", "'a\\nb'", "-x", "'0:0'", "7", "~"):
+                with self.subTest(refused=name):
+                    refused_with(self, lambda name=name: manifest_mod.loads(
+                        f"{entry}    container_user: {name}\n".encode(), Path("service.yml")),
+                        errors.REJECTED_INPUT, "container_user")
+            for name in ("a b", "a\n", "$(id)"):
+                with self.subTest(refused_by_the_helper=name):
+                    refused_with(self, lambda name=name: ssh._helper_content(
+                        "shop", "web", "shop-run", "exec", name), errors.REJECTED_INPUT)
+
     def test_servicetree_no_follow(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
