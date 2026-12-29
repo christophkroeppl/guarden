@@ -363,7 +363,8 @@ def escaped_names() -> list[str]:
         path.name
         for path in paths.SNAPPER_CONFIGS.iterdir()
         if path.name != paths.snapper_name(path.name)
-        and ours in path.read_text(encoding="utf-8")
+        and path.is_file()
+        and ours in path.read_text(encoding="utf-8", errors="replace")
     )
 
 
@@ -388,6 +389,7 @@ def rename_escaped() -> None:
 
 
 def _list_instead(old: list[str]) -> None:
+    """Put the new names first: snapper reads the list up to the first lone backslash."""
     where = next((path for path in paths.SNAPPER_LISTS if path.is_file()), paths.SNAPPER_LISTS[0])
     text = where.read_text(encoding="utf-8") if where.is_file() else ""
     found = _LIST_LINE.search(text)
@@ -399,8 +401,8 @@ def _list_instead(old: list[str]) -> None:
             errors.HOST_NOT_AS_ASSUMED,
         )
     gone = {*old, *(name.replace("\\", "\\\\") for name in old)}
-    names = [name for name in found[1].split() if name not in gone]
-    names += [new for new in map(paths.snapper_name, old) if new not in names]
+    new = [paths.snapper_name(name) for name in old]
+    names = new + [name for name in found[1].split() if name not in {*gone, *new}]
     line = f'SNAPPER_CONFIGS="{" ".join(names)}"'
     conf.write_file(where, text[: found.start()] + line + text[found.end():], LIST_MODE)
 

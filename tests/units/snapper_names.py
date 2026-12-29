@@ -41,7 +41,7 @@ class SnapperNamesTest(unittest.TestCase):
             "forgotten": "root shop-staging-data",
             "still listed": f"root shop-staging-data {OLD}",
             "listed escaped": "root shop-staging-data " + OLD.replace("\\", "\\\\"),
-            "cut off after the list": f"root shop-staging-data {NEW}",
+            "cut off after the list": f"{NEW} root shop-staging-data",
         }
         for protects, listed in listings.items():
             with self.subTest(protects=protects):
@@ -52,15 +52,20 @@ class SnapperNamesTest(unittest.TestCase):
                 self.assertEqual((self.configs / NEW).read_text(), self.ours)
                 self.assertEqual(
                     self.list.read_text(),
-                    f'# snapper\nSNAPPER_CONFIGS="root shop-staging-data {NEW}"\nOTHER="1"\n',
+                    f'# snapper\nSNAPPER_CONFIGS="{NEW} root shop-staging-data"\nOTHER="1"\n',
                 )
         self.assertEqual(self.ended.call_count, len(listings))
 
     def test_other_configurations_are_left_alone(self):
         (self.configs / "root").write_text(config("/"))
         (self.configs / "own\\x2fname").write_text(config("/home"))
+        (self.configs / "own\\x2fbytes").write_bytes(b"\xff")
+        (self.configs / "own\\x2fdirectory").mkdir()
         snapper.rename_escaped()
-        self.assertEqual(self.files(), ["own\\x2fname", "root"])
+        self.assertEqual(
+            self.files(),
+            ["own\\x2fbytes", "own\\x2fdirectory", "own\\x2fname", "root"],
+        )
         self.ended.assert_not_called()
 
     def test_a_run_cut_off_before_snapperd_ended_is_finished_by_the_next(self):
@@ -72,7 +77,7 @@ class SnapperNamesTest(unittest.TestCase):
         snapper.rename_escaped()
         self.assertEqual(self.ended.call_count, 2)
         self.assertEqual(self.files(), [NEW])
-        self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="root {NEW}"\n')
+        self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="{NEW} root"\n')
 
     def test_the_list_keeps_what_guarden_does_not_own(self):
         (self.configs / OLD).write_text(self.ours)
@@ -81,7 +86,7 @@ class SnapperNamesTest(unittest.TestCase):
                 (self.configs / OLD).write_text(self.ours)
                 self.list.write_text(f"SNAPPER_CONFIGS={listed}\n")
                 snapper.rename_escaped()
-                self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="{listed} {NEW}"\n')
+                self.assertEqual(self.list.read_text(), f'SNAPPER_CONFIGS="{NEW} {listed}"\n')
 
     def test_without_the_list_line_the_old_file_stays(self):
         (self.configs / OLD).write_text(self.ours)

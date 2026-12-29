@@ -338,7 +338,7 @@ def name_as_before_59(c):
     script = (
         "cd /etc/snapper/configs && mv 'shop-preview-feature+2fy-data' "
         "'shop-preview-feature\\x2fy-data' && "
-        "sed -i 's/ shop-preview-feature+2fy-data//' /etc/default/snapper && "
+        "sed -i -E 's/ ?shop-preview-feature\\+2fy-data//' /etc/default/snapper && "
         "! grep -q feature /etc/default/snapper"
     )
     rc, out, err = c.vm.run(script, timeout=30)
