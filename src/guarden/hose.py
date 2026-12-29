@@ -674,7 +674,7 @@ def _sudo(argv: list[str]) -> tool.Result:
         if os.geteuid() == 0
         else ["sudo", "-n", "-u", GUARDEN, str(FURROW), *argv]
     )
-    return tool.call(command)
+    return tool.call(command, limit=None)
 
 
 def _relay(result: tool.Result) -> int:

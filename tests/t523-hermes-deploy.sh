@@ -98,7 +98,7 @@ exec_helper=/usr/local/sbin/guarden-ssh-741c48652a8c-dispatch
 exec_key=/etc/ssh/authorized_keys.d/hermes-run
 assert_file_exists "$exec_helper"
 assert_file_has "$exec_helper" 'cmd=$1'
-assert_file_has "$exec_helper" 'podman exec --user hermes -e HOME=/opt/data -e HERMES_HOME=/opt/data -w /opt/data -i hermes-production-hermes bash -c "$cmd"'
+assert_file_has "$exec_helper" 'podman exec --user hermes -i hermes-production-hermes sh -c "$cmd"'
 if grep -qF -- '-it' "$exec_helper"; then _fail 'exec helper must not allocate a tty'; fi
 if grep -qF 'SSH_ORIGINAL_COMMAND' "$exec_helper"; then _fail 'exec helper interpolates SSH_ORIGINAL_COMMAND'; fi
 assert_file_has "$exec_key" 'restrict,command="sudo -n /usr/local/sbin/guarden-ssh-741c48652a8c-dispatch \"$SSH_ORIGINAL_COMMAND\""'

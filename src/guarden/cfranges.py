@@ -14,11 +14,10 @@ rather than silently dropped at fetch time.
 from __future__ import annotations
 
 import ipaddress
-import os
 import sys
 import urllib.request
 
-from guarden import errors, paths
+from guarden import conf, errors, paths
 
 URLS = (
     "https://www.cloudflare.com/ips-v4",
@@ -54,15 +53,6 @@ def _fetch(url: str) -> list[str]:
     return found
 
 
-def _write(body: str) -> None:
-    path = paths.CLOUDFLARE_IPS
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(body, encoding="utf-8")
-    os.chmod(temporary, 0o644)
-    os.replace(temporary, path)
-
-
 def main(argv: list[str] | None = None) -> int:
     ranges: list[str] = []
     for url in URLS:
@@ -82,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
             + "\n"
         )
         return 1
-    _write(HEADER + "\n".join(ranges) + "\n")
+    conf.write_file(paths.CLOUDFLARE_IPS, HEADER + "\n".join(ranges) + "\n", 0o644)
     sys.stdout.write(
         f"origin ranges: {len(ipv4)} IPv4, {len(ranges) - len(ipv4)} IPv6\n"
     )
