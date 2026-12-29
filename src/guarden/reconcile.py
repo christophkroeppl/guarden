@@ -17,8 +17,8 @@ Six rules, and every one of them is load-bearing:
   across the read, the diff and the writes. `soil storage` installs snapper's
   cleanup under the same key, because snapper takes no lock that
   `snapper modify` participates in and its cleaner reuses one reference to the
-  snapshot list across all three passes, so a mark written during a running
-  cleanup is silently lost with no error anywhere.
+  snapshot list across both passes guarden runs (number and timeline), so a
+  mark written during a running cleanup is silently lost with no error anywhere.
 - **Adds before it removes.** A mark is added before any mark is cleared, so
   there is no window in which a snapshot that is wanted is unprotected.
 - **Idempotent.** A snapshot that already carries `important=yes` is not

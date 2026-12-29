@@ -317,14 +317,9 @@ def pin_cleanup(c):
             n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
             defect=defect_pin
             if symptom_pin and not (n1 in nums and important == "yes") else None)
-    symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
-                                  for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
             f"nums={nums} get-config: "
-            f"{[ln.strip() for ln in effective.splitlines() if 'NUMBER' in ln or 'CLEANUP' in ln]}",
-            defect="#new: snapper cleanup number reaps nothing in this VM (limit 2-10, "
-                   "MIN_AGE=0, rc=0); guarden cleanup unit segfaults (139)"
-            if symptom else None)
+            f"{[ln.strip() for ln in effective.splitlines() if 'NUMBER' in ln or 'CLEANUP' in ln]}")
 
 
 def cap(c):

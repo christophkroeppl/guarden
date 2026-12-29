@@ -139,5 +139,19 @@ class HostConfigurationsTest(unittest.TestCase):
         self.assertEqual({"root": "/"}, hostprep.HOST_CONFIGURATIONS)
 
 
+class CleanupUnitTest(unittest.TestCase):
+    def test_waits_900s_for_the_lock_with_75_and_no_start_timeout(self) -> None:
+        unit = hostprep._cleanup_unit()
+        self.assertIn("flock -w 900 -E 75 /run/guarden/locks/snapshots.lock", unit)
+        self.assertIn("TimeoutStartSec=infinity", unit)
+
+    def test_failures_name_configuration_algorithm_and_exit_on_stderr(self) -> None:
+        unit = hostprep._cleanup_unit()
+        self.assertIn("for algo in number timeline", unit)
+        self.assertIn("could not acquire", unit)
+        self.assertIn(">&2", unit)
+        self.assertNotIn("space", unit.split("ExecStart=", 1)[1])
+
+
 if __name__ == "__main__":
     unittest.main()

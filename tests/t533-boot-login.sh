@@ -421,8 +421,9 @@ run systemctl --user --machine myapp-staging@ is-active web.service
 
 # --- item 5: cleanup unit attempts every config and reports failure --------
 #
-# The space pass is gone (snapper cleanup space segfaults, 139, in measured
-# setups), so a healthy host's run succeeds. A broken configuration fails the
+# There is no space pass: snapper 0.10.6 has no space cleanup algorithm
+# (number, timeline, empty-pre-post, all), and the unknown name crashes
+# snapper (139), so a healthy host's run succeeds. A broken configuration fails the
 # unit but does not stop the rest: the loop continues to the last config and
 # exits nonzero. Timeline cleanup needs no quota, so reaping is observable
 # there; staging's daily limit is 0-0 and root's is 0-7 by the shipped tracks,
@@ -433,6 +434,11 @@ tl_count() {
 import json,sys
 doc=json.load(sys.stdin)['$1']
 print(sum(1 for e in doc if e.get('cleanup') == 'timeline'))"
+}
+
+dump_cleanup_journal() {
+    journalctl -u guarden-snapper-cleanup -u guarden-pin-sync -u snapperd \
+        --since "$cleanup_since" --no-pager >&2 || true
 }
 
 for cfg in myapp-staging-data root; do
@@ -454,9 +460,13 @@ before_root=$(tl_count root)
 [ "$before_root" -ge 9 ] || _fail "root timeline setup made $before_root snapshots"
 
 sleep 3
+cleanup_since=$(date -d '2 minutes ago' '+%Y-%m-%d %H:%M:%S')
 since=$(date -d '10 minutes ago' '+%Y-%m-%d %H:%M:%S')
 run systemctl start guarden-snapper-cleanup.service
-assert_exit 0
+if [ "$GUARDEN_EXIT" != 0 ]; then
+    dump_cleanup_journal
+    _fail "guarden-snapper-cleanup healthy start exited $GUARDEN_EXIT, want 0"
+fi
 run journalctl -u guarden-snapper-cleanup.service --since "$since" --no-pager
 assert_stdout_has "guarden-snapper-cleanup: myapp-staging-data"
 assert_stdout_has "guarden-snapper-cleanup: root"
@@ -479,11 +489,17 @@ for i in 1 2 3 4 5 6; do
 done
 before_root=$(tl_count root)
 sleep 3
+cleanup_since=$(date -d '2 minutes ago' '+%Y-%m-%d %H:%M:%S')
 since=$(date -d '10 minutes ago' '+%Y-%m-%d %H:%M:%S')
 run systemctl start guarden-snapper-cleanup.service
-assert_exit 1
+if [ "$GUARDEN_EXIT" != 1 ]; then
+    dump_cleanup_journal
+    _fail "guarden-snapper-cleanup broken-config start exited $GUARDEN_EXIT, want 1"
+fi
+dump_cleanup_journal
 run journalctl -u guarden-snapper-cleanup.service --since "$since" --no-pager
 assert_stdout_has "guarden-snapper-cleanup: myapp-staging-data"
+assert_stdout_has "guarden-snapper-cleanup: myapp-staging-data number:"
 assert_stdout_has "guarden-snapper-cleanup: root"
 run systemctl show guarden-snapper-cleanup.service -p Result --value
 assert_stdout_has "exit-code"
