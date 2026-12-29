@@ -314,7 +314,7 @@ run weedr service ingest restart-staging --from poke restart@0000001 --check
 assert_exit 0
 assert_stdout_has "converged"
 cp -a "$staging/restart/0000001" "$staging/restart/0000002"
-say "$staging/restart/0000002/.guarden/quadlet/app.container" "Exec=sleep 1800"
+sed -i 's/^Exec=.*/Exec=sleep 1800/' "$staging/restart/0000002/.guarden/quadlet/app.container"
 run weedr service ingest restart-staging --from poke restart@0000002 --check
 assert_exit 1
 assert_stdout_has "restart-staging would deploy"
