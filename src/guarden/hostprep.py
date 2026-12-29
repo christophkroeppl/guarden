@@ -980,10 +980,12 @@ def _cleanup_unit() -> str:
     The list is globbed when the unit runs, not rendered from the host's
     configurations when the unit is written, so a configuration created
     later needs no re-render to be cleaned. Each cleanup takes the snapshots
-    lock; a failure in one does not stop the rest and does not vanish — the
-    loop continues to the last configuration and exits nonzero, so the unit
-    reports failed with every configuration attempted. The lock is the reason
-    the unit exists at all: spec 8.5, snapper takes none that `snapper
+    lock and waits up to 900 s for it; `flock` then exits 75. A failure in one
+    does not stop the rest and does not vanish: the loop names the
+    configuration, the algorithm and the exit code, continues to the last
+    configuration and exits nonzero. The time limit frees the lock when snapper
+    hangs, because everything else that takes it waits without one. The lock is
+    the reason the unit exists at all: spec 8.5, snapper takes none that `snapper
     modify` participates in and its cleaner reuses one reference to the
     snapshot list across its passes.
     """
@@ -997,14 +999,18 @@ def _cleanup_unit() -> str:
             "",
             "[Service]",
             "Type=oneshot",
+            "TimeoutStartSec=2h",
             "Environment=HOME=/root",
-            "# No space pass: snapper cleanup space crashes (139) in measured setups.",
+            "# No space pass: snapper 0.10.6 has no space cleanup algorithm (number,",
+            "# timeline, empty-pre-post, all); the unknown name crashes snapper (139).",
             "ExecStart=/bin/sh -c 'rc=0; for f in /etc/snapper/configs/*; do "
             "[ -f \"$$f\" ] || continue; cfg=\"$${f##*/}\"; "
             "echo \"guarden-snapper-cleanup: $$cfg\"; "
             "for algo in number timeline; do "
-            "flock -w 30 /run/guarden/locks/snapshots.lock "
-            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || rc=1; done; done; exit $$rc'",
+            "flock -w 900 -E 75 /run/guarden/locks/snapshots.lock "
+            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || { "
+            "echo \"error: guarden-snapper-cleanup: $$cfg $$algo: exited $$? "
+            "(75: no lock within 900s)\" >&2; rc=1; }; done; done; exit $$rc'",
         ]
     ) + "\n"
 
@@ -1152,7 +1158,8 @@ def storage_items(family: str | None = None) -> list[Item]:
             _template("guarden-snapper-cleanup.timer"),
         ),
         Item(
-            "the snapper cleanup oneshot takes the snapshots lock, once per configuration",
+            "the snapper cleanup oneshot takes the snapshots lock, "
+            "once per configuration and algorithm",
             lambda: _cleanup_unit_holds(),
             lambda: h.write_file(
                 hostpath(*SYSTEMD_DIR, "guarden-snapper-cleanup.service"),
