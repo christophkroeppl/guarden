@@ -1,5 +1,6 @@
 import re
 from pathlib import Path
+from urllib.parse import quote
 
 from driver import local_run, tree
 from kit import (
@@ -7,6 +8,7 @@ from kit import (
     R,
     ev,
     fingerprint,
+    info,
     podman_as,
     reg,
     setup_host,
@@ -15,6 +17,8 @@ from kit import (
 
 S = {"n": 0}
 PG_KEY = "pg_key"
+ROTATED = "rotated'pw\\8:@"
+HELD_BLOB = "/root/held-db-password.cred"
 ROOT_SCHEMA = """# @defaultSensitive=false
 # @defaultRequired=false
 # ---
@@ -49,6 +53,8 @@ USER 10001
 ENTRYPOINT []
 CMD ["sleep", "infinity"]
 """
+SLEEPER = ("[Container]\nImage=docker.io/library/postgres:17-alpine\n"
+           "Exec=sh -c 'trap exit TERM; sleep infinity & wait'\n")
 
 
 def next_sha():
@@ -56,16 +62,29 @@ def next_sha():
     return f"{0xB8000 + S['n']:07x}"
 
 
-def pg_tree():
-    return {
+def pg_tree(engine="db", other=""):
+    files = {
         ".guarden/service.yml": (
             "project: postgres\nunits: .guarden/quadlet/\nprovides:\n  - db\nstate:\n"
-            "  - pgdata\nports:\n  - container: db\n    port: 5432\n"),
-        ".guarden/quadlet/db.container": (
+            f"  - pgdata\nports:\n  - container: {engine}\n    port: 5432\n"
+            + (f"  - container: {other}\n    port: 80\n" if other else "")),
+        f".guarden/quadlet/{engine}.container": (
             "[Container]\nImage=docker.io/library/postgres:17-alpine\n"
             "Volume=pgdata:/var/lib/postgresql/data\n"
             "Environment=PGDATA=/var/lib/postgresql/data/pgdata\n"
             "Environment=POSTGRES_PASSWORD=pg-super-fixture\n"),
+    }
+    if other:
+        files[f".guarden/quadlet/{other}.container"] = SLEEPER
+    return files
+
+
+def preview_tree(provider):
+    return {
+        ".guarden/service.yml": (
+            f"project: shop\nunits: .guarden/quadlet/\nneeds:\n  - service: {provider}\n"
+            "    as: db\n    port: 5432\n    auth: database\n    url: [DATABASE_URL]\n"),
+        ".guarden/quadlet/app.container": SLEEPER,
     }
 
 
@@ -98,26 +117,35 @@ def shop_tree(version, track="staging", missing=False):
     }
 
 
-def twoapp_tree():
+def twoapp_tree(needs_unshipped=False, failing_build=False):
     db_manifest = ("project: shop\nunits: .guarden/quadlet/\nprovides:\n  - db\nstate:\n"
                    "  - pgdata\nports:\n  - container: db\n    port: 5432\n")
+    db_image = "docker.io/library/postgres:17-alpine"
+    if failing_build:
+        db_image = "localhost/shop2-db:latest"
+        db_manifest += (f"build:\n  - container: db\n    image: {db_image}\n"
+                        "    context: .\n    dockerfile: Containerfile\n")
     web_manifest = ("project: shop\nunits: .guarden/quadlet/\nstate:\n  - data\n"
                     "build:\n  - container: web\n    image: localhost/shop2-web:latest\n"
                     "    context: .\n    dockerfile: Containerfile.api\n"
                     "needs:\n  - service: shop-db-staging\n    as: db\n    port: 5432\n"
-                    "    auth: database\n    url: [DATABASE_URL]\n"
+                    "    auth: database\n    databases: [odoo, btcpay]\n"
+                    + ("  - app: worker\n    as: worker\n    port: 3000\n    auth: none\n"
+                       if needs_unshipped else "") +
                     "ports:\n  - container: web\n    port: 8080\n")
     return {
         "apps/db/.guarden/service.yml": db_manifest,
+        "apps/db/Containerfile": "FROM scratch\nCOPY not-here /not-here\n",
         "apps/db/.guarden/quadlet/db.container": (
-            "[Container]\nImage=docker.io/library/postgres:17-alpine\n"
+            f"[Container]\nImage={db_image}\n"
             "Volume=pgdata:/var/lib/postgresql/data\n"
             "Environment=PGDATA=/var/lib/postgresql/data/pgdata\n"
             "Environment=POSTGRES_PASSWORD=pg-super-fixture\n"),
         "apps/web/.guarden/service.yml": web_manifest,
         "apps/web/Containerfile.api": APIFILE,
         "apps/web/.guarden/quadlet/web.container": (
-            "[Container]\nImage=localhost/shop2-web:latest\nVolume=data:/data\n"),
+            "[Container]\nImage=localhost/shop2-web:latest\nVolume=data:/data\n"
+            f"Environment=RELEASE={'second' if failing_build else 'first'}\n"),
     }
 
 
@@ -133,15 +161,42 @@ def env_fp(c, svc, container, var):
     return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
 
 
-def psql(c, svc, container, sql, urlvar=True):
-    script = f'psql "$DATABASE_URL" -Atc "{sql}"' if urlvar else sql
-    args = (["exec", container, "sh", "-c", script] if urlvar
-            else ["exec", container, "psql", "-Atc", sql])
-    return podman_as(c, svc, *args)
+def psql(c, svc, container, sql):
+    return podman_as(c, svc, "exec", container, "sh", "-c", f'psql "$DATABASE_URL" -Atc "{sql}"')
+
+
+def pg_admin(c, svc, sql, engine="db"):
+    rc, out, err = podman_as(c, svc, "exec", f"{svc}-{engine}", "psql", "-U", "postgres",
+                             "-Atc", sql)
+    return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
+
+
+def pg_ready(c, svc, engine="db"):
+    def ready():
+        return podman_as(c, svc, "exec", f"{svc}-{engine}", "pg_isready", "-q",
+                         "-h", "127.0.0.1", "-U", "postgres")[0] == 0
+    return c.wait_for(ready, timeout=300)
+
+
+def preview_container(ref):
+    return "shop-preview-app-" + ref.replace("/", "\\x2f").encode().hex()
+
+
+def dials(c, svc, container, url):
+    """Whether the container holds exactly this URL and logs in with it as its own role."""
+    seen = []
+
+    def connected():
+        held = env_fp(c, svc, container, "DATABASE_URL")
+        rc, out, err = psql(c, svc, container,
+                            "SELECT current_user || '@' || current_database()")
+        seen[:] = [f"urlfp={held} expected={fingerprint(url)} rc={rc} {ev(out, err)}"]
+        return held == fingerprint(url) and rc == 0 and out.strip() == f"{svc}@{svc}"
+    return c.wait_for(connected, timeout=90), seen[0]
 
 
 def setup(c):
-    setup_host(c)
+    setup_host(c, environments="main=staging,release=production,*=preview")
     R(c, ["weedr", "project", "add", "postgres", "--repository",
           "https://example.invalid/pg.git", "--environments",
           "main=staging,release=production"], "project add postgres", timeout=120)
@@ -157,11 +212,7 @@ def provider(c):
     rc, out, err, _ = poke_key(c, PG_KEY, "main", pg_tree())
     c.check("provider poke rc=0", rc == 0, ev(out, err))
 
-    def ready():
-        rc2, _, _ = podman_as(c, "postgres-staging", "exec", "postgres-staging-db",
-                              "pg_isready", "-q", "-U", "postgres")
-        return rc2 == 0
-    if not c.wait_for(ready, timeout=300):
+    if not pg_ready(c, "postgres-staging"):
         rcp, ps, errp = podman_as(c, "postgres-staging", "ps", "-a")
         rcl, logs, errl = podman_as(c, "postgres-staging", "logs", "--tail", "30",
                                     "postgres-staging-db")
@@ -170,6 +221,24 @@ def provider(c):
              "--no-pager"], timeout=60)
         c.must(False, f"provider never ready ps_rc={rcp} {ev(ps, errp)} logs_rc={rcl} "
                       f"{ev(logs, errl)} unit_rc={rcu} {ev(unit, erru)}")
+    foreign_database(c)
+
+
+def foreign_database(c):
+    made = pg_admin(c, "postgres-staging", 'CREATE DATABASE "shop-staging" OWNER postgres')
+    c.must(made == "CREATE DATABASE", f"plant a foreign database: {made}")
+    rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v1s8"))
+    c.check("poke whose database name another role owns refused rc=1 naming the owner",
+            rc == 1 and "shop-staging (owner postgres)" in out + err
+            and "refuses it rather than taking it over" in out + err, f"rc={rc} {ev(out, err)}")
+    owner = pg_admin(c, "postgres-staging", "SELECT pg_get_userbyid(datdba) FROM pg_database "
+                                            "WHERE datname = 'shop-staging'")
+    roles = pg_admin(c, "postgres-staging",
+                     "SELECT count(*) FROM pg_roles WHERE rolname = 'shop-staging'")
+    c.check("refused database still owned by postgres, no role made for the consumer",
+            owner == "postgres" and roles == "0", f"owner={owner} roles={roles}")
+    dropped = pg_admin(c, "postgres-staging", 'DROP DATABASE "shop-staging"')
+    c.must(dropped == "DROP DATABASE", f"drop the foreign database: {dropped}")
 
 
 def pubs(c, svc):
@@ -177,10 +246,13 @@ def pubs(c, svc):
     return dict(re.findall(r"^(\w+) = (\d+)$", sec, re.M))
 
 
+def edge_url(c, pw, svc="shop-staging", provider="postgres-staging", engine="db"):
+    port = pubs(c, provider)[engine]
+    return f"postgres://{svc}:{quote(pw, safe='')}@{provider}:{port}/{svc}"
+
+
 def expected_url_fp(c, pw):
-    port = pubs(c, "postgres-staging")["db"]
-    url = f"postgres://shop-staging:{pw}@postgres-staging:{port}/shop-staging"
-    return fingerprint(url)
+    return fingerprint(edge_url(c, pw))
 
 
 def decrypt_cred(c, svc, key):
@@ -231,12 +303,15 @@ def shop_first(c):
 
 
 def rotation(c):
+    blob = "/etc/guarden/creds/shop-staging/DB_PASSWORD.cred"
+    rc, out, err = c.vm.run(["cp", "-p", blob, HELD_BLOB], timeout=30)
+    c.must(rc == 0, f"hold the minted password blob rc={rc}: {ev(out, err)}")
     R(c, ["weedr", "secret", "set", "shop-staging", "DB_PASSWORD"], "rotate DB password",
-      input="rotated-pw-8\n", timeout=120)
+      input=ROTATED + "\n", timeout=120)
     R(c, ["weedr", "secret", "materialise", "shop-staging"], "materialise rotated", timeout=300)
     R(c, ["weedr", "service", "restart", "shop-staging"], "restart after rotation", timeout=600)
     rc, out, err = psql(c, "shop-staging", "shop-staging-api", "select 1")
-    new_fp = expected_url_fp(c, "rotated-pw-8")
+    new_fp = expected_url_fp(c, ROTATED)
     worker_fp = env_fp(c, "shop-staging", "shop-staging-worker", "DATABASE_URL")
     c.check("SELECT 1 works with rotated DATABASE_URL (exact constructed fp)",
             rc == 0 and out.strip() == "1" and worker_fp == new_fp
@@ -252,20 +327,160 @@ def rotation(c):
     c.check("all four still work after redeploy (api select, worker env)",
             rc == 0 and out.strip() == "1" and got == S["url_fp"],
             f"rc={rc} worker_dburlfp={got} {ev(out, err)}")
+    provider_moves(c)
+    password_restored(c, blob)
 
 
-def prod_ready(c):
-    def ready():
-        rc2, _, _ = podman_as(c, "postgres-production", "exec", "postgres-production-db",
-                              "pg_isready", "-q", "-U", "postgres")
-        return rc2 == 0
-    c.must(c.wait_for(ready, timeout=300), "prod provider postgres never ready")
+def edge_address(c, svc, container):
+    rc, out, err = podman_as(c, svc, "exec", container, "sh", "-c", 'echo "$DB_HOST:$DB_PORT"')
+    return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
+
+
+def starts(c, name, target, act):
+    since = c.vm.run(["date", "+%s"], timeout=30)[1].strip()
+    rc, out, err = act()[:3]
+    raced = rc != 0 and "no secret with name or id" in c.vm.run(
+        ["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}"], timeout=120)[1]
+    c.check(name, rc == 0, f"rc={rc} {ev(out, err)}",
+            defect="#new: a start that plants a new URL wakes guarden-creds.path, which removes "
+                   "and creates each podman secret again while the containers are being created"
+            if raced else None)
+    if raced:
+        R(c, ["weedr", "service", "start", target], f"start {target} again", timeout=600)
+
+
+def rename_engine(c, files, engine):
+    rc, out, err, sha = poke_key(c, PG_KEY, "main", files)
+    c.check(f"poke that publishes the new container {engine} of an installed service rc=0",
+            rc == 0, f"rc={rc} {ev(out, err)}",
+            defect="#new: a poke renders before the ingest allocates, so a container that is new "
+                   "in `ports:` has no publication yet and the poke of an installed service is "
+                   "refused" if "allocates no publication" in out + err else None)
+    if rc != 0:
+        staged = f"/var/lib/guarden/staging/postgres/{sha}"
+        c.vm.run(["mkdir", "-p", staged], timeout=30)
+        rc, out, err = c.vm.run(["tar", "-xf", "-", "-C", staged], input=tree(files), timeout=60)
+        c.must(rc == 0, f"stage the renamed provider rc={rc}: {ev(out, err)}")
+        for verb, more in (("stop", []), ("ingest", ["--from", "poke", f"postgres@{sha}"]),
+                           ("start", [])):
+            R(c, ["weedr", "service", verb, "postgres-staging", *more],
+              f"{verb} provider by hand", timeout=600)
+    c.must(pg_ready(c, "postgres-staging", engine), f"provider engine {engine} never ready")
+
+
+def provider_moves(c):
+    first = pubs(c, "postgres-staging")["db"]
+    preview, container = "shop-preview/feature/x", preview_container("feature/x")
+    R(c, ["weedr", "service", "stop", "postgres-staging"], "stop provider", timeout=300)
+    starts(c, "preview with a slash in its ref deploys while its provider is down", preview,
+           lambda: poke_key(c, "poke_key", "feature/x", preview_tree("postgres-staging")))
+    seen = c.wait_for(lambda: edge_address(c, "shop-preview", container)
+                      == f"postgres-staging:{first}", timeout=60)
+    c.check("preview container reads the edge's environment file", seen,
+            edge_address(c, "shop-preview", container))
+
+    rename_engine(c, pg_tree(engine="pg", other="aaa"), "pg")
+    second = pubs(c, "postgres-staging")["pg"]
+    c.must(second != first, f"the publication did not move from {first}")
+    roles = pg_admin(c, "postgres-staging",
+                     "SELECT count(*) FROM pg_roles WHERE rolname = 'shop-preview'", "pg")
+    c.check("no role for the preview before its next start", roles == "0", roles)
+
+    starts(c, "poke of an unchanged tree after the move rc=0", "shop-staging",
+           lambda: poke_key(c, "poke_key", "main", shop_tree("v2s8")))
+    ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, ROTATED, engine="pg"))
+    c.check("poke of an unchanged tree follows the moved provider", ok, seen)
+    starts(c, "restart preview after the move", preview,
+           lambda: R(c, ["weedr", "service", "restart", preview], timeout=300))
+    pw = decrypt_cred(c, "shop-preview", "DB_PASSWORD")
+    ok, seen = dials(c, "shop-preview", container, edge_url(c, pw, "shop-preview", engine="pg"))
+    c.check("restart alone makes the preview's role and follows the moved provider", ok, seen)
+    credential_in_no_file(c)
+
+    rename_engine(c, pg_tree(), "db")
+    third = pubs(c, "postgres-staging")["db"]
+    c.must(third != second, f"the publication did not move from {second}")
+    starts(c, "restart after the return", "shop-staging",
+           lambda: R(c, ["weedr", "service", "restart", "shop-staging"], timeout=600))
+    ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, ROTATED))
+    address = edge_address(c, "shop-staging", "shop-staging-api")
+    c.check("restart alone follows the provider back, URL and DB_PORT",
+            ok and address == f"postgres-staging:{third}", f"address={address} {seen}")
+
+
+def credential_in_no_file(c):
+    uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
+    home = "/var/lib/guarden/services/shop-staging/home"
+    registry, generated = "/var/lib/guarden/registry", f"/run/user/{uid}/systemd"
+    where = ["/etc/guarden", "/etc/containers", registry, "/var/lib/guarden/shared",
+             generated, f"{home}/.config", f"{home}/.guarden"]
+    named = c.vm.run(["grep", "-rlsF", "-e", "DB_URL", "--", *where], timeout=60)[1]
+    c.must(all(root in named for root in (registry, generated, f"{home}/.config")),
+           f"the search does not reach the files that name DB_URL: {ev(named)}")
+    secret = ["-e", ROTATED, "-e", quote(ROTATED, safe="")]
+    found = c.vm.run(["grep", "-rlsF", *secret, "--", *where], timeout=60)[1]
+    rc, journal, err = c.vm.run(["journalctl", "--no-pager", "-o", "cat"], timeout=120)
+    c.must(rc == 0 and "shop-staging" in journal, f"journal rc={rc} {ev(err)}")
+    logged = [line for line in journal.splitlines()
+              if ROTATED in line or quote(ROTATED, safe="") in line]
+    c.check("database password in no unit, registry, configuration or journal line",
+            not found.strip() and not logged, f"files={ev(found)} journal_lines={len(logged)}")
+
+
+def password_restored(c, blob):
+    rc, out, err = c.vm.run(["mv", HELD_BLOB, blob], timeout=30)
+    c.must(rc == 0, f"put the minted password blob back rc={rc}: {ev(out, err)}")
+    starts(c, "poke of an unchanged tree after the blob came back rc=0", "shop-staging",
+           lambda: poke_key(c, "poke_key", "main", shop_tree("v2s8")))
+    ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, S["mint_db_pw"]))
+    c.check("poke of an unchanged tree follows a password blob put back by hand", ok, seen)
+
+
+def previews_share_url(c):
+    record, url = reg(c, "shop-preview"), decrypt_cred(c, "shop-preview", "DB_URL")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree("postgres-production"))
+    c.check("second preview dialling another provider refused rc=2 naming both",
+            rc == 2 and all(word in out + err for word in (
+                "DB_URL", "postgres-staging:5432", "postgres-production:5432")),
+            f"rc={rc} {ev(out, err)}")
+    made = c.vm.run(["ls", "-1", "/var/lib/guarden/services/shop-preview/instances"],
+                    timeout=30)[1]
+    c.check("refused preview changed neither the record, the instances nor the shared URL",
+            reg(c, "shop-preview") == record and "feature\\x2fy" not in made
+            and decrypt_cred(c, "shop-preview", "DB_URL") == url,
+            ev(made, reg(c, "shop-preview")))
+
+    starts(c, "second preview with the same provider rc=0", "shop-preview/feature/y",
+           lambda: poke_key(c, "poke_key", "feature/y", preview_tree("postgres-staging")))
+    pw = decrypt_cred(c, "shop-preview", "DB_PASSWORD")
+    ok, seen = dials(c, "shop-preview", preview_container("feature/y"),
+                     edge_url(c, pw, "shop-preview"))
+    c.check("second preview with the same provider shares the URL", ok, seen)
+    R(c, ["weedr", "service", "remove", "shop-preview/feature/y"], "remove second preview",
+      timeout=300)
+    c.check("shared URL outlives one of its previews",
+            decrypt_cred(c, "shop-preview", "DB_URL") == edge_url(c, pw, "shop-preview"))
+
+    starts(c, "only preview left deploys with another provider rc=0", "shop-preview/feature/x",
+           lambda: poke_key(c, "poke_key", "feature/x", preview_tree("postgres-production")))
+    ok, seen = dials(c, "shop-preview", preview_container("feature/x"),
+                     edge_url(c, pw, "shop-preview", "postgres-production"))
+    c.check("only preview left may change its provider", ok, seen)
+    before = podman_as(c, "shop-preview", "secret", "ls", "--format", "{{.Name}}")[1]
+    R(c, ["weedr", "service", "remove", "shop-preview/feature/x"], "remove last preview",
+      timeout=300)
+    rc, after, err = podman_as(c, "shop-preview", "secret", "ls", "--format", "{{.Name}}")
+    blobs = c.vm.run(["ls", "-1", "/etc/guarden/creds/shop-preview"], timeout=30)[1]
+    c.check("last preview takes the URL along, blob and podman secret",
+            "DB_URL" in before and rc == 0 and "DB_URL" not in after
+            and "DB_PASSWORD.cred" in blobs and "DB_URL" not in blobs,
+            f"rc={rc} {ev(before, after, err, blobs)}")
 
 
 def production(c):
     rc, out, err, _ = poke_key(c, PG_KEY, "release", pg_tree())
     c.check("prod provider poke rc=0", rc == 0, ev(out, err))
-    prod_ready(c)
+    c.must(pg_ready(c, "postgres-production"), "prod provider postgres never ready")
     rc, out, err, _ = poke_key(c, "poke_key", "release", shop_tree("vprod8", track="production"))
     text = reg(c, "shop-production")
     c.check("prod poke rc=0 but gate blocked naming AUTH_SECRET",
@@ -290,6 +505,7 @@ def production(c):
                         "WHERE table_name='marker8'")
     c.check("prod db starts empty (no staging marker table)",
             rc == 0 and out.strip() == "0", f"rc={rc} {ev(out, err)}")
+    previews_share_url(c)
 
 
 def missing_key(c):
@@ -298,6 +514,19 @@ def missing_key(c):
             rc == 2 and "MISSING_KEY" in out + err, f"rc={rc} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v2s8"], timeout=120)
     c.check("staging unchanged after missing-key refusal", "version=v2s8" in text, ev(text))
+    two_apps(c)
+
+
+def two_apps(c):
+    services = ("shop-db-staging", "shop-web-staging")
+    rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree(needs_unshipped=True))
+    made = [svc for svc in services
+            if c.vm.run(["id", "-u", svc], timeout=30)[0] == 0
+            or c.vm.run(["test", "-e", f"/var/lib/guarden/registry/{svc}.toml"], timeout=30)[0]
+            == 0]
+    c.check("one app needing an unshipped app refuses the whole poke rc=2, neither app made",
+            rc == 2 and "needs the app 'worker'" in out + err and not made,
+            f"rc={rc} made={made} {ev(out, err)}")
     rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree())
     uid_db = c.vm.run(["id", "-u", "shop-db-staging"], timeout=30)[1].strip()
     uid_web = c.vm.run(["id", "-u", "shop-web-staging"], timeout=30)[1].strip()
@@ -305,13 +534,37 @@ def missing_key(c):
             rc == 0 and uid_db.isdigit() and uid_web.isdigit() and uid_db != uid_web,
             f"rc={rc} uid_db={uid_db} uid_web={uid_web} {ev(out, err)}")
 
-    def select_one():
-        rc2, out2, err2 = psql(c, "shop-web-staging", "shop-web-staging-web", "select 1")
-        return out2 if rc2 == 0 and out2.strip() == "1" else None
+    def web_sees():
+        script = ('for name in "$DB_ODOO_DATABASE" "$DB_BTCPAY_DATABASE"; do '
+                  'PGPASSWORD=$(cat /run/secrets/DB_PASSWORD) psql -h "$DB_HOST" -p "$DB_PORT" '
+                  '-U "$DB_USER" -d "$name" -Atc '
+                  '"SELECT current_user || \'@\' || current_database()"; done; echo "$RELEASE"')
+        _, out2, err2 = podman_as(c, "shop-web-staging", "exec", "shop-web-staging-web", "sh",
+                                  "-c", script)
+        seen[:] = [ev(out2, err2)]
+        return out2.split()
 
-    seen = c.wait_for(select_one, timeout=300)
-    c.check("web SELECT 1 via DATABASE_URL from the same poke (db never started by hand)",
-            seen is not None, ev(seen or ""))
+    seen = []
+    logins = ["shop-web-staging@shop-web-staging-odoo", "shop-web-staging@shop-web-staging-btcpay"]
+    ok = c.wait_for(lambda: web_sees() == [*logins, "first"], timeout=300)
+    c.check("web logs in to both its databases from the same poke (db never started by hand)",
+            ok, *seen)
+    roles = pg_admin(c, "shop-db-staging", "SELECT string_agg(rolname, ',') FROM pg_roles "
+                                           "WHERE rolname LIKE 'shop-web-staging%'")
+    c.check("both databases belong to one role named after the consumer",
+            roles == "shop-web-staging", roles)
+
+    ok, before = info(c, "shop-db-staging", "db")
+    c.must(ok, f"inspect db: {before}")
+    rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree(failing_build=True))
+    c.check("one app's failed build is rc=1 and named",
+            rc == 1 and "the build of shop-db-staging failed" in out + err,
+            f"rc={rc} {ev(out, err)}")
+    ok = c.wait_for(lambda: web_sees() == [*logins, "second"], timeout=120)
+    c.check("the app after the failed one deployed and still reaches its provider", ok, *seen)
+    _, after = info(c, "shop-db-staging", "db")
+    c.check("the app whose build failed kept its container", after == before,
+            f"{before} -> {after}")
 
 
 STEPS = [
