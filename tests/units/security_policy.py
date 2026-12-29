@@ -267,6 +267,14 @@ class SecurityPolicyTest(unittest.TestCase):
                                 "far:300000:65536", "empty:150000:0"])
             self.assertEqual(users._require_range("app-staging", 1001, path), "100000:65536")
             self.assertEqual(users._require_range("next", 1002, path), "165536:65536")
+        with self.subTest(protects="an empty line of the user is ignored"):
+            path = ranges_file(["app-staging:300000:65536", "app-staging:100000:0",
+                                "impostor:90000:200000"])
+            self.assertEqual(users._require_range("app-staging", 1001, path), "300000:65536")
+        with self.subTest(protects="only an empty line is no range"):
+            path = ranges_file(["app-staging:100000:0"])
+            refused_with(self, lambda: users._require_range("app-staging", 1001, path),
+                         errors.HOST_NOT_AS_ASSUMED, "has no subid range")
         with self.subTest(protects="allocator skips a wide line covering the base"):
             path = ranges_file(["wide:90000:100000"])
             self.assertEqual(users.free_block(path), "231072-296607")

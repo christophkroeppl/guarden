@@ -120,22 +120,24 @@ def _read(path: Path) -> list[str]:
 
 
 def _subid_ranges(path: Path) -> list[tuple[str, int, int]]:
-    """Every `(user, first, count)` line. A user may hold more than one."""
+    """Every `(user, first, count)` line that holds an id. A user may have several."""
     out: list[tuple[str, int, int]] = []
     for line in _read(path):
         parts = line.split(":")
         if len(parts) != 3 or not parts[0]:
             continue
         try:
-            out.append((parts[0], int(parts[1]), int(parts[2])))
+            first, count = int(parts[1]), int(parts[2])
         except ValueError:
             continue
+        if count > 0:
+            out.append((parts[0], first, count))
     return out
 
 
 def _overlaps(start: int, size: int, first: int, count: int) -> bool:
     """Whether two ranges claim an id in common, wherever either of them begins."""
-    return count > 0 and start < first + count and first < start + size
+    return start < first + count and first < start + size
 
 
 def free_block(*files: Path) -> str:
