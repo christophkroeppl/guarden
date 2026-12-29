@@ -128,6 +128,42 @@ def _subid_ranges(path: Path) -> dict[str, str]:
     return out
 
 
+def _range_of(name: str, path: Path) -> tuple[int, int] | None:
+    span = _subid_ranges(path).get(name)
+    if span is None:
+        return None
+    first, _, count = span.partition(":")
+    try:
+        return int(first), int(count)
+    except ValueError:
+        return None
+
+
+def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int, bool]]:
+    source_owner = service_owner(source)
+    target_owner = service_owner(target)
+    source_subuid = _range_of(source, paths.SUBUID)
+    target_subuid = _range_of(target, paths.SUBUID)
+    source_subgid = _range_of(source, paths.SUBGID)
+    target_subgid = _range_of(target, paths.SUBGID)
+
+    def one(value, own, own_range, new_own, new_range):
+        if value == own:
+            return new_own, True
+        if own_range is not None and new_range is not None:
+            offset = value - own_range[0]
+            if 0 <= offset < own_range[1] and offset < new_range[1]:
+                return new_range[0] + offset, True
+        return value, False
+
+    def mapper(uid: int, gid: int) -> tuple[int, int, bool]:
+        new_uid, uid_ok = one(uid, source_owner[0], source_subuid, target_owner[0], target_subuid)
+        new_gid, gid_ok = one(gid, source_owner[1], source_subgid, target_owner[1], target_subgid)
+        return new_uid, new_gid, uid_ok and gid_ok
+
+    return mapper
+
+
 def _used_blocks(path: Path) -> list[tuple[int, int]]:
     blocks = []
     for span in _subid_ranges(path).values():

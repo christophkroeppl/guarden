@@ -160,6 +160,18 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     does not have, and a configuration that exists but does not hold the
     snapshot is the same kind of answer.
     """
+    _check_exists(snapshot)
+    target = path_for(snapshot)
+    existed = target.exists()
+    paths.STAKES.mkdir(parents=True, exist_ok=True)
+    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PIN_MODE)
+    with os.fdopen(handle, "w") as stream:
+        stream.write(note)
+    os.chmod(target, PIN_MODE)
+    return not existed
+
+
+def _check_exists(snapshot: ids.SnapshotId) -> None:
     config = paths.snapper_config(snapshot.service, snapshot.volume)
     if os.geteuid() == 0:
         entries = snapper.entries_of(config)
@@ -177,14 +189,20 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
             )
     else:
         _refuse_unless_listed(snapshot, config)
+
+
+def write_new(snapshot: ids.SnapshotId, note: str = "") -> bool:
+    _check_exists(snapshot)
     target = path_for(snapshot)
-    existed = target.exists()
     paths.STAKES.mkdir(parents=True, exist_ok=True)
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PIN_MODE)
+    try:
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PIN_MODE)
+    except FileExistsError:
+        return False
     with os.fdopen(handle, "w") as stream:
         stream.write(note)
     os.chmod(target, PIN_MODE)
-    return not existed
+    return True
 
 
 def remove(snapshot: ids.SnapshotId) -> bool:

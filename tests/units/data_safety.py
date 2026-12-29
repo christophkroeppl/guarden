@@ -1,0 +1,288 @@
+import contextlib
+import io
+import os
+import pathlib
+import tempfile
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from guarden import errors, lineage, paths, pins, registry, servicetree, users, weedr
+from guarden import snapshotid as ids
+
+NAME = "app-staging"
+
+
+def record_with(*names):
+    return registry.Registry(
+        service=NAME,
+        workload="app",
+        project="app",
+        environment="staging",
+        uid=990,
+        created="2026-12-25T00:00:00Z",
+        volumes={name: registry.Volume(name=name, kind="state") for name in names},
+    )
+
+
+class PurgeTest(unittest.TestCase):
+    def run_purge(self, answer, *, held_records=None, gated=False, tty=True):
+        resolved = SimpleNamespace(
+            name=NAME, ref=None, track=SimpleNamespace(gated=gated, name="production"))
+        held = []
+
+        @contextlib.contextmanager
+        def lock(name):
+            held.append(name)
+            yield
+            held.remove(name)
+
+        records = list(held_records or [record_with("data")])
+        at_prompt = []
+
+        def ask(prompt=""):
+            at_prompt.append(list(held))
+            if isinstance(answer, BaseException):
+                raise answer
+            return answer
+
+        stdin = SimpleNamespace(isatty=lambda: tty)
+        outcome = io.StringIO()
+        with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
+             mock.patch.object(weedr.names, "resolve", return_value=resolved), \
+             mock.patch.object(
+                 weedr.registry, "load",
+                 side_effect=lambda name: records.pop(0) if len(records) > 1 else records[0]), \
+             mock.patch.object(weedr.units, "owner_of", return_value=(1, 1)), \
+             mock.patch.object(weedr.sys, "stdin", stdin), \
+             mock.patch.object(weedr.conf, "lock", lock), \
+             mock.patch.object(weedr.volumes, "refuse_planted"), \
+             mock.patch.object(weedr.volumes, "replaced", return_value=[]), \
+             mock.patch.object(weedr.volumes, "delete_config") as deleted, \
+             mock.patch.object(weedr.servicetree, "remove"), \
+             mock.patch.object(
+                 weedr.service, "_gated_refusal",
+                 side_effect=errors.GuardenError(
+                     "on the gated track 'production'")) as gated_refusal, \
+             mock.patch("builtins.input", side_effect=ask), \
+             contextlib.redirect_stdout(outcome):
+            try:
+                rc = weedr._purge(SimpleNamespace(name=NAME))
+                error = None
+            except errors.GuardenError as exc:
+                rc, error = exc.code, exc
+        return rc, error, deleted, at_prompt, outcome.getvalue(), gated_refusal
+
+    def test_wrong_answers_destroy_nothing_and_exit_2(self):
+        for answer in ("", "yes", "app", NAME + " "):
+            with self.subTest(answer=answer):
+                rc, error, deleted, at_prompt, _out, _gate = self.run_purge(answer)
+                self.assertEqual(rc, 2)
+                self.assertIsNotNone(error)
+                self.assertNotIn("\n", error.message)
+                deleted.assert_not_called()
+                self.assertEqual(at_prompt, [[]])
+
+    def test_eof_destroys_nothing_and_exits_2(self):
+        rc, error, deleted, at_prompt, _out, _gate = self.run_purge(EOFError())
+        self.assertEqual(rc, 2)
+        self.assertIsNotNone(error)
+        deleted.assert_not_called()
+        self.assertEqual(at_prompt, [[]])
+
+    def test_the_full_name_destroys_under_the_lock(self):
+        rc, error, deleted, at_prompt, out, _gate = self.run_purge(NAME)
+        self.assertEqual((rc, error), (0, None))
+        deleted.assert_called_once()
+        self.assertEqual(at_prompt, [[]])
+        self.assertIn("destroyed every volume", out)
+
+    def test_no_terminal_still_refuses_before_asking(self):
+        rc, error, deleted, at_prompt, out, _gate = self.run_purge(NAME, tty=False)
+        self.assertEqual(rc, 1)
+        self.assertIn("terminal", error.message)
+        deleted.assert_not_called()
+        self.assertEqual(at_prompt, [])
+        self.assertIn("about to destroy", out)
+
+    def test_gated_refusal_comes_before_asking(self):
+        rc, error, deleted, at_prompt, out, gated_refusal = self.run_purge(NAME, gated=True)
+        self.assertIsNotNone(error)
+        gated_refusal.assert_called()
+        deleted.assert_not_called()
+        self.assertEqual(at_prompt, [])
+        self.assertNotIn("about to destroy", out)
+
+    def test_a_changed_volume_set_after_showing_refuses(self):
+        rc, error, deleted, _at, _out, _gate = self.run_purge(
+            NAME, held_records=[record_with("data"), record_with("data", "cache")])
+        self.assertEqual(rc, 1)
+        self.assertIn("changed", error.message)
+        deleted.assert_not_called()
+
+
+def _range_file(directory, name, text):
+    path = pathlib.Path(directory) / name
+    path.write_text(text)
+    return path
+
+
+class OwnerMapTest(unittest.TestCase):
+    def mapper(self):
+        with tempfile.TemporaryDirectory() as directory:
+            etc = pathlib.Path(directory) / "etc"
+            etc.mkdir()
+            (etc / "passwd").write_text(
+                "src-staging:x:100:100::/none:/usr/sbin/nologin\n"
+                "tgt-staging:x:200:200::/none:/usr/sbin/nologin\n")
+            subuid = _range_file(
+                directory, "subuid", "src-staging:100000:65536\ntgt-staging:200000:65536\n")
+            subgid = _range_file(
+                directory, "subgid", "src-staging:300000:65536\ntgt-staging:400000:65536\n")
+            with mock.patch.object(paths, "PREFIX", pathlib.Path(directory)), \
+                 mock.patch.object(paths, "SUBUID", subuid), \
+                 mock.patch.object(paths, "SUBGID", subgid):
+                return users.owner_map("src-staging", "tgt-staging")
+
+    def test_service_ids_and_subid_offsets_map(self):
+        mapped = self.mapper()
+        self.assertEqual(mapped(100, 100), (200, 200, True))
+        self.assertEqual(mapped(100042, 300042), (200042, 400042, True))
+
+    def test_anything_else_stays_and_is_incomplete(self):
+        mapped = self.mapper()
+        self.assertEqual(mapped(100, 9999), (200, 9999, False))
+        self.assertEqual(mapped(7, 8), (7, 8, False))
+        self.assertEqual(mapped(200042, 400042), (200042, 400042, False))
+
+
+class RemapTreeTest(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = pathlib.Path(self._tmp.name)
+        self.base = self.root / "services" / "myapp-staging"
+        self.vol = self.base / "state" / "data"
+        (self.vol / "data").mkdir(parents=True)
+        patched = mock.patch.object(paths, "SERVICES", self.root / "services")
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def test_hard_links_map_once_links_do_not_follow_and_modes_ride_along(self):
+        source = self.vol / "data" / "file"
+        source.write_text("x")
+        os.chmod(source, 0o4755)
+        os.link(source, self.vol / "data" / "again")
+        (self.vol / "data" / "link").symlink_to("file")
+        (self.vol / ".snapshots").mkdir()
+        (self.vol / ".snapshots" / "hidden").write_text("x")
+
+        owned = (source.stat().st_uid, source.stat().st_gid)
+
+        def mapper(uid, gid):
+            if (uid, gid) == owned:
+                return 200, 200, True
+            return uid, gid, False
+
+        mapped, linked = [], []
+        with mock.patch.object(
+                servicetree, "_give_mapped",
+                side_effect=lambda fd, owner, mode: mapped.append((owner, mode))), \
+             mock.patch.object(
+                servicetree, "_give_link",
+                side_effect=lambda parent, name, owner: linked.append(owner)):
+            def skip(rel):
+                return rel.parts[:1] == (".snapshots",)
+            unmapped = servicetree.remap_tree(self.vol, mapper, skip=skip)
+        files = [(owner, mode) for owner, mode in mapped if mode == 0o4755]
+        self.assertEqual(len(files), 1, mapped)
+        self.assertEqual(files[0][0], (200, 200))
+        self.assertEqual(linked, [(200, 200)])
+        self.assertEqual(unmapped, 0)
+
+    def test_chown_clears_then_mode_and_capabilities_are_put_back(self):
+        path = self.root / "entry"
+        path.write_text("x")
+        calls = []
+        handle = os.open(path, os.O_RDONLY)
+        self.addCleanup(os.close, handle)
+        def note(name):
+            return lambda *a: calls.append((name, a))
+
+        with mock.patch.object(servicetree.os, "geteuid", return_value=0), \
+             mock.patch.object(
+                 servicetree.os, "getxattr", return_value=b"caps") as getxattr, \
+             mock.patch.object(servicetree.os, "chown", side_effect=note("chown")), \
+             mock.patch.object(servicetree.os, "chmod", side_effect=note("chmod")), \
+             mock.patch.object(
+                 servicetree.os, "setxattr", side_effect=note("setxattr")):
+            servicetree._give_mapped(handle, (200, 200), 0o4755)
+        self.assertEqual([name for name, _args in calls], ["chown", "chmod", "setxattr"])
+        self.assertEqual(calls[1][1][1], 0o4755)
+        self.assertEqual(calls[2][1][1], "security.capability")
+        self.assertTrue(getxattr.called)
+
+
+class SnapshotAllTest(unittest.TestCase):
+    def test_a_failing_service_does_not_stop_the_rest_and_is_saved(self):
+        records = {
+            "a-staging": SimpleNamespace(service="a-staging",
+                                         volumes={"data": SimpleNamespace(snapshots=None)}),
+            "b-staging": SimpleNamespace(service="b-staging", volumes={}),
+        }
+        saved = []
+
+        def snapshot(record, now, into=None):
+            if record.service == "a-staging":
+                record.volumes["data"].snapshots = 7
+                raise errors.GuardenError(
+                    "a-staging:data has no volume", errors.HOST_NOT_AS_ASSUMED)
+            if into is not None:
+                into.append("snapshotted b-staging:data@3")
+            return into or []
+
+        @contextlib.contextmanager
+        def lock(*names):
+            yield
+
+        err = io.StringIO()
+        with mock.patch.object(lineage.registry, "names", return_value=list(records)), \
+             mock.patch.object(lineage.registry, "load", side_effect=lambda name: records[name]), \
+             mock.patch.object(lineage.conf, "lock", lock), \
+             mock.patch.object(lineage, "snapshot", side_effect=snapshot), \
+             mock.patch.object(
+                 lineage, "_save",
+                 side_effect=lambda record: saved.append(record.service)), \
+             contextlib.redirect_stderr(err):
+            lines, failed = lineage.snapshot_all("2026-12-25T00:00:00Z")
+        self.assertTrue(failed)
+        self.assertEqual(saved, ["a-staging", "b-staging"])
+        self.assertEqual(records["a-staging"].volumes["data"].snapshots, 7)
+        self.assertIn("snapshotted b-staging:data@3", lines)
+        error_lines = [line for line in err.getvalue().splitlines() if line.startswith("error:")]
+        self.assertEqual(len(error_lines), 1, err.getvalue())
+        self.assertIn("a-staging", error_lines[0])
+
+
+class PinsTest(unittest.TestCase):
+    def test_exclusive_create_leaves_an_existing_pin_alone(self):
+        snapshot = ids.SnapshotId("app-staging", "data", 3)
+        with tempfile.TemporaryDirectory() as directory:
+            stakes = pathlib.Path(directory) / "stakes"
+            stakes.mkdir()
+            path = stakes / str(snapshot)
+            path.write_text("operator keep")
+            with mock.patch.object(paths, "STAKES", stakes), \
+                 mock.patch.object(pins.os, "geteuid", return_value=0), \
+                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]):
+                self.assertFalse(pins.write_new(snapshot, "held for a fork of app-preview"))
+                self.assertEqual(path.read_text(), "operator keep")
+                other = ids.SnapshotId("app-staging", "data", 4)
+                with mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 4}]):
+                    self.assertTrue(pins.write_new(other, "held for a fork"))
+                    self.assertFalse(pins.write_new(other, "overwritten"))
+                self.assertEqual((stakes / str(other)).read_text(), "held for a fork")
+
+
+if __name__ == "__main__":
+    unittest.main()

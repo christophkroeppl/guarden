@@ -386,7 +386,9 @@ run weedr service remove $multi
 assert_exit 0
 
 # And the repaired service purges: volumes and configuration gone (#21).
-run script -qec "weedr service purge $svc" /dev/null
+printf '%s\n' "$svc" >"$GUARDEN_FIXTURES/purge-answers"
+run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/purge-answers" -- \
+    python3 -m guarden.weedr service purge "$svc"
 assert_exit 0
 assert_stdout_has "destroyed every volume of $svc"
 assert_file_missing "$volume"
