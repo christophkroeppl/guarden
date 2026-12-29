@@ -1,9 +1,19 @@
 import io
-import subprocess
 import tarfile
-import time
 
-from kit import R, cat, ev, local_run, make_tree, podman_as, poke, setup_host, wait_body
+from kit import (
+    R,
+    cat,
+    ev,
+    forward_refusal,
+    local_run,
+    make_tree,
+    podman_as,
+    poke,
+    setup_host,
+    ssh_hose,
+    wait_body,
+)
 
 S = {"n": 0}
 HOME = "/var/lib/guarden/services/"
@@ -170,17 +180,12 @@ def refusals(c):
 
 
 def abuse(c):
-    def hose_ssh(opts=(), command=None, key=None, input=None):
-        base = c.vm.ssh_argv(key or c.vm.workdir / "poke_key", command or "")
-        argv = base[:-2] + list(opts) + [base[-2]] + ([command] if command else [])
-        return local_run(argv, input=input, timeout=60)
-
-    rc_tt, out_tt, err_tt = hose_ssh(("-tt",))
-    rc_sftp, out_sftp, err_sftp = hose_ssh(("-s",), "sftp")
-    rc_id, out_id, err_id = hose_ssh(command="id")
-    rc_stdin, out_stdin, err_stdin = hose_ssh(input="echo SHELL-RAN\n")
-    rc_r, out_r, err_r = hose_ssh(
-        ("-o", "ExitOnForwardFailure=yes", "-R", "19922:127.0.0.1:22"), "check")
+    rc_tt, out_tt, err_tt = ssh_hose(c, opts=("-tt",))
+    rc_sftp, out_sftp, err_sftp = ssh_hose(c, "sftp", opts=("-s",))
+    rc_id, out_id, err_id = ssh_hose(c, "id")
+    rc_stdin, out_stdin, err_stdin = ssh_hose(c, input="echo SHELL-RAN\n")
+    rc_r, out_r, err_r = ssh_hose(
+        c, "check", opts=("-o", "ExitOnForwardFailure=yes", "-R", "19922:127.0.0.1:22"))
     c.check("hose login: -tt no PTY, sftp and id refused, stdin never reaches a shell, "
             "-R refused",
             rc_tt == 255 and "PTY allocation request failed" in err_tt
@@ -189,15 +194,13 @@ def abuse(c):
             and "remote port forwarding failed" in err_r,
             f"tt={rc_tt} sftp={rc_sftp} id={rc_id} stdin={rc_stdin} R={rc_r} "
             f"{ev(err_tt, err_sftp, err_id, out_stdin, err_r)}")
-    proc = subprocess.Popen(
+    perr = forward_refusal(
+        c,
         c.vm.ssh_argv(c.vm.workdir / "poke_key", "")[:-2]
         + ["-N", "-L", "127.0.0.1:18223:127.0.0.1:22", f"hose@{c.vm.addr}"],
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-    time.sleep(2)
-    local_run(["curl", "-s", "-m", "3", "telnet://127.0.0.1:18223/"], timeout=30)
-    time.sleep(1)
-    proc.terminate()
-    _, perr = proc.communicate(timeout=15)
+        ["curl", "-s", "-m", "3", "telnet://127.0.0.1:18223/"],
+        "administratively prohibited",
+        c.vm.workdir / "s6-hose-forward.err")
     c.check("hose login: -L forwarding refused (administratively prohibited)",
             "administratively prohibited" in perr, ev(perr))
     bare = c.vm.workdir / "s6_bare_key"
@@ -207,26 +210,35 @@ def abuse(c):
     bare_pub = bare.with_suffix(".pub").read_text().strip()
     keys_path = "/etc/ssh/authorized_keys.d/hose"
     keys_before = cat(c, keys_path)
-    c.vm.run(f"printf '%s\\n' '{bare_pub}' >> {keys_path}", timeout=60)
-    rc_bare, out_bare, err_bare = hose_ssh(command="check", key=bare)
-    c.vm.run(f"cat > {keys_path}", input=keys_before, timeout=60)
+    plant_rc, plant_out, plant_err = c.vm.run(
+        f"printf '%s\\n' '{bare_pub}' >> {keys_path}", timeout=60)
+    c.must(plant_rc == 0 and bare_pub in cat(c, keys_path),
+           f"plant bare key rc={plant_rc}: {ev(plant_out, plant_err)}")
+    rc_bare, out_bare, err_bare = ssh_hose(c, "check", key=bare)
+    restore_rc, restore_out, restore_err = c.vm.run(
+        f"cat > {keys_path}", input=keys_before, timeout=60)
+    c.must(restore_rc == 0 and cat(c, keys_path) == keys_before,
+           f"restore hose keys rc={restore_rc}: {ev(restore_out, restore_err)}")
     c.check("bare key line without forced command cannot log in as hose (rc=255)",
             rc_bare == 255 and "Permission denied" in err_bare,
             f"rc={rc_bare} {ev(out_bare, err_bare)}")
-    rc, out, err = c.vm.run(
-        ["sshd", "-T", "-C", "user=hose,host=localhost,addr=127.0.0.1"], timeout=60)
     frag = "/etc/ssh/sshd_config.d/00-guarden-hose.conf"
     shell_path = "/usr/local/sbin/guarden-ssh-shell-hose"
-    frag_before = c.vm.run(["stat", "-c", "%n %i %y %s", frag, shell_path],
-                           timeout=60)[1]
+    stat_rc, frag_before, stat_err = c.vm.run(
+        ["stat", "-c", "%n %i %y %s", frag, shell_path], timeout=60)
+    c.must(stat_rc == 0 and frag_before.strip(),
+           f"stat fragment before rc={stat_rc}: {ev(frag_before, stat_err)}")
     R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 1)",
       timeout=900)
     R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 2)",
       timeout=900)
-    frag_after = c.vm.run(["stat", "-c", "%n %i %y %s", frag, shell_path],
-                          timeout=60)[1]
-    c.check("sshd -T hose shows acceptenv none; fragment+shell unchanged by two "
-            "soil install --apply runs",
+    stat_rc2, frag_after, stat_err2 = c.vm.run(
+        ["stat", "-c", "%n %i %y %s", frag, shell_path], timeout=60)
+    c.must(stat_rc2 == 0 and frag_after.strip(),
+           f"stat fragment after rc={stat_rc2}: {ev(frag_after, stat_err2)}")
+    rc, out, err = c.vm.run(
+        ["sshd", "-T", "-C", "user=hose,host=localhost,addr=127.0.0.1"], timeout=60)
+    c.check("sshd -T hose after two applies shows acceptenv none; fragment unchanged",
             rc == 0 and "acceptenv none" in out.lower() and frag_after == frag_before,
             f"frag_before={frag_before.strip()!r} frag_after={frag_after.strip()!r} "
             f"{ev(err)}")
@@ -311,19 +323,22 @@ def abuse(c):
     ssh_argv = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22",
                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
+    def ssh63_defect(rc_, out_, err_):
+        broken = rc_ != 0 and ("hermes" in out_ + err_ or "bash" in out_ + err_
+                               or "does not exist" in out_ + err_
+                               or "No such file" in out_ + err_)
+        return ("#63: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
+                "absent from this service's image; expected exec as container user") \
+            if broken else None
+
     rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
-    ssh_broken = rc != 0 and ("hermes" in out + err or "bash" in out + err
-                              or "does not exist" in out + err or "No such file" in out + err)
-    ssh_defect = ("#63: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
-                  "absent from this service's image; expected exec as container user") \
-        if ssh_broken else None
     c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
-            f"rc={rc} {ev(out, err)}", defect=ssh_defect)
+            f"rc={rc} {ev(out, err)}", defect=ssh63_defect(rc, out, err))
     rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
     absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
     c.check("ssh exec touch /tmp/pwn leaves no file on host",
             rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}",
-            defect=ssh_defect)
+            defect=ssh63_defect(rc3, out3, err3))
     rc, out, err = c.vm.run(
         ["sshd", "-T", "-C", "user=shop-exec,host=localhost,addr=127.0.0.1"], timeout=60)
     low = out.lower()
@@ -340,10 +355,13 @@ def abuse(c):
         "rm -f /tmp/s6-sshl.err; ssh -i /root/s6-ssh-key -p 22 "
         "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes "
         "-N -L 127.0.0.1:18099:127.0.0.1:22 shop-exec@127.0.0.1 "
-        "2>/tmp/s6-sshl.err & pid=$!; sleep 2; "
-        "timeout 3 curl -s telnet://127.0.0.1:18099/ >/dev/null 2>&1; sleep 1; "
+        "2>/tmp/s6-sshl.err & pid=$!; "
+        "for i in $(seq 1 20); do "
+        "timeout 3 curl -s telnet://127.0.0.1:18099/ >/dev/null 2>&1; "
+        "grep -q 'administratively prohibited' /tmp/s6-sshl.err 2>/dev/null && break; "
+        "sleep 1; done; "
         "kill $pid 2>/dev/null; wait $pid 2>/dev/null; cat /tmp/s6-sshl.err",
-        timeout=60)
+        timeout=120)
     c.check("ssh exec key asking -L refused (administratively prohibited)",
             "administratively prohibited" in out_l + err_l, ev(out_l, err_l))
     bad_user = make_tree("shop-staging", "v3")
@@ -497,11 +515,11 @@ def compromised(c):
                              f"{home}/.dockerignore"], timeout=60)
     c.must(rc == 0, f"plant .dockerignore link rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "build", "shop-staging"], timeout=900)
-    copied = c.vm.run(["cat", f"{home}/.containerignore"], timeout=30)[1]
+    copy_rc, copied, copy_err = c.vm.run(["cat", f"{home}/.containerignore"], timeout=30)
     c.check("planted .dockerignore link: service build rc=1 naming it, marker not copied",
             rc == 1 and ".dockerignore" in out + err
-            and "root-marker-content-s6" not in copied,
-            f"rc={rc} {ev(out, err, copied)}")
+            and (copy_rc != 0 or "root-marker-content-s6" not in copied),
+            f"rc={rc} containerignore_rc={copy_rc} {ev(out, err, copy_err)}")
     R(c, ["rm", "-f", f"{home}/.dockerignore", f"{home}/.containerignore"],
       "remove planted ignore links", timeout=60)
     target_dir = "/tmp/s6-root-target"
@@ -511,11 +529,14 @@ def compromised(c):
     rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "ln", "-s", target_dir,
                              f"{home}/docs"], timeout=60)
     c.must(rc == 0, f"plant docs link rc={rc}: {ev(out, err)}")
-    R(c, f"rm -f {home}/compose.yaml", "remove stale compose.yaml (#49 workaround)",
-      timeout=60)
     docs_files = make_tree("shop-staging", "vdocs")
     docs_files["docs/page.txt"] = "page vdocs\n"
     rc, out, err, _ = next_sha(c, "main", docs_files)
+    symptom_docs = rc == 1 and "unit source is ambiguous" in out + err
+    if symptom_docs:
+        R(c, f"rm -f {home}/compose.yaml",
+          "remove stale compose.yaml (#49 workaround)", timeout=60)
+        rc, out, err, _ = next_sha(c, "main", docs_files)
     listing = c.vm.run(["ls", "-1", target_dir], timeout=30)[1]
     kept = c.vm.run(["cat", f"{target_dir}/keep"], timeout=30)[1]
     c.check("planted docs directory link: re-poke rc=1 naming it, target unchanged",

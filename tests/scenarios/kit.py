@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import shlex
+import subprocess
 import threading
 from pathlib import Path
 
@@ -240,8 +241,32 @@ def image_id(c, svc, ref=IMAGE):
     return (rc == 0, out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}")
 
 
-def ssh_hose(c, command):
-    return local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", command), timeout=60)
+def ssh_hose(c, command=None, opts=(), key=None, input=None, timeout=60):
+    base = c.vm.ssh_argv(key or c.vm.workdir / "poke_key", command or "")
+    argv = base[:-2] + list(opts) + [base[-2]] + ([command] if command else [])
+    return local_run(argv, input=input, timeout=timeout)
+
+
+def forward_refusal(c, argv, trigger, needle, err_path, timeout=60):
+    err_path = Path(err_path)
+    with open(err_path, "w") as err_file:
+        proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=err_file, text=True)
+        try:
+            def refused():
+                local_run(trigger, timeout=10)
+                text = err_path.read_text(errors="replace") if err_path.exists() else ""
+                return text if needle in text else None
+
+            c.wait_for(refused, timeout=timeout)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                try:
+                    proc.communicate(timeout=15)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.communicate(timeout=15)
+    return err_path.read_text(errors="replace") if err_path.exists() else ""
 
 
 def write_host_config(c, toml=None):

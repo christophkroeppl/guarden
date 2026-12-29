@@ -50,10 +50,14 @@ def install(c):
     iface = route.group(1) if route else ""
     rc2, out2, err2 = c.vm.run(
         ["sysctl", "-n", f"net.ipv4.conf.{iface}.route_localnet"], timeout=60)
+    persisted = cat(c, "/etc/sysctl.d/90-guarden.conf")
     c.check("fs.protected_hardlinks=1, route_localnet=1 on ingress interface only, 0 on all",
             rc == 0 and iface and out.split()[-2:] == ["1", "0"]
-            and out2.strip() == "1", f"iface={iface} tail={out.split()[-2:]} "
-            f"{ev(out2, err2, err)}")
+            and out2.strip() == "1"
+            and f"net.ipv4.conf.{iface}.route_localnet = 1" in persisted
+            and "fs.protected_hardlinks = 1" in persisted
+            and "conf.all.route_localnet" not in persisted,
+            f"iface={iface} tail={out.split()[-2:]} {ev(out2, err2, err, persisted)}")
     rc, out, err = c.vm.run(["swapon", "--show", "--bytes"], timeout=60)
     swap_match = re.search(r"^/\S+\s+file\s+(\d+)", out, re.M)
     c.check("swapfile active capped at 1GiB by config",
@@ -127,7 +131,8 @@ def drift(c):
     R(c, ["update-alternatives", "--set", "iptables", "/usr/sbin/iptables-nft"],
       "switch iptables alternative to nft", timeout=60)
     rc, out, err = c.vm.run(["soil", "firewall", "--check"], timeout=300)
-    c.check("nft alternative reported as firewall drift rc=1", rc == 1,
+    c.check("nft alternative reported as firewall drift rc=1 naming the legacy variant",
+            rc == 1 and "iptables is the legacy variant" in out + err,
             f"rc={rc} {ev(out, err)}")
     R(c, ["soil", "firewall", "--apply"], "firewall apply restores legacy variant",
       timeout=300)
@@ -143,13 +148,16 @@ def drift(c):
       timeout=60)
     rc, out, err = c.vm.run(["soil", "sysctl", "--check"], timeout=300)
     c.check("sysctl check reports re-enabled IPv6 and changed port threshold rc=1",
-            rc == 1, f"rc={rc} {ev(out, err)}")
+            rc == 1 and "net.ipv6.conf.all.disable_ipv6 is 1" in out + err
+            and "net.ipv4.ip_unprivileged_port_start is 1024" in out + err,
+            f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "list"], timeout=120)
     c.check("service list warns on both host invariants",
             rc == 0 and "IPv6 has been re-enabled" in out + err
             and "ip_unprivileged_port_start is 0, not 1024" in out + err,
             f"rc={rc} {ev(out, err)}")
-    R(c, ["soil", "sysctl", "--apply"], "sysctl apply repairs both invariants", timeout=300)
+    rc, out, err = c.vm.run(["soil", "sysctl", "--apply"], timeout=300)
+    c.must(rc == 0, f"sysctl apply repairs both invariants rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run(
         "sysctl -n net.ipv6.conf.all.disable_ipv6 "
         "net.ipv4.ip_unprivileged_port_start", timeout=60)
@@ -158,8 +166,10 @@ def drift(c):
     ssh_conf = "/etc/guarden/firewall/00-ssh.conf"
 
     def loaded():
-        text = c.vm.run(["iptables-legacy-save"], timeout=60)[1]
-        return "\n".join(ln for ln in text.splitlines() if not ln.startswith("#"))
+        rc, text, err = c.vm.run(["iptables-legacy-save"], timeout=60)
+        lines = [ln for ln in text.splitlines() if not ln.startswith("#")]
+        c.must(rc == 0 and lines, f"loaded ruleset unreadable rc={rc}: {ev(text, err)}")
+        return "\n".join(lines)
 
     def loaded_diff():
         now = loaded()

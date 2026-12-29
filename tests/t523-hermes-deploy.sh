@@ -173,7 +173,7 @@ port=$(awk '/^\[publication\]/{p=1;next}/^\[/{p=0}p && /^hermes = /{gsub(/[^0-9]
 # minutes on a busy machine.
 status="" waited=$SECONDS
 for _try in $(seq 1 300); do
-    status=$(curl -s -H 'Host: hermes.example.com' "http://127.0.0.1:$port/api/status" || true)
+    status=$(curl -s -m 5 -H 'Host: hermes.example.com' "http://127.0.0.1:$port/api/status" || true)
     case "$status" in *'"auth_required"'*) break ;; esac
     sleep 2
 done
