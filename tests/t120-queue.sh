@@ -127,8 +127,9 @@ stage_tree qapp 9f2c1ab
 # reads at three in the morning: a refused request keeps its file, queued
 # before anything could have carried it out.
 run furrow deploy qapp-production --from poke qapp@9f2c1ab
-assert_exit 1
+assert_exit 2
 assert_one_diagnostic "error:"
+assert_stderr_has "is not valid YAML"
 assert_file_exists "$queue/qapp-production@9f2c1ab.json"
 
 run furrow queue list
@@ -178,7 +179,8 @@ assert_stdout_has "nothing waiting"
 # second poke of one commit is the same request rather than a second build: the
 # second run overwrites the first's file rather than adding one.
 run furrow deploy qapp-production --from poke qapp@9f2c1ab
-assert_exit 1
+assert_exit 2
+assert_stderr_has "is not valid YAML"
 # **The count is inside `if`, not a bare `grep -c` assignment.** tests/lib.sh runs
 # `set -euo pipefail`, and `grep -c` exits 1 when it counts nothing, so a queue
 # holding ZERO files for this request would kill the suite silently at that
@@ -207,9 +209,11 @@ stage_tree qapp 7b3e1d9
 # because a repository that could set its own priority could set it above
 # production.
 run furrow deploy qapp-staging --from poke qapp@8a1d2f0
-assert_exit 1
+assert_exit 2
+assert_stderr_has "is not valid YAML"
 run furrow deploy qapp-preview/feature-login --from poke qapp@7b3e1d9
-assert_exit 1
+assert_exit 2
+assert_stderr_has "is not valid YAML"
 
 run furrow queue list --json
 assert_exit 0
@@ -228,7 +232,8 @@ assert_file_exists "$queue/qapp-preview-feature\\x2dlogin@7b3e1d9.json"
 # before it, and the production and preview requests keep their order to each
 # other: `--now` skips queue position for that request and changes nobody else's.
 run furrow deploy qapp-staging --from poke qapp@8a1d2f0 --now
-assert_exit 1
+assert_exit 2
+assert_stderr_has "is not valid YAML"
 run furrow queue list --json
 assert_exit 0
 assert_json requests.0.service '"qapp-staging"'

@@ -214,11 +214,10 @@ assert_snapper_config pgexample-staging-data NUMBER_MIN_AGE 3600
 assert_file_has "$pg_registry" 'project = "myapp"'
 assert_file_has "$pg_registry" "[state.data]"
 
-# The template's own copy is in the unit directory and the manifest's units are
-# rendered beside it — `create` put the first there and `units.install` writes
-# the second without taking anything away.
-assert_file_exists "$pg_unit"
+# The manifest now says which containers the service has, so its unit is there and
+# the template's own unit, which it does not declare, is gone.
 assert_file_exists /var/lib/guarden/services/pgexample-staging/home/.config/containers/systemd/web.container
+assert_file_missing "$pg_unit"
 
 # Nothing here depends on the order suites happen to run in: the template set
 # is the INSTALL PHASE's, and the install phase puts it back, so this suite
