@@ -81,8 +81,8 @@ say /etc/subuid "impostor:$impostor_range"
 rm -f /var/lib/guarden/registry/myapp-staging.toml
 run weedr service ingest myapp-staging --from poke myapp@9f2c1ab
 assert_exit 1
-assert_stderr_has "share the subid range $impostor_range"
-assert_stderr_has "maps its root to the same host uid"
+assert_stderr_has "overlap in"
+assert_stderr_has "impostor ($impostor_range)"
 assert_file_missing /var/lib/guarden/registry/myapp-staging.toml
 
 # No login shell, and a home inside the service's own tree.
