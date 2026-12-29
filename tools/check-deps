@@ -32,6 +32,10 @@ def imported_roots(path: Path) -> set[str]:
     return roots
 
 
+def is_sibling_module(module: str, path: Path) -> bool:
+    return (path.parent / f"{module}.py").is_file()
+
+
 def python_files(root: Path) -> list[Path]:
     if root.is_file():
         return [root]
@@ -76,7 +80,7 @@ def main(argv: list[str]) -> int:
                 found = True
                 continue
             for module in sorted(imported):
-                if module not in allowed:
+                if module not in allowed and not is_sibling_module(module, path):
                     try:
                         relative = path.relative_to(here)
                     except ValueError:

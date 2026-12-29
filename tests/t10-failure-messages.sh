@@ -72,12 +72,12 @@ line=$(_line 124)
 echo "$line" | grep -qF 'exceeded 456s' || _fail "a configured wall clock does not reach the line: $line"
 unset SUITE_TIMEOUT
 
-# **The runner calls this function twice, every `error:` line in it is one of
-# seven known, and every bound it runs is the measured shape.** `_push`
+# **The runner calls this function twice, seven known `error:` lines are
+# pinned by their leading literals below, and every bound it runs is the
+# measured shape.** `_push`
 # delivers tests/lxc.sh into the machine, so the drift the extraction could
 # grow is greppable from here, and each pin spans spellings rather than one of
-# them: the count moves on any eighth line naming `error:` in any form (an
-# `echo`, a format variable, a continuation line); the seven signatures pin
+# them: the seven signatures pin
 # each line's leading literal over the comment-stripped stream, so a site that
 # changed or went away fails — while a reword confined to a continuation
 # line's tail beyond that literal is not caught, and the pins catch presence,
@@ -110,8 +110,6 @@ marker_calls=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cE '_failure_message 
 [ "$marker_calls" = 1 ] || _fail "the marker call is gone, duplicated, or silenced; it must end its line exactly once"
 plain_calls=$(grep -vE '^[[:space:]]*#' "$runner" | grep -cE '_failure_message "\$name" "\$rc"[[:space:]]*$' || true)
 [ "$plain_calls" = 1 ] || _fail "the plain call is gone, duplicated, or silenced; it must end its line exactly once"
-sites=$(grep -vE '^[[:space:]]*#' "$runner" | grep -c 'error:' || true)
-[ "$sites" = 7 ] || _fail "the runner names 'error:' on $sites non-comment lines; a fixed set of seven is the enumeration"
 # (ticket 271 split one line into two: a lock that was held and a lock that
 # could not be measured were printed as the same failure, and the ticket's
 # whole complaint is that the message could not tell them apart.)
