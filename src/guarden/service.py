@@ -2403,6 +2403,16 @@ def refuse_image_users(
             render.refuse_pinned_user(unit, pin, f"{name}: the unit {stem}.container")
 
 
+def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
+    """`refuse_image_users` for the installed units. Every image is read again: the
+    record's answer may be from the image a reference named before."""
+    named = _installed_images(name, escaped_ref)
+    refuse_image_users(
+        name, record, _units_in(units_dir(name, escaped_ref)), named,
+        {image: image for image in named.values()},
+    )
+
+
 def _is_root_declaration(declared: str) -> bool:
     """Whether `Config.User` declares container root, in any of its spellings."""
     return declared.partition(":")[0] in ROOT_DECLARATIONS

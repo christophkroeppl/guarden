@@ -1471,6 +1471,7 @@ def _restart(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_unplanted(resolved.name, verdict)
+    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
