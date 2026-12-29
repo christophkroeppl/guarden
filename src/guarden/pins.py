@@ -20,6 +20,7 @@ unprivileged program can do — recomputes those marks from both sources.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from dataclasses import dataclass, field
@@ -163,12 +164,25 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     _check_exists(snapshot)
     target = path_for(snapshot)
     existed = target.exists()
+    _put(target, note, os.O_TRUNC)
+    return not existed
+
+
+def _put(target: Path, note: str, flag: int) -> None:
+    """Root pins too, and `guarden` can write this directory: follow no link in it."""
     paths.STAKES.mkdir(parents=True, exist_ok=True)
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PIN_MODE)
+    try:
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | flag, PIN_MODE)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        raise errors.GuardenError(
+            f"{target} is a link, not a pin file; remove it and pin again",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from None
     with os.fdopen(handle, "w") as stream:
         stream.write(note)
-    os.chmod(target, PIN_MODE)
-    return not existed
+        os.fchmod(stream.fileno(), PIN_MODE)
 
 
 def _check_exists(snapshot: ids.SnapshotId) -> None:
@@ -192,16 +206,13 @@ def _check_exists(snapshot: ids.SnapshotId) -> None:
 
 
 def write_new(snapshot: ids.SnapshotId, note: str = "") -> bool:
+    """Pin unless a pin is there already; `False` leaves that one and its note alone."""
     _check_exists(snapshot)
     target = path_for(snapshot)
-    paths.STAKES.mkdir(parents=True, exist_ok=True)
     try:
-        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PIN_MODE)
+        _put(target, note, os.O_EXCL)
     except FileExistsError:
         return False
-    with os.fdopen(handle, "w") as stream:
-        stream.write(note)
-    os.chmod(target, PIN_MODE)
     return True
 
 

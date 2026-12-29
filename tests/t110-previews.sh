@@ -230,18 +230,36 @@ assert_stderr_has "has no instance 'feature-m'"
 
 # --- a ref taken raw ---------------------------------------------------------
 
-# Two refs that are one name after `systemd-escape` and two before it. The
-# service is at its cap again here, so the first of the two evicts the oldest
-# survivor and both raw refs still have a directory of their own.
+# Two refs with different slugs: the raw ref is the registry identity and
+# `systemd-escape`'s form is the directory, so `feature/x` lives under
+# `feature\x2fx` and `feature-y` under `feature\x2dy`. The service is at its
+# cap again here, so the second of the two evicts the oldest survivor.
 run weedr service ingest twovol-preview/feature/x --from poke twovol@7c4e8b1
 assert_exit 0
-run weedr service ingest twovol-preview/feature-x --from poke twovol@7c4e8b1
+run weedr service ingest twovol-preview/feature-y --from poke twovol@7c4e8b1
 assert_exit 0
-assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2dx
+assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2fx
+assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2dy
 assert_file_missing /var/lib/guarden/services/twovol-preview/instances/feature-x
 preview_registry=/var/lib/guarden/registry/twovol-preview.toml
 assert_file_has "$preview_registry" 'ref = "feature/x"'
-assert_file_has "$preview_registry" 'ref = "feature-x"'
+assert_file_has "$preview_registry" 'ref = "feature-y"'
+
+# `feature-x` would be served at the same slug as `feature/x`, so the second
+# preview is refused (CONTEXT.md: two refs with one slug cannot both exist):
+# exit 2 naming the slug, no escaped directory of its own, no registry entry,
+# and nothing evicted to make room for it.
+run weedr service ingest twovol-preview/feature-x --from poke twovol@7c4e8b1
+assert_exit 2
+assert_one_diagnostic "error:"
+assert_stderr_has "would be served at /feature-x"
+assert_file_missing /var/lib/guarden/services/twovol-preview/instances/feature\\x2dx
+assert_file_lacks "$preview_registry" 'ref = "feature-x"'
+assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2fx
+assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2dy
+assert_file_exists /var/lib/guarden/services/twovol-preview/instances/feature\\x2dq
+held=$(ls -1 /var/lib/guarden/services/twovol-preview/instances | wc -l)
+[ "$held" = 3 ] || _fail "twovol-preview holds $held instances after the refused slug collision, expected 3"
 
 # --- the last claim on the snapshot -------------------------------------------
 

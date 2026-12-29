@@ -128,7 +128,7 @@ def _range_file(directory, name, text):
 
 
 class OwnerMapTest(unittest.TestCase):
-    def mapper(self):
+    def mapper(self, subuids="src-staging:100000:65536\ntgt-staging:200000:65536\n"):
         with tempfile.TemporaryDirectory() as directory:
             etc = pathlib.Path(directory) / "etc"
             etc.mkdir()
@@ -136,7 +136,7 @@ class OwnerMapTest(unittest.TestCase):
                 "src-staging:x:100:100::/none:/usr/sbin/nologin\n"
                 "tgt-staging:x:200:200::/none:/usr/sbin/nologin\n")
             subuid = _range_file(
-                directory, "subuid", "src-staging:100000:65536\ntgt-staging:200000:65536\n")
+                directory, "subuid", subuids)
             subgid = _range_file(
                 directory, "subgid", "src-staging:300000:65536\ntgt-staging:400000:65536\n")
             with mock.patch.object(paths, "PREFIX", pathlib.Path(directory)), \
@@ -154,6 +154,16 @@ class OwnerMapTest(unittest.TestCase):
         self.assertEqual(mapped(100, 9999), (200, 9999, False))
         self.assertEqual(mapped(7, 8), (7, 8, False))
         self.assertEqual(mapped(200042, 400042), (200042, 400042, False))
+
+    def test_a_line_may_name_the_service_by_uid(self):
+        mapped = self.mapper("100:100000:65536\n200:200000:65536\n")
+        self.assertEqual(mapped(100042, 100), (200042, 200, True))
+
+    def test_several_ranges_are_not_guessed(self):
+        mapped = self.mapper("src-staging:100000:65536\nsrc-staging:500000:65536\n"
+                             "tgt-staging:200000:65536\n")
+        self.assertEqual(mapped(100, 100), (200, 200, True))
+        self.assertEqual(mapped(500042, 100), (500042, 200, False))
 
 
 class RemapTreeTest(unittest.TestCase):
@@ -282,6 +292,25 @@ class PinsTest(unittest.TestCase):
                     self.assertTrue(pins.write_new(other, "held for a fork"))
                     self.assertFalse(pins.write_new(other, "overwritten"))
                 self.assertEqual((stakes / str(other)).read_text(), "held for a fork")
+
+    def test_a_link_in_the_pin_directory_is_not_followed(self):
+        snapshot = ids.SnapshotId("app-staging", "data", 3)
+        with tempfile.TemporaryDirectory() as directory:
+            stakes = pathlib.Path(directory) / "stakes"
+            stakes.mkdir()
+            other = pathlib.Path(directory) / "other"
+            other.write_text("kept")
+            other.chmod(0o600)
+            (stakes / str(snapshot)).symlink_to(other)
+            with mock.patch.object(paths, "STAKES", stakes), \
+                 mock.patch.object(pins.os, "geteuid", return_value=0), \
+                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    pins.write(snapshot, "note")
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+                self.assertFalse(pins.write_new(snapshot, "note"))
+            self.assertEqual(other.read_text(), "kept")
+            self.assertEqual(other.stat().st_mode & 0o777, 0o600)
 
 
 if __name__ == "__main__":

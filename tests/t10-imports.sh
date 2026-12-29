@@ -20,8 +20,14 @@
 mkdir -p "$GUARDEN_FIXTURES/allowed" "$GUARDEN_FIXTURES/refused"
 
 printf '%s\n' 'import json' 'import os' 'import sys' 'import yaml' 'import jinja2' 'from guarden import cli' >"$GUARDEN_FIXTURES/allowed/programs.py"
+printf '%s\n' 'VALUE = 1' >"$GUARDEN_FIXTURES/allowed/helper.py"
+printf '%s\n' 'import helper' 'import json' >"$GUARDEN_FIXTURES/allowed/uses_sibling.py"
 printf '%s\n' 'import json' 'import requests' >"$GUARDEN_FIXTURES/refused/settled.py"
 printf '%s\n' 'from dataclasses import dataclass' 'import pip' >"$GUARDEN_FIXTURES/refused/installed.py"
+printf '%s\n' 'import absent_helper' >"$GUARDEN_FIXTURES/refused/needs_sibling.py"
+mkdir -p "$GUARDEN_FIXTURES/refused/package"
+printf '%s\n' 'VALUE = 1' | tee "$GUARDEN_FIXTURES/refused/package/__init__.py" >"$GUARDEN_FIXTURES/refused/package/inner.py"
+printf '%s\n' 'import inner' >"$GUARDEN_FIXTURES/refused/package/bare.py"
 
 tool check-deps --imports-only "$GUARDEN_FIXTURES/allowed"
 assert_exit 0
@@ -31,6 +37,8 @@ tool check-deps --imports-only "$GUARDEN_FIXTURES/refused"
 assert_exit 1
 assert_stderr_has "settled.py imports requests"
 assert_stderr_has "installed.py imports pip"
+assert_stderr_has "needs_sibling.py imports absent_helper"
+assert_stderr_has "bare.py imports inner"
 
 # The package itself imports nothing outside the standard library, and the scan
 # half is quiet: a host that has not run `soil packages` is not a scan finding.

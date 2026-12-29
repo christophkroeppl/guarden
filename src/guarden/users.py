@@ -119,77 +119,70 @@ def _read(path: Path) -> list[str]:
         return []
 
 
-def _subid_ranges(path: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _subid_ranges(path: Path) -> list[tuple[str, int, int]]:
+    """Every `(user, first, count)` line that holds an id. A user may have several."""
+    out: list[tuple[str, int, int]] = []
     for line in _read(path):
         parts = line.split(":")
-        if len(parts) == 3 and parts[0]:
-            out[parts[0]] = f"{parts[1]}:{parts[2]}"
+        if len(parts) != 3 or not parts[0]:
+            continue
+        try:
+            first, count = int(parts[1]), int(parts[2])
+        except ValueError:
+            continue
+        if count > 0:
+            out.append((parts[0], first, count))
     return out
 
 
-def _range_of(name: str, path: Path) -> tuple[int, int] | None:
-    span = _subid_ranges(path).get(name)
-    if span is None:
-        return None
-    first, _, count = span.partition(":")
-    try:
-        return int(first), int(count)
-    except ValueError:
-        return None
+def _ranges_of(name: str, uid: int, path: Path) -> list[tuple[int, int]]:
+    """The user's own ranges. `subuid(5)` lets a line name its user by login or by uid."""
+    itself = (name, str(uid))
+    return [(first, count) for user, first, count in _subid_ranges(path) if user in itself]
 
 
 def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int, bool]]:
-    source_owner = service_owner(source)
-    target_owner = service_owner(target)
-    source_subuid = _range_of(source, paths.SUBUID)
-    target_subuid = _range_of(target, paths.SUBUID)
-    source_subgid = _range_of(source, paths.SUBGID)
-    target_subgid = _range_of(target, paths.SUBGID)
+    """Answer `(uid, gid, known)` for a file that moves from one service to another.
 
-    def one(value, own, own_range, new_own, new_range):
+    An id inside the source's range goes to the same place in the target's. A
+    service with several ranges gets no answer for them: how they line up inside
+    its containers is podman's choice, and a guess would hand files to the wrong id.
+    """
+    source_uid, source_gid = service_owner(source)
+    target_uid, target_gid = service_owner(target)
+
+    def pair(path: Path) -> tuple[tuple[int, int], tuple[int, int]] | None:
+        old, new = _ranges_of(source, source_uid, path), _ranges_of(target, target_uid, path)
+        return (old[0], new[0]) if len(old) == len(new) == 1 else None
+
+    subuids, subgids = pair(paths.SUBUID), pair(paths.SUBGID)
+
+    def one(value, own, new_own, spans):
         if value == own:
             return new_own, True
-        if own_range is not None and new_range is not None:
-            offset = value - own_range[0]
-            if 0 <= offset < own_range[1] and offset < new_range[1]:
-                return new_range[0] + offset, True
+        if spans is not None:
+            (first, count), (new_first, new_count) = spans
+            if 0 <= value - first < min(count, new_count):
+                return new_first + value - first, True
         return value, False
 
     def mapper(uid: int, gid: int) -> tuple[int, int, bool]:
-        new_uid, uid_ok = one(uid, source_owner[0], source_subuid, target_owner[0], target_subuid)
-        new_gid, gid_ok = one(gid, source_owner[1], source_subgid, target_owner[1], target_subgid)
-        return new_uid, new_gid, uid_ok and gid_ok
+        new_uid, uid_known = one(uid, source_uid, target_uid, subuids)
+        new_gid, gid_known = one(gid, source_gid, target_gid, subgids)
+        return new_uid, new_gid, uid_known and gid_known
 
     return mapper
 
 
-def _used_blocks(path: Path) -> list[tuple[int, int]]:
-    blocks = []
-    for span in _subid_ranges(path).values():
-        first, _, count = span.partition(":")
-        try:
-            blocks.append((int(first), int(count)))
-        except ValueError:
-            continue
-    return blocks
+def _overlaps(start: int, size: int, first: int, count: int) -> bool:
+    """Whether two ranges claim an id in common, wherever either of them begins."""
+    return start < first + count and first < start + size
 
 
-def _overlaps(start: int, first: int, count: int) -> bool:
-    """Whether the block at `start` and the line at `first` claim a uid in common.
+def free_block(*files: Path) -> str:
+    """The first `<first>-<last>` at the system's base that is free in every file.
 
-    Both halves are load-bearing, and asking for only one of them is the loop
-    that was here. Asking whether `start` fell *inside* a line answers true of
-    every later `start` too once the base is covered, so the walk never advanced
-    past the line that covered it.
-    """
-    return start < first + count and start + SUBUID_SIZE > first
-
-
-def free_block(path: Path) -> str:
-    """The first free `<first>-<last>` at the system's base, for the fallback path.
-
-    **The bound is the file.** A candidate overlaps a line in it only while the
+    **The bound is the files.** A candidate overlaps a line in them only while the
     candidate starts below that line's end, and the lines are finite, so the walk
     stops at the latest the first slot past the highest end in the file — it is a
     walk, not a search that can come back. The staged harness empties
@@ -197,9 +190,9 @@ def free_block(path: Path) -> str:
     host whose `/etc/subuid` holds one range at the system's base has always run
     it, which is why the defect that lived here could only be seen on a machine.
     """
-    taken = _used_blocks(path)
+    taken = [entry for path in files for entry in _subid_ranges(path)]
     start = SUBUID_BASE
-    while any(_overlaps(start, first, count) for first, count in taken):
+    while any(_overlaps(start, SUBUID_SIZE, first, count) for _, first, count in taken):
         start += SUBUID_SIZE
     return f"{start}-{start + SUBUID_SIZE - 1}"
 
@@ -220,8 +213,8 @@ def ensure(name: str, home: Path, home_mode: int = 0o700) -> Identity:
     return Identity(
         uid=uid,
         gid=gid,
-        subuid=_require_range(name, paths.SUBUID),
-        subgid=_require_range(name, paths.SUBGID),
+        subuid=_require_range(name, uid, paths.SUBUID),
+        subgid=_require_range(name, uid, paths.SUBGID),
     )
 
 
@@ -238,7 +231,7 @@ def _create(name: str, home: Path, home_mode: int) -> None:
     if tool.check([*base, "--add-subuids-for-system", name]):
         return
     tool.run([*base, name])
-    span = free_block(paths.SUBUID)
+    span = free_block(paths.SUBUID, paths.SUBGID)
     tool.run(["usermod", "--add-subuids", span, name])
     tool.run(["usermod", "--add-subgids", span, name])
 
@@ -287,24 +280,29 @@ def _enable_linger(name: str, uid: int) -> None:
     )
 
 
-def _require_range(name: str, path: Path) -> str:
-    """The range for this user, or exit `1` naming the service."""
-    ranges = _subid_ranges(path)
-    span = ranges.get(name)
-    if span is None:
+def _require_range(name: str, uid: int, path: Path) -> str:
+    """The range for this user, or exit `1` naming the service.
+
+    `subuid(5)` lets a line name its user by login or by uid, and both count.
+    """
+    own = _ranges_of(name, uid, path)
+    if not own:
         raise errors.GuardenError(
             f"{name} has no subid range in {path}, so a container of its service could "
             f"not map its own root",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    first, _, count = span.partition(":")
-    for other, other_span in sorted(ranges.items()):
-        if other != name and other_span == span:
-            raise errors.GuardenError(
-                f"{name} and {other} share the subid range {span} in {path}, so every "
-                f"container of either service maps its root to the same host uid",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
+    for other, first, count in _subid_ranges(path):
+        if other in (name, str(uid)):
+            continue
+        for start, size in own:
+            if _overlaps(start, size, first, count):
+                raise errors.GuardenError(
+                    f"{name} ({start}:{size}) and {other} ({first}:{count}) overlap in {path}, so "
+                    f"a container of one could own files of the other; give {name} its own range",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+    first, count = own[-1]
     return f"{first}:{count}"
 
 
