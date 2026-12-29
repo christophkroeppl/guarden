@@ -18,6 +18,7 @@ import socket
 import stat
 import sys
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -1518,8 +1519,8 @@ def _build(args) -> int:
     staged tree itself: guarden writes its ignore exclusion into the context,
     and the staged tree belongs to `hose`. Every image is built to a
     `:candidate` tag first and the declared references are retagged only after
-    every build succeeded, so a failure on the third image leaves all `:latest`
-    tags and running containers as they were.
+    every build succeeded and every image's user could be read, so a failure on
+    the third image leaves all `:latest` tags and running containers as they were.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1585,8 +1586,15 @@ def _build(args) -> int:
     source = render.resolve_unit_source(base, manifest)
     render.check_containers(manifest, source)
 
+    def accept(candidates: dict[str, str]) -> None:
+        named = {
+            container: images_mod.declared_or_built(base, resolved.name, container)
+            for container in source.containers()
+        }
+        _service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
+
     if manifest.build:
-        built = _build_declared(base, home, resolved.name, manifest.build)
+        built = _build_declared(base, home, resolved.name, manifest.build, accept)
     elif from_arg:
         root_recipe = base / "Containerfile"
         if not root_recipe.is_file():
@@ -1604,7 +1612,7 @@ def _build(args) -> int:
             )
             for container in source.containers()
         ]
-        built = _build_declared(base, home, resolved.name, entries)
+        built = _build_declared(base, home, resolved.name, entries, accept)
     else:
         built = []
         app_dir = paths.app_home(resolved.name, record.app)
@@ -1656,9 +1664,16 @@ def _image_id(service: str, reference: str, home: Path) -> str:
 
 
 def _build_declared(
-    tree: Path, home: Path, service: str, entries: list[manifest_mod.Build]
+    tree: Path,
+    home: Path,
+    service: str,
+    entries: list[manifest_mod.Build],
+    accept: Callable[[dict[str, str]], None],
 ) -> list[str]:
-    """Build each manifest `build:` entry from a scratch copy of the tree."""
+    """Build each manifest `build:` entry from a scratch copy of the tree.
+
+    `accept` is given each image and its candidate, and raises to keep the old images.
+    """
     from guarden import service as _service_mod
 
     scratch = home / f".build-context-{os.getpid()}"
@@ -1721,6 +1736,7 @@ def _build_declared(
                     errors.HOST_NOT_AS_ASSUMED,
                 )
             built.append((entry.image, candidate))
+        accept(dict(built))
         previous = {image: _image_id(service, image, home) for image, _ in built}
         retagged: list[str] = []
         try:

@@ -1,6 +1,5 @@
 # The refusal list, in the vocabulary a Compose file is written in. `cap_add` is
-# what stops this one: the `network_mode` and the `PublishPort` would be replaced
-# and stripped, and the render would not go ahead either.
+# what stops this one; the `network_mode: host` would be refused as well.
 #
 # This project is under fixtures/refused/ rather than fixtures/projects/ because
 # it is not renderable, and the test that walks every rendered unit of every

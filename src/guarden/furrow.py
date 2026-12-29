@@ -41,7 +41,6 @@ from guarden import manifest as manifest_mod
 
 QUEUE = paths.LIB / "queue"
 WEEDR = paths.BIN / "weedr"
-LOOM = paths.BIN / "loom"
 
 REQUEST_MODE = 0o640
 POKE_SHA = re.compile(r"[0-9a-f]{7,64}")
@@ -795,39 +794,6 @@ def _sync_roots() -> None:
     _await_hosts_fence(_expected_hosts_entries())
 
 
-def _render(entry: dict, resolved: names.Resolved, app: str) -> Path:
-    """`loom` as `guarden`, into the directory the mutator installs from."""
-    source = paths.STAGING / str(entry["project"]) / str(entry["sha"])
-    if app:
-        source = source.joinpath(*app.split("/"))
-    if not paths.LIB.is_dir():
-        raise errors.GuardenError(
-            f"{paths.LIB} does not exist; `soil install` creates the render directory "
-            f"guarden renders into",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    out = paths.LIB / "render" / resolved.name
-    if resolved.escaped_ref:
-        out = out / str(resolved.escaped_ref)
-    argv = [_installed(LOOM, "soil install --apply", "the renderer"),
-            "render", str(source), "--service", resolved.name, "--out", str(out)]
-    if resolved.escaped_ref:
-        argv.extend(["--instance", str(resolved.escaped_ref)])
-    result = tool.call(argv)
-    if not result.ok:
-        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        raise errors.GuardenError(
-            f"rendering {source} for {resolved.name}: loom exited {result.returncode}"
-            + (f": {detail}" if detail else ""),
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if not out.is_dir():
-        raise errors.GuardenError(
-            f"loom wrote no units into {out} for {resolved.name}", errors.HOST_NOT_AS_ASSUMED
-        )
-    return out
-
-
 def _gate(resolved: names.Resolved) -> tuple[str, str]:
     """`weedr service gate`, then the verdict it recorded.
 
@@ -969,6 +935,9 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     land before the stop, so a failed either leaves the running container
     running.
 
+    The render is the mutator's: its `ingest` renders a new app, and its
+    `ingest --check` renders a changed one and answers with what refused it.
+
     An app already at this tree is not stopped: the convergence question is
     asked before the stop, not after it (§6.6 step 0), so a poke of an unchanged
     tree restarts nothing. The install still runs, because that is where a
@@ -999,9 +968,6 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     if unchanged:
         _step("render", f"{label}: nothing changed, so nothing to render")
     else:
-        out = _render(entry, resolved, app)
-        _step("render", f"{label}: {sum(1 for _ in out.rglob('*'))} files")
-
         if entry.get("build"):
             _step("build", f"{label}: weedr service build")
             _weedr(
@@ -1049,14 +1015,15 @@ def _would_change(entry: dict, target: str) -> bool:
 
     The mutator's own convergence answer, asked before the stop rather than
     after it: a hash computed here would be a second answer to the question.
-    Exit `0` is converged, `1` is not, and anything else is a refusal.
+    Exit `0` is converged. Exit `1` is "would deploy" only with that answer on
+    stdout: a host that is not as assumed exits `1` too, and that is a refusal here.
     """
     result = tool.call(
         _root("service", "ingest", target, "--check", *_ingest_argv(entry))
     )
     if result.returncode == 0:
         return False
-    if result.returncode == 1:
+    if result.returncode == 1 and result.stdout.rstrip().endswith("would deploy"):
         return True
     detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
     raise errors.GuardenError(
