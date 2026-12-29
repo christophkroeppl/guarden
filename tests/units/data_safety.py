@@ -231,6 +231,8 @@ class SnapshotAllTest(unittest.TestCase):
         saved = []
 
         def load(name):
+            if name == "a-full":
+                raise OSError(28, "No space left on device")
             if name not in records:
                 raise errors.GuardenError(f"{name} is not valid", errors.HOST_NOT_AS_ASSUMED)
             return records[name]
@@ -249,7 +251,8 @@ class SnapshotAllTest(unittest.TestCase):
             yield
 
         err = io.StringIO()
-        with mock.patch.object(lineage.registry, "names", return_value=["a-broken", *records]), \
+        names = ["a-broken", "a-full", *records]
+        with mock.patch.object(lineage.registry, "names", return_value=names), \
              mock.patch.object(lineage.registry, "load", side_effect=load), \
              mock.patch.object(lineage.conf, "lock", lock), \
              mock.patch.object(lineage, "snapshot", side_effect=snapshot), \
@@ -263,9 +266,10 @@ class SnapshotAllTest(unittest.TestCase):
         self.assertEqual(records["a-staging"].volumes["data"].snapshots, 7)
         self.assertIn("snapshotted b-staging:data@3", lines)
         error_lines = [line for line in err.getvalue().splitlines() if line.startswith("error:")]
-        self.assertEqual(len(error_lines), 2, err.getvalue())
+        self.assertEqual(len(error_lines), 3, err.getvalue())
         self.assertIn("a-broken", error_lines[0])
-        self.assertIn("a-staging", error_lines[1])
+        self.assertIn("a-full: [Errno 28] No space left", error_lines[1])
+        self.assertIn("a-staging", error_lines[2])
 
 
 class PinsTest(unittest.TestCase):
@@ -305,7 +309,7 @@ class PinsTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError):
                     pins.write_new(snapshot, "note")
                 (stakes / "app-staging:data@4").mkdir()
-                self.assertEqual(pins.stored(), ({}, []))
+                self.assertEqual(pins.stored(), ({}, [str(snapshot), "app-staging:data@4"]))
                 self.assertIsNone(pins.note_of(snapshot))
             self.assertEqual(other.read_text(), "kept")
             self.assertEqual(other.stat().st_mode & 0o777, 0o600)

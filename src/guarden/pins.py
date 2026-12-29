@@ -269,6 +269,7 @@ def stored() -> tuple[dict[ids.SnapshotId, str], list[str]]:
     for entry in sorted(paths.STAKES.iterdir()):
         note = _read(entry)
         if note is None:
+            stray.append(entry.name)
             continue
         try:
             snapshot = ids.parse(entry.name, "pin file")

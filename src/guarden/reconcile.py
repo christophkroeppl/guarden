@@ -95,7 +95,7 @@ def _reconcile() -> list[str]:
 
 def _warn_stray(stray: list[str]) -> None:
     for name in stray:
-        _warn(f"the pin file {name} is not a snapshot id, and protects nothing")
+        _warn(f"the pin file {name} is no regular file or not a snapshot id, and protects nothing")
 
 
 def _read_states(configs: list[str]) -> dict[str, Configuration]:

@@ -161,9 +161,9 @@ def snapshot_all(now: str) -> tuple[list[str], bool]:
                     snapshot(record, now, lines)
                 finally:
                     _save(record)
-        except errors.GuardenError as exc:
+        except (errors.GuardenError, OSError) as exc:
             failed = True
-            sys.stderr.write(f"error: {exc.message}\n")
+            sys.stderr.write(f"error: {name}: {errors.oneline(str(exc))}\n")
     return lines, failed
 
 
