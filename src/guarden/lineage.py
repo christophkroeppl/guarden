@@ -663,11 +663,20 @@ def seed_instance(resolved, now: str) -> list[str]:
 def rollback(resolved, when: datetime, now: str) -> list[str]:
     """A stop, a swap and a start. It restores **data** and nothing else.
 
+    Refused for a preview: nothing snapshots an instance's own volumes, and the
+    snapshots of the service are not its data.
+
     Refused outright on a track with `gated = true`, with no flag that overrides
     it: the verb is not on the `guarden` sudoers rule at all, so this is a
     refusal an operator can only lift by conceding, in their own judgement, that
     rolling back production is the wrong next action.
     """
+    if resolved.track.kind == "instance":
+        raise errors.GuardenError(
+            f"{_label(resolved)} is on the instance track {resolved.track.name!r}, and the "
+            f"volumes of an instance are not snapshotted, so there is nothing to roll back "
+            f"to; remove the instance and deploy it again to seed it anew"
+        )
     if resolved.track.gated:
         raise errors.GuardenError(
             f"{resolved.name} is on the gated track {resolved.track.name!r}, so a rollback "
