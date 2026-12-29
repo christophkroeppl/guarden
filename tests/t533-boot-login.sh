@@ -412,10 +412,14 @@ run chattr +i /var/lib/guarden/registry
 assert_exit 0
 run weedr service fork myapp-staging
 assert_exit 1
+fork_said=$(cat "$GUARDEN_STDERR")
 run chattr -i /var/lib/guarden/registry
 assert_exit 0
 run systemctl --user --machine myapp-staging@ is-active web.service
-[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || _fail "failed fork left the running myapp-staging down"
+[ "$(cat "$GUARDEN_STDOUT")" = "active" ] || {
+    systemctl --user --machine myapp-staging@ list-units --all --no-pager '*.service' >&2 || true
+    _fail "failed fork left the running myapp-staging down; it said: $fork_said"
+}
 [ "$(invocation)" != "$invocation_before" ] || _fail "the fork failed before it stopped anything, so this leg proves nothing"
 [ -L "$myapp_wants/web.service" ] || _fail "failed fork removed the boot link of a running service"
 

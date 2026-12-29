@@ -1,5 +1,6 @@
 import re
 import shlex
+import time
 from pathlib import Path
 
 import kit
@@ -203,7 +204,7 @@ def lockwait(c):
     rc, out, err = c.vm.run(["systemctl", "daemon-reload"], timeout=120)
     c.must(rc == 0, f"daemon-reload rc={rc}: {ev(out, err)}")
     unit = host_read(c, "/etc/systemd/system/guarden-snapper-cleanup.service")
-    c.must("flock -w 900 -E 75" in unit and "TimeoutStartSec=infinity" in unit,
+    c.must("flock -w 900 -E 75" in unit and "TimeoutStartSec=2h" in unit,
            f"installed cleanup unit is not the converged one: {ev(unit)}")
     cfg = f"{PROD}-data"
     for key, val in (("TIMELINE_LIMIT_DAILY", "0-0"), ("TIMELINE_LIMIT_WEEKLY", "0-0"),
@@ -221,29 +222,39 @@ def lockwait(c):
                                     timeout=30)
     since = since_out.strip()
     c.must(src == 0 and since, f"journal since stamp rc={src}: {ev(since_out, serr)}")
-    c.vm.run(["systemctl", "stop", "guarden-s5-lockholder.service"], timeout=60)
-    rc, out, err = c.vm.run(["systemd-run", "--unit=guarden-s5-lockholder", "--collect",
+    holder, cleanup = "guarden-s5-lockholder.service", "guarden-snapper-cleanup.service"
+    rc, out, err = c.vm.run(["systemd-run", f"--unit={holder}", "--collect",
                              "/usr/bin/flock", "/run/guarden/locks/snapshots.lock",
-                             "/usr/bin/sleep", "45"], timeout=60)
+                             "/usr/bin/sleep", "infinity"], timeout=60)
     c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
 
-    def held():
-        return c.vm.run(["flock", "-n", "/run/guarden/locks/snapshots.lock",
-                         "/usr/bin/true"], timeout=30)[0] != 0
+    def journal():
+        return c.vm.run(["journalctl", "-u", cleanup, "--since", since, "--no-pager"],
+                        timeout=120)[1]
 
-    c.must(c.wait_for(held, timeout=60), "snapshots.lock never held by background holder")
-    rc, out, err = c.vm.run(["systemctl", "start", "guarden-snapper-cleanup.service"],
-                            timeout=900)
-    evidence = f"rc={rc} probe={probe} {ev(out, err)}"
-    if rc != 0:
-        jrc, jout, jerr = c.vm.run(["journalctl", "-u", "guarden-snapper-cleanup",
-                                    "-u", "guarden-pin-sync", "-u", "snapperd",
-                                    "--since", since, "--no-pager"], timeout=120)
-        evidence += f" journal rc={jrc}: {ev(jout, jerr)}"
+    def state():
+        return c.vm.run(["systemctl", "show", cleanup, "-p", "ActiveState", "--value"],
+                        timeout=60)[1].strip()
+
+    c.must(c.wait_for(lambda: c.vm.run(["flock", "-n", "/run/guarden/locks/snapshots.lock",
+                                        "/usr/bin/true"], timeout=60)[0] == 1, timeout=60),
+           "the background holder never got snapshots.lock")
+    c.vm.run(["systemctl", "start", "--no-block", cleanup], timeout=60)
+    c.must(c.wait_for(lambda: "guarden-snapper-cleanup: " in journal(), timeout=300),
+           f"the cleanup never reached a configuration: {ev(journal())}")
+    time.sleep(40)
+    waiting, said = state(), journal()
+    c.vm.run(["systemctl", "stop", holder], timeout=60)
+    c.check("cleanup still waits 40 s after it met the held lock",
+            waiting == "activating" and "error:" not in said, f"{waiting} {ev(said)}")
+    ended = c.wait_for(lambda: state() in ("inactive", "failed"), timeout=900)
+    result = c.vm.run(["systemctl", "show", cleanup, "-p", "Result", "--value"],
+                      timeout=60)[1].strip()
     alive = [e["number"] for e in snap_entries(c, cfg)]
-    c.check("cleanup waits out 45s lock hold, exits 0 and reaps expired snapshot",
-            rc == 0 and probe not in alive, f"{evidence} alive={alive}")
-    c.vm.run(["systemctl", "stop", "guarden-s5-lockholder.service"], timeout=60)
+    c.check("cleanup goes on when the lock is free and reaps the expired snapshot",
+            ended and result == "success" and probe not in alive,
+            f"result={result} probe={probe} alive={alive} {ev(journal())}")
+    R(c, ["soil", "storage", "--apply"], "the shipped snapper limits are back", timeout=600)
 
 
 def fork(c):

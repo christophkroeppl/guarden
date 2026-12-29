@@ -976,15 +976,12 @@ def _cleanup_unit() -> str:
     The list is globbed when the unit runs, not rendered from the host's
     configurations when the unit is written, so a configuration created
     later needs no re-render to be cleaned. Each cleanup takes the snapshots
-    lock, waiting up to 900 s for it (`flock -E 75` names a lock timeout as
-    exit 75, distinct from snapper's own exit codes) and with no start
-    timeout, so systemd's default does not kill a unit that is only waiting;
-    the nightly timer leaves room for that wait. A failure in one does not
-    stop the rest and does not vanish — the loop continues to the last
-    configuration, prints the configuration, algorithm and exit code to
-    stderr, and exits nonzero, so the unit reports failed with every
-    configuration attempted. The lock is the reason
-    the unit exists at all: spec 8.5, snapper takes none that `snapper
+    lock and waits up to 900 s for it; `flock` then exits 75. A failure in one
+    does not stop the rest and does not vanish: the loop names the
+    configuration, the algorithm and the exit code, continues to the last
+    configuration and exits nonzero. The time limit frees the lock when snapper
+    hangs, because everything else that takes it waits without one. The lock is
+    the reason the unit exists at all: spec 8.5, snapper takes none that `snapper
     modify` participates in and its cleaner reuses one reference to the
     snapshot list across its passes.
     """
@@ -998,7 +995,7 @@ def _cleanup_unit() -> str:
             "",
             "[Service]",
             "Type=oneshot",
-            "TimeoutStartSec=infinity",
+            "TimeoutStartSec=2h",
             "Environment=HOME=/root",
             "# No space pass: snapper 0.10.6 has no space cleanup algorithm (number,",
             "# timeline, empty-pre-post, all); the unknown name crashes snapper (139).",
@@ -1007,13 +1004,9 @@ def _cleanup_unit() -> str:
             "echo \"guarden-snapper-cleanup: $$cfg\"; "
             "for algo in number timeline; do "
             "flock -w 900 -E 75 /run/guarden/locks/snapshots.lock "
-            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\"; r=$$?; "
-            "if [ $$r -eq 75 ]; then "
-            "echo \"error: guarden-snapper-cleanup: $$cfg $$algo: could not acquire "
-            "/run/guarden/locks/snapshots.lock within 900s (flock exit 75)\" >&2; rc=1; "
-            "elif [ $$r -ne 0 ]; then "
-            "echo \"error: guarden-snapper-cleanup: $$cfg $$algo: snapper cleanup "
-            "exited $$r\" >&2; rc=1; fi; done; done; exit $$rc'",
+            "/usr/bin/snapper -c \"$$cfg\" cleanup \"$$algo\" || { "
+            "echo \"error: guarden-snapper-cleanup: $$cfg $$algo: exited $$? "
+            "(75: no lock within 900s)\" >&2; rc=1; }; done; done; exit $$rc'",
         ]
     ) + "\n"
 
