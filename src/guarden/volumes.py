@@ -461,6 +461,16 @@ def own_tree(target, owner: tuple[int, int]) -> list[str]:
     return [f"handed {target} to {owner[0]}:{owner[1]}"]
 
 
+def remap_tree(target, source_name: str, target_name: str) -> int:
+    """A clone's files given from the source's ids to the target's, snapper's own left out."""
+    if source_name == target_name:
+        return 0
+    mapper = users.owner_map(source_name, target_name)
+    return servicetree.remap_tree(
+        target, mapper, skip=lambda relative: relative.parts[:1] == (paths.SNAPSHOTS,)
+    )
+
+
 def retention_from(track, overrides) -> Retention:
     return Retention(
         keep_last=overrides.keep_last_or(track.keep_last),

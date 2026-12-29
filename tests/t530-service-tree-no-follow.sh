@@ -114,10 +114,14 @@ ingest() {
 
 # purge <service>: with the terminal it asks for, its transcript left as stderr.
 purge() {
-    : >"$GUARDEN_FIXTURES/no-answers"
+    printf '%s\n' "$1" >"$GUARDEN_FIXTURES/no-answers"
     run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" -- \
         python3 -m guarden.weedr service purge "$1"
     tr -d '\r' <"$GUARDEN_STDOUT" >"$GUARDEN_STDERR"
+    if [ "$(head -n 1 "$GUARDEN_STDERR")" = "$1" ]; then
+        tail -n +2 "$GUARDEN_STDERR" >"$GUARDEN_STDERR.cleaned"
+        mv "$GUARDEN_STDERR.cleaned" "$GUARDEN_STDERR"
+    fi
 }
 
 has_config() { snapper --config "$1" get-config >/dev/null 2>&1; }
@@ -437,6 +441,7 @@ check "f: and the instance's own configuration is gone" lost_config "$preview-z-
 check "f: and the service has its tree back" owned_by "$preview_tree" "$preview"
 check "f: with its own mode" test "$(stat -c %a "$preview_tree/instances")" = 700
 
+printf '%s\n' "$svc" >"$GUARDEN_FIXTURES/no-answers"
 run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" -- \
     python3 "$GUARDEN_ROOT/tests/swap-before.py" delete-config "$svc" \
     "mv '$tree/state' '$tree/kept' && ln -s '$victim/state' '$tree/state'" \

@@ -100,7 +100,7 @@ def _save(record) -> None:
         registry.save(record, users.root_owner())
 
 
-def snapshot(record, now: str) -> list[str]:
+def snapshot(record, now: str, into: list[str] | None = None) -> list[str]:
     """One **routine** snapshot per state volume, taken while the service runs.
 
     It does not stop the service: a btrfs subvolume snapshot is atomic, so each volume
@@ -111,7 +111,7 @@ def snapshot(record, now: str) -> list[str]:
     never marked, and the number it produced is recorded so an operator can ask
     `weedr service list --json` what the newest one is.
     """
-    lines: list[str] = []
+    lines: list[str] = [] if into is None else into
     state = _state(record)
     if not state:
         lines.append(f"skipped {record.service}: no state volume")
@@ -142,7 +142,7 @@ def snapshot(record, now: str) -> list[str]:
     return lines
 
 
-def snapshot_all(now: str) -> list[str]:
+def snapshot_all(now: str) -> tuple[list[str], bool]:
     """Every service with a state volume, in name order, and what it skipped.
 
     One command for the whole host, because the nightly timer is **one timer**
@@ -150,14 +150,21 @@ def snapshot_all(now: str) -> list[str]:
     something to forget to remove.
     """
     lines: list[str] = []
+    failed = False
     for name in registry.names():
-        with conf.lock(f"record-{name}"):
-            record = registry.load(name)
-            if record is None:
-                continue
-            lines.extend(snapshot(record, now))
-            _save(record)
-    return lines
+        try:
+            with conf.lock(f"record-{name}"):
+                record = registry.load(name)
+                if record is None:
+                    continue
+                try:
+                    snapshot(record, now, lines)
+                finally:
+                    _save(record)
+        except (errors.GuardenError, OSError) as exc:
+            failed = True
+            sys.stderr.write(f"error: {name}: {errors.oneline(str(exc))}\n")
+    return lines, failed
 
 
 @dataclass(frozen=True)
@@ -282,15 +289,17 @@ def fork(resolved, source: Source, now: str) -> list[str]:
             )
         plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
         wanted = _ids(plan)
+        created: list[ids.SnapshotId] = []
         try:
             for item in wanted:
                 with volumes.holding_volume(item.service, item.volume):
-                    pins.write(item, f"held for a fork of {resolved.name}")
-            _swap(resolved, target, plan, now, stop, fork=True)
+                    if pins.write_new(item, f"held for a fork of {resolved.name}"):
+                        created.append(item)
+            warnings = _swap(resolved, target, plan, now, stop, fork=True)
         finally:
-            for item in wanted:
+            for item in created:
                 pins.remove(item)
-    return [f"forked {resolved.name} from {source.service}", *_swap_lines(plan)]
+    return [f"forked {resolved.name} from {source.service}", *warnings, *_swap_lines(plan)]
 
 
 def _target_of(resolved):
@@ -438,7 +447,7 @@ def _swap(
     now: str,
     stop: Callable[[], None] | None = None,
     fork: bool = False,
-) -> None:
+) -> list[str]:
     """Every state volume of the target replaced by its clone.
 
     A fork also replaces every bulk volume by an empty one, because what those held
@@ -464,9 +473,11 @@ def _swap(
     }
     parents = sorted({path.parent for path in live.values()})
 
+    warnings: list[str] = []
     with volumes.workshop(resolved.name) as shop:
         for entry in plan:
-            _clone(entry, shop / f"{paths.STATE}.{entry.volume}", owner)
+            place = shop / f"{paths.STATE}.{entry.volume}"
+            warnings.extend(_clone(entry, place, owner, resolved.name))
         for volume in _bulk(target) if fork else []:
             volumes.create_subvolume(shop / f"{paths.BULK}.{volume.name}", owner)
         if stop is not None:
@@ -491,6 +502,7 @@ def _swap(
     if stop is None:
         for aside in replaced:
             volumes.discard(aside)
+    return warnings
 
 
 def _exchange(pairs: list[tuple[Path, Path]], stamp: str) -> list[Path]:
@@ -536,7 +548,7 @@ def _free_aside(live: Path, stamp: str) -> Path:
     return live.with_name(name)
 
 
-def _clone(entry: Plan, place: Path, owner: tuple[int, int]) -> None:
+def _clone(entry: Plan, place: Path, owner: tuple[int, int], target_name: str) -> list[str]:
     """The clone as a state volume: snapper's own subvolume in it, and the payload.
 
     **A btrfs subvolume snapshot does not carry a nested subvolume.** The clone
@@ -550,12 +562,22 @@ def _clone(entry: Plan, place: Path, owner: tuple[int, int]) -> None:
     empty one made here is the volume the operator has to move the data into.
     """
     volumes.clone(entry.source_service, entry.volume, entry.number, place, owner)
+    unknown = volumes.remap_tree(place, entry.source_service, target_name)
     snapshots = place / paths.SNAPSHOTS
     servicetree.remove(snapshots)
     servicetree.create_subvolume(snapshots, (0, 0), snapper.SNAPSHOTS_MODE)
     payload = place / paths.DATA
     servicetree.make_directory(payload, owner)
     volumes.own(payload, owner)
+    if unknown:
+        return [
+            errors.warn(
+                f"{unknown} entries in the clone of {entry.source_service}:{entry.volume} "
+                f"have an owner or group that is not {entry.source_service}'s, so {target_name} "
+                f"gets them with the owner they had"
+            )
+        ]
+    return []
 
 
 def _seed_of(plan: list[Plan]) -> dict[str, registry.Seed]:
@@ -602,9 +624,10 @@ def seed_instance(resolved, now: str) -> list[str]:
                 f"{resolved.name}/{resolved.ref} starts empty"
             ]
         plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
-        _swap(resolved, target, plan, now, fork=True)
+        warnings = _swap(resolved, target, plan, now, fork=True)
     return [
         f"forked {resolved.name}/{resolved.ref} from {source.service}",
+        *warnings,
         *_swap_lines(plan),
     ]
 
@@ -650,8 +673,8 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
                     number=number,
                 )
             )
-        _swap(resolved, target, plan, now, stop)
-    return [f"rolled {resolved.name} back to {_describe(plan)}", *_swap_lines(plan)]
+        warnings = _swap(resolved, target, plan, now, stop)
+    return [f"rolled {resolved.name} back to {_describe(plan)}", *warnings, *_swap_lines(plan)]
 
 
 def _describe(plan: list[Plan]) -> str:
