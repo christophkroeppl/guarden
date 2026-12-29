@@ -482,7 +482,7 @@ def _swap(
     belongs to the data that is gone. A rollback leaves them: they are the same
     service's, and a time does not select a state of them.
 
-    With no `stop` the volumes are a new instance's: no unit names them yet, and what
+    With no `stop` the volumes are new: no unit has run on them, and what
     they held is dropped rather than kept beside them. The units are stopped **before**
     a subvolume is renamed, because a running container writing into a subvolume that is
     being moved is a data problem and not a cosmetic one.
@@ -630,13 +630,18 @@ def _swap_lines(plan: list[Plan]) -> list[str]:
     ]
 
 
-def seed_instance(resolved, now: str) -> list[str]:
-    """The fork an instance's creation makes, from the track's `fork_from` row.
+def seed_new(resolved, now: str) -> list[str]:
+    """The fork the creation of a service or an instance makes, from the track's
+    `fork_from` row.
 
     spec 5.3 step 12. Not `fork()`: nothing it replaces is worth keeping and there is
-    nothing to stop, because the volumes were created seconds ago and no unit names them
-    yet. It takes no deploy lock, because whoever deploys an instance already holds it
-    in the process that called this one.
+    nothing to stop, because this command created the volumes and no unit has run on
+    them. The caller says so: over a volume that was there before, this would destroy
+    it. It takes no deploy lock, because whoever deploys already holds it in the process
+    that called this one. A source that lacks a volume seeds none of them, because a
+    snapshot set is never completed from another moment. A source of another project
+    seeds nothing: a workload's name is free to whoever deploys it first on a track, and
+    its data is not.
     """
     if not resolved.track.fork_from:
         return []
@@ -646,15 +651,27 @@ def seed_instance(resolved, now: str) -> list[str]:
         state = _state(target)
         if not state:
             return []
-        if registry.load(source.service) is None:
+        origin = registry.load(source.service)
+        if origin is None:
             return [
                 f"the fork source {source.service} has no registry entry, so "
-                f"{resolved.name}/{resolved.ref} starts empty"
+                f"{_label(resolved)} starts empty"
+            ]
+        if origin.project != target.project:
+            return [
+                f"the fork source {source.service} belongs to another project, so "
+                f"{_label(resolved)} starts empty"
+            ]
+        lacking = sorted({one.name for one in state} - {one.name for one in _state(origin)})
+        if lacking:
+            return [
+                f"the fork source {source.service} declares no state volume "
+                f"{', '.join(lacking)}, so {_label(resolved)} starts empty"
             ]
         plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
         warnings = _swap(resolved, target, plan, now, fork=True)
     return [
-        f"forked {resolved.name}/{resolved.ref} from {source.service}",
+        f"forked {_label(resolved)} from {source.service}",
         *warnings,
         *_swap_lines(plan),
     ]

@@ -145,7 +145,7 @@ class Outcome:
     converged: bool = False
     uid: int = 0
     app: str = ""
-    fresh_instance: bool = False
+    fresh_volumes: bool = False
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
 
@@ -544,7 +544,9 @@ def _create(
         names.path_slug(str(resolved.ref))
     if fresh and existing is not None:
         outcome.notes += previews.admit(resolved, existing, now)
-    outcome.fresh_instance = fresh
+    outcome.fresh_volumes = (
+        fresh or (existing is None and resolved.track.kind == "slot")
+    ) and not _holds_volumes(resolved, manifest)
 
     label, label_warnings = _source_label(source) if existing is None else (
         registry.SOURCE_MANUAL,
@@ -670,6 +672,15 @@ def _create(
             )
 
     return outcome, install if source.kind != "module" else None
+
+
+def _holds_volumes(resolved: names.Resolved, manifest: manifest_mod.Manifest) -> bool:
+    """Whether a declared volume is on the disk already, as when only the record was lost."""
+    return any(
+        servicetree.is_directory(paths.volume(resolved.name, kind, vol, resolved.escaped_ref))
+        for kind, declared in ((paths.STATE, manifest.state), (paths.BULK, manifest.bulk))
+        for vol in declared
+    )
 
 
 def _save_urls(record, manifest: manifest_mod.Manifest, ref: str) -> None:

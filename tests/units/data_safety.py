@@ -279,6 +279,34 @@ class RemapTreeTest(unittest.TestCase):
         chown.assert_not_called()
 
 
+class SeedNewTest(unittest.TestCase):
+    def seed(self, origin):
+        resolved = SimpleNamespace(
+            name=NAME, ref=None, escaped_ref=None,
+            track=SimpleNamespace(name="staging", fork_from="production", kind="slot"))
+        with mock.patch.object(
+                 lineage.conf, "lock", lambda *names: contextlib.nullcontext()), \
+             mock.patch.object(lineage, "_target_of", return_value=record_with("data", "new")), \
+             mock.patch.object(lineage.registry, "load", return_value=origin), \
+             mock.patch.object(lineage, "_plan", return_value=[]), \
+             mock.patch.object(lineage, "_swap", return_value=[]) as swap:
+            return lineage.seed_new(resolved, "2026-12-29T00:00:00Z"), swap.called
+
+    def test_only_the_same_project_with_every_volume_seeds(self):
+        self.assertEqual(
+            self.seed(record_with("data", "new")), ([f"forked {NAME} from app-production"], True))
+        foreign = record_with("data", "new")
+        foreign.project = "other"
+        for origin, why in ((None, "no registry entry"), (foreign, "another project"),
+                            (record_with("data"), "no state volume new")):
+            with self.subTest(why=why):
+                said, swapped = self.seed(origin)
+                self.assertFalse(swapped)
+                self.assertEqual(len(said), 1)
+                self.assertIn(why, said[0])
+                self.assertIn("starts empty", said[0])
+
+
 class SnapshotAllTest(unittest.TestCase):
     def test_a_failing_service_does_not_stop_the_rest_and_is_saved(self):
         records = {

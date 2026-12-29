@@ -624,8 +624,15 @@ def _create(args, allow_default: bool, verb: str) -> int:
     outcome = service.create(resolved, source, config, now, check=check)
     if check:
         return _checked(outcome)
-    if outcome.fresh_instance:
-        outcome.notes += lineage.seed_instance(resolved, now)
+    if outcome.fresh_volumes:
+        try:
+            outcome.notes += lineage.seed_new(resolved, now)
+        except errors.GuardenError as exc:
+            raise errors.GuardenError(
+                f"{exc.message}; {args.name} was created with empty volumes, and the next "
+                f"deploy starts it on them",
+                exc.code,
+            ) from exc
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()

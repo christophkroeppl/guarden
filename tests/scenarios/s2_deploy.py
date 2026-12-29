@@ -431,8 +431,8 @@ def remove_readd(c):
     c.check("re-add poke rc after manual repair retry (#23 workaround)", rc == 0,
             ev(first[1] if first[0] else "", out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "plain=hello-1"], timeout=180)
-    c.check("re-added serves with new data (marker is current version)",
-            "version=v2" in text and "plain=hello-1" in text and "marker=v2" in text, ev(text))
+    c.check("re-added is a new service: it serves v2 on data seeded from production",
+            "version=v2" in text and "plain=hello-1" in text and "marker=vprod" in text, ev(text))
     c.check("secret survives re-add without replant (exact fingerprint)",
             fp_line(text, "tokfp") == fingerprint("tok-value-1"), ev(text))
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
