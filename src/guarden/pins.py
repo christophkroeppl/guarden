@@ -20,8 +20,10 @@ unprivileged program can do — recomputes those marks from both sources.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -160,6 +162,50 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     does not have, and a configuration that exists but does not hold the
     snapshot is the same kind of answer.
     """
+    _check_exists(snapshot)
+    target = path_for(snapshot)
+    existed = target.exists()
+    _put(target, note, os.O_TRUNC)
+    return not existed
+
+
+def _put(target: Path, note: str, flag: int) -> None:
+    """Root pins too, and `guarden` can write this directory: follow no link in it."""
+    paths.STAKES.mkdir(parents=True, exist_ok=True)
+    try:
+        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | flag, PIN_MODE)
+    except OSError as exc:
+        if exc.errno != errno.ELOOP:
+            raise
+        raise _not_a_pin(target) from None
+    with os.fdopen(handle, "w") as stream:
+        stream.write(note)
+        os.fchmod(stream.fileno(), PIN_MODE)
+
+
+def _not_a_pin(target: Path) -> errors.GuardenError:
+    return errors.GuardenError(
+        f"{target} is not a regular file, so it is not a pin; remove it and pin again",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
+def _read(target: Path) -> str | None:
+    """A pin file's note; `None` when no regular file is there. A link is not followed."""
+    try:
+        handle = os.open(target, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO):
+            return None
+        raise
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        return None
+    with os.fdopen(handle, encoding="utf-8") as stream:
+        return stream.read().strip()
+
+
+def _check_exists(snapshot: ids.SnapshotId) -> None:
     config = paths.snapper_config(snapshot.service, snapshot.volume)
     if os.geteuid() == 0:
         entries = snapper.entries_of(config)
@@ -177,21 +223,26 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
             )
     else:
         _refuse_unless_listed(snapshot, config)
+
+
+def write_new(snapshot: ids.SnapshotId, note: str = "") -> bool:
+    """Pin unless a pin is there already; `False` leaves that one and its note alone."""
+    _check_exists(snapshot)
     target = path_for(snapshot)
-    existed = target.exists()
-    paths.STAKES.mkdir(parents=True, exist_ok=True)
-    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PIN_MODE)
-    with os.fdopen(handle, "w") as stream:
-        stream.write(note)
-    os.chmod(target, PIN_MODE)
-    return not existed
+    try:
+        _put(target, note, os.O_EXCL)
+    except FileExistsError:
+        if _read(target) is None:
+            raise _not_a_pin(target) from None
+        return False
+    return True
 
 
 def remove(snapshot: ids.SnapshotId) -> bool:
-    target = path_for(snapshot)
-    if not target.exists():
+    try:
+        path_for(snapshot).unlink()
+    except (FileNotFoundError, IsADirectoryError):
         return False
-    target.unlink()
     return True
 
 
@@ -201,10 +252,7 @@ def note_of(snapshot: ids.SnapshotId) -> str | None:
     `None` and `""` are different answers: an absent file is a snapshot nothing
     wants, and a file with no note is a pin whose operator gave no reason.
     """
-    target = path_for(snapshot)
-    if not target.exists():
-        return None
-    return target.read_text(encoding="utf-8").strip()
+    return _read(path_for(snapshot))
 
 
 def stored() -> tuple[dict[ids.SnapshotId, str], list[str]]:
@@ -219,14 +267,16 @@ def stored() -> tuple[dict[ids.SnapshotId, str], list[str]]:
     if not paths.STAKES.is_dir():
         return pins, stray
     for entry in sorted(paths.STAKES.iterdir()):
-        if not entry.is_file():
+        note = _read(entry)
+        if note is None:
+            stray.append(entry.name)
             continue
         try:
             snapshot = ids.parse(entry.name, "pin file")
         except errors.GuardenError:
             stray.append(entry.name)
             continue
-        pins[snapshot] = entry.read_text(encoding="utf-8").strip()
+        pins[snapshot] = note
     return pins, stray
 
 

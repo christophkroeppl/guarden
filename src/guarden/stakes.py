@@ -156,7 +156,8 @@ HANDLERS = {
 def _warn_stray(stray: list[str]) -> None:
     for name in stray:
         sys.stderr.write(
-            f"warning: the pin file {name} is not a snapshot id, and protects nothing\n"
+            f"warning: the pin file {name} is no regular file or not a snapshot id, "
+            f"and protects nothing\n"
         )
 
 
