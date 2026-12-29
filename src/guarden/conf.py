@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from guarden import errors, paths
-from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS
+from guarden.hosttool import LOCK_GROUP, MODE_DIR_LOCKS, write_bytes
 
 LOCK_ORDER = (
     "modules",
@@ -161,28 +161,11 @@ def set_owner(path, owner: tuple[int, int], follow: bool = True) -> None:
     os.chown(path, owner[0], owner[1], follow_symlinks=follow)
 
 
-def write_file(path: Path, text: str, mode: int, owner: tuple[int, int] | None = None) -> None:
+def write_file(
+    path: Path, text: str | bytes, mode: int, owner: tuple[int, int] | None = None
+) -> None:
     """Write `path` with the spec 3.5 protocol: temp in the same directory, fsync, rename."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.parent / f".{path.name}.{os.getpid()}.tmp"
-    handle = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
-    try:
-        with os.fdopen(handle, "w") as stream:
-            stream.write(text)
-            stream.flush()
-            os.fsync(stream.fileno())
-    except BaseException:
-        os.unlink(temp)
-        raise
-    if owner is not None:
-        set_owner(temp, owner)
-    os.chmod(temp, mode)
-    os.replace(temp, path)
-    directory = os.open(path.parent, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    write_bytes(path, text.encode() if isinstance(text, str) else text, mode, owner)
 
 
 def write_toml(path: Path, document: Mapping[str, Any], mode: int = 0o640, owner=None) -> None:

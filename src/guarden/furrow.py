@@ -561,7 +561,7 @@ def _weedr(verb: str, target: str, doing: str, *extra: str) -> int:
     the deploy branches on the verdict it recorded instead (spec 6.6).
     """
     argv = _root("service", verb, target, *extra)
-    result = tool.call(argv)
+    result = tool.call(argv, limit=None)
     detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
     if result.returncode not in (0, 1) or (verb != "gate" and not result.ok):
         raise errors.GuardenError(
@@ -802,7 +802,7 @@ def _gate(resolved: names.Resolved) -> tuple[str, str]:
     verb that says `1` and the deploy that says `0` are never both spoken about
     the same attempt (spec 6.6).
     """
-    result = tool.call(_root("service", "gate", resolved.name))
+    result = tool.call(_root("service", "gate", resolved.name), limit=None)
     if result.returncode not in (0, 1):
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -1019,7 +1019,7 @@ def _would_change(entry: dict, target: str) -> bool:
     stdout: a host that is not as assumed exits `1` too, and that is a refusal here.
     """
     result = tool.call(
-        _root("service", "ingest", target, "--check", *_ingest_argv(entry))
+        _root("service", "ingest", target, "--check", *_ingest_argv(entry)), limit=None
     )
     if result.returncode == 0:
         return False
@@ -1089,7 +1089,9 @@ def _drain(mine: str) -> int:
             _deploy(entry)
         except Exception as failure:  # noqa: BLE001 - one line is the whole report
             entry["outcome"] = errors.HOST_NOT_AS_ASSUMED
-            entry["error"] = f"the deploy of {entry['service']} failed: {failure}"
+            entry["error"] = (
+                f"the deploy of {entry['service']} failed: {errors.oneline(str(failure))}"
+            )
         _retire(entry)
     settled = _settled(mine)
     if settled is None:

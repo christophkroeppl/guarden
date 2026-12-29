@@ -606,9 +606,10 @@ def pull_background(
     argv = ["podman", "pull", reference]
     if name:
         argv = tool.runuser_as(name, *argv)
+    # `timeout` and not `tool`: nobody waits for this one, and it outlives a killed creator.
     try:
         process = subprocess.Popen(  # noqa: S603
-            argv,
+            ["timeout", "--kill-after=5", str(tool.LONG_LIMIT), *argv],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             stdin=subprocess.DEVNULL,

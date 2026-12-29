@@ -804,7 +804,7 @@ def _template_nonroot_uid(template_dir: Path) -> tuple[int, int] | None:
         reference = image.strip()
         result = tool.call(["podman", "image", "inspect", reference])
         if not result.ok:
-            result = tool.call(["podman", "pull", reference])
+            result = tool.call(["podman", "pull", reference], limit=tool.LONG_LIMIT)
             if not result.ok:
                 continue
             result = tool.call(["podman", "image", "inspect", reference])
@@ -1767,8 +1767,8 @@ def _reap_staging(parent: Path) -> None:
 
     **The pid check is about the creator and proves nothing about who is reading
     the tree.** The reader is not the run: `units.render_units` runs `loom` under
-    `runuser`, from `tool.call`'s bare `subprocess.run` — no `start_new_session`,
-    no timeout, nothing tying the child's life to the parent's — so a mutator
+    `runuser`, in a session of its own and with nothing tying its life to a
+    parent that cannot end it any more — so a mutator
     SIGKILLed mid-render (the OOM killer is the realistic one; it takes the
     parent and leaves the child) leaves that `loom` orphaned and still reading a
     tree whose creator pid no longer answers, and the next run to stage from
@@ -2914,7 +2914,10 @@ def _podman(name: str, record, *argv: str):
     second call site cannot miss the scrub."""
     home = paths.service_home(name)
     try:
-        return tool.call(tool.runuser_as(name, "podman", *argv), cwd=home)
+        return tool.call(
+            tool.runuser_as(name, "podman", *argv), cwd=home,
+            limit=tool.LONG_LIMIT if argv[0] == "pull" else tool.LIMIT,
+        )
     except errors.GuardenError as exc:
         raise errors.GuardenError(f"{name}: {exc.message}", exc.code) from None
 
@@ -3331,7 +3334,9 @@ def _unit(name: str, verb: str, unit: str) -> None:
     the desired state. For a start it would be a failure, but start reloads the
     manager first, so this case does not occur there.
     """
-    result = tool.call(["systemctl", "--user", "--machine", f"{name}@", verb, unit])
+    result = tool.call(
+        ["systemctl", "--user", "--machine", f"{name}@", verb, unit], limit=tool.LONG_LIMIT
+    )
     if result.returncode == 0:
         return
     if result.returncode == 5 and verb == "stop":
@@ -3537,7 +3542,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         config = config_mod.load()
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not read the host configuration: {exc}",
+            f"{name}: firewall convergence could not read the host configuration: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     try:
@@ -3545,7 +3551,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         accept_map = firewall_mod._service_accept_map(config, services)
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not derive the accept map: {exc}",
+            f"{name}: firewall convergence could not derive the accept map: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     service_map: dict[int, dict[int, str]] = accept_map.get(record.service, {})
@@ -3553,7 +3560,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         nat_rules = firewall_mod.tunnel_nat_rules(config, services=services)
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not derive the nat OUTPUT targets: {exc}",
+            f"{name}: firewall convergence could not derive the nat OUTPUT targets: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
     for _pub_name, port in pub_dict.items():
@@ -3688,7 +3696,8 @@ def ensure_firewall_convergence(name: str, escaped_ref: str | None = None) -> No
         firewall_mod.sync()
     except Exception as exc:
         raise errors.GuardenError(
-            f"{name}: firewall convergence could not render or load the ruleset: {exc}",
+            f"{name}: firewall convergence could not render or load the ruleset: "
+            f"{errors.oneline(str(exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
 
