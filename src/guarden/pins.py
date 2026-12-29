@@ -25,7 +25,7 @@ import os
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import conf, errors, paths, registry, snapper, tool, users
+from guarden import errors, paths, registry, snapper, tool
 from guarden import snapshotid as ids
 
 PIN_MODE = 0o660
@@ -93,8 +93,7 @@ def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
             f"`stakes list` names the snapshots this host holds",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"],
-                       limit=None)
+    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"])
     if not result.ok:
         raise errors.GuardenError(
             f"the configuration {config} could not be read, so whether {snapshot} exists is "
@@ -180,7 +179,11 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
         _refuse_unless_listed(snapshot, config)
     target = path_for(snapshot)
     existed = target.exists()
-    conf.write_file(target, note, PIN_MODE, (0, users.group_id("guarden")))
+    paths.STAKES.mkdir(parents=True, exist_ok=True)
+    handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, PIN_MODE)
+    with os.fdopen(handle, "w") as stream:
+        stream.write(note)
+    os.chmod(target, PIN_MODE)
     return not existed
 
 
@@ -216,7 +219,7 @@ def stored() -> tuple[dict[ids.SnapshotId, str], list[str]]:
     if not paths.STAKES.is_dir():
         return pins, stray
     for entry in sorted(paths.STAKES.iterdir()):
-        if entry.name.startswith(".") or not entry.is_file():
+        if not entry.is_file():
             continue
         try:
             snapshot = ids.parse(entry.name, "pin file")

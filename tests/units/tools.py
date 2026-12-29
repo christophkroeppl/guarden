@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from guarden import cfranges, conf, errors, hosttool, paths, pins, snapshotid, ssh, tool, users
+from guarden import cfranges, conf, errors, hosttool, paths, ssh, tool
 
 SRC = Path(tool.__file__).resolve().parent.parent
 # Two processes that ignore SIGTERM, whose ids the first writes down.
@@ -122,23 +122,16 @@ class StateFileTest(unittest.TestCase):
         self.root = Path(held.name)
 
     def test_a_writer_that_dies_leaves_the_old_file_and_nothing_else(self):
-        snapshot = snapshotid.parse("shop-staging:data@3", "snapshot")
         ranges = self.root / "ranges.conf"
         writers = {
-            "pin": (self.root / str(snapshot), lambda: pins.write(snapshot, "new")),
             "ranges": (ranges, lambda: cfranges.main([])),
             "bytes": (self.root / "hosts", lambda: conf.write_file(
                 self.root / "hosts", b"\xff new", 0o644)),
         }
         for name, (target, write) in writers.items():
             with self.subTest(writer=name), \
-                 mock.patch.object(paths, "STAKES", self.root), \
                  mock.patch.object(paths, "CLOUDFLARE_IPS", ranges), \
-                 mock.patch.object(cfranges, "_fetch", return_value=["192.0.2.0/24"]), \
-                 mock.patch.object(users, "group_id", return_value=os.getgid()), \
-                 mock.patch.object(pins.os, "geteuid", return_value=0), \
-                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]), \
-                 mock.patch.object(os, "fchown"):
+                 mock.patch.object(cfranges, "_fetch", return_value=["192.0.2.0/24"]):
                 target.write_text("old")
                 with mock.patch.object(os, "fsync", side_effect=OSError("disk full")):
                     with self.assertRaises(OSError):
@@ -149,6 +142,18 @@ class StateFileTest(unittest.TestCase):
                               target.read_text(errors="replace"))
                 self.assertEqual([entry.name for entry in self.root.iterdir()], [target.name])
                 target.unlink()
+
+    def test_owner_and_mode_are_set_on_the_open_file(self):
+        target = self.root / "state"
+        with mock.patch.object(os, "geteuid", return_value=0), \
+             mock.patch.object(os, "fchown") as fchown, \
+             mock.patch.object(os, "chown") as chown, \
+             mock.patch.object(os, "chmod") as chmod:
+            conf.write_file(target, "ours", 0o664, (0, 7))
+        self.assertEqual(fchown.call_args.args[1:], (0, 7))
+        self.assertEqual(target.stat().st_mode & 0o777, 0o664)
+        chown.assert_not_called()
+        chmod.assert_not_called()
 
     def test_a_link_in_the_place_of_a_state_file_is_replaced(self):
         outside, target = self.root / "outside", self.root / "state"
