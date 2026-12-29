@@ -52,6 +52,7 @@ from guarden import (
     projects,
     registry,
     service,
+    snapper,
     ssh,
     sudoers,
     swap,
@@ -948,7 +949,17 @@ def _configurations_on_disk() -> list[str]:
     directory = hostpath(*SNAPPER_CONFIG_DIR)
     if not directory.is_dir():
         return []
-    return sorted(path.name for path in directory.iterdir() if path.is_file())
+    old = snapper.escaped_names()
+    return sorted(
+        paths.snapper_name(path.name) if path.name in old else path.name
+        for path in directory.iterdir()
+        if path.is_file()
+    )
+
+
+def _rename_escaped_configurations() -> None:
+    with lock("snapshots"):
+        snapper.rename_escaped()
 
 
 def _visible_configurations() -> list[str]:
@@ -1169,6 +1180,13 @@ def storage_items(family: str | None = None) -> list[Item]:
             )
         )
 
+    items.append(
+        Item(
+            "no snapper configuration of guarden has a name snapper forgets",
+            lambda: not snapper.escaped_names(),
+            _rename_escaped_configurations,
+        )
+    )
     for name in _visible_configurations():
         if name in HOST_CONFIGURATIONS:
             desired = {k: v for k, v in CANONICAL if k in HOST_FIXED}

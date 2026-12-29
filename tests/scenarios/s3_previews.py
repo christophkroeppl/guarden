@@ -29,6 +29,7 @@ def next_sha(c, ref, files):
 def setup(c):
     toml = HOST_TOML.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example.com"\n'
                                  'tunnel_auth = "token"')
+    toml += "[swap]\nmax_gib = 1\n"
     setup_host(c, environments=ENVS, toml=toml)
     R(c, ["weedr", "module", "add", "cloudflared"], "module add cloudflared", timeout=300)
     R(c, ["weedr", "module", "add", "homepage"], "module add homepage for links", timeout=300)
@@ -327,9 +328,32 @@ def pin_cleanup(c):
             if symptom else None)
 
 
+def snapperd_forgets(c):
+    R(c, ["systemctl", "stop", "snapperd"], "snapperd ends, as it does after a minute without work",
+      timeout=60)
+
+
+def name_as_before_59(c):
+    """The configuration of feature/y as a guarden before #59 left it: snapper lost the name."""
+    snapperd_forgets(c)
+    script = (
+        "cd /etc/snapper/configs && mv 'shop-preview-feature+2fy-data' "
+        "'shop-preview-feature\\x2fy-data' && "
+        "sed -i -E 's/ ?shop-preview-feature\\+2fy-data//' /etc/default/snapper && "
+        "! grep -q feature /etc/default/snapper"
+    )
+    rc, out, err = c.vm.run(script, timeout=30)
+    c.must(rc == 0, f"could not give feature/y its old configuration name: {ev(out, err)}")
+
+
+def escaped_configs(c):
+    return c.vm.run("ls /etc/snapper/configs | grep -F '\\' || true", timeout=30)[1].split()
+
+
 def cap(c):
     rc, out, err, _ = next_sha(c, "b", make_tree("shop-preview", "vb", config=False))
     c.check("preview b poke rc", rc == 0, ev(out, err))
+    snapperd_forgets(c)
     rc, out, err, _ = next_sha(c, "c", make_tree("shop-preview", "vc", config=False))
     symptom_cap = rc != 0 and "Unknown config" in out + err
     S["backslash_snapper"] = (
@@ -371,6 +395,13 @@ def drop(c):
             if refs == ["feat/x-y", "feature/y"] else None)
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
+    name_as_before_59(c)
+    R(c, ["soil", "storage", "--apply"], "soil storage gives an old configuration its new name",
+      timeout=600)
+    c.check("snapper answers for the renamed configuration",
+            c.vm.run(["snapper", "-c", "shop-preview-feature+2fy-data", "get-config"],
+                     timeout=120)[0] == 0 and escaped_configs(c) == [], str(escaped_configs(c)))
+    name_as_before_59(c)
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop feature/y"),
                              timeout=300)
     symptom = rc != 0 and ("Failed to set locale" in out + err
@@ -385,6 +416,8 @@ def drop(c):
             defect=drop_defect)
     ydir = inst_dir(c, "feature\\x2fy")
     c.check("feature/y dir gone after drop", ydir == "", f"ydir={ydir!r}", defect=drop_defect)
+    left = escaped_configs(c)
+    c.check("no snapper configuration name has a backslash", left == [], str(left))
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
     c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
             defect=S.get("backslash_snapper")

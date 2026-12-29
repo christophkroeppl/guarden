@@ -130,6 +130,7 @@ def create_state(
     target = paths.volume(name, SUBVOLUME, vol, escaped_ref)
     config = paths.snapper_config(name, vol, escaped_ref)
     with conf.lock("snapshots"):
+        snapper.rename_escaped()
         _give_back(target, owner)
         create_subvolume(target, owner)
         if servicetree.is_directory(target / paths.SNAPSHOTS):
@@ -418,6 +419,7 @@ def delete_config(
     config = paths.snapper_config(name, vol, escaped_ref)
     target = paths.volume(name, SUBVOLUME, vol, escaped_ref)
     with conf.lock("snapshots"):
+        snapper.rename_escaped()
         _give_back(target, owner)
         if not snapper.configuration_exists(config):
             return

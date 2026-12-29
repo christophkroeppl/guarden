@@ -35,13 +35,24 @@ pressure a marked snapshot can be reaped, and spec 1.2 says so. What
 from __future__ import annotations
 
 import json
+import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
-from guarden import errors, paths, tool
+from guarden import conf, errors, paths, tool
 
 SNAPSHOTS_MODE = 0o750
+
+CONFIG_MODE = 0o640
+LIST_MODE = 0o644
+
+DAEMON = "snapperd.service"
+DAEMON_STOP_WAIT = 30
+NO_DAEMON = "0"
+
+_LIST_LINE = re.compile(r'^SNAPPER_CONFIGS="?([^"\n]*)"?', re.MULTILINE)
 
 LIMIT_KEYS = (
     "NUMBER_LIMIT",
@@ -341,3 +352,82 @@ def moment_of(value) -> datetime | None:
 
 def configuration_exists(config: str) -> bool:
     return (paths.SNAPPER_CONFIGS / config).exists()
+
+
+def escaped_names() -> list[str]:
+    """guarden's configurations whose name has a backslash, as guarden once wrote them."""
+    if not paths.SNAPPER_CONFIGS.is_dir():
+        return []
+    ours = f'SUBVOLUME="{paths.SERVICES}/'
+    return sorted(
+        path.name
+        for path in paths.SNAPPER_CONFIGS.iterdir()
+        if path.name != paths.snapper_name(path.name)
+        and path.is_file()
+        and ours in path.read_text(encoding="utf-8", errors="replace")
+    )
+
+
+def rename_escaped() -> None:
+    """Give every instance configuration of an older guarden a name snapper can hold.
+
+    Call it with the `snapshots` lock held. snapper forgets a name with a backslash once
+    another configuration is created: the instance can then be neither deployed nor
+    removed, and neither the pin sync nor the cleanup finishes. A run that was cut off
+    is finished by the next one, because the old files go last.
+    """
+    old = escaped_names()
+    if not old:
+        return
+    for name in old:
+        text = (paths.SNAPPER_CONFIGS / name).read_text(encoding="utf-8")
+        conf.write_file(paths.SNAPPER_CONFIGS / paths.snapper_name(name), text, CONFIG_MODE)
+    _list_instead(old)
+    _end_daemon()
+    for name in old:
+        (paths.SNAPPER_CONFIGS / name).unlink()
+
+
+def _list_instead(old: list[str]) -> None:
+    """Put the new names first: snapper reads the list up to the first lone backslash."""
+    where = next((path for path in paths.SNAPPER_LISTS if path.is_file()), paths.SNAPPER_LISTS[0])
+    text = where.read_text(encoding="utf-8") if where.is_file() else ""
+    found = _LIST_LINE.search(text)
+    if found is None:
+        raise errors.GuardenError(
+            f"{where} has no line SNAPPER_CONFIGS=\"...\", so snapper's configurations "
+            f"cannot be renamed; add it with the names in {paths.SNAPPER_CONFIGS} that have "
+            f"no backslash, and run the command again",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    gone = {*old, *(name.replace("\\", "\\\\") for name in old)}
+    new = [paths.snapper_name(name) for name in old]
+    names = new + [name for name in found[1].split() if name not in {*gone, *new}]
+    line = f'SNAPPER_CONFIGS="{" ".join(names)}"'
+    conf.write_file(where, text[: found.start()] + line + text[found.end():], LIST_MODE)
+
+
+def _end_daemon() -> None:
+    """Make snapperd read its list again: it does so when it starts, and D-Bus starts it.
+
+    It is sent a signal and not stopped, because a stop also stops the units that
+    require it, and the pin sync that called this may be one of them.
+    """
+    before = _daemon()
+    if before == NO_DAEMON:
+        return
+    tool.run(["systemctl", "kill", DAEMON])
+    deadline = time.monotonic() + DAEMON_STOP_WAIT
+    while _daemon() == before:
+        if time.monotonic() > deadline:
+            raise errors.GuardenError(
+                f"{DAEMON} did not end within {DAEMON_STOP_WAIT} s and still uses the old "
+                f"names; run `systemctl restart {DAEMON}` and then the command again",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        time.sleep(0.2)
+
+
+def _daemon() -> str:
+    asked = ["systemctl", "show", DAEMON, "--property=MainPID", "--value"]
+    return tool.run(asked).stdout.strip()
