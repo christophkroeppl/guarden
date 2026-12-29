@@ -29,6 +29,7 @@ def next_sha(c, ref, files):
 def setup(c):
     toml = HOST_TOML.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example.com"\n'
                                  'tunnel_auth = "token"')
+    toml += "[swap]\nmax_gib = 1\n"
     setup_host(c, environments=ENVS, toml=toml)
     R(c, ["weedr", "module", "add", "cloudflared"], "module add cloudflared", timeout=300)
     R(c, ["weedr", "module", "add", "homepage"], "module add homepage for links", timeout=300)
