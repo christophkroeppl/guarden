@@ -21,6 +21,7 @@ from guarden import (
     secretschema,
     service,
     unitsource,
+    weedr,
 )
 from guarden import (
     config as config_mod,
@@ -531,6 +532,39 @@ class ParsersTest(unittest.TestCase):
                 two.write_text("services:\n  web:\n    image: a\n---\n"
                                "services:\n  db:\n    image: b\n")
                 refused(self, lambda: compose.document(two), "not valid YAML")
+
+    def test_a_build_reads_a_compose_source_without_the_converter(self):
+        def build(user="", tag="localhost/app:1"):
+            with tempfile.TemporaryDirectory() as directory:
+                home = Path(directory)
+                (home / ".guarden").mkdir()
+                (home / ".guarden/service.yml").write_text(
+                    "project: app\nunits: compose.yaml\nbuild:\n"
+                    f"  - container: web\n    image: {tag}\n")
+                (home / "compose.yaml").write_text(
+                    f"services:\n  web:\n    image: localhost/app:1\n{user}")
+
+                def built(_tree, _home, _service, entries, accept):
+                    accept({entry.image: f"{entry.image}-candidate" for entry in entries})
+                    return [entry.image for entry in entries]
+
+                with mock.patch.object(config_mod, "load", return_value=make_context().config), \
+                     mock.patch.object(registry, "load", return_value=make_context().record), \
+                     mock.patch.object(paths, "service_home", return_value=home), \
+                     mock.patch.object(service, "probe_image", return_value=(10001, 10001)), \
+                     mock.patch.object(weedr, "_build_declared", side_effect=built), \
+                     mock.patch.object(weedr, "_invalidate_owner") as invalidated, \
+                     mock.patch.object(compose, "convert",
+                                       side_effect=AssertionError("the converter ran")):
+                    weedr._build(SimpleNamespace(name="app-staging", from_=None))
+                    invalidated.assert_called_once_with("app-staging", ["localhost/app:1"])
+
+        with self.subTest(protects="a build needs the declared names, image and user only"):
+            build()
+        with self.subTest(protects="a user of its own under a pinned image user is refused"):
+            refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
+        with self.subTest(protects="a build entry that tags another image is refused"):
+            refused(self, lambda: build(tag="localhost/other:1"), "must agree")
 
     def test_schema_imports_and_failclosed(self):
         def tree(files):
