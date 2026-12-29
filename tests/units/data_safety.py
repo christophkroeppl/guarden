@@ -7,7 +7,19 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, lineage, paths, pins, registry, servicetree, users, volumes, weedr
+from guarden import (
+    errors,
+    lineage,
+    paths,
+    pins,
+    reconcile,
+    registry,
+    servicetree,
+    snapper,
+    users,
+    volumes,
+    weedr,
+)
 from guarden import snapshotid as ids
 
 NAME = "app-staging"
@@ -53,13 +65,16 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(
                  weedr.registry, "load",
                  side_effect=lambda name: records.pop(0) if len(records) > 1 else records[0]), \
-             mock.patch.object(weedr.units, "owner_of", return_value=(1, 1)), \
              mock.patch.object(weedr.sys, "stdin", stdin), \
              mock.patch.object(weedr.conf, "lock", lock), \
              mock.patch.object(weedr.volumes, "refuse_planted"), \
              mock.patch.object(weedr.volumes, "replaced", return_value=[]), \
-             mock.patch.object(weedr.volumes, "delete_config") as deleted, \
-             mock.patch.object(weedr.servicetree, "remove"), \
+             mock.patch.object(
+                 weedr.service, "purge",
+                 return_value=[f"destroyed every volume of {NAME}"]) as deleted, \
+             mock.patch.object(weedr.firewall, "install", return_value=[]), \
+             mock.patch.object(weedr, "_sync_routes", return_value=""), \
+             mock.patch.object(weedr, "_sync_dashboard"), \
              mock.patch.object(
                  weedr.service, "_gated_refusal",
                  side_effect=errors.GuardenError(
@@ -119,6 +134,49 @@ class PurgeTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("changed", error.message)
         deleted.assert_not_called()
+
+
+    def test_a_service_with_instances_is_not_purged(self):
+        record = record_with("data")
+        record.instances["x"] = registry.Instance(ref="x", escaped_ref="x", created="")
+        rc, error, deleted, at_prompt, _out, _gate = self.run_purge(
+            NAME, held_records=[record])
+        self.assertEqual(rc, 1)
+        self.assertIn("still has instances (x)", error.message)
+        deleted.assert_not_called()
+        self.assertEqual(at_prompt, [])
+
+
+class PinSyncTest(unittest.TestCase):
+    def test_a_configuration_that_cannot_be_listed_keeps_its_marks_and_the_rest_is_done(self):
+        def want(service, number):
+            snapshot = ids.SnapshotId(service, "data", number)
+            return pins.Want(config=f"{service}-data", number=number, author="pin",
+                             snapshot=snapshot)
+
+        listed = {"a-staging-data": None, "b-staging-data": [{"number": 2}]}
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "REGISTRY", pathlib.Path(directory)), \
+             mock.patch.object(reconcile.conf, "lock", contextlib.nullcontext), \
+             mock.patch.object(snapper, "rename_escaped"), \
+             mock.patch.object(snapper, "configuration_exists", return_value=True), \
+             mock.patch.object(snapper, "entries_of", side_effect=listed.get), \
+             mock.patch.object(snapper, "mark") as mark, \
+             mock.patch.object(snapper, "unmark") as unmark, \
+             mock.patch.object(pins, "stored", return_value=({}, [])), \
+             mock.patch.object(pins, "configurations", return_value=sorted(listed)), \
+             mock.patch.object(
+                 pins, "wants", return_value=[want("a-staging", 1), want("b-staging", 2)]), \
+             contextlib.redirect_stderr(said):
+            lines, failed = reconcile.run()
+        self.assertTrue(failed)
+        self.assertEqual(lines, ["marked b-staging:data@2 for pin"])
+        mark.assert_called_once_with("b-staging-data", 2, "pin")
+        unmark.assert_not_called()
+        self.assertEqual(said.getvalue().count("\n"), 1)
+        self.assertTrue(said.getvalue().startswith("error: "))
+        self.assertIn("a-staging-data", said.getvalue())
 
 
 def _range_file(directory, name, text):

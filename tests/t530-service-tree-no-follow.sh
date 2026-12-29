@@ -449,13 +449,13 @@ run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" --
 check "f: a purge is not turned aside by a swap before snapper" succeeded
 check "f: the swap was tried and could not be made" failed_swap "$GUARDEN_FIXTURES/swap-purge"
 check "f: and another service's snapshots are still there" kept_snapshots
-check "f: and the service has its tree back" owned_by "$tree/state" "$svc"
-check "f: the state volume is gone" missing "$tree/state/data"
-check "f: the bulk volume is gone" missing "$tree/bulk/scratch"
+check "f: and the service's own tree is gone" missing "$tree"
 check "f: the snapper configuration is gone" lost_config "$svc-data"
 
 # --- the whole service's removal, over links left in the tree ------------------
 
+run weedr service ingest "$svc" --from poke plant@000000d
+assert_exit 0
 marker service-removal
 as_service "$svc" ln -s "$markers/service-removal" "$home/planted"
 run weedr service remove "$svc"

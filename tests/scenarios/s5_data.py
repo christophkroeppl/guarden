@@ -497,9 +497,8 @@ def clone(c):
 
 
 def purge(c):
-    asides_before = set(
-        x for x in c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)[1].split()
-        if ".replaced." in x)
+    pin = f"{STG}:data@{snap_entries(c, f'{STG}-data')[-1]['number']}"
+    R(c, ["stakes", "pin", pin], "a snapshot of staging is pinned before the purge", timeout=120)
     payload = vol_path(STG, "data") + "/data/payload.bin"
     rc, out, err = c.vm.run(["runuser", "-u", STG, "--", "dd", "if=/dev/urandom", f"of={payload}",
                              "bs=1M", "count=8"], timeout=120)
@@ -526,20 +525,17 @@ def purge(c):
                 payload))
     rc_cfgs, cfgs, err_cfgs = c.vm.run(["snapper", "list-configs"], timeout=120)
     c.must(rc_cfgs == 0, f"snapper list-configs rc={rc_cfgs}: {ev(cfgs, err_cfgs)}")
-    rc_ls, ls_out, err_ls = c.vm.run(["ls", "-A", f"{HOME}{STG}/state"], timeout=30)
-    c.must(rc_ls == 0, f"ls state dir rc={rc_ls}: {ev(ls_out, err_ls)}")
-    asides_after = {x for x in ls_out.split() if ".replaced." in x}
-    new_asides = sorted(asides_after - asides_before)
-    rc_reg = c.vm.run(["test", "-e", f"/var/lib/guarden/registry/{STG}.toml"], timeout=30)[0]
-    c.must(rc_reg in (0, 1), f"registry existence test rc={rc_reg}")
-    registry_left = rc_reg == 0
-    leftovers = new_asides + ([f"registry/{STG}.toml"] if registry_left else [])
-    c.check("purge leaves no new .replaced asides or registry of the service behind",
-            not leftovers,
-            f"before={sorted(asides_before)} after={sorted(asides_after)} "
-            f"leftovers={leftovers}",
-            defect="#new: purge leaves .replaced aside subvolumes and the service "
-                   "registry behind holding service data (see report)" if leftovers else None)
+    left = [p for p in (f"{HOME}{STG}", f"/var/lib/guarden/registry/{STG}.toml",
+                        f"/etc/guarden/services/{STG}", f"/etc/guarden/creds/{STG}",
+                        f"/var/lib/guarden/stakes/{pin}")
+            if c.vm.run(["test", "!", "-e", p], timeout=30)[0] != 0]
+    user = c.vm.run(["id", "-u", STG], timeout=30)[0]
+    c.check("purge leaves no tree, set-aside volume, record, grant, pin or user of the service",
+            not left and user != 0, f"left={left} id_rc={user}")
+    rc_sync, out_sync, err_sync = c.vm.run(["weedr", "pin", "sync"], timeout=300)
+    c.check("pin sync after the purge: rc=0 and not a word about the service",
+            rc_sync == 0 and STG not in out_sync + err_sync,
+            f"rc={rc_sync} {ev(out_sync, err_sync)}")
     c.check("purge destroys staging volumes (with payload) and snapper configs",
             rc == 0 and gone and f"{STG}-data" not in cfgs and f"{STG}-cache" not in cfgs
             and "destroyed every volume" in out,

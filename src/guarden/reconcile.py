@@ -24,11 +24,12 @@ Six rules, and every one of them is load-bearing:
 - **Idempotent.** A snapshot that already carries `important=yes` is not
   rewritten, so a second run makes no calls at all.
 - **Stops rather than clearing anything when its state is unreadable.** A
-  registry directory that is missing or unreadable, or a `snapper list` that
-  fails, is exit `1` with every existing mark left exactly where it was. A
-  reconciler that cannot see its input releases the snapshots it was protecting
-  and then reports success. A configuration that is gone, as after a purge, is not
-  unreadable: it holds no mark.
+  registry directory or a record that is missing or unreadable is exit `1` with every
+  existing mark left exactly where it was. A reconciler that cannot see its input
+  releases the snapshots it was protecting and then reports success. A `snapper
+  list` that fails leaves that one configuration's marks where they are: the others
+  are recomputed, and the run exits `1` at its end. A configuration that is gone is
+  not unreadable: it holds no mark.
 - **No write passes `--no-dbus`.** With no daemon there is no inter-process
   coordination at all.
 - **One `list` per configuration**, never one per candidate: `snapper list`
@@ -68,14 +69,15 @@ class Configuration:
         }
 
 
-def run() -> list[str]:
-    """Recompute every mark from the pin files and the registries."""
+def run() -> tuple[list[str], bool]:
+    """Recompute every mark from the pin files and the registries, and whether one could
+    not be."""
     with conf.lock("snapshots"):
         snapper.rename_escaped()
         return _reconcile()
 
 
-def _reconcile() -> list[str]:
+def _reconcile() -> tuple[list[str], bool]:
     if not paths.REGISTRY.is_dir():
         raise errors.GuardenError(
             f"{paths.REGISTRY} is not a directory, so the seed references cannot be read; "
@@ -86,12 +88,12 @@ def _reconcile() -> list[str]:
     _warn_stray(pins.stored()[1])
     wants = pins.wants()
     configs = sorted({want.config for want in wants} | set(pins.configurations()))
-    states = _read_states(configs)
-    lines = _add(wants, states)
+    states, unread = _read_states(configs)
+    lines = _add([want for want in wants if want.config not in unread], states)
     lines += _remove(states, wants)
-    if not lines:
-        return ["nothing to reconcile; every mark is where the pins and the seeds say it is"]
-    return lines
+    if not lines and not unread:
+        lines = ["nothing to reconcile; every mark is where the pins and the seeds say it is"]
+    return lines, bool(unread)
 
 
 def _warn_stray(stray: list[str]) -> None:
@@ -99,21 +101,22 @@ def _warn_stray(stray: list[str]) -> None:
         _warn(f"the pin file {name} is no regular file or not a snapshot id, and protects nothing")
 
 
-def _read_states(configs: list[str]) -> dict[str, Configuration]:
+def _read_states(configs: list[str]) -> tuple[dict[str, Configuration], set[str]]:
     states: dict[str, Configuration] = {}
+    unread: set[str] = set()
     for config in configs:
         if not snapper.configuration_exists(config):
             continue
         entries = snapper.entries_of(config)
         if entries is None:
-            raise errors.GuardenError(
-                f"snapper would not list the configuration {config}, so its marks cannot be "
-                f"recomputed; every existing mark is left in place rather than cleared from a "
-                f"state that could not be read",
-                errors.HOST_NOT_AS_ASSUMED,
+            unread.add(config)
+            sys.stderr.write(
+                f"error: snapper would not list the configuration {config}, so its marks "
+                f"cannot be recomputed and stay as they are\n"
             )
+            continue
         states[config] = Configuration(config=config, entries=entries)
-    return states
+    return states, unread
 
 
 def _add(wants: list[pins.Want], states: dict[str, Configuration]) -> list[str]:

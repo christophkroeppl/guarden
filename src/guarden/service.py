@@ -50,6 +50,7 @@ from guarden import (
     images,
     names,
     paths,
+    pins,
     previews,
     projects,
     publications,
@@ -3285,7 +3286,7 @@ def _gated_refusal(name: str, track_name: str) -> None:
         )
 
 
-def _remove_service(resolved, record, now: str) -> list[str]:
+def refuse_removal(resolved, record) -> None:
     if resolved.track.gated:
         _gated_refusal(resolved.name, resolved.track.name)
     if record.instances:
@@ -3296,6 +3297,9 @@ def _remove_service(resolved, record, now: str) -> list[str]:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
+
+def _remove_service(resolved, record, now: str) -> list[str]:
+    refuse_removal(resolved, record)
     volumes.refuse_planted(resolved.name, record)
     asides = volumes.replaced(resolved.name, record)
     printed = [f"removed {resolved.name}"]
@@ -3319,19 +3323,54 @@ def _remove_service(resolved, record, now: str) -> list[str]:
         servicetree.move(aside, target)
         printed.append(f"moved the replaced volume {aside.name} to {target}")
 
-    edges.release_urls(record, "")
-    users.destroy(resolved.name, record.uid)
-    _drop_admin_units(record.uid, printed)
-    printed += [
-        f"removed {path}" for path in units.drop_legacy_order(resolved.name, [])
-    ]
-    servicetree.remove(paths.service_tree(resolved.name))
-    _drop(paths.ETC_SERVICES / resolved.name)
-    _drop(paths.SHARED / resolved.name)
-    basicauth_mod.drop(resolved.name)
+    _drop_identity(record, printed)
     with conf.lock("registry"):
         registry.delete(resolved.name)
     printed.append("its snapper configurations are left for `soil storage` to remove")
+    return printed
+
+
+def _drop_identity(record, printed: list[str]) -> None:
+    """What a service has beside its volumes and its record. It can be run again after a
+    run that was cut off: the uid's own files go while the uid is still the service's."""
+    name = record.service
+    edges.release_urls(record, "")
+    if name in users.passwd_entries():
+        _drop_admin_units(record.uid, printed)
+        users.destroy(name, record.uid)
+    printed += [f"removed {path}" for path in units.drop_legacy_order(name, [])]
+    servicetree.remove(paths.service_tree(name))
+    _drop(paths.ETC_SERVICES / name)
+    _drop(paths.SHARED / name)
+    basicauth_mod.drop(name)
+
+
+def purge(resolved, record, asides: list[Path]) -> list[str]:
+    """Destroy a service, its data included. The caller holds its record.
+
+    The record goes last, so a purge that was cut off is finished by the next one. The
+    user goes after the volumes: without the user there is no volume left to destroy.
+    """
+    name = resolved.name
+    printed = [f"destroyed every volume of {name}"]
+    if name in users.passwd_entries():
+        owner = units.owner_of(record)
+        stop_units(name)
+        autostart(name, None, [])
+        for volume in record.volume_list():
+            if volume.kind == paths.STATE:
+                volumes.delete_config(name, volume.name, owner)
+            servicetree.remove(paths.volume(name, volume.kind, volume.name))
+        for aside in asides:
+            volumes.destroy(aside, owner)
+    _drop_identity(record, printed)
+    _drop(paths.creds(name))
+    for snapshot in pins.stored()[0]:
+        if snapshot.service == name:
+            pins.remove(snapshot)
+    with conf.lock("registry"):
+        registry.delete(name)
+    printed.append(f"purged {name}")
     return printed
 
 
