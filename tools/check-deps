@@ -33,7 +33,9 @@ def imported_roots(path: Path) -> set[str]:
 
 
 def is_sibling_module(module: str, path: Path) -> bool:
-    return (path.parent / f"{module}.py").is_file()
+    """Only beside a script: in a package a bare import of a sibling fails at runtime."""
+    folder = path.parent
+    return (folder / f"{module}.py").is_file() and not (folder / "__init__.py").exists()
 
 
 def python_files(root: Path) -> list[Path]:
