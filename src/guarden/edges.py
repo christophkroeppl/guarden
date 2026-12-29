@@ -694,7 +694,7 @@ def provision(consumer: str, provider: registry.Registry, container: str,
                 f"that starts {provider.service} creates them"
             )
         ]
-    _wait_ready(
+    late = _wait_ready(
         container_name,
         [*podman, "exec", container_name, "pg_isready", "-q", "-h", "127.0.0.1", "-p", str(port)],
     )
@@ -711,6 +711,13 @@ def provision(consumer: str, provider: registry.Registry, container: str,
             f"{errors.oneline(done.stderr.strip() or done.stdout.strip())}",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    if late:
+        return [
+            errors.warn(
+                f"{container_name} did not answer on port {port} in {READY_WAIT:.0f} s, so "
+                f"{consumer} cannot reach its database there; the role was created all the same"
+            )
+        ]
     return []
 
 
@@ -818,17 +825,21 @@ def _refuse_foreign(name: str, psql: list[str], role: str, databases: tuple[str,
 
 def _wait_ready(name: str, argv: list[str], *,
                 clock: Callable[[], float] = time.monotonic,
-                sleep: Callable[[float], None] = time.sleep) -> None:
+                sleep: Callable[[float], None] = time.sleep) -> bool:
     """Wait while `pg_isready` answers that the server is not up yet.
 
     On its first start the postgres image sets the cluster up with a server on the
     unix socket alone and stops it again, and what is asked of that one is cut off.
     So the port is what is waited for. Any other answer, and one that stays away for
-    `READY_WAIT` seconds, is left to the next question, which has the reason.
+    `READY_WAIT` seconds, is left to the next question, which has the reason. Whether
+    it stayed away.
     """
     deadline = clock() + READY_WAIT
-    while _ask(name, argv).returncode in NOT_READY and clock() < deadline:
+    while _ask(name, argv).returncode in NOT_READY:
+        if clock() >= deadline:
+            return True
         sleep(READY_POLL)
+    return False
 
 
 def _check_version(name: str, argv: list[str]) -> None:

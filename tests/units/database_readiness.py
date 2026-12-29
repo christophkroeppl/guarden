@@ -33,7 +33,8 @@ class ProvisionTest(unittest.TestCase):
                  name, argv, clock=lambda: now[0], sleep=sleep)), \
              mock.patch.object(edges, "_ask", side_effect=ask):
             try:
-                edges.provision("app", SimpleNamespace(service="pg"), "db", "secret", (), 5433)
+                self.warnings = edges.provision(
+                    "app", SimpleNamespace(service="pg"), "db", "secret", (), 5433)
                 failure = None
             except errors.GuardenError as exc:
                 failure = exc
@@ -42,6 +43,7 @@ class ProvisionTest(unittest.TestCase):
     def test_waits_for_the_port_before_it_asks_anything(self):
         asked, waited, failure = self.provision([2, 1, 0])
         self.assertIsNone(failure)
+        self.assertEqual(self.warnings, [])
         self.assertEqual(waited, 2 * edges.READY_POLL)
         tools = [next(word for word in argv if word in ("ps", "pg_isready", "psql"))
                  for argv in asked]
@@ -60,6 +62,13 @@ class ProvisionTest(unittest.TestCase):
         self.assertEqual(
             failure.message,
             "pg-db: postgres did not answer its version: psql: error: Connection refused")
+
+    def test_a_server_that_answers_only_inside_its_container_is_said(self):
+        _, waited, failure = self.provision([2])
+        self.assertIsNone(failure)
+        self.assertEqual(waited, edges.READY_WAIT)
+        self.assertEqual(len(self.warnings), 1)
+        self.assertIn("pg-db did not answer on port 5433 in 60 s", self.warnings[0])
 
 
 if __name__ == "__main__":
