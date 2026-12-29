@@ -1151,6 +1151,7 @@ def _choose_template() -> str | None:
 def _remove(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     return _removed(resolved, config, service.remove(resolved, config, _now()))
 
 
@@ -1229,6 +1230,9 @@ def _purge(args) -> int:
             f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
             f"the service's data, so purging one would destroy it"
         )
+    if registry.load(resolved.name) is None:
+        _removed(resolved, config, [])
+    lineage.take_back(resolved)
     shown = _purge_shown(resolved)
     try:
         answer = input(f"type {resolved.name} to destroy every volume of it: ")
@@ -2921,6 +2925,7 @@ def _module_remove(args) -> int:
     for entry in removed:
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
         try:
+            lineage.take_back(resolved)
             for line in service.remove(resolved, config, now):
                 sys.stdout.write(f"{line}\n")
             if resolved.track.gated:

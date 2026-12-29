@@ -626,7 +626,8 @@ class RecordLockTest(unittest.TestCase):
     def test_a_purge_and_an_ingest_do_not_share_the_tree(self):
         from guarden import weedr
 
-        resolved = SimpleNamespace(name=CONSUMER, ref=None, track=SimpleNamespace(gated=False))
+        resolved = SimpleNamespace(name=CONSUMER, ref=None, escaped_ref=None,
+                                   track=SimpleNamespace(gated=False))
         held = record(volumes={"data": registry.Volume(name="data", kind="state")})
         with mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(tracks={})), \
              mock.patch.object(weedr.names, "resolve", return_value=resolved), \

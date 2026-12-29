@@ -650,18 +650,22 @@ def purge(c):
         c.check(f"purge answered with {label} refused rc=2, volumes survive",
                 rc_a == 2 and "error:" in out_a + err_a and alive == 0,
                 f"rc={rc_a} {ev(out_a, err_a)}")
+    rc, out, err = c.vm.run(["python3", "-c", KILL_AFTER, "1", "service", "rollback", STG,
+                             "--to", snapshot_moment(c)], timeout=600)
+    c.must(rc == 137, f"the rollback before the purge was not killed: rc={rc} {ev(out, err)}")
     rc, out, err = scripted(STG + "\n")
     gone = all(c.vm.run(["test", "!", "-e", p], timeout=30)[0] == 0 for p in
                (vol_path(STG, "data"), vol_path(STG, "cache"), vol_path(STG, "chainstate"),
                 payload))
     rc_cfgs, cfgs, err_cfgs = c.vm.run(["snapper", "list-configs"], timeout=120)
     c.must(rc_cfgs == 0, f"snapper list-configs rc={rc_cfgs}: {ev(cfgs, err_cfgs)}")
-    left = [p for p in (f"{HOME}{STG}", f"/var/lib/guarden/registry/{STG}.toml",
+    left = [p for p in (f"{HOME}{STG}", f"/var/lib/guarden/cloning/{STG}",
+                        f"/var/lib/guarden/registry/{STG}.toml",
                         f"/etc/guarden/services/{STG}", f"/etc/guarden/creds/{STG}",
                         f"/var/lib/guarden/stakes/{pin}")
             if c.vm.run(["test", "!", "-e", p], timeout=30)[0] != 0]
     user = c.vm.run(["id", "-u", STG], timeout=30)[0]
-    c.check("purge leaves no tree, set-aside volume, record, grant, pin or user of the service",
+    c.check("purge after a killed rollback leaves no tree, clone, record, grant, pin or user",
             not left and user != 0, f"left={left} id_rc={user}")
     rc_sync, out_sync, err_sync = c.vm.run(["weedr", "pin", "sync"], timeout=300)
     c.check("pin sync after the purge: rc=0 and not a word about the service",

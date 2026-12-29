@@ -41,7 +41,8 @@ def record_with(*names):
 class PurgeTest(unittest.TestCase):
     def run_purge(self, answer, *, held_records=None, gated=False, tty=True):
         resolved = SimpleNamespace(
-            name=NAME, ref=None, track=SimpleNamespace(gated=gated, name="production"))
+            name=NAME, ref=None, escaped_ref=None,
+            track=SimpleNamespace(gated=gated, name="production"))
         held = []
 
         @contextlib.contextmanager
@@ -65,7 +66,7 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(weedr.names, "resolve", return_value=resolved), \
              mock.patch.object(
                  weedr.registry, "load",
-                 side_effect=lambda name: records.pop(0) if len(records) > 1 else records[0]), \
+                 side_effect=lambda name: records[-1 if at_prompt else 0]), \
              mock.patch.object(weedr.sys, "stdin", stdin), \
              mock.patch.object(weedr.conf, "lock", lock), \
              mock.patch.object(weedr.volumes, "refuse_planted"), \
@@ -136,7 +137,6 @@ class PurgeTest(unittest.TestCase):
         self.assertIn("changed", error.message)
         deleted.assert_not_called()
 
-
     def test_a_service_with_instances_is_not_purged(self):
         record = record_with("data")
         record.instances["x"] = registry.Instance(ref="x", escaped_ref="x", created="")
@@ -146,6 +146,23 @@ class PurgeTest(unittest.TestCase):
         self.assertIn("still has instances (x)", error.message)
         deleted.assert_not_called()
         self.assertEqual(at_prompt, [])
+
+    def test_a_purge_cut_off_after_the_record_still_takes_the_rules_and_routes(self):
+        with mock.patch.object(weedr, "_removed") as removed:
+            rc, error, deleted, _at, _out, _gate = self.run_purge(NAME, held_records=[None])
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing to destroy", error.message)
+        removed.assert_called_once()
+        deleted.assert_not_called()
+
+    def test_volumes_whose_user_is_gone_are_not_destroyed_by_the_way(self):
+        with mock.patch.object(users, "passwd_entries", return_value={}), \
+             mock.patch.object(servicetree, "is_directory", return_value=True), \
+             mock.patch.object(service, "_drop_identity") as dropped, \
+             self.assertRaises(errors.GuardenError) as caught:
+            service.purge(SimpleNamespace(name=NAME), record_with("data"), [])
+        self.assertIn("no passwd entry", caught.exception.message)
+        dropped.assert_not_called()
 
 
 class PinSyncTest(unittest.TestCase):

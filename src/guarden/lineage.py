@@ -767,6 +767,7 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
     refusal an operator can only lift by conceding, in their own judgement, that
     rolling back production is the wrong next action.
     """
+    take_back(resolved)
     if resolved.track.kind == "instance":
         raise errors.GuardenError(
             f"{_label(resolved)} is on the instance track {resolved.track.name!r}, and the "

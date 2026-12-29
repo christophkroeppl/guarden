@@ -3374,6 +3374,7 @@ def _drop_identity(record, printed: list[str]) -> None:
         users.destroy(name, record.uid)
     printed += [f"removed {path}" for path in units.drop_legacy_order(name, [])]
     servicetree.remove(paths.service_tree(name))
+    volumes.discard(paths.CLONING / name)
     _drop(paths.ETC_SERVICES / name)
     _drop(paths.SHARED / name)
     basicauth_mod.drop(name)
@@ -3383,11 +3384,16 @@ def purge(resolved, record, asides: list[Path]) -> list[str]:
     """Destroy a service, its data included. The caller holds its record.
 
     The record goes last, so a purge that was cut off is finished by the next one. The
-    user goes after the volumes: without the user there is no volume left to destroy.
+    user goes after the volumes, so volumes without a user are refused: something else
+    took the user, and the snapshots in them cannot be deleted without the owner.
     """
     name = resolved.name
     printed = [f"destroyed every volume of {name}"]
-    if name in users.passwd_entries():
+    left = asides or any(
+        servicetree.is_directory(paths.volume(name, volume.kind, volume.name))
+        for volume in record.volume_list()
+    )
+    if left or name in users.passwd_entries():
         owner = units.owner_of(record)
         stop_units(name)
         autostart(name, None, [])
