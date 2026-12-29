@@ -460,6 +460,7 @@ def own_tree(target, owner: tuple[int, int]) -> list[str]:
 
 
 def remap_tree(target, source_name: str, target_name: str) -> int:
+    """A clone's files given from the source's ids to the target's, snapper's own left out."""
     if source_name == target_name:
         return 0
     mapper = users.owner_map(source_name, target_name)

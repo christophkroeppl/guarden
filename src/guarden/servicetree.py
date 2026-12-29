@@ -132,32 +132,28 @@ def own_tree(
 @_one_line
 def remap_tree(
     path: Path,
-    mapper: Callable[[int, int], tuple[int, int, bool]],
+    mapper: Callable[[int, int], Owner | None],
     skip: Skip | None = None,
 ) -> int:
+    """Every entry under a directory given the owner `mapper` answers for its own.
+
+    An entry it has no answer for stays as it is, and the number of those is
+    returned. Changing an owner clears setuid and setgid, so the mode is set again.
+    """
     with _parent(path) as (parent, name):
         top = _open_directory(parent, name, path)
     with _closing(top):
-        top_dev = os.fstat(top).st_dev
-
-        def other_subvolume(entry: _Entry) -> bool:
-            return stat.S_ISDIR(entry.info.st_mode) and (
-                entry.info.st_dev != top_dev or entry.info.st_ino == 256
-            )
-
         seen: set[tuple[int, int]] = set()
         unmapped = 0
-        for entry in _walk(top, path, skip, other_subvolume):
+        for entry in _walk(top, path, skip):
             if _shared(entry.info):
                 key = (entry.info.st_dev, entry.info.st_ino)
                 if key in seen:
                     continue
                 seen.add(key)
-            new_uid, new_gid, complete = mapper(entry.info.st_uid, entry.info.st_gid)
-            if not complete:
+            owner = mapper(entry.info.st_uid, entry.info.st_gid)
+            if owner is None:
                 unmapped += 1
-            owner = (new_uid, new_gid)
-            if owner == (entry.info.st_uid, entry.info.st_gid):
                 continue
             if stat.S_ISLNK(entry.info.st_mode):
                 _give_link(entry.parent, entry.name, owner)
@@ -166,7 +162,9 @@ def remap_tree(
                 info = os.fstat(held)
                 if stat.S_ISLNK(info.st_mode):
                     raise _planted(entry.path)
-                _give_mapped(held, owner, stat.S_IMODE(entry.info.st_mode))
+                if os.geteuid() == 0:
+                    os.chown(_held(held), *owner)
+                    os.chmod(_held(held), stat.S_IMODE(info.st_mode))
         return unmapped
 
 
@@ -523,12 +521,7 @@ def _open_file(parent: int, name: str, path: Path) -> int | None:
     return None
 
 
-def _walk(
-    top: int,
-    path: Path,
-    skip: Skip | None,
-    block: Callable[[_Entry], bool] | None = None,
-) -> Iterator[_Entry]:
+def _walk(top: int, path: Path, skip: Skip | None) -> Iterator[_Entry]:
     """Every entry under a held directory, a directory before what is in it.
 
     An entry that goes while the walk runs is passed over.
@@ -550,8 +543,6 @@ def _walk(
             if skip is not None and skip(relative):
                 continue
             entry = _Entry(shown / name, relative, handle, name, info)
-            if block is not None and block(entry):
-                continue
             yield entry
             if not is_dir:
                 continue
@@ -646,19 +637,6 @@ def _give(handle: int, owner: Owner, mode: int | None) -> bool:
         os.chmod(_held(handle), mode)
         changed = True
     return changed
-
-
-def _give_mapped(handle: int, owner: Owner, mode: int) -> None:
-    if os.geteuid() != 0:
-        return
-    held = _held(handle)
-    caps = None
-    with suppress(OSError):
-        caps = os.getxattr(held, "security.capability")
-    os.chown(held, *owner)
-    os.chmod(held, mode)
-    if caps:
-        os.setxattr(held, "security.capability", caps)
 
 
 def _give_link(parent: int, name: str, owner: Owner) -> None:

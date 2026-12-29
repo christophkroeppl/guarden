@@ -152,16 +152,18 @@ def snapshot_all(now: str) -> tuple[list[str], bool]:
     lines: list[str] = []
     failed = False
     for name in registry.names():
-        with conf.lock(f"record-{name}"):
-            record = registry.load(name)
-            if record is None:
-                continue
-            try:
-                snapshot(record, now, lines)
-            except errors.GuardenError as exc:
-                failed = True
-                sys.stderr.write(f"error: {exc.message}\n")
-            _save(record)
+        try:
+            with conf.lock(f"record-{name}"):
+                record = registry.load(name)
+                if record is None:
+                    continue
+                try:
+                    snapshot(record, now, lines)
+                finally:
+                    _save(record)
+        except errors.GuardenError as exc:
+            failed = True
+            sys.stderr.write(f"error: {exc.message}\n")
     return lines, failed
 
 
@@ -560,19 +562,19 @@ def _clone(entry: Plan, place: Path, owner: tuple[int, int], target_name: str) -
     empty one made here is the volume the operator has to move the data into.
     """
     volumes.clone(entry.source_service, entry.volume, entry.number, place, owner)
+    unknown = volumes.remap_tree(place, entry.source_service, target_name)
     snapshots = place / paths.SNAPSHOTS
     servicetree.remove(snapshots)
     servicetree.create_subvolume(snapshots, (0, 0), snapper.SNAPSHOTS_MODE)
     payload = place / paths.DATA
     servicetree.make_directory(payload, owner)
     volumes.own(payload, owner)
-    unmapped = volumes.remap_tree(payload, entry.source_service, target_name)
-    if unmapped:
+    if unknown:
         return [
             errors.warn(
-                f"{unmapped} entries in the clone of {entry.source_service}:{entry.volume} "
-                f"were not owned by {entry.source_service} or its subuid range, so they keep "
-                f"their owner in {target_name}"
+                f"{unknown} entries in the clone of {entry.source_service}:{entry.volume} "
+                f"have an owner or group that is not {entry.source_service}'s, so {target_name} "
+                f"gets them with the owner they had"
             )
         ]
     return []

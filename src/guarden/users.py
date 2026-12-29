@@ -141,8 +141,8 @@ def _ranges_of(name: str, uid: int, path: Path) -> list[tuple[int, int]]:
     return [(first, count) for user, first, count in _subid_ranges(path) if user in itself]
 
 
-def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int, bool]]:
-    """Answer `(uid, gid, known)` for a file that moves from one service to another.
+def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int] | None]:
+    """The owner a file of one service gets in another; `None` when an id is not the source's.
 
     An id inside the source's range goes to the same place in the target's. A
     service with several ranges gets no answer for them: how they line up inside
@@ -151,25 +151,25 @@ def owner_map(source: str, target: str) -> Callable[[int, int], tuple[int, int, 
     source_uid, source_gid = service_owner(source)
     target_uid, target_gid = service_owner(target)
 
-    def pair(path: Path) -> tuple[tuple[int, int], tuple[int, int]] | None:
+    def mapping(path: Path, own: int, new_own: int) -> Callable[[int], int | None]:
         old, new = _ranges_of(source, source_uid, path), _ranges_of(target, target_uid, path)
-        return (old[0], new[0]) if len(old) == len(new) == 1 else None
+        one_each = len(old) == len(new) == 1
 
-    subuids, subgids = pair(paths.SUBUID), pair(paths.SUBGID)
+        def one(value: int) -> int | None:
+            if value == own:
+                return new_own
+            if one_each and 0 <= value - old[0][0] < min(old[0][1], new[0][1]):
+                return new[0][0] + value - old[0][0]
+            return None
 
-    def one(value, own, new_own, spans):
-        if value == own:
-            return new_own, True
-        if spans is not None:
-            (first, count), (new_first, new_count) = spans
-            if 0 <= value - first < min(count, new_count):
-                return new_first + value - first, True
-        return value, False
+        return one
 
-    def mapper(uid: int, gid: int) -> tuple[int, int, bool]:
-        new_uid, uid_known = one(uid, source_uid, target_uid, subuids)
-        new_gid, gid_known = one(gid, source_gid, target_gid, subgids)
-        return new_uid, new_gid, uid_known and gid_known
+    new_uid = mapping(paths.SUBUID, source_uid, target_uid)
+    new_gid = mapping(paths.SUBGID, source_gid, target_gid)
+
+    def mapper(uid: int, gid: int) -> tuple[int, int] | None:
+        owner = new_uid(uid), new_gid(gid)
+        return None if None in owner else owner
 
     return mapper
 

@@ -7,7 +7,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, lineage, paths, pins, registry, servicetree, users, weedr
+from guarden import errors, lineage, paths, pins, registry, servicetree, users, volumes, weedr
 from guarden import snapshotid as ids
 
 NAME = "app-staging"
@@ -146,24 +146,25 @@ class OwnerMapTest(unittest.TestCase):
 
     def test_service_ids_and_subid_offsets_map(self):
         mapped = self.mapper()
-        self.assertEqual(mapped(100, 100), (200, 200, True))
-        self.assertEqual(mapped(100042, 300042), (200042, 400042, True))
+        self.assertEqual(mapped(100, 100), (200, 200))
+        self.assertEqual(mapped(100042, 300042), (200042, 400042))
 
-    def test_anything_else_stays_and_is_incomplete(self):
+    def test_an_owner_that_is_not_the_sources_has_no_answer(self):
         mapped = self.mapper()
-        self.assertEqual(mapped(100, 9999), (200, 9999, False))
-        self.assertEqual(mapped(7, 8), (7, 8, False))
-        self.assertEqual(mapped(200042, 400042), (200042, 400042, False))
+        for owner in ((100, 9999), (9999, 100), (7, 8), (200042, 400042)):
+            with self.subTest(owner=owner):
+                self.assertIsNone(mapped(*owner))
 
     def test_a_line_may_name_the_service_by_uid(self):
         mapped = self.mapper("100:100000:65536\n200:200000:65536\n")
-        self.assertEqual(mapped(100042, 100), (200042, 200, True))
+        self.assertEqual(mapped(100042, 100), (200042, 200))
 
     def test_several_ranges_are_not_guessed(self):
         mapped = self.mapper("src-staging:100000:65536\nsrc-staging:500000:65536\n"
                              "tgt-staging:200000:65536\n")
-        self.assertEqual(mapped(100, 100), (200, 200, True))
-        self.assertEqual(mapped(500042, 100), (500042, 200, False))
+        self.assertEqual(mapped(100, 100), (200, 200))
+        self.assertIsNone(mapped(100042, 100))
+        self.assertIsNone(mapped(500042, 100))
 
 
 class RemapTreeTest(unittest.TestCase):
@@ -178,59 +179,46 @@ class RemapTreeTest(unittest.TestCase):
         patched.start()
         self.addCleanup(patched.stop)
 
-    def test_hard_links_map_once_links_do_not_follow_and_modes_ride_along(self):
-        source = self.vol / "data" / "file"
-        source.write_text("x")
-        os.chmod(source, 0o4755)
-        os.link(source, self.vol / "data" / "again")
-        (self.vol / "data" / "link").symlink_to("file")
+    def test_every_entry_but_snappers_own_is_mapped_once(self):
+        data = self.vol / "data"
+        (data / "file").write_text("x")
+        os.chmod(data / "file", 0o4755)
+        os.link(data / "file", data / "again")
+        (data / "link").symlink_to("file")
+        (data / ".snapshots").mkdir()
+        (data / ".snapshots" / "the services own").write_text("x")
+        (self.vol / "beside the payload").write_text("x")
         (self.vol / ".snapshots").mkdir()
-        (self.vol / ".snapshots" / "hidden").write_text("x")
+        (self.vol / ".snapshots" / "snappers").write_text("x")
+        names = {path.lstat().st_ino: path.name for path in sorted(self.vol.rglob("*"))}
+        owners, modes = [], {}
 
-        owned = (source.stat().st_uid, source.stat().st_gid)
+        def chown(path, uid, gid, **how):
+            info = os.stat(path, **how)
+            owners.append((names[info.st_ino], uid, gid))
 
-        def mapper(uid, gid):
-            if (uid, gid) == owned:
-                return 200, 200, True
-            return uid, gid, False
-
-        mapped, linked = [], []
-        with mock.patch.object(
-                servicetree, "_give_mapped",
-                side_effect=lambda fd, owner, mode: mapped.append((owner, mode))), \
-             mock.patch.object(
-                servicetree, "_give_link",
-                side_effect=lambda parent, name, owner: linked.append(owner)):
-            def skip(rel):
-                return rel.parts[:1] == (".snapshots",)
-            unmapped = servicetree.remap_tree(self.vol, mapper, skip=skip)
-        files = [(owner, mode) for owner, mode in mapped if mode == 0o4755]
-        self.assertEqual(len(files), 1, mapped)
-        self.assertEqual(files[0][0], (200, 200))
-        self.assertEqual(linked, [(200, 200)])
-        self.assertEqual(unmapped, 0)
-
-    def test_chown_clears_then_mode_and_capabilities_are_put_back(self):
-        path = self.root / "entry"
-        path.write_text("x")
-        calls = []
-        handle = os.open(path, os.O_RDONLY)
-        self.addCleanup(os.close, handle)
-        def note(name):
-            return lambda *a: calls.append((name, a))
+        def chmod(path, mode):
+            modes[names[os.stat(path).st_ino]] = mode
 
         with mock.patch.object(servicetree.os, "geteuid", return_value=0), \
-             mock.patch.object(
-                 servicetree.os, "getxattr", return_value=b"caps") as getxattr, \
-             mock.patch.object(servicetree.os, "chown", side_effect=note("chown")), \
-             mock.patch.object(servicetree.os, "chmod", side_effect=note("chmod")), \
-             mock.patch.object(
-                 servicetree.os, "setxattr", side_effect=note("setxattr")):
-            servicetree._give_mapped(handle, (200, 200), 0o4755)
-        self.assertEqual([name for name, _args in calls], ["chown", "chmod", "setxattr"])
-        self.assertEqual(calls[1][1][1], 0o4755)
-        self.assertEqual(calls[2][1][1], "security.capability")
-        self.assertTrue(getxattr.called)
+             mock.patch.object(servicetree.os, "chown", side_effect=chown), \
+             mock.patch.object(servicetree.os, "chmod", side_effect=chmod), \
+             mock.patch.object(volumes.users, "owner_map",
+                               return_value=lambda uid, gid: (200, 201)):
+            self.assertEqual(volumes.remap_tree(self.vol, "src-staging", "tgt-staging"), 0)
+        self.assertEqual(sorted(owners), [
+            (name, 200, 201) for name in
+            sorted([".snapshots", "beside the payload", "data", "file", "link",
+                    "the services own"])])
+        self.assertEqual(modes["file"], 0o4755)
+
+    def test_an_unknown_owner_stays_and_is_counted(self):
+        (self.vol / "data" / "file").write_text("x")
+        with mock.patch.object(servicetree.os, "geteuid", return_value=0), \
+             mock.patch.object(servicetree.os, "chown") as chown, \
+             mock.patch.object(volumes.users, "owner_map", return_value=lambda uid, gid: None):
+            self.assertEqual(volumes.remap_tree(self.vol, "src-staging", "tgt-staging"), 2)
+        chown.assert_not_called()
 
 
 class SnapshotAllTest(unittest.TestCase):
@@ -241,6 +229,11 @@ class SnapshotAllTest(unittest.TestCase):
             "b-staging": SimpleNamespace(service="b-staging", volumes={}),
         }
         saved = []
+
+        def load(name):
+            if name not in records:
+                raise errors.GuardenError(f"{name} is not valid", errors.HOST_NOT_AS_ASSUMED)
+            return records[name]
 
         def snapshot(record, now, into=None):
             if record.service == "a-staging":
@@ -256,8 +249,8 @@ class SnapshotAllTest(unittest.TestCase):
             yield
 
         err = io.StringIO()
-        with mock.patch.object(lineage.registry, "names", return_value=list(records)), \
-             mock.patch.object(lineage.registry, "load", side_effect=lambda name: records[name]), \
+        with mock.patch.object(lineage.registry, "names", return_value=["a-broken", *records]), \
+             mock.patch.object(lineage.registry, "load", side_effect=load), \
              mock.patch.object(lineage.conf, "lock", lock), \
              mock.patch.object(lineage, "snapshot", side_effect=snapshot), \
              mock.patch.object(
@@ -270,8 +263,9 @@ class SnapshotAllTest(unittest.TestCase):
         self.assertEqual(records["a-staging"].volumes["data"].snapshots, 7)
         self.assertIn("snapshotted b-staging:data@3", lines)
         error_lines = [line for line in err.getvalue().splitlines() if line.startswith("error:")]
-        self.assertEqual(len(error_lines), 1, err.getvalue())
-        self.assertIn("a-staging", error_lines[0])
+        self.assertEqual(len(error_lines), 2, err.getvalue())
+        self.assertIn("a-broken", error_lines[0])
+        self.assertIn("a-staging", error_lines[1])
 
 
 class PinsTest(unittest.TestCase):
@@ -308,7 +302,11 @@ class PinsTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError) as caught:
                     pins.write(snapshot, "note")
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
-                self.assertFalse(pins.write_new(snapshot, "note"))
+                with self.assertRaises(errors.GuardenError):
+                    pins.write_new(snapshot, "note")
+                (stakes / "app-staging:data@4").mkdir()
+                self.assertEqual(pins.stored(), ({}, []))
+                self.assertIsNone(pins.note_of(snapshot))
             self.assertEqual(other.read_text(), "kept")
             self.assertEqual(other.stat().st_mode & 0o777, 0o600)
 
