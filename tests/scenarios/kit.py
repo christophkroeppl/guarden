@@ -73,33 +73,6 @@ chmod 0640 /etc/guarden/guarden.toml
 install -D -m 0644 /home/ubuntu/guarden/src/guarden/templates/podlet.release \\
   /etc/guarden/podlet.release
 """
-SSHD_OPERATOR = """set -e
-cat > /etc/ssh/sshd_config.d/60-guarden-poke.conf <<'EOF'
-Match User hose
-    AuthorizedKeysFile /etc/ssh/authorized_keys.d/%u
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    AllowTcpForwarding no
-    X11Forwarding no
-    PermitTTY no
-EOF
-cat > /usr/local/sbin/guarden-hose-shell <<'EOS'
-#!/bin/sh
-[ -n "$2" ] || exit 1
-printf '%s' "$2" | grep -Eq '^/usr/lib/guarden/bin/hose --project [a-z0-9-]+$' || exit 1
-exec /bin/sh -c "$2"
-EOS
-chmod 0755 /usr/local/sbin/guarden-hose-shell
-install -d -m 0755 /run/sshd
-sshd -t
-usermod --shell /usr/local/sbin/guarden-hose-shell hose
-rm -f /etc/systemd/system/ssh.socket.d/60-guarden-poke.conf
-systemctl unmask ssh.socket 2>/dev/null || true
-systemctl daemon-reload
-systemctl restart ssh.socket
-"""
-
-
 def ev(*parts):
     def clip(p):
         p = p.strip()
@@ -312,17 +285,6 @@ def operator_sshd(c):
         got = c.wait_for(listen, timeout=120)
         c.must(got, f"sshd never listened on 22; last listeners: {ev(seen[-1] if seen else '')}")
 
-    wait22()
-    rc, out, err = ssh_hose(c, "check")
-    symptom18 = rc != 0 and ("Permission denied" in err or "not available" in out + err)
-    c.check("ssh poke works out of the box (#18)", rc == 0, ev(out, err),
-            defect="#18: hose shell is nologin and sshd has no Match User hose block, so the "
-                   "forced command never runs; operator sshd config + hose shell below"
-            if symptom18 else None)
-    if rc == 0:
-        return
-    rc, out, err = c.vm.run(SSHD_OPERATOR, timeout=180)
-    c.must(rc == 0, f"operator sshd/hose config rc={rc}: {ev(out, err)}")
     wait22()
     rc, out, err = ssh_hose(c, "check")
     c.must(rc == 0, f"ssh hose check rc={rc}: {ev(out, err)}")

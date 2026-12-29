@@ -3,6 +3,7 @@ import hashlib
 import json
 import re
 import time
+from pathlib import Path
 
 import kit
 from kit import HOST_TOML, cat, ev, local_run, poke, reg, tree, wait_body
@@ -16,13 +17,37 @@ S = {"n": 0}
 
 def serve(port):
     return ("#!/bin/sh\n"
+            "cat > /tmp/handle.sh <<'EOS'\n"
+            "#!/bin/sh\n"
+            ": > /tmp/last-request.txt\n"
+            "cr=$(printf '\\r')\n"
+            "while IFS= read -r line; do\n"
+            "  printf '%s\\n' \"$line\" >> /tmp/last-request.txt\n"
+            "  [ \"$line\" = \"\" ] || [ \"$line\" = \"$cr\" ] && break\n"
+            "done\n"
+            "user=$(sed -n 's/^[Rr]emote-[Uu]ser:[[:space:]]*//p' /tmp/last-request.txt "
+            "| head -n 1 | tr -d '\\r')\n"
+            "[ -e /data/marker ] || printf '%s\\n' \"$(cat /srv/version.txt)\" > /data/marker\n"
+            "[ -e /bulk/bulkmarker ] || printf 'bulk-%s\\n' \"$(cat /srv/version.txt)\" "
+            "> /bulk/bulkmarker\n"
+            "printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n"
+            "Connection: close\\r\\n\\r\\n'\n"
+            "printf 'version=%s\\nmarker=%s\\nbulk=%s\\nremote-user=%s\\n' "
+            "\"$(cat /srv/version.txt)\" \"$(cat /data/marker)\" "
+            "\"$(cat /bulk/bulkmarker)\" \"$user\"\n"
+            "EOS\n"
+            "chmod +x /tmp/handle.sh\n"
+            "if nc -h 2>&1 | grep -q -- '-e'; then\n"
+            f"  while true; do nc -l -p {port} -e /tmp/handle.sh; done\n"
+            "else\n"
             "[ -e /data/marker ] || printf '%s\\n' \"$(cat /srv/version.txt)\" > /data/marker\n"
             "[ -e /bulk/bulkmarker ] || printf 'bulk-%s\\n' \"$(cat /srv/version.txt)\" "
             "> /bulk/bulkmarker\n"
             f"while true; do {{ printf 'HTTP/1.1 200 OK\\r\\nContent-Type: text/plain\\r\\n"
             "Connection: close\\r\\n\\r\\n'; printf 'version=%s\\nmarker=%s\\nbulk=%s\\n' "
             "\"$(cat /srv/version.txt)\" \"$(cat /data/marker)\" \"$(cat /bulk/bulkmarker)\"; "
-            f"}} | nc -l -p {port}; done\n")
+            f"}} | nc -l -p {port} > /tmp/last-request.txt; done\n"
+            "fi\n")
 
 
 def app_tree(project, version, port=8080, routes=(), firewall=(), ports=True, extra=""):
@@ -369,9 +394,18 @@ def tunnel(c):
     rc2, out2, err2 = c.vm.run(["timeout", "4", "runuser", "-u", TUN, "--", "curl", "-sk",
                                 "--resolve", "staging.tun:443:127.0.0.1",
                                 "https://staging.tun/"], timeout=60)
-    c.check("connector uid dials warpsecure to app 200; non-connector uid refused",
-            rc == 0 and "version=vtun1" in out and rc2 != 0,
-            f"rc={rc}/{rc2} {ev(out, err, out2, err2)}")
+    websecure_pub = pubs(c, EDGE)["websecure"]
+    rc3, out3, err3 = c.vm.run(["timeout", "4", "runuser", "-u", "cloudflared-production",
+                                "--", "curl", "-s", "-m", "5",
+                                f"http://127.0.0.1:{tunpub}/"], timeout=60)
+    rc4, out4, err4 = c.vm.run(
+        ["timeout", "4", "runuser", "-u", "cloudflared-production", "--", "curl", "-sk",
+         "-m", "5", "--resolve", f"staging.tun:{websecure_pub}:127.0.0.1",
+         f"https://staging.tun:{websecure_pub}/"], timeout=60)
+    c.check("connector uid dials warpsecure to app 200, app and websecure publications "
+            "directly both fail; non-connector uid refused",
+            rc == 0 and "version=vtun1" in out and rc2 != 0 and rc3 != 0 and rc4 != 0,
+            f"rc={rc}/{rc2}/{rc3}/{rc4} {ev(out, err, out2, err2, out3, err3, out4, err4)}")
     def fence_parts(text):
         lines = text.splitlines()
         begin = next((i for i, ln in enumerate(lines) if ln.startswith("# BEGIN guarden")), None)
@@ -417,6 +451,34 @@ def tunnel(c):
             and "alice@example.com" in pol.get("include_emails", []), f"{ev(out, err)} {pol}")
     if issued:
         R(c, ["weedr", "share", "revoke", issued.group(1)], "share revoke", timeout=120)
+    R(c, ["weedr", "share", "reconcile"], "share reconcile after revoke", timeout=300)
+    proj_after = cat(c, "/var/lib/guarden/share/projection.json")
+    c.check("revoked share address gone from projection after reconcile",
+            "alice@example.com" not in proj_after and "staging.tun" not in proj_after,
+            ev(proj_after))
+    rc, out, err = c.vm.run(["weedr", "share", "issue", TUN, "bob@example.com", "--until",
+                             "1s"], timeout=120)
+    c.must(rc == 0, f"1s share issue rc={rc}: {ev(out, err)}")
+    time.sleep(2)
+    R(c, ["weedr", "share", "reconcile"], "share reconcile after 1s grant expiry", timeout=300)
+    proj_after = cat(c, "/var/lib/guarden/share/projection.json")
+    c.check("expired 1s share address gone from projection after reconcile",
+            "bob@example.com" not in proj_after, ev(proj_after))
+    rc, out, err = c.vm.run(["weedr", "share", "issue", TUN, "carol@example.com", "--until",
+                             "2d"], timeout=120)
+    issued2 = re.search(r"issued ([0-9a-f]+)", out)
+    c.must(rc == 0 and issued2, f"2d share issue rc={rc}: {ev(out, err)}")
+    R(c, ["weedr", "share", "reconcile"], "share reconcile with live grant", timeout=300)
+    proj_before = cat(c, "/var/lib/guarden/share/projection.json")
+    record_path = f"/var/lib/guarden/share/{issued2.group(1)}.toml"
+    R(c, ["truncate", "-s", "0", record_path], "truncate issuance record", timeout=60)
+    rc, out, err = c.vm.run(["weedr", "share", "reconcile"], timeout=300)
+    c.check("unreadable issuance record: reconcile rc=1, projection byte-identical",
+            rc == 1 and "issuance" in out + err
+            and cat(c, "/var/lib/guarden/share/projection.json") == proj_before,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["rm", "-f", record_path], "remove truncated issuance record", timeout=60)
+    R(c, ["weedr", "share", "reconcile"], "share reconcile after record cleanup", timeout=300)
     guard_after = guard()
     guard_diff = ([f"+{ln}" for ln in guard_after.splitlines()
                    if ln not in ssh_before.splitlines()]
@@ -427,6 +489,30 @@ def tunnel(c):
     slice_text = cat(c, f"/var/lib/guarden/shared/{SHOP}/routes.toml")
     c.check("edge app keeps edge posture after tunnel promotion beside it",
             'destination = "edge"' in slice_text, ev(slice_text))
+    shop_reg = cat(c, f"/var/lib/guarden/registry/{SHOP}.toml")
+    rc, out, err = c.vm.run(["weedr", "expose", "set", SHOP, "public"], timeout=120)
+    c.check("expose staging service public refused rc=2 naming gated, record unchanged",
+            rc == 2 and "gated" in out + err
+            and cat(c, f"/var/lib/guarden/registry/{SHOP}.toml") == shop_reg,
+            f"rc={rc} {ev(out, err)}")
+    edge_uid = c.vm.run(["id", "-u", EDGE], timeout=30)[1].strip()
+    R(c, ["weedr", "expose", "set", TUN, "loopback"], "expose tunnel service loopback",
+      timeout=300)
+    roots_sync(c, "roots sync after loopback demotion")
+    tconf_after = cat(c, "/var/lib/guarden/tunnel/config.yml")
+    edge_file_gone = c.vm.run(
+        ["test", "!", "-e", f"/var/lib/guarden/edge/dynamic/{TUN}.yml"], timeout=30)[0] == 0
+    svc_conf = cat(c, f"/etc/guarden/firewall/services/{TUN}.conf")
+    accept_gone = (f"uid-owner {edge_uid} daddr 127.0.0.1 proto tcp dport {tunpub}"
+                   not in svc_conf)
+    code_after = c.wait_for(lambda: client_code(c, "staging.tun") == "404" and "404",
+                            timeout=120)
+    c.check("loopback demotion+sync removes tunnel ingress row, edge file and edge "
+            "accept; host answers 404",
+            'hostname: "staging.tun"' not in tconf_after and edge_file_gone
+            and accept_gone and code_after == "404",
+            f"edge_file_gone={edge_file_gone} accept_gone={accept_gone} "
+            f"code={code_after} {ev(tconf_after, svc_conf)}")
 
 
 def auth(c):
@@ -459,10 +545,7 @@ def auth(c):
     ok = c.wait_for(new_works, timeout=90)
     old_code = client_code(c, "staging.web", creds=f"{SHOP}:{pw}")
     c.check("rotated login works at edge",
-            bool(ok), f"new_code={seen_new.get('code')} old_code={old_code}",
-            defect="rotated basic-auth login is rejected at the edge although blob and "
-                   "htpasswd entry agree on the new value (see report)"
-            if not ok else None)
+            bool(ok), f"new_code={seen_new.get('code')} old_code={old_code}")
     c.check("old login refused after rotation", old_code == "401",
             f"old_code={old_code}")
     R(c, ["weedr", "basicauth", "off", SHOP], "basicauth off", timeout=120)
@@ -500,6 +583,69 @@ def auth(c):
             and "authelia-production" in authfile and "/api/authz/forward-auth" in authfile
             and code in ("302", "401") and "version=" not in body,
             f"count={dyn.count('- guarden-forward-auth')} code={code} {ev(authfile, body)}")
+    edge_pw = decrypt(c, "authelia-production")
+
+    def firstfactor(password, jar=None):
+        argv = ["curl", "-sk", "-m", "12", "-u", f"authelia-production:{edge_pw}",
+                "--resolve", f"authelia.example.com:443:{c.vm.addr}",
+                "-H", "Content-Type: application/json", "-w", "\nCODE:%{http_code}",
+                "-o", "/dev/null", "-d",
+                json.dumps({"username": "guarden", "password": password,
+                            "keepMeLoggedIn": False}),
+                "https://authelia.example.com/api/firstfactor"]
+        if jar:
+            argv[1:1] = ["-c", jar]
+        rc, out, err = local_run(argv, timeout=60)
+        return out.rpartition("\nCODE:")[2].strip(), f"rc={rc} {ev(out, err)}"
+
+    wrong_code, wrong_ev = firstfactor("wrong-password")
+    c.check("authelia firstfactor wrong password answers 401", wrong_code == "401",
+            f"code={wrong_code} {wrong_ev}")
+    jar_path = str(c.vm.workdir / "authelia-cookies.txt")
+
+    def login():
+        code_try, _ = firstfactor("authelia-pw-s4", jar_path)
+        return code_try if code_try == "200" else None
+
+    ok_code = c.wait_for(login, timeout=90)
+    jar_text = Path(jar_path).read_text() if Path(jar_path).exists() else ""
+    c.check("authelia firstfactor right password answers 200 with session cookie",
+            ok_code == "200" and "authelia_session" in jar_text,
+            f"code={ok_code} jar_has_session={'authelia_session' in jar_text}")
+    rc, out, err = local_run(
+        ["curl", "-sk", "-m", "12", "-H", "Remote-User: spoofed-d1-user", "--resolve",
+         f"staging.web.example.com:443:{c.vm.addr}", "-w", "\nCODE:%{http_code}",
+         "https://staging.web.example.com/"], timeout=60)
+    spoof_code = out.rpartition("\nCODE:")[2].strip()
+    _, last_req, _ = kit.podman_as(c, PROT, "exec", f"{PROT}-web", "cat",
+                                   "/tmp/last-request.txt")
+    c.check("client-sent Remote-User without session does not reach the app",
+            spoof_code in ("302", "401") and "spoofed-d1-user" not in last_req
+            and "version=" not in out,
+            f"code={spoof_code} {ev(out, err, last_req)}")
+    def session_body():
+        _, body_try, _ = local_run(
+            ["curl", "-sk", "-m", "12", "-b", jar_path, "--resolve",
+             f"staging.web.example.com:443:{c.vm.addr}", "-w", "\nCODE:%{http_code}",
+             "https://staging.web.example.com/"], timeout=60)
+        return body_try if "remote-user=guarden" in body_try else None
+
+    seen_body = c.wait_for(session_body, timeout=60)
+    c.check("session cookie reaches protected route 200; app sees Remote-User guarden",
+            seen_body is not None and "version=vprot1" in seen_body
+            and "\nCODE:200" in seen_body, ev(seen_body or ""))
+    dyn_before = c.vm.run("sha256sum /var/lib/guarden/edge/dynamic/*.yml", timeout=60)[1]
+    R(c, "printf 'nosuchservice-production\\n' > /etc/guarden/edge/auth-provider",
+      "marker names missing service", timeout=60)
+    rc, out, err = c.vm.run(["runuser", "-u", "guarden", "--",
+                             "/usr/lib/guarden/bin/roots", "sync"], timeout=300)
+    dyn_after = c.vm.run("sha256sum /var/lib/guarden/edge/dynamic/*.yml", timeout=60)[1]
+    c.check("auth marker naming missing service: roots sync rc=1, edge files byte-identical",
+            rc == 1 and "nosuchservice-production" in out + err and dyn_after == dyn_before,
+            f"rc={rc} {ev(out, err)}")
+    R(c, "printf 'authelia-production\\n' > /etc/guarden/edge/auth-provider",
+      "restore auth provider marker", timeout=60)
+    roots_sync(c, "roots sync with restored marker")
     for argv in (["weedr", "expose", "set", "ghost-staging", "tunnel"],
                  ["weedr", "basicauth", "off", "ghost-staging"]):
         rc, out, err = c.vm.run(argv, timeout=120)
@@ -566,6 +712,19 @@ def port_grant(c):
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     c.check("port close removes DNAT, client refused again",
             rc != 0 and "dport 8333 DNAT" not in conf, f"rc={rc} {ev(out, err)}")
+    conf = cat(c, "/etc/guarden/firewall/50-services.conf")
+    rc, out, err = c.vm.run(["weedr", "port", "open", SHOP, "9999/tcp"], timeout=120)
+    c.check("port open of unrequested port refused rc=2, 50-services.conf unchanged",
+            rc == 2 and cat(c, "/etc/guarden/firewall/50-services.conf") == conf,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "port", "open", TUN, "8080/tcp"], "grant tunapp 8080", timeout=300)
+    conf = cat(c, "/etc/guarden/firewall/50-services.conf")
+    rc, out, err = c.vm.run(["weedr", "port", "open", PROT, "8080/tcp"], timeout=120)
+    c.check("port held by another service refused rc=1 naming holder, conf unchanged",
+            rc == 1 and TUN in out + err
+            and cat(c, "/etc/guarden/firewall/50-services.conf") == conf,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "port", "close", TUN, "8080/tcp"], "close tunapp 8080 grant", timeout=300)
 
 
 LISTENER = ("import socket\n"
@@ -657,6 +816,12 @@ def isolation(c):
 
 def broken(c):
     conf = "/etc/guarden/firewall/50-services.conf"
+    rc, out, err, _ = next_poke(c, "main", shop_tree("vfinal"))
+    c.must(rc == 0, f"redeploy before broken poke rc={rc}: {ev(out, err)}")
+    entry = cat(c, f"/var/lib/guarden/edge/basicauth/{SHOP}.htpasswd").strip()
+    c.check("redeploy keeps rotated basicauth login (blob and htpasswd)",
+            decrypt(c, SHOP) == "s4-rotated-pw"
+            and entry == f"{SHOP}:{sha1_entry('s4-rotated-pw')}", entry)
     before = c.vm.run(["sha256sum", conf], timeout=30)[1]
     pw = decrypt(c, SHOP)
     def ok():
@@ -670,6 +835,42 @@ def broken(c):
             and (code0, body0) == (code1, body1) and code1 == "200",
             f"rc={rc} codes={code0}/{code1} {ev(out, err)}")
 
+    def fw_hashes():
+        text = kit.hashed(c, "find /etc/guarden/firewall -type f -print0 | sort -z "
+                             "| xargs -0 sha256sum")
+        return dict(re.findall(r"^(\S+) .*/firewall/(.+)$", text, re.M))
+
+    fw_before = fw_hashes()
+    manifest_path = f"{HOME}{SHOP}/home/.guarden/service.yml"
+    manifest_before = cat(c, manifest_path)
+    c.vm.run(["runuser", "-u", SHOP, "--", "tee", manifest_path], input="garbage: [\n",
+             timeout=60)
+    rc, out, err = c.vm.run(["weedr", "firewall", "sync"], timeout=300)
+    fw_after = fw_hashes()
+    changed = [k for k, v in fw_before.items() if fw_after.get(k) != v]
+    other_bad = [k for k in changed if k.startswith("services/")
+                 and k != f"services/{SHOP}.conf"]
+    shop_uid = c.vm.run(["id", "-u", SHOP], timeout=30)[1].strip()
+    shop_firewall = cat(c, f"/etc/guarden/firewall/services/{SHOP}.conf")
+    own_kept = f"uid-owner {shop_uid}" in shop_firewall
+    main_conf = cat(c, conf)
+    jumps = [ln for ln in main_conf.splitlines() if "jump" in ln]
+    c.check("garbage home manifest (service user): firewall sync rc=0, other services "
+            "unchanged, own accept kept, deny still last",
+            rc == 0 and not other_bad and own_kept and jumps and "DROP" in jumps[-1],
+            f"rc={rc} changed={changed} {ev(out, err)}")
+    c.vm.run(["runuser", "-u", SHOP, "--", "tee", manifest_path], input=manifest_before,
+             timeout=60)
+    reg_path = f"/var/lib/guarden/registry/{TUN}.toml"
+    reg_before = cat(c, reg_path)
+    fw_before = fw_hashes()
+    R(c, f"printf 'uid = [\\n' > {reg_path}", "garbage registry record", timeout=60)
+    rc, out, err = c.vm.run(["weedr", "firewall", "sync"], timeout=300)
+    c.check("garbage registry record: firewall sync rc=1, installed files byte-identical",
+            rc == 1 and fw_hashes() == fw_before, f"rc={rc} {ev(out, err)}")
+    c.vm.run(f"cat > {reg_path}", input=reg_before, timeout=60)
+    R(c, ["weedr", "firewall", "sync"], "firewall sync after registry restore", timeout=300)
+
 
 def reboot(c):
     before = kit.boot_id(c)
@@ -677,19 +878,6 @@ def reboot(c):
     kit.wait_new_boot(c, before)
     c.must(c.wait_for(lambda: kit.ssh_hose(c, "check")[0] == 0, timeout=180),
            "ssh hose check never worked after reboot")
-
-    def unit_state(svc, unit):
-        en = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-enabled", unit],
-                      timeout=60)
-        ac = c.vm.run(["systemctl", "--user", "--machine", f"{svc}@", "is-active", unit],
-                      timeout=60)
-        st = c.vm.run(["loginctl", "show-user", svc, "-p", "Linger", "-p", "State"], timeout=60)
-        return en, ac, st
-
-    def unit_symptom(svc, unit):
-        en, ac, st = unit_state(svc, unit)
-        enabled_dead = en[1].strip() in ("enabled", "generated") and ac[1].strip() != "active"
-        return enabled_dead or "State=lingering" not in st[1], (en, ac, st)
 
     seen_http, seen_tcp = {}, {}
 
@@ -707,17 +895,11 @@ def reboot(c):
         return rc == 0 and "version=vtcp1" in out
 
     ok1 = c.wait_for(http_ok, timeout=180)
-    symptom1, state1 = unit_symptom(EDGE, "traefik.service") if not ok1 else (False, None)
     c.check("after reboot: http redirect via DNAT answers from client", bool(ok1),
-            f"curl={seen_http} unit={state1}",
-            defect="#new: edge quadlet unit generated but inactive in its user manager after reboot"
-            if symptom1 else None)
+            f"curl={seen_http}")
     ok2 = c.wait_for(tcp_ok, timeout=120)
-    symptom2, state2 = unit_symptom(TCP, "web.service") if not ok2 else (False, None)
     c.check("after reboot: tcp slot dial answers from client", bool(ok2),
-            f"curl={seen_tcp} unit={state2}",
-            defect="#new: tcp-routed service quadlet unit generated but inactive in its "
-                   "user manager after reboot" if symptom2 else None)
+            f"curl={seen_tcp}")
 
 
 STEPS = [

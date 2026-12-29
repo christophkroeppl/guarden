@@ -43,6 +43,17 @@ def install(c):
         "/proc/sys/net/ipv6/conf/all/disable_ipv6", timeout=60)
     c.check("ip_unprivileged_port_start is exactly 1024, IPv6 disabled reads 1",
             rc == 0 and out.split() == ["1024", "1"], f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(
+        "ip -4 route show default; sysctl -n fs.protected_hardlinks "
+        "net.ipv4.conf.all.route_localnet", timeout=60)
+    route = re.search(r"default .* dev (\S+)", out)
+    iface = route.group(1) if route else ""
+    rc2, out2, err2 = c.vm.run(
+        ["sysctl", "-n", f"net.ipv4.conf.{iface}.route_localnet"], timeout=60)
+    c.check("fs.protected_hardlinks=1, route_localnet=1 on ingress interface only, 0 on all",
+            rc == 0 and iface and out.split()[-2:] == ["1", "0"]
+            and out2.strip() == "1", f"iface={iface} tail={out.split()[-2:]} "
+            f"{ev(out2, err2, err)}")
     rc, out, err = c.vm.run(["swapon", "--show", "--bytes"], timeout=60)
     swap_match = re.search(r"^/\S+\s+file\s+(\d+)", out, re.M)
     c.check("swapfile active capped at 1GiB by config",
@@ -102,7 +113,7 @@ def drift(c):
     c.check("install check reports guarden.toml mode drift",
             rc != 0 and "guarden.toml" in (out + err).lower(),
             f"rc={rc} mode={mode} {ev(out, err)}",
-            defect="#new: soil --check does not report guarden.toml mode drift "
+            defect="#30: soil --check does not report guarden.toml mode drift "
                    "(config is seed-only; 0644 passes clean)" if symptom else None)
     R(c, "mv /etc/systemd/system/guarden-firewall.service /tmp/guarden-firewall.service.aside",
       "remove firewall unit", timeout=60)
@@ -113,6 +124,83 @@ def drift(c):
     c.check("firewall unit restored by apply",
             c.vm.run(["test", "-f", "/etc/systemd/system/guarden-firewall.service"],
                      timeout=30)[0] == 0, "")
+    R(c, ["update-alternatives", "--set", "iptables", "/usr/sbin/iptables-nft"],
+      "switch iptables alternative to nft", timeout=60)
+    rc, out, err = c.vm.run(["soil", "firewall", "--check"], timeout=300)
+    c.check("nft alternative reported as firewall drift rc=1", rc == 1,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["soil", "firewall", "--apply"], "firewall apply restores legacy variant",
+      timeout=300)
+    rc, out, err = c.vm.run("iptables --version; iptables -S guarden-in; "
+                            "iptables -S INPUT", timeout=60)
+    input_lines = [ln for ln in out.splitlines() if ln.startswith("-A INPUT")]
+    c.check("legacy restored: host iptables sees guarden-in, INPUT ends in DROP",
+            rc == 0 and "legacy" in out and "-N guarden-in" in out and input_lines
+            and "DROP" in input_lines[-1],
+            f"rc={rc} last={input_lines[-1] if input_lines else ''!r} {ev(out, err)}")
+    R(c, "sysctl -w net.ipv6.conf.all.disable_ipv6=0 "
+         "net.ipv4.ip_unprivileged_port_start=0", "re-enable IPv6, drop port threshold",
+      timeout=60)
+    rc, out, err = c.vm.run(["soil", "sysctl", "--check"], timeout=300)
+    c.check("sysctl check reports re-enabled IPv6 and changed port threshold rc=1",
+            rc == 1, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "list"], timeout=120)
+    c.check("service list warns on both host invariants",
+            rc == 0 and "IPv6 has been re-enabled" in out + err
+            and "ip_unprivileged_port_start is 0, not 1024" in out + err,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["soil", "sysctl", "--apply"], "sysctl apply repairs both invariants", timeout=300)
+    rc, out, err = c.vm.run(
+        "sysctl -n net.ipv6.conf.all.disable_ipv6 "
+        "net.ipv4.ip_unprivileged_port_start", timeout=60)
+    c.check("invariants repaired: IPv6 disabled, threshold 1024",
+            rc == 0 and out.split() == ["1", "1024"], f"rc={rc} {ev(out, err)}")
+    ssh_conf = "/etc/guarden/firewall/00-ssh.conf"
+
+    def loaded():
+        text = c.vm.run(["iptables-legacy-save"], timeout=60)[1]
+        return "\n".join(ln for ln in text.splitlines() if not ln.startswith("#"))
+
+    def loaded_diff():
+        now = loaded()
+        mine = set(now.splitlines())
+        other = set(rules_before.splitlines())
+        return "; ".join(sorted(mine ^ other)[:4])
+
+    rules_before = loaded()
+    R(c, f"sed -i '/dport 22 jump ACCEPT/i\\    proto tcp dport 80 jump DROP;' {ssh_conf}",
+      "plant DROP above ssh accept", timeout=60)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=300)
+    c.check("DROP above accept in 00-ssh.conf: firewall apply rc=1, loaded ruleset unchanged",
+            rc == 1 and loaded() == rules_before,
+            f"rc={rc} diff={loaded_diff()} {ev(out, err)}")
+    R(c, f"sed -i '/proto tcp dport 80 jump DROP;/d' {ssh_conf}; "
+         f"chmod 0644 {ssh_conf}", "remove planted DROP, set wrong ssh file mode", timeout=60)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=300)
+    c.check("wrong mode on 00-ssh.conf: firewall apply rc=1, loaded ruleset unchanged",
+            rc == 1 and loaded() == rules_before,
+            f"rc={rc} diff={loaded_diff()} {ev(out, err)}")
+    R(c, f"chmod 0600 {ssh_conf}; chown operator:operator {ssh_conf}",
+      "restore mode, set wrong ssh file owner", timeout=60)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=300)
+    c.check("wrong owner on 00-ssh.conf: firewall apply rc=1, loaded ruleset unchanged",
+            rc == 1 and loaded() == rules_before,
+            f"rc={rc} diff={loaded_diff()} {ev(out, err)}")
+    R(c, f"chown root:root {ssh_conf}; sed -i 's/proto tcp dport 22 jump/"
+         f"proto tcp dport 2222 jump/' {ssh_conf}", "restore owner, edit ssh port to 2222",
+      timeout=60)
+    R(c, "env -u PYTHONPATH /usr/bin/soil install --apply",
+      "soil install apply over edited ssh port", timeout=900)
+    edited = kit.cat(c, ssh_conf)
+    c.check("operator-edited ssh port survives soil install --apply",
+            "proto tcp dport 2222 jump ACCEPT;" in edited
+            and "proto tcp dport 22 jump" not in edited, ev(edited))
+    R(c, f"sed -i 's/proto tcp dport 2222 jump/proto tcp dport 22 jump/' {ssh_conf}",
+      "restore ssh port 22", timeout=60)
+    R(c, ["soil", "firewall", "--apply"], "firewall apply with restored ssh accept",
+      timeout=300)
+    c.check("loaded ruleset restored after ssh accept repairs",
+            loaded() == rules_before, loaded_diff())
     R(c, "mv /etc/guarden/firewall/00-ssh.conf /tmp/00-ssh.conf.aside", "remove ssh accept file",
       timeout=60)
     rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=300)
@@ -207,6 +295,32 @@ def modules_templates(c):
         rc, out, err = c.vm.run(["loom", "check", "/tmp/tplcheck"], timeout=180)
         c.check(f"template {name} renders (loom check, volumes {sorted(volumes)})",
                 rc == 0, ev(out, err))
+    pubs_before = dict(re.findall(r"^(\w+) = (\d+)$",
+                                  kit.cat(c, "/var/lib/guarden/registry/traefik-production.toml"),
+                                  re.M))
+    R(c, ["touch", "/etc/guarden/allow-gated-drop"], "allow gated drop for homepage removal",
+      timeout=30)
+    rc, out, err = c.vm.run(["weedr", "module", "remove", "homepage"], timeout=600)
+    c.check("module remove homepage rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    gone_user = c.vm.run(["id", "homepage-production"], timeout=30)[0] != 0
+    gone_reg = c.vm.run(["test", "!", "-e", "/var/lib/guarden/registry/homepage-production.toml"],
+                        timeout=30)[0] == 0
+    gone_dash = c.vm.run(["test", "!", "-e", "/var/lib/guarden/shared/dashboard"],
+                         timeout=30)[0] == 0
+    cfg = kit.cat(c, "/etc/guarden/guarden.toml")
+    section = cfg.split("[modules]")[-1]
+    match = re.search(r"enabled = \[(.*?)\]", section, re.S)
+    enabled = re.findall(r'"([^"]+)"', match.group(1)) if match else []
+    pubs_after = dict(re.findall(r"^(\w+) = (\d+)$",
+                                 kit.cat(c, "/var/lib/guarden/registry/traefik-production.toml"),
+                                 re.M))
+    c.check("homepage user, registry and shared/dashboard gone; other modules and "
+            "traefik publications intact",
+            gone_user and gone_reg and gone_dash and "homepage" not in enabled
+            and all(m in enabled for m in MODULES if m != "homepage")
+            and pubs_after == pubs_before and bool(pubs_before),
+            f"enabled={enabled} pubs_before={pubs_before} pubs_after={pubs_after}")
+    R(c, ["rm", "-f", "/etc/guarden/allow-gated-drop"], "drop gated-drop marker", timeout=30)
 
 
 def guided(c):
@@ -236,6 +350,35 @@ def guided(c):
             and c.vm.run(["test", "-f", "/var/lib/guarden/registry/guidedprobe-staging.toml"],
                          timeout=30)[0] == 0,
             ev(manifest, owner[1], user[1], owner[2], user[2]))
+    rc, out, err = c.vm.run(
+        ["weedr", "service", "create", "t2", "--env", "staging", "--template", "../x"],
+        timeout=120)
+    c.check("--template ../x refused rc=2, no user or registry created",
+            rc == 2 and c.vm.run(["id", "t2-staging"], timeout=30)[0] != 0
+            and c.vm.run(["test", "!", "-e", "/var/lib/guarden/registry/t2-staging.toml"],
+                         timeout=30)[0] == 0,
+            f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(
+        ["weedr", "service", "create", "t1", "--env", "staging", "--template", "postgres"],
+        timeout=600)
+    record = kit.cat(c, "/var/lib/guarden/registry/t1-staging.toml") \
+        if c.vm.run(["test", "-f", "/var/lib/guarden/registry/t1-staging.toml"],
+                    timeout=30)[0] == 0 else ""
+    units = c.vm.run("find /var/lib/guarden/services/t1-staging/home/.config/containers/"
+                     "systemd -name '*.container' 2>/dev/null | wc -l", timeout=60)[1]
+    c.check("create --template postgres: user, manual registry and unit created",
+            rc == 0 and c.vm.run(["id", "t1-staging"], timeout=30)[0] == 0
+            and 'source = "manual"' in record and units.strip().isdigit()
+            and int(units.strip() or 0) >= 1,
+            f"rc={rc} units={units.strip()} {ev(out, err, record)}")
+    before = record
+    rc, out, err = c.vm.run(
+        ["weedr", "service", "create", "t1", "--env", "staging", "--template", "postgres"],
+        timeout=120)
+    after = kit.cat(c, "/var/lib/guarden/registry/t1-staging.toml")
+    c.check("second create refused, record byte-identical",
+            rc != 0 and "already has a registry entry" in out + err and after == before,
+            f"rc={rc} {ev(out, err)}")
 
 
 def reboot(c):
