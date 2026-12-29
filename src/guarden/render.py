@@ -510,7 +510,17 @@ def render_template(name: str, **fields) -> str:
 
 
 def resolve_unit_source(directory: Path, document: manifest_mod.Manifest) -> Source:
-    """`compose.yaml` at the root or `.guarden/quadlet/`, exactly one.
+    """The unit source as the renderer needs it: a Compose file's units are the converter's."""
+    source = declared_source(directory, document)
+    if source.kind == "compose":
+        source.units = _converted_units(source.origin, source.containers())
+    return source
+
+
+def declared_source(directory: Path, document: manifest_mod.Manifest) -> Source:
+    """`compose.yaml` at the root or `.guarden/quadlet/`, exactly one, read without a converter.
+
+    A Compose container's unit holds only the image and the user it declares.
 
     Both present is ambiguous and neither is incomplete, and both are refused
     naming both accepted locations rather than picking one: a renderer that
@@ -607,6 +617,34 @@ def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "
 
     compose.check_siblings(declared, path, known)
 
+    container_names = {
+        name: body.get("container_name", name)
+        for name, body in declared.items()
+        if isinstance(body, dict) and "container_name" in body
+    }
+    return Source(
+        kind="compose",
+        origin=path,
+        units={
+            container: _declared_unit(body, path / f"{container}.container")
+            for container, body in declared.items()
+        },
+        mounts=mounts,
+        warnings=warnings,
+        container_names=container_names,
+    )
+
+
+def _declared_unit(body: dict, path: Path) -> Unit:
+    unit = Unit(path=path)
+    for compose_key, unit_key in (("image", "Image"), ("user", "User")):
+        value = body.get(compose_key)
+        if value is not None:
+            unit.put("Container", unit_key, [str(value)])
+    return unit
+
+
+def _converted_units(path: Path, containers: list[str]) -> dict[str, Unit]:
     units: dict[str, Unit] = {}
     for translation in compose.convert(path):
         if translation.container in units:
@@ -617,7 +655,7 @@ def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "
         units[translation.container] = unitsource.loads(
             translation.text, path / f"{translation.container}.container"
         )
-    for container in declared:
+    for container in containers:
         if container not in units:
             raise errors.GuardenError(
                 f"podlet translated {path} without producing a unit for the service "
@@ -626,19 +664,7 @@ def _compose_source(path: Path, known: set[str] | None = None, pod_name: str = "
             )
     for container in units:
         units[container].path = path / f"{container}.container"
-    container_names = {
-        name: body.get("container_name", name)
-        for name, body in declared.items()
-        if isinstance(body, dict) and "container_name" in body
-    }
-    return Source(
-        kind="compose",
-        origin=path,
-        units=units,
-        mounts=mounts,
-        warnings=warnings,
-        container_names=container_names,
-    )
+    return units
 
 
 def _quadlet_source(directory: Path, known: set[str] | None = None) -> Source:
