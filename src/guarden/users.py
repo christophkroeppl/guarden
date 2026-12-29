@@ -119,35 +119,23 @@ def _read(path: Path) -> list[str]:
         return []
 
 
-def _subid_ranges(path: Path) -> dict[str, str]:
-    out: dict[str, str] = {}
+def _subid_ranges(path: Path) -> list[tuple[str, int, int]]:
+    """Every `(user, first, count)` line. A user may hold more than one."""
+    out: list[tuple[str, int, int]] = []
     for line in _read(path):
         parts = line.split(":")
-        if len(parts) == 3 and parts[0]:
-            out[parts[0]] = f"{parts[1]}:{parts[2]}"
+        if len(parts) != 3 or not parts[0]:
+            continue
+        try:
+            out.append((parts[0], int(parts[1]), int(parts[2])))
+        except ValueError:
+            continue
     return out
 
 
-def _used_blocks(path: Path) -> list[tuple[int, int]]:
-    blocks = []
-    for span in _subid_ranges(path).values():
-        first, _, count = span.partition(":")
-        try:
-            blocks.append((int(first), int(count)))
-        except ValueError:
-            continue
-    return blocks
-
-
-def _overlaps(start: int, first: int, count: int) -> bool:
-    """Whether the block at `start` and the line at `first` claim a uid in common.
-
-    Both halves are load-bearing, and asking for only one of them is the loop
-    that was here. Asking whether `start` fell *inside* a line answers true of
-    every later `start` too once the base is covered, so the walk never advanced
-    past the line that covered it.
-    """
-    return start < first + count and start + SUBUID_SIZE > first
+def _overlaps(start: int, size: int, first: int, count: int) -> bool:
+    """Whether two ranges claim an id in common, wherever either of them begins."""
+    return start < first + count and first < start + size
 
 
 def free_block(path: Path) -> str:
@@ -161,9 +149,9 @@ def free_block(path: Path) -> str:
     host whose `/etc/subuid` holds one range at the system's base has always run
     it, which is why the defect that lived here could only be seen on a machine.
     """
-    taken = _used_blocks(path)
+    taken = _subid_ranges(path)
     start = SUBUID_BASE
-    while any(_overlaps(start, first, count) for first, count in taken):
+    while any(_overlaps(start, SUBUID_SIZE, first, count) for _, first, count in taken):
         start += SUBUID_SIZE
     return f"{start}-{start + SUBUID_SIZE - 1}"
 
@@ -254,21 +242,24 @@ def _enable_linger(name: str, uid: int) -> None:
 def _require_range(name: str, path: Path) -> str:
     """The range for this user, or exit `1` naming the service."""
     ranges = _subid_ranges(path)
-    span = ranges.get(name)
-    if span is None:
+    own = [(first, count) for user, first, count in ranges if user == name]
+    if not own:
         raise errors.GuardenError(
             f"{name} has no subid range in {path}, so a container of its service could "
             f"not map its own root",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    first, _, count = span.partition(":")
-    for other, other_span in sorted(ranges.items()):
-        if other != name and other_span == span:
-            raise errors.GuardenError(
-                f"{name} and {other} share the subid range {span} in {path}, so every "
-                f"container of either service maps its root to the same host uid",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
+    for other, first, count in ranges:
+        if other == name:
+            continue
+        for start, size in own:
+            if _overlaps(start, size, first, count):
+                raise errors.GuardenError(
+                    f"{name} ({start}:{size}) and {other} ({first}:{count}) overlap in {path}, so "
+                    f"a container of one could own files of the other; give {name} its own range",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+    first, count = own[-1]
     return f"{first}:{count}"
 
 
