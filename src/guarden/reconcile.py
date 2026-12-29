@@ -71,6 +71,7 @@ class Configuration:
 def run() -> list[str]:
     """Recompute every mark from the pin files and the registries."""
     with conf.lock("snapshots"):
+        snapper.rename_escaped()
         return _reconcile()
 
 

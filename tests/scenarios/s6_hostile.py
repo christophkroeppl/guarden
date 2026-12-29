@@ -1,7 +1,19 @@
 import io
 import tarfile
 
-from kit import R, ev, make_tree, podman_as, poke, setup_host, wait_body
+from kit import (
+    R,
+    cat,
+    ev,
+    forward_refusal,
+    local_run,
+    make_tree,
+    podman_as,
+    poke,
+    setup_host,
+    ssh_hose,
+    wait_body,
+)
 
 S = {"n": 0}
 HOME = "/var/lib/guarden/services/"
@@ -144,6 +156,12 @@ def refusals(c):
               manifest_new="dockerfile: ../../etc/Dockerfile"), 2, "Dockerfile"),
         ("both compose and quadlet", {**quad(), "compose.yaml": "services: {}\n"},
          1, "compose"),
+        ("manifest provides db with no state or bulk volume",
+         {".guarden/service.yml": "project: shop\nunits: .guarden/quadlet/\n"
+                                  "provides:\n  - db\n",
+          ".guarden/quadlet/web.container":
+              "[Container]\nImage=localhost/shop-web:latest\n"},
+         2, "no volume"),
     ]
     for name, files, want_rc, word in rows:
         rc, out, err, _ = next_sha(c, "main", files)
@@ -153,7 +171,7 @@ def refusals(c):
     c.check("refusal: compose network_mode host",
             rc == 1 and "network_mode" in out + err,
             f"rc={rc} {ev(out, err)}",
-            defect="#new: compose network_mode: host is replaced with a warning instead of "
+            defect="#50: compose network_mode: host is replaced with a warning instead of "
                    "refused (render.py:599; AGENTS.md refusal list names network_mode: host)"
             if rc == 0 else None)
     rc, out, err = symlink_tar(c)
@@ -162,6 +180,68 @@ def refusals(c):
 
 
 def abuse(c):
+    rc_tt, out_tt, err_tt = ssh_hose(c, opts=("-tt",))
+    rc_sftp, out_sftp, err_sftp = ssh_hose(c, "sftp", opts=("-s",))
+    rc_id, out_id, err_id = ssh_hose(c, "id")
+    rc_stdin, out_stdin, err_stdin = ssh_hose(c, input="echo SHELL-RAN\n")
+    rc_r, out_r, err_r = ssh_hose(
+        c, "check", opts=("-o", "ExitOnForwardFailure=yes", "-R", "19922:127.0.0.1:22"))
+    c.check("hose login: -tt no PTY, sftp and id refused, stdin never reaches a shell, "
+            "-R refused",
+            rc_tt == 255 and "PTY allocation request failed" in err_tt
+            and rc_sftp == 2 and rc_id == 2 and "SHELL-RAN" not in out_stdin
+            and rc_stdin != 0 and rc_r == 255
+            and "remote port forwarding failed" in err_r,
+            f"tt={rc_tt} sftp={rc_sftp} id={rc_id} stdin={rc_stdin} R={rc_r} "
+            f"{ev(err_tt, err_sftp, err_id, out_stdin, err_r)}")
+    perr = forward_refusal(
+        c,
+        c.vm.ssh_argv(c.vm.workdir / "poke_key", "")[:-2]
+        + ["-N", "-L", "127.0.0.1:18223:127.0.0.1:22", f"hose@{c.vm.addr}"],
+        ["curl", "-s", "-m", "3", "telnet://127.0.0.1:18223/"],
+        "administratively prohibited",
+        c.vm.workdir / "s6-hose-forward.err")
+    c.check("hose login: -L forwarding refused (administratively prohibited)",
+            "administratively prohibited" in perr, ev(perr))
+    bare = c.vm.workdir / "s6_bare_key"
+    if not bare.exists():
+        local_run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", str(bare)],
+                  timeout=60)
+    bare_pub = bare.with_suffix(".pub").read_text().strip()
+    keys_path = "/etc/ssh/authorized_keys.d/hose"
+    keys_before = cat(c, keys_path)
+    plant_rc, plant_out, plant_err = c.vm.run(
+        f"printf '%s\\n' '{bare_pub}' >> {keys_path}", timeout=60)
+    c.must(plant_rc == 0 and bare_pub in cat(c, keys_path),
+           f"plant bare key rc={plant_rc}: {ev(plant_out, plant_err)}")
+    rc_bare, out_bare, err_bare = ssh_hose(c, "check", key=bare)
+    restore_rc, restore_out, restore_err = c.vm.run(
+        f"cat > {keys_path}", input=keys_before, timeout=60)
+    c.must(restore_rc == 0 and cat(c, keys_path) == keys_before,
+           f"restore hose keys rc={restore_rc}: {ev(restore_out, restore_err)}")
+    c.check("bare key line without forced command cannot log in as hose (rc=255)",
+            rc_bare == 255 and "Permission denied" in err_bare,
+            f"rc={rc_bare} {ev(out_bare, err_bare)}")
+    frag = "/etc/ssh/sshd_config.d/00-guarden-hose.conf"
+    shell_path = "/usr/local/sbin/guarden-ssh-shell-hose"
+    stat_rc, frag_before, stat_err = c.vm.run(
+        ["stat", "-c", "%n %i %y %s", frag, shell_path], timeout=60)
+    c.must(stat_rc == 0 and frag_before.strip(),
+           f"stat fragment before rc={stat_rc}: {ev(frag_before, stat_err)}")
+    R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 1)",
+      timeout=900)
+    R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 2)",
+      timeout=900)
+    stat_rc2, frag_after, stat_err2 = c.vm.run(
+        ["stat", "-c", "%n %i %y %s", frag, shell_path], timeout=60)
+    c.must(stat_rc2 == 0 and frag_after.strip(),
+           f"stat fragment after rc={stat_rc2}: {ev(frag_after, stat_err2)}")
+    rc, out, err = c.vm.run(
+        ["sshd", "-T", "-C", "user=hose,host=localhost,addr=127.0.0.1"], timeout=60)
+    c.check("sshd -T hose after two applies shows acceptenv none; fragment unchanged",
+            rc == 0 and "acceptenv none" in out.lower() and frag_after == frag_before,
+            f"frag_before={frag_before.strip()!r} frag_after={frag_after.strip()!r} "
+            f"{ev(err)}")
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "v1"))
     c.check("staging-only key poking release refused naming pattern",
             rc == 1 and "matches no pattern" in out + err, f"rc={rc} {ev(out, err)}")
@@ -177,7 +257,7 @@ def abuse(c):
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
     symptom = rc == 1 and "unit source is ambiguous" in out + err
     c.check("control: re-granted key poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#new: switching from compose back to quadlet leaves stale compose.yaml "
+            defect="#49: switching from compose back to quadlet leaves stale compose.yaml "
                    "in the service home (_copy_source overlays at service.py:1491), so the "
                    "start re-render fails ambiguous; stale file removed and poke retried"
             if symptom else None)
@@ -243,19 +323,47 @@ def abuse(c):
     ssh_argv = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22",
                 "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
                 "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
+    def ssh63_defect(rc_, out_, err_):
+        broken = rc_ != 0 and ("hermes" in out_ + err_ or "bash" in out_ + err_
+                               or "does not exist" in out_ + err_
+                               or "No such file" in out_ + err_)
+        return ("#63: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
+                "absent from this service's image; expected exec as container user") \
+            if broken else None
+
     rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
-    ssh_broken = rc != 0 and ("hermes" in out + err or "bash" in out + err
-                              or "does not exist" in out + err or "No such file" in out + err)
-    ssh_defect = ("#new: ssh exec helper hardcodes --user hermes and bash (ssh.py:424), "
-                  "absent from this service's image; expected exec as container user") \
-        if ssh_broken else None
     c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
-            f"rc={rc} {ev(out, err)}", defect=ssh_defect)
+            f"rc={rc} {ev(out, err)}", defect=ssh63_defect(rc, out, err))
     rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
     absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
     c.check("ssh exec touch /tmp/pwn leaves no file on host",
             rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}",
-            defect=ssh_defect)
+            defect=ssh63_defect(rc3, out3, err3))
+    rc, out, err = c.vm.run(
+        ["sshd", "-T", "-C", "user=shop-exec,host=localhost,addr=127.0.0.1"], timeout=60)
+    low = out.lower()
+    c.check("sshd -T shop-exec: no tcp forwarding, no password, no PermitUserEnvironment",
+            rc == 0 and "allowtcpforwarding no" in low
+            and "passwordauthentication no" in low
+            and "permituserenvironment no" in low, f"rc={rc} {ev(out, err)}")
+    rc_tt, out_tt, err_tt = c.vm.run(
+        ssh_argv[:-1] + ["-tt", ssh_argv[-1], "id", "-u"], timeout=60)
+    c.check("ssh exec key asking -tt refused (PTY allocation failed)",
+            rc_tt != 0 and "PTY allocation request failed" in err_tt,
+            f"rc={rc_tt} {ev(out_tt, err_tt)}")
+    rc_l, out_l, err_l = c.vm.run(
+        "rm -f /tmp/s6-sshl.err; ssh -i /root/s6-ssh-key -p 22 "
+        "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes "
+        "-N -L 127.0.0.1:18099:127.0.0.1:22 shop-exec@127.0.0.1 "
+        "2>/tmp/s6-sshl.err & pid=$!; "
+        "for i in $(seq 1 20); do "
+        "timeout 3 curl -s telnet://127.0.0.1:18099/ >/dev/null 2>&1; "
+        "grep -q 'administratively prohibited' /tmp/s6-sshl.err 2>/dev/null && break; "
+        "sleep 1; done; "
+        "kill $pid 2>/dev/null; wait $pid 2>/dev/null; cat /tmp/s6-sshl.err",
+        timeout=120)
+    c.check("ssh exec key asking -L refused (administratively prohibited)",
+            "administratively prohibited" in out_l + err_l, ev(out_l, err_l))
     bad_user = make_tree("shop-staging", "v3")
     bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
                                                                    "USER nosuchuser")
@@ -265,7 +373,7 @@ def abuse(c):
             rc == 2 and "nosuchuser" in out + err, f"rc={rc} {ev(out, err)}")
     c.check("previous version still serves after USER refusal",
             "version=v1" in text, ev(text),
-            defect="#new: USER probe refuses only at start, after stop+install+commit "
+            defect="#64: USER probe refuses only at start, after stop+install+commit "
                    "(service.py:2369), so the previous version is down; expected "
                    "refusal before the stop"
             if rc == 2 and "declares the user" in out + err else None)
@@ -289,12 +397,18 @@ def abuse(c):
     quad_files = make_tree("shop-staging", "vcomp")
     control_files["Containerfile"] = quad_files["Containerfile"]
     control_files["src/version.txt"] = quad_files["src/version.txt"]
-    control_files["src/serve.sh"] = quad_files["src/serve.sh"]
+    control_files["src/serve.sh"] = quad_files["src/serve.sh"].replace(
+        "plain=%s\\n", "plain=%s\\nsecond=%s\\n").replace(
+        '"${PLAIN:-none}"', '"${PLAIN:-none}" "${SECOND:-none}"')
+    control_files["compose.yaml"] = control_files["compose.yaml"].replace(
+        "    image: localhost/shop-comp:latest\n",
+        "    image: localhost/shop-comp:latest\n"
+        "    environment:\n      PLAIN: env-one\n      SECOND: env-two\n")
     rc, out, err, _ = next_sha(c, "main", control_files)
     symptom_sw = rc == 1 and "unit source is ambiguous" in out + err
     c.check("control: compose poke with podlet present rc=0", rc == 0,
             f"rc={rc} {ev(out, err)}",
-            defect="#new: switching from quadlet back to compose leaves stale "
+            defect="#49: switching from quadlet back to compose leaves stale "
                    ".guarden/quadlet in the service home (_copy_source overlays at "
                    "service.py:1491), so the start re-render fails ambiguous; stale "
                    "dir removed and poke retried" if symptom_sw else None)
@@ -319,6 +433,8 @@ def abuse(c):
         logs = lout + lerr
     c.check("compose control serves on registry publication",
             "version=vcomp" in text, ev(text, logs))
+    c.check("compose environment map: both keys arrive as separate variables",
+            "plain=env-one" in text and "second=env-two" in text, ev(text))
     rc9, out9, err9 = c.vm.run(["curl", "-sS", "-m", "5", "http://127.0.0.1:9999/"],
                                timeout=30)
     c.check("compose ports 9999 closed on host (connection refused)",
@@ -391,6 +507,43 @@ def compromised(c):
     c.check("hostile XDG env cannot redirect secret store",
             rc == 0 and seen is not None and absent == 0,
             f"rc={rc} absent_rc={absent} {ev(out, err, seen or '')}")
+    marker_file = "/tmp/s6-root-marker/keep"
+    R(c, f"install -d -m 0755 /tmp/s6-root-marker && "
+         f"printf 'root-marker-content-s6\\n' > {marker_file} && chmod 0600 {marker_file}",
+      "plant root-only build marker", timeout=60)
+    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "ln", "-s", marker_file,
+                             f"{home}/.dockerignore"], timeout=60)
+    c.must(rc == 0, f"plant .dockerignore link rc={rc}: {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "build", "shop-staging"], timeout=900)
+    copy_rc, copied, copy_err = c.vm.run(["cat", f"{home}/.containerignore"], timeout=30)
+    c.check("planted .dockerignore link: service build rc=1 naming it, marker not copied",
+            rc == 1 and ".dockerignore" in out + err
+            and (copy_rc != 0 or "root-marker-content-s6" not in copied),
+            f"rc={rc} containerignore_rc={copy_rc} {ev(out, err, copy_err)}")
+    R(c, ["rm", "-f", f"{home}/.dockerignore", f"{home}/.containerignore"],
+      "remove planted ignore links", timeout=60)
+    target_dir = "/tmp/s6-root-target"
+    R(c, f"install -d -m 0755 {target_dir} && "
+         f"printf 'target-keep-s6\\n' > {target_dir}/keep", "plant root target dir",
+      timeout=60)
+    rc, out, err = c.vm.run(["runuser", "-u", "shop-staging", "--", "ln", "-s", target_dir,
+                             f"{home}/docs"], timeout=60)
+    c.must(rc == 0, f"plant docs link rc={rc}: {ev(out, err)}")
+    docs_files = make_tree("shop-staging", "vdocs")
+    docs_files["docs/page.txt"] = "page vdocs\n"
+    rc, out, err, _ = next_sha(c, "main", docs_files)
+    symptom_docs = rc == 1 and "unit source is ambiguous" in out + err
+    if symptom_docs:
+        R(c, f"rm -f {home}/compose.yaml",
+          "remove stale compose.yaml (#49 workaround)", timeout=60)
+        rc, out, err, _ = next_sha(c, "main", docs_files)
+    listing = c.vm.run(["ls", "-1", target_dir], timeout=30)[1]
+    kept = c.vm.run(["cat", f"{target_dir}/keep"], timeout=30)[1]
+    c.check("planted docs directory link: re-poke rc=1 naming it, target unchanged",
+            rc == 1 and "docs" in out + err and listing.split() == ["keep"]
+            and kept.strip() == "target-keep-s6",
+            f"rc={rc} listing={listing.split()} {ev(out, err)}")
+    R(c, ["rm", "-f", f"{home}/docs"], "remove planted docs link", timeout=60)
 
 
 STEPS = [
