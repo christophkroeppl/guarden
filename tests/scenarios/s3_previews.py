@@ -24,6 +24,14 @@ ENVS = "main=staging,release=production,*=preview"
 INSTANCES = "/var/lib/guarden/services/shop-preview/instances"
 
 
+def snapper_gap(out):
+    """The #59 mark, when this output shows its symptom."""
+    if "Unknown config" in out or ("would not list" in out and "\\x2" in out):
+        return ("#59: snapper cannot address the configuration of an instance whose escaped ref "
+                "holds a backslash, so its eviction, drop and pin sync fail")
+    return None
+
+
 def new_sha():
     S["n"] += 1
     return f"{0xB2000 + S['n']:07x}"
@@ -312,7 +320,8 @@ def rollback(c):
     c.check("staging serves v1 after rollback", "version=v1" in text and "marker=v1" in text,
             ev(text))
     ctext = inst_body(c, "c")
-    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext))
+    c.check("preview c unaffected by staging rollback", "version=vc" in ctext, ev(ctext),
+            defect=no_c(ctext))
     rc, out, err, _ = next_sha(c, "r", make_tree("shop-preview", "vr", config=False))
     c.check("the next preview poke after a rollback rc=0 (#27)", rc == 0, f"rc={rc} {ev(out, err)}")
     text = wait_inst(c, "r", ["version=vr", "marker=v1"])
@@ -336,12 +345,13 @@ def pin_cleanup(c):
     rc, out, err = c.vm.run(["stakes", "pin", sid, "pinned oldest for S3 cleanup"], timeout=120)
     c.check("stakes pin oldest number snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "pin", "sync"], timeout=300)
-    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}")
+    gap = snapper_gap(out + err) if rc else None
+    c.check("pin sync marks snapshot", rc == 0, f"rc={rc} {ev(out, err)}", defect=gap)
     entries = snap_entries(c, "shop-staging-data")
     n1_entry = next((e for e in entries if e.get("number") == n1), {})
     marks = str((n1_entry.get("userdata") or {}).get("important", ""))
     c.check("pin sync marks pinned snapshot important=yes", marks == "yes",
-            f"n1={n1_entry}")
+            f"n1={n1_entry}", defect=gap)
     R(c, ["snapper", "--config", "shop-staging-data", "set-config", "NUMBER_MIN_AGE=0"],
       "set NUMBER_MIN_AGE=0 so fresh snapshots are reapable", timeout=120)
     R(c, ["snapper", "-c", "shop-staging-data", "cleanup", "number"], "snapper cleanup number",
@@ -352,7 +362,8 @@ def pin_cleanup(c):
     n1_after = next((e for e in entries if e.get("number") == n1), {})
     important = str((n1_after.get("userdata") or {}).get("important", ""))
     c.check("pinned snapshot survives cleanup important after cleanup run",
-            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}")
+            n1 in nums and important == "yes", f"nums={nums} n1={n1_after}",
+            defect=gap if not (n1 in nums and important == "yes") else None)
     symptom = n2 in nums and any("NUMBER_MIN_AGE" in ln and ln.rstrip().endswith("| 0")
                                   for ln in effective.splitlines())
     c.check("number cleanup reaps oldest unpinned snapshot", n2 not in nums and n3 in nums,
@@ -363,19 +374,25 @@ def pin_cleanup(c):
             if symptom else None)
 
 
+def no_c(text):
+    return S.get("gap") if "no publication for instance c" in text else None
+
+
 def cap(c):
     rc, out, err, _ = next_sha(c, "b", make_tree("shop-preview", "vb", config=False))
     c.check("preview b poke rc", rc == 0, ev(out, err))
     rc, out, err, _ = next_sha(c, "c", make_tree("shop-preview", "vc", config=False))
-    c.check("preview c poke rc", rc == 0, ev(out, err))
+    gap = S["gap"] = snapper_gap(out + err) if rc else None
+    c.check("preview c poke rc", rc == 0, ev(out, err), defect=gap)
     refs = inst_refs(c)
     c.check("cap=3 evicts oldest: refs are exactly y,b,c", refs == ["b", "c", "feature/y"],
-            str(refs))
+            str(refs), defect=gap if refs == ["b", "feat/x-y", "feature/y"] else None)
     xdir = inst_dir(c, "feat\\x2fx\\x2dy")
-    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}")
+    c.check("evicted x instance dir gone", xdir == "", f"xdir={xdir!r}", defect=gap)
     for ref, ver in (("feature/y", "vy"), ("b", "vb"), ("c", "vc")):
         text = wait_inst(c, ref, [f"version={ver}"], timeout=120)
-        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text))
+        c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text),
+                defect=no_c(text) if ref == "c" else None)
 
 
 def queue_order(c):
@@ -426,10 +443,13 @@ def queue_order(c):
         c.vm.run(["systemctl", "stop", unit], timeout=60)
     for what, thread, box in threads:
         rc, out, err, *_ = finish_thread(c, thread, box, 900, what)
-        c.check(f"{what} finishes once the lane is free", rc == 0, f"rc={rc} {ev(out, err)}")
+        c.check(f"{what} finishes once the lane is free", rc == 0, f"rc={rc} {ev(out, err)}",
+                defect=snapper_gap(out + err) if what == "c poke" and S.get("gap") else None)
     left = [r for r in requests() if r["sha"] in pokes.values()]
     c.check("no request of the four is left in the queue",
-            seen["last"].startswith("rc=0") and not left, f"{left} {seen}")
+            seen["last"].startswith("rc=0") and not left, f"{left} {seen}",
+            defect=S.get("gap") if [(r["ref"], r["state"]) for r in left] == [("c", "failed")]
+            else None)
     for svc, needles in (("shop-production", ["version=vp"]),
                          ("shop-staging", ["version=v1", "marker=v1"])):
         text = wait_body(c, svc, needles)
@@ -442,19 +462,25 @@ def drop(c):
     refs_now = inst_refs(c)
     c.check("remove service with live instances refused naming them, instances intact",
             rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
-            f"rc={rc} refs={refs_now} {ev(out, err)}")
-    for ref, escaped, left in (("b", "b", ["c", "feature/y"]),
-                               ("feature/y", "feature\\x2fy", ["c"])):
+            f"rc={rc} refs={refs_now} {ev(out, err)}",
+            defect=S.get("gap") if rc == 1 and "feature" in out + err
+            and refs_now == ["b", "feat/x-y", "feature/y"] else None)
+    for ref, escaped, left, left_gap in (
+            ("b", "b", ["c", "feature/y"], ["feat/x-y", "feature/y"]),
+            ("feature/y", "feature\\x2fy", ["c"], ["feat/x-y", "feature/y"])):
         rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", f"drop {ref}"),
                                  timeout=300)
+        gap = snapper_gap(out + err) if rc and ref == "feature/y" else None
         c.check(f"hose drop {ref} (deleted branch) over ssh rc=0", rc == 0,
-                f"rc={rc} {ev(out, err)}")
+                f"rc={rc} {ev(out, err)}", defect=gap)
         refs = inst_refs(c)
-        c.check(f"refs after drop {ref} are exactly {left}", refs == left, str(refs))
+        c.check(f"refs after drop {ref} are exactly {left}", refs == left, str(refs),
+                defect=S.get("gap") if refs == left_gap else None)
         gone = inst_dir(c, escaped)
-        c.check(f"dropped {ref} instance dir gone", gone == "", f"dir={gone!r}")
+        c.check(f"dropped {ref} instance dir gone", gone == "", f"dir={gone!r}", defect=gap)
     text = wait_inst(c, "c", ["version=vc"], timeout=120)
-    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text))
+    c.check("preview c still serves vc after drops", "version=vc" in text, ev(text),
+            defect=no_c(text))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging untouched by preview churn", "version=v1" in text and "marker=v1" in text,
             ev(text))
