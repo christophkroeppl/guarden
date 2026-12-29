@@ -14,7 +14,8 @@ against, so the variable, the rule and the bind cannot disagree.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from guarden import apps as apps_mod
@@ -30,8 +31,11 @@ VIA_TUNNEL = manifest_mod.VIA_TUNNEL
 TUNNEL_PORT = manifest_mod.TUNNEL_PORT
 
 ENGINE = "postgres"
+ENGINE_PORT = 5432
 PSQL_USER = "postgres"
 MIN_VERSION = 100000
+READY_WAIT = 60.0
+READY_POLL = 0.5
 SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
@@ -643,12 +647,13 @@ def _credential(entry: registry.Registry, edge, provider, container, publication
     if edge.auth == AUTH_SECRET and not credentials.planted(provider.service, key):
         credentials.plant(provider.service, key, stored)
     if edge.auth == AUTH_DATABASE:
-        return provision(entry.service, provider, container, stored, edge.databases)
+        return provision(entry.service, provider, container, stored, edge.databases, edge.port)
     return []
 
 
 def provision(consumer: str, provider: registry.Registry, container: str,
-              password: str, databases: tuple[str, ...] = ()) -> list[str]:
+              password: str, databases: tuple[str, ...] = (),
+              port: int = ENGINE_PORT) -> list[str]:
     """One role named after the consumer, and one database per name the edge declares.
 
     **One role, several databases** (spec 5.3 step 10). The role is the
@@ -691,7 +696,11 @@ def provision(consumer: str, provider: registry.Registry, container: str,
             )
         ]
     psql = [*podman, "exec", "-i", container_name, "psql", "-U", PSQL_USER, "-d", PSQL_USER]
-    _check_version(container_name, [*psql, "-Atc", "SHOW server_version_num"])
+    _check_version(
+        container_name,
+        [*psql, "-h", "127.0.0.1", "-p", str(port), "-Atc", "SHOW server_version_num"],
+        listing,
+    )
     _refuse_foreign(container_name, psql, role, names)
     done = _ask(
         container_name, [*psql, "-v", "ON_ERROR_STOP=1", "-f", "-"],
@@ -769,7 +778,7 @@ def provision_pending(record: registry.Registry) -> list[str]:
             )
             continue
         databases = tuple(str(name) for name in (entry.get("databases") or ()))
-        warnings += provision(record.service, provider, container, password, databases)
+        warnings += provision(record.service, provider, container, password, databases, port)
     compose_urls(record)
     return warnings
 
@@ -808,16 +817,56 @@ def _refuse_foreign(name: str, psql: list[str], role: str, databases: tuple[str,
         )
 
 
-def _check_version(name: str, argv: list[str]) -> None:
+def _starting_up(text: str) -> bool:
+    """Whether a refusal is the server still starting, and nothing worse."""
+    lowered = text.lower()
+    return (
+        "the database system is starting up" in lowered
+        or "the database system is in recovery mode" in lowered
+        or "connection refused" in lowered
+        or ("on socket" in lowered and "no such file or directory" in lowered)
+    )
+
+
+def _check_version(name: str, argv: list[str], listing: list[str], *,
+                   wait: float = READY_WAIT, poll: float = READY_POLL,
+                   clock: Callable[[], float] = time.monotonic,
+                   sleep: Callable[[float], None] = time.sleep) -> None:
     """The one feature check. Refusing an older server is better than issuing a
-    statement whose behaviour is not the one this was written against."""
-    reported = _ask(name, argv)
-    if not reported.ok:
-        raise errors.GuardenError(
+    statement whose behaviour is not the one this was written against.
+
+    **Asked over TCP, and waited on.** The postgres image's first start runs a
+    temporary server with `listen_addresses=''` — the unix socket only — to
+    initialise the cluster, stops it, and only then starts the real one:
+    a success over the socket against the temporary server is followed by a
+    refusal on the next statement, or a role creation cut off when it stops.
+    `127.0.0.1:<port>` refuses for the whole of that phase and answers only
+    for the real server, so the statements that follow cannot be cut off by
+    the restart. While the server is still starting (`_starting_up`) and the
+    container is still the one `listing` names, this asks again until
+    `wait` seconds on the monotonic clock have passed; any other refusal,
+    and a container that stops, fail at once.
+    """
+    deadline = clock() + wait
+    while True:
+        reported = _ask(name, argv)
+        if reported.ok:
+            break
+        refused = errors.GuardenError(
             f"{name}: {ENGINE} did not answer its version: "
             f"{errors.oneline(reported.stderr.strip() or reported.stdout.strip())}",
             errors.HOST_NOT_AS_ASSUMED,
         )
+        text = reported.stderr.strip() or reported.stdout.strip()
+        if not _starting_up(text) or clock() >= deadline:
+            raise refused
+        running = _ask(name, listing)
+        if not running.ok or name not in running.stdout.split():
+            raise refused
+        remaining = deadline - clock()
+        if remaining <= 0:
+            raise refused
+        sleep(min(poll, remaining))
     try:
         version = int(reported.stdout.strip())
     except ValueError:
