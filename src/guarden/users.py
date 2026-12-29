@@ -135,7 +135,7 @@ def _subid_ranges(path: Path) -> list[tuple[str, int, int]]:
 
 def _overlaps(start: int, size: int, first: int, count: int) -> bool:
     """Whether two ranges claim an id in common, wherever either of them begins."""
-    return start < first + count and first < start + size
+    return count > 0 and start < first + count and first < start + size
 
 
 def free_block(*files: Path) -> str:

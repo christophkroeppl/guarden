@@ -256,7 +256,7 @@ class SecurityPolicyTest(unittest.TestCase):
                          errors.HOST_NOT_AS_ASSUMED, "impostor (100000:65536) overlap")
         with self.subTest(protects="adjacent and disjoint ranges accepted"):
             path = ranges_file(["app-staging:100000:65536", "next:165536:65536",
-                                "far:300000:65536"])
+                                "far:300000:65536", "empty:150000:0"])
             self.assertEqual(users._require_range("app-staging", path), "100000:65536")
             self.assertEqual(users._require_range("next", path), "165536:65536")
         with self.subTest(protects="allocator skips a wide line covering the base"):
