@@ -32,6 +32,7 @@ import stat
 import sys
 import tempfile
 import time
+import uuid
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -561,19 +562,11 @@ def _create(
     )
     outcome.warnings += label_warnings
 
+    ingest = uuid.uuid4().hex if source_hash else None
     if existing is not None:
-        cleared = False
-        if resolved.escaped_ref:
-            instance = existing.instances.get(resolved.escaped_ref)
-            if instance is not None and instance.source_hash is not None:
-                instance.source_hash = None
-                cleared = True
-        elif existing.source_hash is not None:
-            existing.source_hash = None
-            cleared = True
-        if cleared:
-            with conf.lock("registry"):
-                registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
+        _begin(existing, resolved.escaped_ref, ingest)
+        with conf.lock("registry"):
+            registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
 
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
     outcome.uid = identity.uid
@@ -619,8 +612,6 @@ def _create(
     if source.kind == "poke" and source.sha and not resolved.escaped_ref:
         record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
-    if not resolved.escaped_ref:
-        record.source_hash = None
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
         registry.RuleEntry(name=entry.name, chain=entry.chain, rule=entry.rule)
@@ -640,8 +631,7 @@ def _create(
 
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         previews.register(resolved, record, now)
-    if resolved.escaped_ref and resolved.escaped_ref in record.instances:
-        record.instances[resolved.escaped_ref].source_hash = None
+    _begin(record, resolved.escaped_ref, ingest)
 
     _allocate(resolved, record, manifest, config, source, destinations)
 
@@ -684,10 +674,15 @@ def _create(
                     staged, tree, shipped, resolved.track.name, domain=config.domain
                 )
             return units.install(
-                staged, resolved.name, resolved.escaped_ref, source_hash or None
+                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest
             )
 
     return outcome, install if source.kind != "module" else None
+
+
+def _begin(record, escaped_ref: str | None, ingest: str | None) -> None:
+    held = record.deployment(escaped_ref)
+    held.source_hash, held.ingest = None, ingest
 
 
 def _save_urls(record, manifest: manifest_mod.Manifest, ref: str) -> None:
@@ -1259,10 +1254,8 @@ def _deployed_hash(record, escaped_ref: str | None) -> str:
     deploy ran last, service or instance, and the loser re-deployed a tree
     nothing had changed (review finding 1, spec 5.3's idempotency).
     """
-    if escaped_ref:
-        instance = record.instances.get(escaped_ref)
-        return (instance.source_hash if instance is not None else "") or ""
-    return record.source_hash or ""
+    held = record.deployment(escaped_ref)
+    return (held.source_hash if held is not None else "") or ""
 
 
 def _converged(
