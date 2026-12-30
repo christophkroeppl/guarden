@@ -234,6 +234,7 @@ class PlantTest(unittest.TestCase):
             (edges, "_serving", lambda provider, port: "db"),
             (edges, "resolve_name", lambda *args: self.pin),
             (edges.registry, "load", self.providers.get),
+            (gate, "schema_for", lambda *args: secretschema.Schema(path=gate.ABSENT)),
         ):
             patch = mock.patch.object(target, name, side_effect=replacement)
             patch.start()
@@ -261,13 +262,18 @@ class PlantTest(unittest.TestCase):
         self.store[key] = value
 
     def drop(self, consumer, key):
-        self.assertIn(key, self.saved["urls"], "the claim was saved away before the credential")
+        claimed = {*self.saved.get("urls", {}), *(
+            f"{edge['as'].upper()}_{kind}" for edge in self.saved["edges"].values()
+            for kind in ("PASSWORD", "SECRET"))}
+        self.assertIn(key, claimed, "the claim was saved away before the credential")
         self.store.pop(key, None)
 
     def install(self, held, *needs, ref=""):
         document = parse(*needs)
         edges.install(held, document, SimpleNamespace(), ref)
-        service._save_urls(held, document, ref)
+        service._save_urls(held)
+        if edges.release(held, ref, document, SimpleNamespace()):
+            self.save(held, None)
         self.assertEqual(self.saved, held.to_document())
         return registry.Registry.from_document(held.to_document())
 
@@ -315,8 +321,8 @@ class PlantTest(unittest.TestCase):
 
     def test_a_dropped_edge_takes_its_credential_away(self):
         held = self.install(record(), entry())
-        self.install(held)
-        self.assertNotIn("DB_URL", self.store)
+        held = self.install(held)
+        self.assertEqual((held.edges, held.urls, self.store), ({}, {}, {}))
 
     def test_a_moved_publication_is_noticed_and_recomposed(self):
         held = self.install(record(), entry())
@@ -496,7 +502,7 @@ class PlantTest(unittest.TestCase):
         held = self.install(self.preview(record(service="app-preview"), "one"), entry(), ref="one")
         self.pin = "other-staging"
         self.refused(held, "two", "'one'")
-        edges.release_urls(held, "one")
+        edges.release(held, "one")
         edges.check_claims(held, parse(entry()), SimpleNamespace(), "two")
 
     def test_a_rotation_plants_and_composes_under_one_hold(self):
@@ -558,9 +564,9 @@ class PlantTest(unittest.TestCase):
     def test_the_last_claim_takes_the_url_away(self):
         held = self.install(self.preview(record(service="app-preview"), "one"), entry(), ref="one")
         held = self.install(self.preview(held, "two"), entry(), ref="two")
-        edges.release_urls(held, "one")
+        edges.release(held, "one")
         self.assertIn("DB_URL", self.store)
-        edges.release_urls(held, "two")
+        edges.release(held, "two")
         self.assertEqual(held.urls, {})
         self.assertNotIn("DB_URL", self.store)
 
