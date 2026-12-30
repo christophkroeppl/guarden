@@ -49,6 +49,7 @@ from guarden import (
     users,
     volumes,
     weedr,
+    weedrparser,
 )
 
 SHOP = "shop-staging"
@@ -507,7 +508,7 @@ class SshWithdrawalTest(TempHost):
 
     def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
         entry = "container: web, user: alice, scope: "
-        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        disable = weedrparser.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
         for scope in ("exec", "tui"):
             with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
                 self.expose(SHOP, entry + scope)
