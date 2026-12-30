@@ -106,17 +106,18 @@ sudo apt install ./guarden_*_all.deb
 ```
 
 That puts the programs on `PATH`; it does not converge the host. Then run the phases of the next
-section as root, starting with `soil install --apply`. To upgrade, check and install the newer file
-the same way, then converge the host:
+section as root, starting with `soil install --apply`.
+
+A host installed with `tools/install.sh` keeps a checkout in `/usr/local/src/guarden`, and
+`soil install` prefers a checkout to the installed package. Remove that directory before the first
+`soil install --apply` from a release file, or the host goes back to the checkout's version.
+
+To upgrade, check and install the newer file the same way, then converge the host:
 
 ```sh
 sudo soil install --apply
 sudo soil --check                            # names any other phase the new version changes
 ```
-
-A host installed with `tools/install.sh` keeps a checkout in `/usr/local/src/guarden`, and
-`soil install` prefers a checkout to the installed package. Remove that directory before the first
-`soil install --apply` from a release file, or the host goes back to the checkout's version.
 
 **From the scripts** — for a host without cloud-init, which is most of them. The one-shot
 installer above, or the same phases run by hand — with `install` first, because it is what seeds the file `packages` resolves its fetch against and puts the programs on `PATH`:
