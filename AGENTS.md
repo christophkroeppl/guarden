@@ -103,8 +103,7 @@ version:
   `127.0.0.53:53` on both udp and tcp, for every user of the host, rendered from guarden's own
   knowledge of the host and from no configuration — without it `podman pull` as a service user
   cannot resolve the registry, and apt, which downloads as `_apt`, silently stops getting
-  updates. It has no owner match: every service uid needs it, and those are the uids the deny is
-  there for. There is no
+  updates. A list of users would silently break the next one nobody thought of. There is no
   `[loopback] allow` table: a table whose whole content is a
   destination is a second way to grant one beside the publication set. What this does *not* stop
   is a service *binding* a port of its own choosing, and what it no longer forbids is an admin

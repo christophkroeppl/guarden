@@ -43,7 +43,6 @@ from guarden.hosttool import warn
 SERVICES_CONF = paths.FIREWALL / "50-services.conf"
 SERVICES_DIR = paths.FIREWALL_SERVICES
 SERVICES_MODE = 0o640
-SERVICE_MODE = 0o640
 UNIT = "guarden-firewall.service"
 UNIT_PATH = ("etc", "systemd", "system", UNIT)
 INPUT_CHAIN = "guarden-in"
@@ -305,11 +304,6 @@ def admin_uid(config) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     return accounts[config.admin_user][0]
-
-
-def service_uids(services) -> set[int]:
-    """Every loaded service's uid, from the registry and nowhere else."""
-    return {loaded.record.uid for loaded in services if loaded.record.uid}
 
 
 def edge_uids(services) -> set[int]:
@@ -990,40 +984,44 @@ def load_set() -> None:
     )
 
 
+def _wanted(config) -> dict[Path, str]:
+    """Every file weedr owns here, as the registry and the grants render it now."""
+    services = _load_services()
+    tcp_claims = tcpslots.claims()
+    main_body, service_bodies = render(
+        config, collect(services, tcp_claims), services, tcp_claims
+    )
+    return {
+        SERVICES_CONF: main_body,
+        **{SERVICES_DIR / f"{name}.conf": body for name, body in service_bodies.items()},
+    }
+
+
+def matches_registry() -> bool:
+    """Whether the installed files are what `sync` would write. An upgrade changes the
+    render, and nothing else on a quiet host asks for one."""
+    with conf.lock("firewall"):
+        files = [SERVICES_CONF, *SERVICES_DIR.glob("*.conf")]
+        return _wanted(config_mod.load()) == {
+            path: _read_file(path) for path in files if path.is_file()
+        }
+
+
 def install(config) -> str:
     with conf.lock("firewall"):
-        services = _load_services()
-        tcp_claims = tcpslots.claims()
-        main_body, service_bodies = render(
-            config, collect(services, tcp_claims), services, tcp_claims
-        )
-
+        wanted = _wanted(config)
         SERVICES_DIR.mkdir(parents=True, exist_ok=True)
-
-        current_services = {loaded.record.service for loaded in services}
         for path in SERVICES_DIR.glob("*.conf"):
-            if path.stem not in current_services:
+            if path not in wanted:
                 path.unlink()
-
-        before_main = _read_file(SERVICES_CONF)
-        main_changed = main_body != before_main
-        if main_changed:
-            conf.write_file(SERVICES_CONF, main_body, SERVICES_MODE, owner=owner())
-
-        service_changed = False
-        service_diffs: list[str] = []
-        for name, body in service_bodies.items():
-            path = SERVICES_DIR / f"{name}.conf"
+        diff = ""
+        for path, body in wanted.items():
             before = _read_file(path)
             if body != before:
-                conf.write_file(path, body, SERVICE_MODE, owner=owner())
-                service_changed = True
-                service_diffs.append(_diff(before, body, path))
-
-        if main_changed or service_changed:
+                conf.write_file(path, body, SERVICES_MODE, owner=owner())
+                diff += _diff(before, body, path)
+        if diff:
             load_set()
-
-        diff = "".join([_diff(before_main, main_body, SERVICES_CONF), *service_diffs])
     return diff
 
 

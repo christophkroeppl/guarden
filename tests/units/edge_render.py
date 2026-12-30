@@ -264,6 +264,8 @@ class EdgeRenderTest(unittest.TestCase):
                 accept = f"    daddr 127.0.0.53 proto {protocol} dport 53 jump ACCEPT;"
                 self.assertIn(accept, body.splitlines())
                 self.assertLess(body.index(accept), body.index(deny))
+            self.assertFalse([line for line in body.splitlines()
+                              if "127.0.0.53" in line and "owner" in line])
         with self.subTest(protects="no masquerade, no alias destination"):
             self.assertNotIn("MASQUERADE", body)
             self.assertNotIn("daddr 10.0.2.2", body)

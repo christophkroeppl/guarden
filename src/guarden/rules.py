@@ -157,11 +157,10 @@ class Request:
 def resolver_lines() -> list[str]:
     """The accepts for the host's stub resolver, above the loopback default deny.
 
-    No owner match: what the deny keeps from its loopback is a container, whose traffic
-    leaves with its service's uid, and every service has to resolve names itself. A list
-    of users would only name the ones somebody remembered. apt downloads as `_apt`, and
-    `apt-get update` exits 0 when no name resolves, so a host left out of that list stops
-    getting updates without an error.
+    No owner match: every user of the host may ask. A container's traffic leaves with its
+    service's uid, which has to resolve names anyway, and a list of users only names the
+    ones somebody remembered. apt downloads as `_apt`, and `apt-get update` exits 0 when
+    no name resolves, so leaving `_apt` out stops the updates without an error.
 
     The reply is sent by systemd-resolved and is generated locally, so it passes `OUTPUT`
     too. Only the resolver holds `127.0.0.53:53`.

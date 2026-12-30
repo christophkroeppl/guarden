@@ -157,7 +157,6 @@ class RenderTest(unittest.TestCase):
                 return_value={"app-production": {20006: {1001: "own"}}},
             ),
             mock.patch.object(firewall.registry, "names", return_value=[]),
-            mock.patch.object(firewall, "service_uids", return_value=set()),
             mock.patch(
                 "guarden.modules.module_ingress",
                 **(

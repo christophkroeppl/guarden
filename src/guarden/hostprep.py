@@ -1794,6 +1794,8 @@ def _ranges_readable() -> bool:
 
 
 def firewall_items(family: str | None = None) -> list[Item]:
+    from guarden import firewall as firewall_mod
+
     config = h.read_config(h.config_path()) or h.shipped_config()
     interface = h.ingress_interface(config)
     items: list[Item] = [
@@ -1846,6 +1848,16 @@ def firewall_items(family: str | None = None) -> list[Item]:
                                  "guarden-firewall.service") and None,
         ),
     )
+
+    if registry.names():
+        items.append(
+            Item(
+                "50-services.conf and services/*.conf are what this version renders "
+                "for the registered services",
+                firewall_mod.matches_registry,
+                firewall_mod.sync,
+            )
+        )
 
     def _verify_and_raise() -> None:
         if not _verify_ssh_accept_position():
