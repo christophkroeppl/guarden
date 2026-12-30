@@ -87,13 +87,15 @@ class Counts:
         }
 
 
-def read(config: str) -> Counts:
-    """A configuration's snapshot counts and effective limits, or nothing at all
-    when the configuration is not there — a removed service's configuration is
-    `soil storage`'s to remove, so its absence is not this verb's problem."""
+def read(config: str) -> Counts | None:
+    """A configuration's snapshot counts and effective limits, or `None` when snapper
+    would not list it. A configuration that is gone is not unreadable: it holds none."""
+    entries = entries_of(config)
+    if entries is None and configuration_exists(config):
+        return None
     counts = Counts()
     dates = []
-    for entry in entries_of(config) or []:
+    for entry in entries or []:
         counts.total += 1
         if isinstance(entry.get("number"), int):
             counts.numbers.append(entry["number"])
