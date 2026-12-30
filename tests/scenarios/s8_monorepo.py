@@ -344,7 +344,7 @@ def starts(c, name, target, act):
         ["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}", f"_UID={uid}"],
         timeout=120)[1]
     c.check(name, rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#new: a start that plants a new URL wakes guarden-creds.path, which removes "
+            defect="#70: a start that plants a new URL wakes guarden-creds.path, which removes "
                    "and creates each podman secret again while the containers are being created"
             if raced else None)
     if raced:
@@ -355,7 +355,7 @@ def rename_engine(c, files, engine):
     rc, out, err, sha = poke_key(c, PG_KEY, "main", files)
     c.check(f"poke that publishes the new container {engine} of an installed service rc=0",
             rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#new: a poke renders before the ingest allocates, so a container that is new "
+            defect="#71: a poke renders before the ingest allocates, so a container that is new "
                    "in `ports:` has no publication yet and the poke of an installed service is "
                    "refused" if "allocates no publication" in out + err else None)
     if rc != 0:
