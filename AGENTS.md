@@ -93,9 +93,9 @@ version:
   does**. The blanket form stays refused: a service holding `[groups] add` grants would
   carry every one of them into its container, and a second service that needs to read a directory
   it does not own needs its own decision rather than this one.
-- **The loopback is closed to service uids by default, and the publications are the only way in.**
-  The rendered `OUTPUT` set is a default deny on `-o lo -d 127.0.0.0/8` for every service uid,
-  with the per-publication accept rules above it. Pasta maps the gateway, so otherwise any
+- **The loopback is closed by default, and the publications are the only way in for a service.**
+  The rendered `OUTPUT` set is a default deny on `-o lo -d 127.0.0.0/8` that names no user, so it
+  holds for every user of the host, with the per-publication accept rules above it. Pasta maps the gateway, so otherwise any
   container reaches any host loopback port, `sshd` on 22 included. The deny does not touch
   outbound traffic, and pasta's DNS forward is explicitly excluded from the loopback mapping, so
   the old justification — that a blanket drop "would break name resolution and package updates" —
@@ -104,8 +104,8 @@ version:
   knowledge of the host and from no configuration — without it `podman pull` as a service user
   cannot resolve the registry, and apt, which downloads as `_apt`, silently stops getting
   updates. A list of users would silently break the next one nobody thought of. There is no
-  `[loopback] allow` table: a table whose whole content is a
-  destination is a second way to grant one beside the publication set. What this does *not* stop
+  `[loopback] allow` table: a table whose whole content is a destination is a second way to
+  grant one beside the publication set. What this does *not* stop
   is a service *binding* a port of its own choosing, and what it no longer forbids is an admin
   granting a rule that matches `-o lo` — a granted rule renders above the
   deny, so it is reachable, and making that daemon a service stays the better answer.
