@@ -1,12 +1,13 @@
 [Unit]
-Description=materialise a credential blob as soon as it changes under /etc/guarden/creds
+Description=materialise the credential blobs when a service directory under /etc/guarden/creds changes
 
 [Path]
 # One path unit for the whole host, and one boot-time oneshot: two units rather
 # than a pair per service, because a unit per service is a unit per service to
-# install, reload and eventually forget to remove. `weedr secret set` also asks
-# the materialiser to run directly, so correctness does not rest on this trigger
-# catching every change in the tree.
+# install, reload and eventually forget to remove. systemd watches this directory's
+# own entries, so a blob that changes inside an existing service directory does not
+# fire it. Nothing rests on that: `weedr secret set` asks the materialiser to run,
+# and every start of a service puts that service's blobs into its podman store.
 PathChanged=/etc/guarden/creds/
 Unit=guarden-creds-boot.service
 

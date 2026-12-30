@@ -1330,7 +1330,13 @@ def _gate(args) -> int:
 
 def _start_verdict(resolved, record, now: str) -> gate.Verdict:
     """The gate's answer for a start, asked again once a missing URL is composed: the
-    record and the planted password are all that takes."""
+    record and the planted password are all that takes.
+
+    The service's blobs go into its podman store first, so the containers of this start
+    are created with the values the gate has judged, however a blob got there.
+    """
+    credentials.materialise(resolved.name)
+
     def ask() -> gate.Verdict:
         return gate.evaluate(
             resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,

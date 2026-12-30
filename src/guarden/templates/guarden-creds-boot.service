@@ -5,7 +5,7 @@ Documentation=file:///usr/share/doc/guarden/
 # service's own user manager, which cannot read a 0600 root system host key and
 # has no business holding it. So the decryption happens here and the generated
 # unit carries no LoadCredentialEncrypted= at all — it only names the secret, and
-# podman resolves it. This pair is the only place a blob is decrypted.
+# podman resolves it.
 After=snapperd.service
 Requires=snapperd.service
 

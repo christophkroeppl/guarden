@@ -386,7 +386,7 @@ def store_gets(c, value):
     return c.wait_for(lambda: b64(value) in secretsdata(c, "shop-production"), timeout=60)
 
 
-def blob_watch(c):
+def blobs_restored(c):
     journal = "journalctl -u guarden-creds.path -u guarden-creds-boot.service -n 12 --no-pager"
     R(c, f"rm -rf {PROD_CREDS} && mv {KEPT_CREDS}/old {PROD_CREDS}",
       "put a kept credential directory back without the verb", timeout=60)
@@ -394,13 +394,12 @@ def blob_watch(c):
             store_gets(c, "prod-secret-1"), ev(c.vm.run(journal)[1]))
     R(c, f"cp -p {KEPT_CREDS}/new/DB_PASSWORD.cred {PROD_CREDS}/ && rm -r {KEPT_CREDS}",
       "put a kept blob back without the verb", timeout=60)
-    stored = store_gets(c, "prod-secret-2")
-    watching = c.vm.run(["systemctl", "is-active", "guarden-creds.path"])[1].strip() == "active"
-    c.check("a restored blob reaches the podman store on its own", stored,
-            ev(c.vm.run(journal)[1]),
-            defect="#69: guarden-creds.path watches /etc/guarden/creds/ only, so a blob put into a "
-                   "service's own directory there is not noticed"
-            if not stored and watching else None)
+    R(c, ["weedr", "service", "restart", "shop-production"],
+      "restart production after the blob came back", timeout=300)
+    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=120)
+    c.check("a restored blob is what the restarted service gets, and vprod3 is live",
+            "version=vprod3" in text
+            and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
 
 
 def rotate(c):
@@ -431,15 +430,7 @@ def rotate(c):
             rc == 0 and "version=vprod2" in text and "vprod3" not in text
             and 'state = "blocked"' in reg(c, "shop-production"),
             f"rc={rc} {ev(out, err, text)}")
-    blob_watch(c)
-    R(c, ["weedr", "secret", "set", "shop-production", "DB_PASSWORD"],
-      "restore prod db secret", input="prod-secret-2\n", timeout=120)
-    R(c, ["weedr", "service", "restart", "shop-production"],
-      "restart production after restore", timeout=300)
-    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=120)
-    c.check("restored production serves vprod3 with exact secret",
-            "version=vprod3" in text
-            and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
+    blobs_restored(c)
 
 
 def admin_file(c):
