@@ -2,14 +2,9 @@
 Description=umami web analytics
 
 [Container]
-Image=ghcr.io/umami-software/umami:3.5.1
+Image=ghcr.io/umami-software/umami:3.5.1@sha256:3a7d6bc4a873db874c0674fd38cddb2507d416dc7beccacd19e2d196d02222a0
 Environment=PRIVATE_MODE=1
 HealthCmd=["curl","-fsS","-o","/dev/null","http://127.0.0.1:3000/api/heartbeat"]
-HealthInterval=30s
-HealthTimeout=5s
-HealthRetries=3
-HealthStartPeriod=2m
-HealthOnFailure=kill
 
 [Service]
 Restart=always

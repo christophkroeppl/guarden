@@ -23,6 +23,7 @@ ROTATED = "rotated'pw\\8:@"
 SHOP_CREDS = "/etc/guarden/creds/shop-staging"
 HELD_BLOB = "/root/held-db-password.cred"
 UMAMI_DEFAULT, UMAMI_PASSWORD = "umami", "umami-admin-8"
+UMAMI_WEBSITE = "5f0f1d0e-8a51-4c62-9d2c-3f1f6f0a7b18"
 ROOT_SCHEMA = """# @defaultSensitive=false
 # @defaultRequired=false
 # ---
@@ -609,8 +610,11 @@ def umami_healthy(c, svc):
         return podman_as(c, svc, "inspect", "--format", "{{.State.Health.Status}}",
                          f"{svc}-umami")[1].strip() == "healthy"
     ok = c.wait_for(healthy, timeout=300)
-    c.check(f"{svc} is healthy on the database of its track", ok,
+    c.check(f"{svc} is healthy", ok,
             "" if ok else ev(*podman_as(c, svc, "logs", "--tail", "30", f"{svc}-umami")[1:]))
+    held = pg_admin(c, svc.replace("umami", "postgres"),
+                    f"SELECT count(*) FROM pg_database WHERE datname = '{svc}'")
+    c.check(f"{svc} has its database in the postgres of its own track", held == "1", held)
 
 
 def umami_website(c, svc):
@@ -623,10 +627,10 @@ def umami_website(c, svc):
             status == "200" and umami_login(c, svc, UMAMI_DEFAULT)[0] == "401",
             f"{status} {changed}")
     token = umami_login(c, svc, UMAMI_PASSWORD)[1]["token"]
-    status, website = umami_api(c, svc, "websites", {"name": "shop", "domain": "shop.example.com"},
-                                token)
+    status, website = umami_api(c, svc, "websites", {
+        "id": UMAMI_WEBSITE, "name": "shop", "domain": "shop.example.com"}, token)
     c.must(status == "200", f"create a website in {svc}: {status} {website}")
-    return website["id"], token
+    return token
 
 
 def umami_answers(c, port):
@@ -634,9 +638,9 @@ def umami_answers(c, port):
                      f'wget -q -T 5 -O - "http://$HTTP_HOST:{port}/api/heartbeat"')[0] == 0
 
 
-def post_event(c, website):
+def post_event(c):
     event = json.dumps({"type": "event", "payload": {
-        "website": website, "hostname": "shop.example.com", "url": "/cart"}})
+        "website": UMAMI_WEBSITE, "hostname": "shop.example.com", "url": "/cart"}})
     script = ('wget -q -T 10 -O - -U "$1" --header "Content-Type: application/json" '
               '--post-data "$2" "http://$HTTP_HOST:$HTTP_PORT/api/send"')
     return podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c", script, "sh",
@@ -646,12 +650,14 @@ def post_event(c, website):
 
 def web_analytics(c):
     services = ("umami-staging", "umami-production")
-    R(c, ["weedr", "module", "add", "umami"], "module add umami", timeout=600)
+    for module in services:
+        R(c, ["weedr", "module", "add", module], f"module add {module}", timeout=600)
+    routed = ["grep", "-rl", "umami", "/var/lib/guarden/edge/dynamic"]
+    c.must(c.vm.run(routed, timeout=60)[0] == 0, "the tracks of this host route no dashboard")
     for svc in services:
         R(c, ["weedr", "expose", "set", svc, "loopback"], f"keep {svc} private", timeout=300)
-    rc, routed, err = c.vm.run(["grep", "-rl", "umami", "/var/lib/guarden/edge/dynamic"],
-                               timeout=60)
-    c.check("no route leads to a dashboard kept private", rc == 1, f"rc={rc} {ev(routed, err)}")
+    rc, out, err = c.vm.run(routed, timeout=60)
+    c.check("no route leads to a dashboard kept private", rc == 1, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "start", "umami-production"], timeout=600)
     c.check("umami-production waits for its APP_SECRET", rc == 1 and "APP_SECRET" in out + err,
             f"rc={rc} {ev(out, err)}")
@@ -660,14 +666,17 @@ def web_analytics(c):
     for svc in services:
         R(c, ["weedr", "service", "start", svc], f"start {svc}", timeout=900)
         umami_healthy(c, svc)
-    website, token = umami_website(c, "umami-staging")
+    token = umami_website(c, "umami-staging")
+    status, script = umami_api(c, "umami-staging", "scripts/telemetry")
+    c.check("umami reports nothing to its vendor", status == "200" and "disabled" in script,
+            f"{status} {script}")
 
     rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v2s8", counted=True))
     c.check("shop poke that needs umami-staging rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     wait_body(c, "shop-staging", ["version=v2s8"], timeout=180)
-    rc, out, err = post_event(c, website)
+    rc, out, err = post_event(c)
     end = int(time.time() * 1000) + 3_600_000
-    status, stats = umami_api(c, "umami-staging", f"websites/{website}/stats"
+    status, stats = umami_api(c, "umami-staging", f"websites/{UMAMI_WEBSITE}/stats"
                               f"?startAt={end - 86_400_000}&endAt={end}", token=token)
     c.check("an event posted from the consumer's container is counted once",
             rc == 0 and status == "200" and int(stats["pageviews"]) == 1,
