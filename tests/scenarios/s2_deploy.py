@@ -585,7 +585,8 @@ def worker_remove(c):
     units = HOME + "shop-staging/home/.config/containers/systemd"
     R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/stdin", f"{units}/stray.container"],
       "a unit no manifest names", timeout=30,
-      input=f"[Container]\nImage={kit.IMAGE}\nContainerName=stray-own-name\nExec=sleep infinity\n")
+      input=f"[Container]\nImage={kit.image_ref(c, 'shop-staging')}\n"
+            "ContainerName=stray-own-name\nExec=sleep infinity\n")
     user_systemctl(c, "shop-staging", "daemon-reload")
     user_systemctl(c, "shop-staging", "start", "stray.service")
     names = podman_as(c, "shop-staging", "ps", "--format", "{{.Names}}")[1].split()
