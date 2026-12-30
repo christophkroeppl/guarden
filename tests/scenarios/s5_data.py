@@ -634,7 +634,7 @@ def missing(c):
     got = {v: host_read(c, vol_path(STG, v) + "/data/marker") for v in ("data", "app-cache")}
     c.check("fork to time with cache snapshots deleted refused naming cache, nothing moved",
             rc == 1 and "app-cache" in out + err and snap_entries(c, f"{PROD}-app-cache") == []
-            and got == {"data": "v1", "app-cache": "v1"} and after == before,
+            and got == {"data": "k6", "app-cache": "k6"} and after == before,
             f"rc={rc} got={got} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
     c.must(rc == 0, f"staging snapshot for rollback refusal rc={rc}: {ev(out, err)}")
