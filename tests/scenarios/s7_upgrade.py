@@ -147,6 +147,9 @@ def old_install(c):
     rc, out, err = c.vm.run("mkdir -p /opt/guarden-old && tar -xf - -C /opt/guarden-old",
                             input=archive.stdout, timeout=300)
     c.must(rc == 0, f"extract old archive rc={rc}: {ev(out, err)}")
+    rc, out, err = c.vm.run("apt-get update -qq && apt-get install -y -qq --reinstall "
+                            "--download-only python3-jinja2 fail2ban", timeout=600)
+    c.must(rc == 0, f"packages the upgrade installs are in apt's cache rc={rc}: {ev(out, err)}")
     write_host_config(c)
     for phase in PHASES:
         base = (f"cd /opt/guarden-old && env PYTHONPATH=src GUARDEN_ROOT=/opt/guarden-old "

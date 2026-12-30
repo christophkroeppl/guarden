@@ -195,7 +195,7 @@ BOOT_UNITS = (
     "guarden-creds.path",
     "guarden-hosts.path",
 )
-BOOT_WAIT = 90
+BOOT_WAIT = 300
 BOOT_ANSWER = 10
 
 
