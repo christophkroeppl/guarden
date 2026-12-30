@@ -72,7 +72,9 @@ class UrlHost(TempHost):
             self.secrets.add((argv[1], argv[-2]))
         if argv[2:5] == ["podman", "secret", "rm"]:
             if "--ignore" in argv:
-                self.assertIn(argv[-1], registry.load(argv[1]).urls,
+                held = registry.load(argv[1])
+                self.assertIn(argv[-1],
+                              {*held.urls, *edges._edge_credentials(held.edges.values())},
                               "the claim was saved away before the credential")
             self.secrets.discard((argv[1], argv[-1]))
         return answer()
@@ -80,8 +82,9 @@ class UrlHost(TempHost):
     def value(self, consumer: str, key: str) -> str | None:
         return credentials.value(consumer, key)
 
-    def ingest(self, name: str, *wanted: str, ref: str = "") -> None:
-        """The edge half of an ingest, in the order `service.create` runs it."""
+    def ingest(self, name: str, *wanted: str, ref: str = "", fails: bool = False) -> None:
+        """The edge half of an ingest, in the order `service.create` runs it. One that
+        fails does so while it installs the units."""
         held = registry.load(name) or record(name)
         if ref:
             held.instances[ref] = instance(ref)
@@ -89,11 +92,17 @@ class UrlHost(TempHost):
         paths.service_home(name).mkdir(parents=True, exist_ok=True)
         edges.check_claims(held, document, self.settings, ref)
         self.warnings = edges.install(held, document, self.settings, ref)
-        service._save_urls(held, document, ref)
+        service._save_urls(held)
+        if not fails:
+            service._withdraw(SimpleNamespace(name=name, escaped_ref=ref or None), document,
+                              self.settings, None)
 
-    def moved(self, name: str, *wanted: str, installed: str = "") -> bool:
+    def moved(self, name: str, *wanted: str, installed: str = "", ref: str = "") -> bool:
         return edges.moved(
-            registry.load(name), self.manifest(text(*wanted)), self.settings, installed)
+            registry.load(name), self.manifest(text(*wanted)), self.settings, installed, ref)
+
+    def access(self, name: str) -> tuple[list[str], list[str]]:
+        return sorted(registry.load(name).edges), sorted(credentials.keys(name))
 
     def publish(self, port: int, provider: str = "pg-staging") -> None:
         held = registry.load(provider)
@@ -201,9 +210,9 @@ class ClaimTest(UrlHost):
         for ref in ("one", "two"):
             self.ingest(PREVIEW, needs(), ref=ref)
         held = registry.load(PREVIEW)
-        edges.release_urls(held, "one")
+        edges.release(held, "one")
         self.assertIsNotNone(self.value(PREVIEW, "DB_URL"))
-        edges.release_urls(held, "two")
+        edges.release(held, "two")
         self.assertEqual(held.urls, {})
         self.assertIsNone(self.value(PREVIEW, "DB_URL"))
 
@@ -243,6 +252,79 @@ class ClaimTest(UrlHost):
                 self.assertEqual(check(), 1)
                 undo()
                 self.assertEqual(check(), 0)
+
+
+class WithdrawTest(UrlHost):
+    def test_an_ingest_leaves_only_the_edges_its_manifest_declares(self) -> None:
+        plain = needs("")
+        for change, wanted, left in (
+            ("gone", [], ([], [])),
+            ("provider", [needs("", provider=MOVED)], ([f"{MOVED}:5432:db"], ["DB_PASSWORD"])),
+            ("prefix", [needs("", "db2")], (["pg-staging:5432:db2"], ["DB2_PASSWORD"])),
+        ):
+            with self.subTest(change=change):
+                self.ingest(SLOT, plain)
+                self.assertFalse(self.moved(SLOT, plain))
+                self.assertTrue(self.moved(SLOT, *wanted))
+                self.ingest(SLOT, *wanted)
+                self.assertEqual(self.access(SLOT), left)
+                self.assertFalse(self.moved(SLOT, *wanted))
+                self.ingest(SLOT)
+
+    def test_an_ingest_that_fails_takes_nothing(self) -> None:
+        self.ingest(SLOT, needs())
+        before = self.access(SLOT)
+        self.ingest(SLOT, fails=True)
+        self.assertEqual(self.access(SLOT), before)
+        self.assertTrue(self.moved(SLOT))
+        self.ingest(SLOT)
+        self.assertEqual(self.access(SLOT), ([], []))
+
+    def test_what_a_sibling_declares_stays(self) -> None:
+        for recorded in ("with refs", "by an older guarden"):
+            with self.subTest(recorded=recorded):
+                for ref in ("one", "two"):
+                    self.ingest(PREVIEW, needs(""), ref=ref)
+                if recorded != "with refs":
+                    held = registry.load(PREVIEW)
+                    for edge in held.edges.values():
+                        del edge["refs"]
+                    registry.save(held, ME)
+                before = self.access(PREVIEW)
+                self.assertTrue(self.moved(PREVIEW, ref="one"))
+                self.ingest(PREVIEW, ref="one")
+                self.assertEqual(self.access(PREVIEW), before)
+                self.assertFalse(self.moved(PREVIEW, ref="one"))
+                self.ingest(PREVIEW, ref="two")
+                self.assertEqual(self.access(PREVIEW), ([], []))
+
+    def test_a_password_the_schema_declares_stays(self) -> None:
+        self.put(paths.manifest_in_home(SLOT), text(schema=".guarden/.env.schema"))
+        self.put(paths.service_home(SLOT) / ".guarden/.env.schema", "# ---\nDB_PASSWORD=\n")
+        self.ingest(SLOT, needs())
+        self.ingest(SLOT)
+        self.assertEqual(self.access(SLOT), ([], ["DB_PASSWORD"]))
+
+    def test_a_password_minted_for_a_schema_stays_while_a_sibling_lives(self) -> None:
+        for name, refs, kept in ((PREVIEW, ("one", "two"), True), (SLOT, ("",), False)):
+            with self.subTest(name=name):
+                for ref in refs:
+                    self.ingest(name, needs(""), ref=ref)
+                held = registry.load(name)
+                held.generated["DB_PASSWORD"] = NOW
+                registry.save(held, ME)
+                for ref in refs:
+                    self.ingest(name, ref=ref)
+                self.assertEqual(self.access(name), ([], ["DB_PASSWORD"] if kept else []))
+                self.assertEqual("DB_PASSWORD" in registry.load(name).generated, kept)
+
+    def test_a_vendors_token_stays(self) -> None:
+        tunnel = ("  - {service: api, as: api, auth: secret, via: tunnel, "
+                  "hostname: api.example.org}\n")
+        self.ingest(SLOT, tunnel)
+        self.put(paths.cred_blob(SLOT, "API_SECRET"), "issued elsewhere")
+        self.ingest(SLOT)
+        self.assertEqual(self.access(SLOT), ([], ["API_SECRET"]))
 
 
 class PasswordTest(UrlHost):

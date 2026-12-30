@@ -194,6 +194,7 @@ BOOT_UNITS = (
     "guarden-firewall.service",
     "guarden-creds.path",
     "guarden-hosts.path",
+    "guarden-pins.path",
 )
 BOOT_WAIT = 300
 BOOT_ANSWER = 10
@@ -3027,14 +3028,19 @@ def units_items() -> list[Item]:
         h.text_item(f"/{unit} is installed", hostpath(*SYSTEMD_DIR, unit), _template(unit), 0o644)
         for unit in UNITS
     ]
-    items.append(
+    items += [
         Item(
-            "the pin path unit is enabled, or a mark an operator just wrote waits for "
-            "the next hourly timer",
+            "the pin path unit is enabled, or a changed pin waits for the hourly timer "
+            "after the next boot",
             lambda: h.run("systemctl", "is-enabled", "guarden-pins.path").line == "enabled",
             lambda: h.run("systemctl", "enable", "guarden-pins.path"),
-        )
-    )
+        ),
+        Item(
+            "the pin path unit is running, or a changed pin waits for the hourly timer",
+            lambda: h.run("systemctl", "is-active", "guarden-pins.path").line == "active",
+            lambda: h.run_or_die("systemctl", "start", "guarden-pins.path"),
+        ),
+    ]
     items += [
         Item(
             f"the recurring job {timer} is enabled",

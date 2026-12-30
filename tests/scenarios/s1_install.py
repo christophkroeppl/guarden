@@ -24,6 +24,8 @@ SERVICES = ("traefik-production", "homepage-production", "cloudflared-production
 def install(c):
     write_host_config(c, TOML1)
     soil_phases(c, ALL_PHASES)
+    rc, out, err = c.vm.run(["systemctl", "is-active", "guarden-pins.path"], timeout=60)
+    c.check("the watch for pins runs before any reboot", out.strip() == "active", ev(out, err))
     grant_project(c)
     operator_sshd(c)
     rc, out, err = c.vm.run("id guarden; id hose; echo groups: $(id -nG hose); "
@@ -426,7 +428,7 @@ def reboot(c):
     c.check("installed tree content unchanged across reboot", before == after,
             "\n".join(changed))
     for unit in ("guarden-firewall.service", "guarden-creds.path", "guarden-hosts.path",
-                 "guarden-snapshot.timer", "guarden-pin-sync.timer"):
+                 "guarden-pins.path", "guarden-snapshot.timer", "guarden-pin-sync.timer"):
         rc, out, err = c.vm.run(["systemctl", "is-active", unit], timeout=60)
         c.check(f"{unit} active after boot", rc == 0 and out.strip() == "active", ev(out, err))
     rc, out, err = c.vm.run("swapon --show; test -e /dev/zram0 && echo zram-present; "
