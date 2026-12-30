@@ -1,0 +1,19 @@
+# The umami module: web analytics, one instance per track.
+#
+# Install `postgres-staging` and `postgres-production` first: an instance keeps
+# its data in the database service of its own track.
+#
+# A new database starts with the login admin / umami. Before the first start,
+# `weedr expose set <service> loopback` keeps the dashboard off every route.
+# Change the password on the loopback publication, then expose the dashboard and
+# let services name the instance in `needs:`.
+#
+# Umami migrates its database when it starts and never back, so after an upgrade
+# restart `umami-staging` first.
+name = "umami"
+
+[[services]]
+service = "umami-staging"
+
+[[services]]
+service = "umami-production"

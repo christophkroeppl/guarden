@@ -1,0 +1,23 @@
+project: umami
+units: .guarden/quadlet/
+schema: .guarden/.env.schema
+env: [APP_SECRET]
+
+provides:
+  - http
+
+needs:
+  - service: postgres-staging
+    as: db
+    port: 5432
+    auth: database
+    url: [DATABASE_URL]
+
+ports:
+  - container: umami
+    port: 3000
+
+routes:
+  - container: umami
+    port: 3000
+    host: umami.${domain}

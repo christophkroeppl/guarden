@@ -1,4 +1,6 @@
+import json
 import re
+import time
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,6 +22,7 @@ PG_KEY = "pg_key"
 ROTATED = "rotated'pw\\8:@"
 SHOP_CREDS = "/etc/guarden/creds/shop-staging"
 HELD_BLOB = "/root/held-db-password.cred"
+UMAMI_DEFAULT, UMAMI_PASSWORD = "umami", "umami-admin-8"
 ROOT_SCHEMA = """# @defaultSensitive=false
 # @defaultRequired=false
 # ---
@@ -89,7 +92,7 @@ def preview_tree(provider=None):
     }
 
 
-def shop_tree(version, track="staging", missing=False):
+def shop_tree(version, track="staging", missing=False, counted=False):
     pick = '["AUTH_SECRET", "ADMIN_TOKEN", "MISSING_KEY"]' if missing else \
         '["AUTH_SECRET", "ADMIN_TOKEN"]'
     manifest = (
@@ -100,6 +103,8 @@ def shop_tree(version, track="staging", missing=False):
         "    dockerfile: Containerfile.api\n"
         "needs:\n  - service: postgres-" + track + "\n    as: db\n    port: 5432\n"
         "    auth: database\n    url: [DATABASE_URL]\n"
+        + (f"  - service: umami-{track}\n    as: http\n    port: 3000\n    auth: none\n"
+           if counted else "") +
         "env: [AUTH_SECRET, ADMIN_TOKEN]\n"
         "ports:\n  - container: web\n    port: 8080\nschema: .guarden/.env.schema\n")
     quad = ".guarden/quadlet/"
@@ -583,6 +588,96 @@ def production(c):
     previews_share_url(c)
 
 
+def umami_api(c, svc, path, body=None, token=""):
+    argv = ["curl", "-sS", "-m", "20", "-w", "\\n%{http_code}",
+            f"http://127.0.0.1:{pubs(c, svc)['umami']}/api/{path}"]
+    if token:
+        argv += ["-H", f"Authorization: Bearer {token}"]
+    if body is not None:
+        argv += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+    rc, out, err = c.vm.run(argv, timeout=60)
+    answer, _, status = out.rpartition("\n")
+    return status, json.loads(answer) if answer.startswith("{") else ev(answer, err, f"rc={rc}")
+
+
+def umami_login(c, svc, password):
+    return umami_api(c, svc, "auth/login", {"username": "admin", "password": password})
+
+
+def umami_healthy(c, svc):
+    def healthy():
+        return podman_as(c, svc, "inspect", "--format", "{{.State.Health.Status}}",
+                         f"{svc}-umami")[1].strip() == "healthy"
+    ok = c.wait_for(healthy, timeout=300)
+    c.check(f"{svc} is healthy on the database of its track", ok,
+            "" if ok else ev(*podman_as(c, svc, "logs", "--tail", "30", f"{svc}-umami")[1:]))
+
+
+def umami_website(c, svc):
+    """What the operator does before anything else may reach the instance."""
+    status, first = umami_login(c, svc, UMAMI_DEFAULT)
+    c.must(status == "200", f"first login of {svc}: {status} {first}")
+    status, changed = umami_api(c, svc, "me/password", {
+        "currentPassword": UMAMI_DEFAULT, "newPassword": UMAMI_PASSWORD}, first["token"])
+    c.check(f"{svc} takes a new admin password and refuses the default one",
+            status == "200" and umami_login(c, svc, UMAMI_DEFAULT)[0] == "401",
+            f"{status} {changed}")
+    token = umami_login(c, svc, UMAMI_PASSWORD)[1]["token"]
+    status, website = umami_api(c, svc, "websites", {"name": "shop", "domain": "shop.example.com"},
+                                token)
+    c.must(status == "200", f"create a website in {svc}: {status} {website}")
+    return website["id"], token
+
+
+def umami_answers(c, port):
+    return podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c",
+                     f'wget -q -T 5 -O - "http://$HTTP_HOST:{port}/api/heartbeat"')[0] == 0
+
+
+def post_event(c, website):
+    event = json.dumps({"type": "event", "payload": {
+        "website": website, "hostname": "shop.example.com", "url": "/cart"}})
+    script = ('wget -q -T 10 -O - -U "$1" --header "Content-Type: application/json" '
+              '--post-data "$2" "http://$HTTP_HOST:$HTTP_PORT/api/send"')
+    return podman_as(c, "shop-staging", "exec", "shop-staging-web", "sh", "-c", script, "sh",
+                     "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0",
+                     event)
+
+
+def web_analytics(c):
+    services = ("umami-staging", "umami-production")
+    R(c, ["weedr", "module", "add", "umami"], "module add umami", timeout=600)
+    for svc in services:
+        R(c, ["weedr", "expose", "set", svc, "loopback"], f"keep {svc} private", timeout=300)
+    rc, routed, err = c.vm.run(["grep", "-rl", "umami", "/var/lib/guarden/edge/dynamic"],
+                               timeout=60)
+    c.check("no route leads to a dashboard kept private", rc == 1, f"rc={rc} {ev(routed, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "start", "umami-production"], timeout=600)
+    c.check("umami-production waits for its APP_SECRET", rc == 1 and "APP_SECRET" in out + err,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "secret", "set", "umami-production", "APP_SECRET"], "plant APP_SECRET",
+      input="umami-app-secret-8\n", timeout=120)
+    for svc in services:
+        R(c, ["weedr", "service", "start", svc], f"start {svc}", timeout=900)
+        umami_healthy(c, svc)
+    website, token = umami_website(c, "umami-staging")
+
+    rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v2s8", counted=True))
+    c.check("shop poke that needs umami-staging rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    wait_body(c, "shop-staging", ["version=v2s8"], timeout=180)
+    rc, out, err = post_event(c, website)
+    end = int(time.time() * 1000) + 3_600_000
+    status, stats = umami_api(c, "umami-staging", f"websites/{website}/stats"
+                              f"?startAt={end - 86_400_000}&endAt={end}", token=token)
+    c.check("an event posted from the consumer's container is counted once",
+            rc == 0 and status == "200" and int(stats["pageviews"]) == 1,
+            f"rc={rc} {ev(out, err)} {status} {stats}")
+    own, other = (umami_answers(c, pubs(c, f"umami-{track}")["umami"])
+                  for track in ("staging", "production"))
+    c.check("the consumer reaches the umami of its own track and not the other one",
+            own and not other, f"staging={own} production={other}")
+
+
 def missing_key(c):
     rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v1s8", missing=True))
     c.check("pick of key absent from root schema refused rc=2 naming it",
@@ -660,5 +755,6 @@ STEPS = [
     ("3.1 restart while the credentials are materialised", starts_while_materialised),
     ("3.2 rotate db password and redeploy", rotation),
     ("3.3 production empty + own secrets", production),
+    ("3.4 umami counts the consumer's events", web_analytics),
     ("3.7 missing schema key refused", missing_key),
 ]

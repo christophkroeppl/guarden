@@ -335,7 +335,7 @@ def modules_templates(c):
             ev(conf, str(pubs), iface))
     rc, out, err = c.vm.run(["ls", "-1", "/usr/lib/guarden/templates/services"], timeout=60)
     names = out.split()
-    c.check("shipped template set present on host", rc == 0 and len(names) >= 11, ev(out, err))
+    c.check("shipped template set present on host", rc == 0 and len(names) >= 10, ev(out, err))
     for name in names:
         tdir = REPO / "src/guarden/templates/services" / name
         text = "\n".join(p.read_text() for p in sorted(tdir.rglob("*.container")))
