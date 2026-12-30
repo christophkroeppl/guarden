@@ -685,6 +685,30 @@ class UnitTest(TempHost):
         return self.put(units.unit_dir(SHOP, ref) / f"{name}.container",
                         f"[Container]\nImage=x\nContainerName={SHOP}-{name}\n")
 
+    def test_a_file_name_guarden_could_not_have_written_is_no_unit(self) -> None:
+        home, odd = units.unit_dir(SHOP), ("-Hroot@elsewhere", "--help", ".hidden", "a b", "a\nb")
+        for name in ("web", "web-feature\\x2fx", *odd):
+            self.put(home / f"{name}.container", "[Container]\nSecret=TOKEN\n")
+            self.put(home / f"{name}.pod")
+            for suffix in (".path", ".service"):
+                self.put(units.user_unit_dir(SHOP) / f"{name}{suffix}")
+        said = io.StringIO()
+        with contextlib.redirect_stderr(said):
+            self.assertEqual(service.units_of(SHOP), ["web", "web-feature\\x2fx"])
+            self.assertEqual(service.pods_of(SHOP), ["web", "web-feature\\x2fx"])
+            self.assertEqual(gate.unit_requests(SHOP), ["TOKEN"])
+            service.stop_units(SHOP)
+            service.start_units(SHOP)
+            units._stop_stale_unit(SHOP, "web.service")
+        self.assertEqual(said.getvalue().count("'--help.container'"), 1)
+        named = [argv for argv in self.commands if argv[0] == "systemctl"
+                 and {"start", "stop", "is-active"} & set(argv)]
+        self.assertIn("web-pod", [argv[-1] for argv in named])
+        for argv in named:
+            self.assertEqual(argv[-2], "--")
+            self.assertRegex(argv[-1], r"\Aweb")
+        self.assertTrue((home / "--help.container").exists())
+
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
         units._sweep_stale_units(

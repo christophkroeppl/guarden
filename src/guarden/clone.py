@@ -209,9 +209,7 @@ def _bulk_volume(service: Service) -> registry.Volume:
 
 def _unit_files(service: Service) -> list[Path]:
     directory = service_mod.units_dir(service.name)
-    return [
-        directory / name for name in servicetree.names(directory) if name.endswith(".container")
-    ]
+    return [directory / name for name in unitsource.installed(directory, ".container")]
 
 
 def _parsed(unit: Path) -> unitsource.Unit:

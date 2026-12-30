@@ -88,10 +88,8 @@ def unit_requests(service: str) -> list[str]:
     """
     wanted: list[str] = []
     directory = paths.unit_dir(service)
-    for name in servicetree.names(directory):
+    for name in unitsource.installed(directory, ".container"):
         path = directory / name
-        if path.suffix != ".container":
-            continue
         body = servicetree.read(path)
         if body is None:
             if name not in servicetree.names(directory):

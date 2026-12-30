@@ -260,6 +260,16 @@ def linked_manifest(c):
                 and "s2-marker" not in out + err, f"rc={rc} {ev(out, err)}")
     R(c, f"mv -T {manifest}.kept {manifest} && rm {elsewhere}", "put the manifest back",
       timeout=30)
+    planted = HOME + "shop-staging/home/.config/containers/systemd/-Hnowhere.container"
+    R(c, ["runuser", "-u", "shop-staging", "--", "touch", planted],
+      "the service puts a file of another name beside its units", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-staging"], timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v2"], timeout=120)
+    c.check("a restart passes over a file whose name is no unit's, says so and leaves it",
+            rc == 0 and "version=v2" in text and err.count("'-Hnowhere.container'") == 1
+            and c.vm.run(["test", "-e", planted], timeout=30)[0] == 0,
+            f"rc={rc} {ev(out, err, text)}")
+    R(c, ["rm", planted], "take the file away", timeout=30)
 
 
 def source_switch(c):

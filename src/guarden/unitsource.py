@@ -24,7 +24,10 @@ a set's iteration order is not a thing to hang that on.
 
 from __future__ import annotations
 
+import functools
+import re
 import shlex
+import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -43,6 +46,29 @@ QUOTABLE = frozenset(
 )
 
 CONTINUATION = "\\"
+
+_INSTALLABLE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9:_.\\-]*\Z")
+
+
+def installed(directory: Path, *suffixes: str) -> list[str]:
+    """The unit files in a service's directory, by name: the one listing of them.
+
+    The service can put any file there. A name guarden could not have written, one that
+    a command would take for an option among them, is no unit of guarden's: it is said
+    once, left where it is and passed to nothing.
+    """
+    found = [name for name in servicetree.names(directory) if name.endswith(suffixes)]
+    for name in found:
+        if not _INSTALLABLE.match(name):
+            _say_skipped(directory, name)
+    return [name for name in found if _INSTALLABLE.match(name)]
+
+
+@functools.cache
+def _say_skipped(directory: Path, name: str) -> None:
+    sys.stderr.write(errors.warn(
+        f"skipping the unit entry {name!r} in {directory}, whose name guarden could not "
+        f"have written") + "\n")
 
 
 def escape_path(value: str) -> str:
