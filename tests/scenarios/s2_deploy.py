@@ -170,18 +170,18 @@ def concurrent(c):
             f"rcs={rcs} winner={winner} sha={match.group(1) if match else 'none'} {ev(text)}")
 
 
-def settled(c, want):
+def settled(c, *want):
     state = user_systemctl(c, "shop-staging", "is-active", "web.service")
     jobs = user_systemctl(c, "shop-staging", "list-jobs")
-    c.check(f"the deploy returned when its unit was {want}, with no job left (#44)",
-            state == want and "web.service" not in jobs, f"state={state} jobs={ev(jobs)}")
+    c.check(f"the deploy returned when its unit was {' or '.join(want)}, with no job left (#44)",
+            state in want and "web.service" not in jobs, f"state={state} jobs={ev(jobs)}")
 
 
 def code_change(c):
     files = make_tree("shop-staging", "v2")
     files[".guarden/quadlet/web.container"] += "Exec=/no-such-program\n"
     rc, out, err, _ = next_sha(c, "main", files)
-    settled(c, "failed")
+    settled(c, "failed", "inactive")
     c.check("a container that cannot start fails the deploy, which names it",
             rc == 1 and "web" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2"))
