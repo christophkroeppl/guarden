@@ -635,8 +635,8 @@ def remove_readd(c):
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     c.check("first poke after re-add works unaided (#23)", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "plain=hello-1"], timeout=180)
-    c.check("re-added serves with new data (marker is current version)",
-            "version=v2" in text and "plain=hello-1" in text and "marker=v2" in text, ev(text))
+    c.check("re-added is a new service: it serves v2 on data seeded from production",
+            "version=v2" in text and "plain=hello-1" in text and "marker=vprod" in text, ev(text))
     c.check("secret survives re-add without replant (exact fingerprint)",
             fp_line(text, "tokfp") == fingerprint("tok-value-1"), ev(text))
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
@@ -647,7 +647,7 @@ def remove_readd(c):
     numbers = [entry["number"] for entry in kit.snap_entries(c, "shop-staging-data")]
     c.must(numbers, "the snapshot of the new volume is not listed")
     marker = cat(c, f"{HOME}shop-staging/state/data/.snapshots/{numbers[-1]}/snapshot/data/marker")
-    c.check("the snapshot holds the new volume's data", marker.strip() == "v2", marker)
+    c.check("the snapshot holds the new volume's data", marker.strip() == "vprod", marker)
 
 
 def revoke(c):

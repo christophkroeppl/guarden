@@ -404,7 +404,7 @@ class SnapshotTest(TempHost):
         self.put(paths.SNAPPER_CONFIGS / self.CONFIG)
         wants = [SimpleNamespace(config=self.CONFIG, number=number, author="pin",
                                  snapshot=f"{SHOP}:my-data@{number}") for number in (3, 2)]
-        states = reconcile._read_states([self.CONFIG])
+        states, _unread = reconcile._read_states([self.CONFIG])
         self.commands.clear()
         with contextlib.redirect_stderr(io.StringIO()) as said:
             lines = reconcile._add(wants, states)

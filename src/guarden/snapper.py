@@ -383,7 +383,7 @@ def rename_escaped() -> None:
         text = (paths.SNAPPER_CONFIGS / name).read_text(encoding="utf-8")
         conf.write_file(paths.SNAPPER_CONFIGS / paths.snapper_name(name), text, CONFIG_MODE)
     _list_instead(old)
-    _end_daemon()
+    end_daemon()
     for name in old:
         (paths.SNAPPER_CONFIGS / name).unlink()
 
@@ -407,8 +407,9 @@ def _list_instead(old: list[str]) -> None:
     conf.write_file(where, text[: found.start()] + line + text[found.end():], LIST_MODE)
 
 
-def _end_daemon() -> None:
-    """Make snapperd read its list again: it does so when it starts, and D-Bus starts it.
+def end_daemon() -> None:
+    """Make snapperd read its list and open the volumes again: it does so when it starts,
+    and D-Bus starts it. The caller holds the snapshots lock.
 
     It is sent a signal and not stopped, because a stop also stops the units that
     require it, and the pin sync that called this may be one of them.
@@ -421,8 +422,8 @@ def _end_daemon() -> None:
     while _daemon() == before:
         if time.monotonic() > deadline:
             raise errors.GuardenError(
-                f"{DAEMON} did not end within {DAEMON_STOP_WAIT} s and still uses the old "
-                f"names; run `systemctl restart {DAEMON}` and then the command again",
+                f"{DAEMON} did not end within {DAEMON_STOP_WAIT} s and still uses what "
+                f"it read before; run `systemctl restart {DAEMON}`",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         time.sleep(0.2)

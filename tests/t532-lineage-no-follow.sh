@@ -77,6 +77,11 @@ workshop_empty() { [ -z "$(ls -A /var/lib/guarden/cloning 2>/dev/null)" ]; }
 failed_swap() { [ -s "$1" ] && [ "$(cat "$1")" != 0 ]; }
 numbers() { find "$1/.snapshots" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort -n; }
 
+seed_of() {
+    python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["seed"])' \
+        "/var/lib/guarden/registry/$svc.toml"
+}
+
 # plant <user> <path> <points at>, and unplant <path>
 plant() { as_service "$1" sh -c "mv '$2' '$2.kept' && ln -s '$3' '$2'" || _fail "no link at $2"; }
 unplant() {
@@ -118,6 +123,8 @@ state_of >"$GUARDEN_FIXTURES/before"
 # --- fork: the target's tree ----------------------------------------------------
 
 file=$tree/state/data/data/file
+taken=$(numbers "$services/$prod/state/data")
+before_seed=$(seed_of)
 for planted in "$tree/state" "$tree/bulk"; do
     plant "$svc" "$planted" "$markers"
     run weedr service fork "$svc"
@@ -126,7 +133,7 @@ for planted in "$tree/state" "$tree/bulk"; do
     unplant "$planted"
 done
 check "fork: and no snapshot of the source was taken for it" \
-    test -z "$(numbers "$services/$prod/state/data")"
+    test "$(numbers "$services/$prod/state/data")" = "$taken"
 plant "$svc" "$tree/bulk/scratch" "$markers/scratch"
 run weedr service fork "$svc"
 check "fork: a link in a volume's place is refused by name" refused "$tree/bulk/scratch"
@@ -146,8 +153,7 @@ check "fork: and is named" holds "$GUARDEN_STDERR" "$tree/bulk/scratch"
 check "fork: and the volume that was moved is back" holds "$file" "data of $svc"
 check "fork: and nothing is left aside" nothing_aside
 check "fork: and no clone is left behind" workshop_empty
-check "fork: and no seed was recorded" \
-    lacks "/var/lib/guarden/registry/$svc.toml" "service = \"$prod\""
+check "fork: and the seed is the old one" test "$(seed_of)" = "$before_seed"
 check "fork: and the service has its tree back" owned_by "$tree/state" "$svc"
 
 # --- fork: the source's tree ----------------------------------------------------
@@ -261,10 +267,6 @@ flagging() {
     : >"$starts"
     run python3 -c "$flagger" "$pattern" "$path" "$starts" "$@"
 }
-seed_of() {
-    python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["seed"])' \
-        "/var/lib/guarden/registry/$svc.toml"
-}
 
 find "$tree/state" "$tree/bulk" -mindepth 1 -maxdepth 1 -name '*.replaced.*' -exec rm -rf {} +
 before_seed=$(seed_of)
@@ -274,11 +276,14 @@ check "stuck: a fork that is taken back starts the units that ran again" test -s
 flagging "$tree/state/data.replaced.*" "{}" service fork "$svc"
 chattr -i "$tree/bulk/scratch"
 aside=$(find "$tree/state" -maxdepth 1 -name 'data.replaced.*' -print -quit)
-check "stuck: a volume that cannot be moved back is named" refused "${aside:-no volume is aside}"
+check "stuck: a volume that cannot be moved back is named" refused "$tree/state/data"
 check "stuck: and no unit is started" test ! -s "$starts"
 check "stuck: and the seed is the old one" test "$(seed_of)" = "$before_seed"
 chattr -i "$aside"
-mv "$aside" "$tree/state/data"
+run weedr service start "$svc"
+check "stuck: a start takes the exchange back" holds "$GUARDEN_STDERR" "was cut off"
+check "stuck: with the old data" holds "$file" "data of $prod"
+check "stuck: and nothing is left aside" nothing_aside
 
 flagging "$tree/bulk/scratch" "$tree/bulk" service fork "$svc"
 chattr -i "$tree/bulk"
@@ -417,8 +422,7 @@ printf '%s\n' "$other" >"$GUARDEN_FIXTURES/no-answers"
 run python3 "$GUARDEN_ROOT/tests/pty-drive.py" "$GUARDEN_FIXTURES/no-answers" -- \
     python3 -m guarden.weedr service purge "$other"
 check "purge: it succeeds after a fork" succeeded
-check "purge: and leaves no volume, replaced or not" \
-    test -z "$(find "$services/$other/state" "$services/$other/bulk" -mindepth 1 -print -quit)"
+check "purge: and leaves no volume, replaced or not" missing "$services/$other"
 run weedr service snapshot --all
 check "purge: the other services can still be snapshotted" succeeded
 run weedr pin sync

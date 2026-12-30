@@ -7,7 +7,20 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, lineage, paths, pins, registry, servicetree, users, volumes, weedr
+from guarden import (
+    errors,
+    lineage,
+    paths,
+    pins,
+    reconcile,
+    registry,
+    service,
+    servicetree,
+    snapper,
+    users,
+    volumes,
+    weedr,
+)
 from guarden import snapshotid as ids
 
 NAME = "app-staging"
@@ -28,7 +41,8 @@ def record_with(*names):
 class PurgeTest(unittest.TestCase):
     def run_purge(self, answer, *, held_records=None, gated=False, tty=True):
         resolved = SimpleNamespace(
-            name=NAME, ref=None, track=SimpleNamespace(gated=gated, name="production"))
+            name=NAME, ref=None, escaped_ref=None,
+            track=SimpleNamespace(gated=gated, name="production"))
         held = []
 
         @contextlib.contextmanager
@@ -39,8 +53,9 @@ class PurgeTest(unittest.TestCase):
 
         self.locks_at_the_deletion = []
 
-        def delete(*_args):
+        def purge(*_args, **_options):
             self.locks_at_the_deletion.append(list(held))
+            return [f"destroyed every volume of {NAME}"]
 
         records = list(held_records or [record_with("data")])
         at_prompt = []
@@ -57,14 +72,16 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(weedr.names, "resolve", return_value=resolved), \
              mock.patch.object(
                  weedr.registry, "load",
-                 side_effect=lambda name: records.pop(0) if len(records) > 1 else records[0]), \
-             mock.patch.object(weedr.units, "owner_of", return_value=(1, 1)), \
+                 side_effect=lambda name: records[-1 if at_prompt else 0]), \
              mock.patch.object(weedr.sys, "stdin", stdin), \
              mock.patch.object(weedr.conf, "lock", lock), \
              mock.patch.object(weedr.volumes, "refuse_planted"), \
              mock.patch.object(weedr.volumes, "replaced", return_value=[]), \
-             mock.patch.object(weedr.volumes, "delete_config", side_effect=delete) as deleted, \
-             mock.patch.object(weedr.servicetree, "remove"), \
+             mock.patch.object(
+                 weedr.service, "purge", side_effect=purge) as deleted, \
+             mock.patch.object(weedr.firewall, "install", return_value=[]), \
+             mock.patch.object(weedr, "_sync_routes", return_value=""), \
+             mock.patch.object(weedr, "_sync_dashboard"), \
              mock.patch.object(
                  weedr.service, "_gated_refusal",
                  side_effect=errors.GuardenError(
@@ -125,6 +142,65 @@ class PurgeTest(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("changed", error.message)
         deleted.assert_not_called()
+
+    def test_a_service_with_instances_is_not_purged(self):
+        record = record_with("data")
+        record.instances["x"] = registry.Instance(ref="x", escaped_ref="x", created="")
+        rc, error, deleted, at_prompt, _out, _gate = self.run_purge(
+            NAME, held_records=[record])
+        self.assertEqual(rc, 1)
+        self.assertIn("still has instances (x)", error.message)
+        deleted.assert_not_called()
+        self.assertEqual(at_prompt, [])
+
+    def test_a_purge_cut_off_after_the_record_still_takes_the_rules_and_routes(self):
+        with mock.patch.object(weedr, "_removed") as removed:
+            rc, error, deleted, _at, _out, _gate = self.run_purge(NAME, held_records=[None])
+        self.assertEqual(rc, 1)
+        self.assertIn("nothing to destroy", error.message)
+        removed.assert_called_once()
+        deleted.assert_not_called()
+
+    def test_volumes_whose_user_is_gone_are_not_destroyed_by_the_way(self):
+        with mock.patch.object(users, "passwd_entries", return_value={}), \
+             mock.patch.object(servicetree, "is_directory", return_value=True), \
+             mock.patch.object(service, "_drop_identity") as dropped, \
+             self.assertRaises(errors.GuardenError) as caught:
+            service.purge(SimpleNamespace(name=NAME), record_with("data"), [])
+        self.assertIn("no passwd entry", caught.exception.message)
+        dropped.assert_not_called()
+
+
+class PinSyncTest(unittest.TestCase):
+    def test_a_configuration_that_cannot_be_listed_keeps_its_marks_and_the_rest_is_done(self):
+        def want(service, number):
+            snapshot = ids.SnapshotId(service, "data", number)
+            return pins.Want(config=f"{service}-data", number=number, author="pin",
+                             snapshot=snapshot)
+
+        listed = {"a-staging-data": None, "b-staging-data": [{"number": 2}]}
+        said = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "REGISTRY", pathlib.Path(directory)), \
+             mock.patch.object(reconcile.conf, "lock", contextlib.nullcontext), \
+             mock.patch.object(snapper, "rename_escaped"), \
+             mock.patch.object(snapper, "configuration_exists", return_value=True), \
+             mock.patch.object(snapper, "entries_of", side_effect=listed.get), \
+             mock.patch.object(snapper, "mark") as mark, \
+             mock.patch.object(snapper, "unmark") as unmark, \
+             mock.patch.object(pins, "stored", return_value=({}, [])), \
+             mock.patch.object(pins, "configurations", return_value=sorted(listed)), \
+             mock.patch.object(
+                 pins, "wants", return_value=[want("a-staging", 1), want("b-staging", 2)]), \
+             contextlib.redirect_stderr(said):
+            lines, failed = reconcile.run()
+        self.assertTrue(failed)
+        self.assertEqual(lines, ["marked b-staging:data@2 for pin"])
+        mark.assert_called_once_with("b-staging-data", 2, "pin")
+        unmark.assert_not_called()
+        self.assertEqual(said.getvalue().count("\n"), 1)
+        self.assertTrue(said.getvalue().startswith("error: "))
+        self.assertIn("a-staging-data", said.getvalue())
 
 
 def _range_file(directory, name, text):
@@ -225,6 +301,159 @@ class RemapTreeTest(unittest.TestCase):
              mock.patch.object(volumes.users, "owner_map", return_value=lambda uid, gid: None):
             self.assertEqual(volumes.remap_tree(self.vol, "src-staging", "tgt-staging"), 2)
         chown.assert_not_called()
+
+
+class SeedNewTest(unittest.TestCase):
+    def seed(self, origin):
+        resolved = SimpleNamespace(
+            name=NAME, ref=None, escaped_ref=None,
+            track=SimpleNamespace(name="staging", fork_from="production", kind="slot"))
+        with mock.patch.object(
+                 lineage.conf, "lock", lambda *names: contextlib.nullcontext()), \
+             mock.patch.object(lineage, "_target_of", return_value=record_with("data", "new")), \
+             mock.patch.object(lineage.registry, "load", return_value=origin), \
+             mock.patch.object(lineage, "_plan", return_value=[]), \
+             mock.patch.object(lineage, "_swap", return_value=[]) as swap:
+            return lineage.seed_new(resolved, "2026-12-29T00:00:00Z"), swap.called
+
+    def test_only_the_same_project_with_every_volume_seeds(self):
+        self.assertEqual(
+            self.seed(record_with("data", "new")), ([f"forked {NAME} from app-production"], True))
+        foreign = record_with("data", "new")
+        foreign.project = "other"
+        for origin, why in ((None, "no registry entry"), (foreign, "another project"),
+                            (record_with("data"), "no state volume new")):
+            with self.subTest(why=why):
+                said, swapped = self.seed(origin)
+                self.assertFalse(swapped)
+                self.assertEqual(len(said), 1)
+                self.assertIn(why, said[0])
+                self.assertIn("starts empty", said[0])
+
+
+class Killed(BaseException):
+    pass
+
+
+class TakeBackTest(unittest.TestCase):
+    KEYS = ("state.cache", "state.data", "bulk.scratch", "bulk.new")
+    SWAP = {"state.cache": "cache.replaced.1", "state.data": "data.replaced.1",
+            "bulk.scratch": "scratch.replaced.1", "bulk.new": ""}
+
+    def moves(self, limit):
+        made, real = [], servicetree.move
+
+        def move(source, target):
+            if len(made) == limit:
+                raise Killed
+            made.append(target)
+            return real(source, target)
+        return made, mock.patch.object(servicetree, "move", side_effect=move)
+
+    def run_to(self, killed_exchange, killed_undo):
+        """Whether each run got to its end, and what is on the disk after a last, whole undo."""
+        resolved = SimpleNamespace(name=NAME, escaped_ref=None)
+        target = record_with("cache", "data")
+        target.swap = dict(self.SWAP)
+        with tempfile.TemporaryDirectory() as directory:
+            services = pathlib.Path(directory) / "services"
+            cloning = pathlib.Path(directory) / "cloning"
+            live = {key: services / NAME / key.replace(".", "/") for key in self.KEYS}
+            for key, path in live.items():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                (cloning / "a" / key).mkdir(parents=True)
+                (cloning / "a" / key / "new").touch()
+                if self.SWAP[key]:
+                    path.mkdir()
+                    (path / "old").touch()
+            ended = []
+            with mock.patch.object(paths, "SERVICES", services), \
+                 mock.patch.object(paths, "CLONING", cloning), \
+                 mock.patch.object(volumes, "holding", lambda *_: contextlib.nullcontext()), \
+                 mock.patch.object(lineage.users, "service_owner", return_value=(1, 1)):
+                for shop, limit, act in (
+                    ("a", killed_exchange,
+                     lambda shop: lineage._exchange(shop, live, target.swap)),
+                    ("b", killed_undo, lambda shop: lineage._move_back(resolved, target, shop)),
+                    ("c", None, lambda shop: lineage._move_back(resolved, target, shop)),
+                ):
+                    (cloning / shop).mkdir(exist_ok=True)
+                    made, patched = self.moves(limit)
+                    with patched, contextlib.suppress(Killed):
+                        act(cloning / shop)
+                        ended.append(shop)
+            left = sorted(str(path.relative_to(services / NAME))
+                          for path in (services / NAME).glob("*/*/*"))
+            return ended, left
+
+    def test_a_kill_at_any_rename_of_the_swap_or_of_its_undo_ends_with_the_old_volumes(self):
+        old = ["bulk/scratch/old", "state/cache/old", "state/data/old"]
+        undone = set()
+        for killed_exchange in range(8):
+            for killed_undo in range(8):
+                with self.subTest(exchange=killed_exchange, undo=killed_undo):
+                    ended, left = self.run_to(killed_exchange, killed_undo)
+                    self.assertEqual(left, old)
+                    undone.add(tuple(ended))
+        self.assertEqual(undone, {("c",), ("b", "c"), ("a", "c"), ("a", "b", "c")})
+
+    def test_a_cut_off_swap_is_in_the_record_and_starts_nothing(self):
+        record = record_with("data")
+        record.instances["x"] = registry.Instance(
+            ref="x", escaped_ref="x", created="", swap={"state.data": "data.replaced.1"})
+        read = registry.Registry.from_document(record.to_document())
+        self.assertFalse(read.half_swapped())
+        self.assertTrue(read.half_swapped("x"))
+        self.assertEqual(read.instances["x"].swap, {"state.data": "data.replaced.1"})
+        with mock.patch.object(service.registry, "load", return_value=read), \
+             mock.patch.object(service.tool, "call") as call, \
+             self.assertRaises(errors.GuardenError) as caught:
+            service.start_units(NAME, "x")
+        call.assert_not_called()
+        self.assertIn("cut off", caught.exception.message)
+
+
+class StartAgainTest(unittest.TestCase):
+    def start_again(self, was_running, linked, broken=()):
+        started = []
+
+        def call(command, **how):
+            unit = command[-1]
+            if command[-2] == "start":
+                started.append(unit)
+            return SimpleNamespace(
+                returncode=int(unit in broken), ok=True, stdout="", stderr=f"{unit} timed out")
+
+        held = lineage._Units(SimpleNamespace(name=NAME, ref=None, escaped_ref=None))
+        held._was_running, held._linked = was_running, linked
+        with mock.patch.object(service.registry, "load", return_value=None), \
+             mock.patch.object(service, "_user_units", return_value=[]), \
+             mock.patch.object(service, "autostart"), \
+             mock.patch.object(service, "units_of",
+                               return_value=["db", "node", "web"]), \
+             mock.patch.object(service.tool, "call", side_effect=call):
+            try:
+                held.start_again()
+                return started, held.said
+            except errors.GuardenError as exc:
+                return started, exc.message
+
+    def test_a_unit_that_does_not_start_keeps_no_other_one_down(self):
+        units = ["db.service", "node.service", "web.service"]
+        started, said = self.start_again(units, units, broken=("db", "node"))
+        self.assertEqual(started, ["db", "node", "web"])
+        self.assertIn("unit db exited", said)
+        self.assertIn("unit node exited", said)
+        self.assertNotIn("unit web", said)
+        self.assertTrue(said.endswith(f"start it with `weedr service start {NAME}`"))
+
+    def test_a_unit_that_did_not_run_is_not_started_and_is_named(self):
+        started, said = self.start_again(["web.service"], ["node.service", "web.service"])
+        self.assertEqual(started, ["web"])
+        self.assertIn("without node.service", said)
+        started, said = self.start_again([], [])
+        self.assertEqual(started, [])
+        self.assertIn("stays stopped", said)
 
 
 class SnapshotAllTest(unittest.TestCase):
