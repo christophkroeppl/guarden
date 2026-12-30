@@ -860,10 +860,13 @@ class UnitTest(TempHost):
         with mock.patch.object(images, "held", return_value=tags), \
              mock.patch.object(images, "in_containers", return_value=[waits]), \
              mock.patch.object(weedr, "_drop_candidates") as dropped:
-            weedr._drop_leftover_tags(SHOP, "alpha")
-            dropped.assert_called_once_with(SHOP, [web, refused, gone])
+            weedr._drop_leftover_tags(SHOP, None)
+            dropped.assert_called_once_with(SHOP, [web, gone])
+            alpha = images.deployment_key("alpha")
+            weedr._drop_leftover_tags(SHOP, alpha)
+            dropped.assert_called_with(SHOP, [web, refused, gone])
             self.unit("web", "x-alpha").write_text(f"[Container]\nImage={web}\n")
-            weedr._drop_leftover_tags(SHOP, "alpha")
+            weedr._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:

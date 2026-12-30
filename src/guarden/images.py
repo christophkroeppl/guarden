@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 from guarden import compose, errors, paths, tool, unitsource
@@ -182,17 +183,29 @@ def declared(tag: str) -> str:
 
 
 def built(directory: Path, manifest, service: str) -> set[str]:
-    """Every reference this tree builds, as podman lists it."""
+    """Every reference a build of this tree makes, as podman lists it: those of the manifest's
+    `build:`, or without one those of the Compose services that have a `build:` key."""
     references = {entry.image for entry in manifest.build}
     compose_file = directory / COMPOSE_REL
-    if compose_file.is_file():
+    if not references and compose_file.is_file():
         bodies = compose.services(compose.document(compose_file), compose_file)
-        references |= {
+        references = {
             declared_or_built(directory, service, container)
             for container, body in bodies.items()
             if "build" in body
         }
     return {full(reference) for reference in references}
+
+
+def carry(service: str, installed: set[str], names_of: Callable[[str], str]) -> None:
+    """Give the installed images the names their units get next, when no build follows."""
+    there = set(held(service))
+    for image in sorted(installed & there):
+        if (name := names_of(image)) not in there:
+            tool.run(
+                tool.runuser_as(service, "podman", "tag", image, name),
+                cwd=paths.service_home(service),
+            )
 
 
 def in_containers(service: str) -> list[str]:

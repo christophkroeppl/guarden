@@ -521,6 +521,10 @@ def rotate(c):
     asks_more[".guarden/.env.schema"] += kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD)
     refused_deploy(c, "shop-production", "release", asks_more, ["version=vprod2"],
                    "weedr secret set shop-production API_TOKEN")
+    state = web_after_boot(c, "shop-production", "active")
+    text = wait_body(c, "shop-production", ["version=vprod2"], timeout=120)
+    c.check("a boot after a deploy the gate refused runs the old version",
+            state == "active" and "version=vprod2" in text, f"web.service={state} {ev(text)}")
     R(c, f"cp -a {PROD_CREDS} {KEPT_CREDS}/new && rm {PROD_CREDS}/DB_PASSWORD.cred",
       "remove prod db blob so the gate blocks again", timeout=60)
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod3", db=True,
@@ -774,10 +778,19 @@ def add_edit(c):
              f"{home}/.guarden/quadlet/web.container":
                  cat(c, f"{home}/.guarden/quadlet/web.container")}
     S["prod_hashes"] = {p: fingerprint(t) for p, t in saved.items()}
+    R(c, f"sed -i 's|services/shop-production/home|services/shop-staging/home|g' "
+         f"{home}/.guarden/quadlet/web.container && "
+         f"printf '\\nEnvironment=PLAIN=edited-1\\n' >> {home}/.guarden/quadlet/web.container",
+      "edit the source's environment only", timeout=60)
+    R(c, ["weedr", "service", "add", "shop-staging", "--from", "shop-production"],
+      "add the edited environment", timeout=600)
+    R(c, ["weedr", "service", "restart", "shop-staging"], "restart it without a build",
+      timeout=300)
+    text = wait_body(c, "shop-staging", ["plain=edited-1", "version=v2"], timeout=120)
+    c.check("an add that changes no image runs the one that is there",
+            "plain=edited-1" in text and "version=v2" in text, ev(text))
     R(c, f"sed -i 's|localhost/shop-web:latest|localhost/shop-web:edited|g' "
          f"{home}/.guarden/service.yml {home}/.guarden/quadlet/web.container && "
-         f"sed -i 's|services/shop-production/home|services/shop-staging/home|g' "
-         f"{home}/.guarden/quadlet/web.container && "
          f"printf '\\nEnvironment=PLAIN=edited-2\\n' >> {home}/.guarden/quadlet/web.container",
       "edit source service tree", timeout=60)
     rc, out, err = c.vm.run(OVERLAPPING_ADDS, timeout=600)

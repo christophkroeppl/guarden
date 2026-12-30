@@ -719,6 +719,12 @@ def _create(
     def install(deploy: units.Deploy | None) -> None:
         if source.kind == "module":
             return
+        if source_hash and source.kind != "poke" and (
+            kept := {image for image in _named_images(resolved.name, resolved.escaped_ref)
+                     if images.declared(image) in built}
+        ):
+            images.carry(resolved.name, kept, lambda image: images.deploy_tag(
+                images.declared(image), resolved.escaped_ref, source_hash))
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:

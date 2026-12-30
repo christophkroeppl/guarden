@@ -638,6 +638,18 @@ class ParsersTest(unittest.TestCase):
                               ("box:5000/shop", "box:5000/shop:latest"), (web, web)):
             self.assertEqual(images.full(named), listed)
 
+    def test_a_tree_builds_what_the_manifest_lists_or_else_what_compose_does(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "compose.yaml").write_text(
+                "services:\n  web:\n    image: localhost/app:1\n    build: .\n"
+                "  helper:\n    image: ghcr.io/me/helper:1\n    build: ./helper\n")
+            for listed, wanted in (
+                ([SimpleNamespace(image="localhost/app:1")], {"localhost/app:1"}),
+                ([], {"localhost/app:1", "ghcr.io/me/helper:1"}),
+            ):
+                self.assertEqual(
+                    images.built(Path(directory), SimpleNamespace(build=listed), "app"), wanted)
+
     def test_repository_text_reaches_no_other_line_of_a_unit(self):
         def document(body):
             with tempfile.TemporaryDirectory() as directory:
