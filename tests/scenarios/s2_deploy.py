@@ -630,11 +630,12 @@ def half_installed(c):
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
     R(c, f"cp -p {blob} /root/s2-token && echo 'not a credential' > {blob}", "break a credential",
       timeout=30)
+    before = reg(c, "shop-staging")
     rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vblob\n"})
-    record = reg(c, "shop-staging")
-    c.check("a credential that does not decrypt stops the deploy, named and not recorded as done",
-            rc == 1 and "API_TOKEN" in out + err and "source_hash" not in record,
-            f"rc={rc} {ev(out, err, record)}")
+    text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=60)
+    c.check("a credential that does not decrypt stops the deploy, named, before any change",
+            rc == 1 and "API_TOKEN" in out + err and reg(c, "shop-staging") == before
+            and "version=v2" in text, f"rc={rc} {ev(out, err, text)}")
     R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
     dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
     R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)
