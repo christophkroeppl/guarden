@@ -46,7 +46,7 @@ flowchart LR
 ## Sources
 
 - Routes, tunnel config, hosts list: [`roots.py`](../../../src/guarden/roots.py), [`tunnel-ingress.yml.j2`](../../../src/guarden/templates/tunnel-ingress.yml.j2)
-- `/etc/hosts` fence: [`hostfence.py`](../../../src/guarden/hostfence.py), [`weedr.py`](../../../src/guarden/weedr.py), [`guarden-hosts.path`](../../../src/guarden/templates/guarden-hosts.path), [`guarden-hosts.service`](../../../src/guarden/templates/guarden-hosts.service), [`hostprep.py`](../../../src/guarden/hostprep.py), [`furrow.py`](../../../src/guarden/furrow.py)
+- `/etc/hosts` fence: [`hostfence.py`](../../../src/guarden/hostfence.py), [`weedr.py`](../../../src/guarden/weedr.py), [`guarden-hosts.path`](../../../src/guarden/templates/guarden-hosts.path), [`guarden-hosts.service`](../../../src/guarden/templates/guarden-hosts.service), [`hostinstall.py`](../../../src/guarden/hostinstall.py), [`furrow.py`](../../../src/guarden/furrow.py)
 - DNAT and accepts: [`firewall.py`](../../../src/guarden/firewall.py)
 - Settings: [`config.py`](../../../src/guarden/config.py), [`guarden.toml`](../../../src/guarden/templates/guarden.toml)
 - Units: [`cloudflared`](../../../modules/cloudflared/cloudflared-production/.guarden/quadlet/), [`traefik.container`](../../../modules/gate-traefik/traefik-production/.guarden/quadlet/traefik.container)

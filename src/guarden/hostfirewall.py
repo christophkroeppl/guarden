@@ -84,7 +84,7 @@ def _select_variant(family: str | None = None) -> None:
             f"variant guarden did not choose")
 
 
-def _rendered_rules_readable(family: str | None = None) -> bool:
+def _rendered_rules_readable() -> bool:
     """Whether `iptables` names guarden's own chain on this host.
 
     Asked of the rules and never of the alternatives: alternatives records which
@@ -98,7 +98,7 @@ def _rendered_rules_readable(family: str | None = None) -> bool:
     return h.run("iptables", "-S", "guarden-in").ok
 
 
-def _firewall_applied(family: str | None = None) -> bool:
+def _firewall_applied() -> bool:
     """The unit is holding the box AND the chain is readable. One item, both halves.
 
     An `active (exited)` unit over an absent chain is a converge that reported
@@ -108,7 +108,7 @@ def _firewall_applied(family: str | None = None) -> bool:
     """
     if h.run("systemctl", "is-active", "guarden-firewall.service").line != "active":
         return False
-    return _rendered_rules_readable(family)
+    return _rendered_rules_readable()
 
 
 def _ssh_conf_path() -> Path:
@@ -136,11 +136,11 @@ def _seed_ssh_conf() -> None:
     path = _ssh_conf_path()
     if path.is_file():
         return
-    
+
     framework_path = hostpath(*FIREWALL_DIR, "10-framework.conf")
     if framework_path.is_file():
         return
-    
+
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.chmod(path.parent, 0o750)
@@ -187,7 +187,6 @@ def _verify_ssh_accept_position() -> bool:
                 first_rule_in_ssh_chain = stripped
                 break
 
-                                                             
     if (
         not first_rule_in_ssh_chain
         or not first_rule_in_ssh_chain.startswith("proto tcp dport ")
@@ -506,7 +505,7 @@ def firewall_items(family: str | None = None) -> list[Item]:
         Item(
             "guarden-firewall.service is enabled, and is running with guarden's rules "
             "readable through this host's own iptables rather than in another table",
-            lambda: _firewall_applied(family),
+            _firewall_applied,
             lambda: h.run_or_die("systemctl", "enable", "--now",
                                  "guarden-firewall.service") and None,
         ),

@@ -18,7 +18,7 @@ install that needs it, and `--check` never refreshes it.** A refresh is not an
 item: it is not a fact about the host with a "does it already hold" question, so
 there is nothing for `--check` to ask of it and asking anyway would be a check
 that changed something. It is not a phase step before the items either — it
-runs from `hostprep._ensure_index`, once per run, only when an install is about
+runs from `hostpackages._ensure_index`, once per run, only when an install is about
 to resolve against it, because a step before the items refreshed for applies
 that converged nothing about any package. Its two failures arrive from the
 `converge` that triggered it and are classified by `_apply` the way the old
@@ -297,7 +297,7 @@ def _prepare(phase: str, family: str | None) -> tuple[bool, int | None]:
     `(True, None)` is the ordinary case, and it is the only case a phase
     produces today: `prepare_for` returns None for every phase, and the packages
     phase's index refresh runs inside the install that needs it
-    (`hostprep._ensure_index`), classified by `_apply`'s converge-catch. The two
+    (`hostpackages._ensure_index`), classified by `_apply`'s converge-catch. The two
     failure shapes below are this function's contract for a future phase that
     does populate a step; they are kept because `_apply`'s classification is
     written against them.

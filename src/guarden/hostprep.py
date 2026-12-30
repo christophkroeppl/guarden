@@ -10,7 +10,7 @@ property of the shape rather than of care in each phase.
 `--apply` runs it.** That is `prepare_for`, and no phase populates it today:
 the one thing in the whole set that is not a fact about the host — the
 distribution's package index — moved into the install that needs it
-(`_ensure_index`), because a step before the items refreshed for applies that
+(`hostpackages._ensure_index`), because a step before the items refreshed for applies that
 were converging nothing about any package. A step with nothing to converge it
 against cannot be an `Item` — asking whether a stale index holds would report
 drift on every host forever — and a check that ran one would be a check that
@@ -75,7 +75,7 @@ def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | N
     No phase has one. The packages phase's index refresh used to live here and
     did not belong: it ran before the phase's items were evaluated at all, so an
     apply whose only unmet items were timers or files still paid a full mirror
-    refresh. It is now `_ensure_index`, called by the install that needs it, and
+    refresh. It is now `hostpackages._ensure_index`, called by the install that needs it, and
     `soil`'s apply loop catches its two failures with the same classification
     this step's caller used. The function stays because the caller's contract is
     per-phase and a future phase may genuinely need a step.
@@ -83,7 +83,7 @@ def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | N
     return None
 
 
-UNIT_PHASES = ("install", "units", "storage", "sysctl")
+UNIT_PHASES = ("units", "storage", "sysctl")
 
 
 def finish_for(phase: str) -> Callable[[], None] | None:
@@ -195,7 +195,7 @@ def sysctl_items() -> list[Item]:
             lambda: h.run_or_die("systemctl", "enable", "--now", "guarden-sysctl.service"),
         )
     )
-    hostinstall._warn_on_pinned_overlap()
+    hostinstall.warn_on_pinned_overlap()
     return items
 
 

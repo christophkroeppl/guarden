@@ -133,7 +133,7 @@ DEFAULT_REPO_BRANCH = own_branch()
 def templates_dir() -> Path:
     """Where the cloud-init templates live: the checkout, or the installed copy.
 
-    Same order and the same reason as `hostprep.template`: on a checkout — which
+    Same order and the same reason as `hosttool.template`: on a checkout — which
     is what a development tree and the VPS-prep case are — the file being read
     and the file being edited are the same one, and on an installed host it is
     the copy `soil install` put under `/usr/lib/guarden/templates/`.

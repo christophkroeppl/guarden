@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Collection
 from pathlib import Path
 
 from guarden import hosttool as h
 from guarden import packagelist, paths
+from guarden.hosttool import Item
 
-_PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes",
-             "cfranges")
+PROGRAMS = ("soil", "weedr", "loom", "roots", "twig", "furrow", "hose", "stakes",
+            "cfranges")
 
 SHEBANG = "#!/usr/bin/env python3"
 
@@ -52,14 +54,14 @@ def _checkout() -> Path | None:
     return candidate if (candidate / "guarden").is_dir() else None
 
 
-def _source_tree() -> Path:
+def source_tree() -> Path:
     """Where guarden's own files are read from: the checkout, else the installed tree."""
     return _checkout() or Path(__file__).resolve().parent.parent
 
 
 def _program_bytes(program: str) -> str:
     """An installed program: the module, bootstrapped, with its interpreter line."""
-    body = (_source_tree() / "guarden" / f"{program}.py").read_text(encoding="utf-8")
+    body = (source_tree() / "guarden" / f"{program}.py").read_text(encoding="utf-8")
     return f"{SHEBANG}\n{_with_bootstrap(body)}"
 
 
@@ -100,48 +102,32 @@ def _owned_files(root: Path) -> dict[Path, Path]:
     return out
 
 
-def _extras(source: Path, installed: Path) -> list[Path]:
-    source_files = _owned_files(source)
-    return sorted(
-        path
-        for relative, path in _owned_files(installed).items()
-        if relative not in source_files
-    )
-
-
-def _manifest_entries() -> set[str] | None:
-    try:
-        text = INSTALLED_MANIFEST.read_text(encoding="utf-8")
-    except OSError:
-        return None
-    return {
-        line.strip()
-        for line in text.splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
-    }
-
-
-def _manifest_expected(prefix: str, manifest: set[str]) -> set[Path]:
-    marker = prefix.rstrip("/") + "/"
-    return {
-        Path(entry[len(marker):])
-        for entry in manifest
-        if entry.startswith(marker)
-    }
+def _extras(source: Path, installed: Path) -> set[Path]:
+    return _owned_files(installed).keys() - _owned_files(source).keys()
 
 
 def _manifest_for_tree(tree: str) -> set[Path] | None:
-    manifest = _manifest_entries()
-    if manifest is None:
+    try:
+        entries = INSTALLED_MANIFEST.read_text(encoding="utf-8").splitlines()
+    except OSError:
         return None
-    return _manifest_expected(tree, manifest)
+    return {
+        Path(entry.strip().removeprefix(f"{tree}/"))
+        for entry in entries
+        if entry.strip().startswith(f"{tree}/")
+    }
+
+
+def _matches_manifest(tree: str, installed: Path) -> bool:
+    expected = _manifest_for_tree(tree)
+    return expected is None or _owned_files(installed).keys() == expected
 
 
 def _write_installed_manifest() -> None:
     source = _checkout()
     if source is None:
         return
-    entries: set[str] = {f"bin/{program}" for program in _PROGRAMS}
+    entries: set[str] = {f"bin/{program}" for program in PROGRAMS}
     for path in (source / "guarden").glob("*.py"):
         if paths.LIBDIR / "guarden" / path.name in RETIRED_INSTALLED:
             continue
@@ -162,7 +148,7 @@ def _write_installed_manifest() -> None:
     h.write_file(INSTALLED_MANIFEST, "\n".join(sorted(entries)) + "\n", 0o644)
 
 
-def _remove_extras_expected(installed: Path, expected: set[Path]) -> None:
+def _remove_extras(installed: Path, expected: Collection[Path]) -> None:
     for relative, path in _owned_files(installed).items():
         if relative not in expected and (path.is_symlink() or path.is_file()):
             path.unlink()
@@ -184,13 +170,6 @@ def _prune_empty_dirs(root: Path) -> None:
             pass
 
 
-def _remove_extras(source: Path, installed: Path) -> None:
-    for path in _extras(source, installed):
-        if path.is_symlink() or path.is_file():
-            path.unlink()
-    _prune_empty_dirs(installed)
-
-
 def _remove_retired() -> None:
     for path in RETIRED_INSTALLED:
         if path.is_symlink() or path.is_file():
@@ -199,10 +178,10 @@ def _remove_retired() -> None:
 
 
 def _install_programs() -> None:
-    source = _source_tree()
+    source = source_tree()
     _remove_retired()
     binaries = paths.BIN
-    for program in _PROGRAMS:
+    for program in PROGRAMS:
         h.write_file(binaries / program, _program_bytes(program), 0o755)
     h.run_or_die("chown", "-R", "root:root", str(binaries))
     h.run_or_die("install", "-d", "-m", "0755", "-o", "root", "-g", "root",
@@ -214,11 +193,11 @@ def _install_programs() -> None:
         h.run_or_die("install", "-m", "0644", "-o", "root", "-g", "root",
                      str(module), str(target))
     if source.resolve() != paths.LIBDIR.resolve():
-        _remove_extras(source / "guarden", paths.LIBDIR / "guarden")
+        _remove_extras(paths.LIBDIR / "guarden", _owned_files(source / "guarden"))
     else:
         expected = _manifest_for_tree("lib/guarden")
         if expected is not None:
-            _remove_extras_expected(paths.LIBDIR / "guarden", expected)
+            _remove_extras(paths.LIBDIR / "guarden", expected)
         else:
             _prune_empty_dirs(paths.LIBDIR / "guarden")
     templates = source / "guarden" / "templates"
@@ -240,17 +219,10 @@ def _programs_installed() -> bool:
         return False
     source = _checkout()
     if source is None:
-        if not all((paths.BIN / program).is_file() for program in _PROGRAMS):
+        if not all((paths.BIN / program).is_file() for program in PROGRAMS):
             return False
-        expected = _manifest_for_tree("lib/guarden")
-        if expected is not None:
-            installed = _owned_files(paths.LIBDIR / "guarden")
-            if any(relative not in expected for relative in installed):
-                return False
-            if any(relative not in installed for relative in expected):
-                return False
-        return True
-    for program in _PROGRAMS:
+        return _matches_manifest("lib/guarden", paths.LIBDIR / "guarden")
+    for program in PROGRAMS:
         installed = paths.BIN / program
         if not installed.is_file():
             return False
@@ -268,9 +240,7 @@ def _programs_installed() -> bool:
             return False
         if not _root_owned(installed):
             return False
-    if _extras(source / "guarden", paths.LIBDIR / "guarden"):
-        return False
-    return True
+    return not _extras(source / "guarden", paths.LIBDIR / "guarden")
 
 
 def _programs_runnable() -> bool:
@@ -288,7 +258,7 @@ def _programs_runnable() -> bool:
     return all(
         (binaries / program).is_file()
         and (binaries / program).read_text(encoding="utf-8").startswith("#!")
-        for program in _PROGRAMS
+        for program in PROGRAMS
     )
 
 
@@ -302,7 +272,7 @@ def _make_programs_runnable() -> None:
     runtime dependencies assume and what `python3-yaml` and `python3-jinja2` are
     installed for.
     """
-    for program in _PROGRAMS:
+    for program in PROGRAMS:
         h.write_file(paths.BIN / program, _program_bytes(program), 0o755)
     h.run_or_die("chown", "-R", "root:root", str(paths.BIN))
 
@@ -316,16 +286,9 @@ def _templates_installed() -> bool:
     converged while the conversion machinery under it was stale or absent.
     """
     installed = paths.TEMPLATES
-    source = _source_tree() / "guarden" / "templates"
+    source = source_tree() / "guarden" / "templates"
     if not source.is_dir() or source.resolve() == installed.resolve():
-        expected = _manifest_for_tree("templates")
-        if expected is not None:
-            held = _owned_files(installed)
-            if any(relative not in expected for relative in held):
-                return False
-            if any(relative not in held for relative in expected):
-                return False
-        return True
+        return _matches_manifest("templates", installed)
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         target = installed / relative
@@ -335,9 +298,7 @@ def _templates_installed() -> bool:
             continue
         if not target.is_file() or target.read_bytes() != path.read_bytes():
             return False
-    if source.resolve() != installed.resolve() and _extras(source, installed):
-        return False
-    return True
+    return not _extras(source, installed)
 
 
 def _link_target(program: str) -> str:
@@ -372,7 +333,7 @@ def _link_programs() -> None:
     put there is corrected rather than silently kept.
     """
     paths.USR_BIN.mkdir(parents=True, exist_ok=True)
-    for program in _PROGRAMS:
+    for program in PROGRAMS:
         h.run_or_die("ln", "-sfn", _link_target(program), str(paths.USR_BIN / program))
 
 
@@ -386,7 +347,7 @@ def _install_templates() -> None:
     directory was never repaired). Modes follow the exec bit, `-D` makes the
     parent, and `convert/`'s shipped script keeps its 0755.
     """
-    source = _source_tree() / "guarden" / "templates"
+    source = source_tree() / "guarden" / "templates"
     for path in sorted(source.rglob("*")):
         relative = path.relative_to(source)
         target = paths.TEMPLATES / relative
@@ -397,11 +358,11 @@ def _install_templates() -> None:
         h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
                      str(path), str(target))
     if source.is_dir() and source.resolve() != paths.TEMPLATES.resolve():
-        _remove_extras(source, paths.TEMPLATES)
+        _remove_extras(paths.TEMPLATES, _owned_files(source))
     else:
         expected = _manifest_for_tree("templates")
         if expected is not None:
-            _remove_extras_expected(paths.TEMPLATES, expected)
+            _remove_extras(paths.TEMPLATES, expected)
     _write_installed_manifest()
 
 
@@ -412,7 +373,7 @@ def _packagelist_source() -> Path:
     installed list would be a different program on a developer's box than on a
     host.
     """
-    beside = _source_tree().parent / "packages"
+    beside = source_tree().parent / "packages"
     return beside if beside.is_dir() else paths.PACKAGES
 
 
@@ -461,11 +422,11 @@ def _install_modules() -> None:
                 mode = "0755" if os.access(path, os.X_OK) else "0644"
                 h.run_or_die("install", "-D", "-m", mode, "-o", "root", "-g", "root",
                              str(path), str(paths.MODULES / module.name / relative))
-        _remove_extras(source, paths.MODULES)
+        _remove_extras(paths.MODULES, _owned_files(source))
     else:
         expected = _manifest_for_tree("modules")
         if expected is not None:
-            _remove_extras_expected(paths.MODULES, expected)
+            _remove_extras(paths.MODULES, expected)
     h.run_or_die("chown", "-R", "root:root", str(paths.MODULES))
     _write_installed_manifest()
 
@@ -482,7 +443,7 @@ def _modules_source() -> Path:
     developer's box than on a host.
     """
     global _MODULES_FALLBACK_WARNED
-    beside = _source_tree().parent / "modules"
+    beside = source_tree().parent / "modules"
     if beside.is_dir():
         return beside
     if not _MODULES_FALLBACK_WARNED:
@@ -511,14 +472,7 @@ def _modules_installed() -> bool:
         return False
     source = _modules_source()
     if source.resolve() == paths.MODULES.resolve():
-        expected = _manifest_for_tree("modules")
-        if expected is not None:
-            held = _owned_files(paths.MODULES)
-            if any(relative not in expected for relative in held):
-                return False
-            if any(relative not in held for relative in expected):
-                return False
-        return True
+        return _matches_manifest("modules", paths.MODULES)
     for path in sorted(source.rglob("*")):
         if not path.is_file():
             continue
@@ -531,6 +485,47 @@ def _modules_installed() -> bool:
             return False
         if not _root_owned(installed):
             return False
-    if _extras(source, paths.MODULES):
-        return False
-    return True
+    return not _extras(source, paths.MODULES)
+
+
+def install_tree() -> None:
+    """Everything but the links in `/usr/bin`: what a package carries."""
+    _install_programs()
+    _install_templates()
+    _install_modules()
+    _install_packagelist()
+
+
+def program_items() -> list[Item]:
+    return [
+        Item("guarden's programs are installed root-owned", _programs_installed,
+             _install_programs),
+        Item(
+            "every installed program starts with an interpreter line, so /usr/bin "
+            "runs it rather than the shell quoting it",
+            _programs_runnable,
+            _make_programs_runnable,
+        ),
+        Item(
+            "every program is on PATH as a symlink into /usr/lib/guarden/bin",
+            lambda: all(_program_linked(program) for program in PROGRAMS),
+            _link_programs,
+        ),
+        Item("guarden's templates are installed", _templates_installed, _install_templates),
+    ]
+
+
+def definition_items() -> list[Item]:
+    return [
+        Item(
+            "the package list is installed where the installed programs read it",
+            _packagelist_installed,
+            _install_packagelist,
+        ),
+        Item(
+            "guarden's module definitions are installed, and a module can be added without "
+            "re-running this phase",
+            _modules_installed,
+            _install_modules,
+        ),
+    ]

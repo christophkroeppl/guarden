@@ -17,14 +17,6 @@ from guarden import errors, packagelist, paths, tool, zram
 from guarden import hosttool as h
 from guarden.hosttool import Item, hostpath, lock
 
-
-def distribution_packages(family: str | None = None) -> tuple[str, ...]:
-    """The packages this host's family needs, and the only list of them."""
-    return packagelist.package_names(family)
-
-
-ARTEFACT_RECORD_SUFFIX = ".release"
-
 ARTEFACT_FETCH_SUFFIX = ".fetch"
 
 PODLET = "podlet"
@@ -52,18 +44,8 @@ PACKAGED_APT = (
 )
 
 
-def _installed(package: str, row: dict) -> bool:
-    """Whether the family's own query says so, asked with the list's argv."""
-    return packagelist.is_installed(package, row)
-
-
-def artefact_record_name(name: str) -> str:
-    """The pin file for one artefact: `<name>.release`, in `/etc/guarden`."""
-    return f"{name}{ARTEFACT_RECORD_SUFFIX}"
-
-
-def artefact_record(name: str) -> tuple[str, ...]:
-    return ("etc", "guarden", artefact_record_name(name))
+def _record_path(name: str) -> Path:
+    return hostpath("etc", "guarden", f"{name}.release")
 
 
 def _artefact_record(name: str) -> dict:
@@ -73,7 +55,7 @@ def _artefact_record(name: str) -> dict:
     the quotes that were never part of it, and would call a correct pin a
     mismatch.
     """
-    return h.read_config(hostpath(*artefact_record(name)))
+    return h.read_config(_record_path(name))
 
 
 def _artefact_binary(name: str) -> Path:
@@ -337,36 +319,22 @@ def _discard(path: Path) -> None:
         h.error(f"the temporary {path} could not be removed: {exc.strerror}")
 
 
-def _packaged_apt_disabled() -> bool:
-    """No distribution apt timer is enabled.
-
-    The same predicate `_packaged_cleanup_disabled` uses and for the same reason:
-    the `.service` names are `static`, so the literal word `disabled` is a
-    requirement no real host can satisfy and the phase would report the same
-    drift forever. Any answer that is not enabled means the timer will not fire.
-    """
-    for unit in PACKAGED_APT:
-        if h.run("systemctl", "is-enabled", unit).line in ("enabled", "enabled-runtime"):
-            return False
-    return True
-
-
 def packages_items(family: str | None = None) -> list[Item]:
     row = packagelist.family(family)
     items = [
         Item(
             f"the {package} package is installed",
-            lambda package=package: _installed(package, row),
+            lambda package=package: packagelist.is_installed(package, row),
             lambda package=package: _install_packages([package], row),
         )
-        for package in distribution_packages(family)
+        for package in packagelist.package_names(family)
     ]
 
     for package in packagelist.absent_names(family):
         items.append(
             Item(
                 f"the {package} package is not installed",
-                lambda package=package: not _installed(package, row),
+                lambda package=package: not packagelist.is_installed(package, row),
                 lambda package=package: _remove_packages([package], row),
             )
         )
@@ -377,7 +345,7 @@ def packages_items(family: str | None = None) -> list[Item]:
                 Item(
                     f"the {package} package is installed, because this host's configuration "
                     f"asks for a zram device",
-                    lambda package=package: _installed(package, row),
+                    lambda package=package: packagelist.is_installed(package, row),
                     lambda package=package: _install_packages([package], row),
                 )
             )
@@ -400,7 +368,7 @@ def packages_items(family: str | None = None) -> list[Item]:
         if not record:
             return False
         try:
-            _, pin = _artefact_pin(name, record, hostpath(*artefact_record(name)))
+            _, pin = _artefact_pin(name, record, _record_path(name))
         except IncompleteRecord:
             return False
         binary = _artefact_binary(name)
@@ -409,7 +377,7 @@ def packages_items(family: str | None = None) -> list[Item]:
         return _digest(binary) == pin["binary_sha256"]
 
     def install_artefact(name: str) -> None:
-        record_path = hostpath(*artefact_record(name))
+        record_path = _record_path(name)
         record = _artefact_record(name)
         if not record_path.is_file():
             raise IncompleteRecord(
@@ -439,7 +407,7 @@ def packages_items(family: str | None = None) -> list[Item]:
             [Item(
                 "the distribution's own apt timers are disabled, so nothing else "
                 "mutates the package index underneath this phase",
-                _packaged_apt_disabled,
+                lambda: h.none_enabled(PACKAGED_APT),
                 lambda: [h.run("systemctl", "disable", "--now", unit) for unit in PACKAGED_APT],
             )]
             if (family == "debian" or (family is None and packagelist.resolve(None)[0] == "debian"))
@@ -452,6 +420,17 @@ def packages_items(family: str | None = None) -> list[Item]:
                  lambda name=name: install_artefact(name))
             for name in PINNED_ARTEFACTS
         ],
+    ]
+
+
+def record_items() -> list[Item]:
+    """The pin files, which the install phase seeds and the packages phase reads."""
+    return [
+        Item(f"the pinned {name} record exists, and a missing digest means no fetch",
+             lambda name=name: _record_path(name).is_file(),
+             lambda name=name: h.write_file(
+                 _record_path(name), h.template(_record_path(name).name), 0o644))
+        for name in PINNED_ARTEFACTS
     ]
 
 
@@ -481,7 +460,7 @@ def _remove_packages(packages: Iterable[str], row: dict) -> None:
     absent, so converging an absent one would be a command run to change nothing.
     """
     for package in packages:
-        if _installed(package, row):
+        if packagelist.is_installed(package, row):
             h.run_or_die(*packagelist.remove_argv([package], row), limit=tool.LONG_LIMIT,
                          locked=packagelist.locked(row))
 

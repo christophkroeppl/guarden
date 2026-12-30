@@ -302,22 +302,6 @@ def _cleanup_unit() -> str:
     ) + "\n"
 
 
-def _packaged_cleanup_disabled() -> bool:
-    """The packaged cleaner must not be enabled.
-
-    `snapper-cleanup.service` is a `static` unit: `systemctl is-enabled` answers
-    "static" for it and `systemctl disable` refuses to act on it at all. Asking
-    for the literal word "disabled" of every name in PACKAGED_CLEANUP is a check
-    no real host can satisfy, so the phase reported the same drift forever. Any
-    answer that is not enabled is fine — disabled, static and masked all mean the
-    distribution's cleaner will not run.
-    """
-    for unit in PACKAGED_CLEANUP:
-        if h.run("systemctl", "is-enabled", unit).line in ("enabled", "enabled-runtime"):
-            return False
-    return True
-
-
 def _conversion_marker() -> Path:
     return h.hostpath("var", "lib", "guarden", "soil", "reboot-required")
 
@@ -330,7 +314,7 @@ def _conversion_script() -> Path:
     being edited are the same one, and on an installed host it is the copy
     `soil install` put under `/usr/lib/guarden/templates/convert/`.
     """
-    templates = installedtree._source_tree() / "guarden" / "templates"
+    templates = installedtree.source_tree() / "guarden" / "templates"
     source = templates / "convert" / "soil-storage-convert"
     if source.is_file():
         return source
@@ -437,7 +421,7 @@ def storage_items(family: str | None = None) -> list[Item]:
         ),
         Item(
             "the distribution's snapper cleanup timer is disabled",
-            _packaged_cleanup_disabled,
+            lambda: h.none_enabled(PACKAGED_CLEANUP),
             lambda: [h.run("systemctl", "disable", "--now", unit) for unit in PACKAGED_CLEANUP],
         ),
         h.text_item(

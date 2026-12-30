@@ -5,7 +5,7 @@ from __future__ import annotations
 import grp
 import ipaddress
 import os
-import pwd
+from collections.abc import Callable
 from pathlib import Path
 
 from guarden import (
@@ -53,7 +53,7 @@ INSTALL_DIRECTORIES = (
 
 PROGRAM_USERS = ("guarden", "hose")
 
-OVERRIDES_MODE = 0o640
+TABLE_MODE = 0o640
 
 TMPFILES_DIR = ("etc", "tmpfiles.d")
 
@@ -109,12 +109,12 @@ def _invoking_user() -> str:
 
 def _seed_config() -> None:
     with lock("modules"):
-        gid = users.group_id(PROGRAM_GROUP)
-        conf.write_file(h.config_path(), h.template("guarden.toml"), 0o640, (0, gid))
-        _seed_overrides(gid)
+        conf.write_file(h.config_path(), h.template("guarden.toml"), TABLE_MODE,
+                        (0, users.group_id(PROGRAM_GROUP)))
+        _seed_overrides()
 
 
-def _seed_overrides(gid: int) -> None:
+def _seed_overrides() -> None:
     """Write the empty override table once, `0640 root:guarden`.
 
     `soil install` is the file's only writer and it writes it **only when it is
@@ -132,81 +132,47 @@ def _seed_overrides(gid: int) -> None:
     path = paths.OVERRIDES_TOML
     if path.exists():
         return
-    conf.write_toml(path, {"edge_overrides": {}}, OVERRIDES_MODE, (0, gid))
+    conf.write_toml(path, {"edge_overrides": {}}, TABLE_MODE,
+                    (0, users.group_id(PROGRAM_GROUP)))
     try:
         os.chmod(path.parent, 0o751)
     except OSError:
         pass
 
 
-def _overrides_moded(mode: int, owner: str, group: str) -> bool:
-    """Whether the file carries the mode and the owner spec 2.1's row states.
-
-    An absent file does not hold: the seed item above creates it, and a phase
-    that reported it converged would be a phase that did not.
-    """
-    path = paths.OVERRIDES_TOML
+def _table_moded(path: Path) -> bool:
+    """`0640 root:guarden`. An absent file does not hold: `_converge_table_mode` seeds it."""
     if not path.is_file():
         return False
     try:
         info = path.stat()
-        wanted_owner = pwd.getpwnam(owner).pw_uid
-        wanted_group = grp.getgrnam(group).gr_gid
+        group = grp.getgrnam(PROGRAM_GROUP).gr_gid
     except KeyError:
         return False
-    return (info.st_mode & 0o7777) == mode and (info.st_uid, info.st_gid) == (
-        wanted_owner,
-        wanted_group,
-    )
+    return (info.st_mode & 0o7777, info.st_uid, info.st_gid) == (TABLE_MODE, 0, group)
 
 
-def _converge_overrides_mode(mode: int, owner: str, group: str) -> None:
-    """Set the mode and the owner, and nothing else — never the content.
-
-    **Only the mode and the owner are touched, because the content is the
-    operator's.** A converge that wrote the file would be a converge that
-    erased a pin; the pin is the reason the file exists.
-    """
-    path = paths.OVERRIDES_TOML
+def _converge_table_mode(path: Path, seed: Callable[[], None]) -> None:
+    """The mode and the owner, and never the content, because the content is the operator's."""
     if not path.is_file():
-        _seed_overrides(grp.getgrnam(PROGRAM_GROUP).gr_gid)
-    try:
-        os.chown(path, pwd.getpwnam(owner).pw_uid, grp.getgrnam(group).gr_gid)
-    except (KeyError, OSError) as exc:
-        h.error(f"{path} could not be owned by {owner}:{group}: {exc}")
-        return
-    try:
-        os.chmod(path, mode)
-    except OSError as exc:
-        h.error(f"{path} could not be set to {mode:04o}: {exc.strerror}")
-
-
-def _config_moded() -> bool:
-    path = h.config_path()
-    if not path.is_file():
-        return False
-    try:
-        info = path.stat()
-        wanted_group = grp.getgrnam(PROGRAM_GROUP).gr_gid
-    except KeyError:
-        return False
-    return (info.st_mode & 0o7777) == 0o640 and (info.st_uid, info.st_gid) == (0, wanted_group)
-
-
-def _converge_config_mode() -> None:
-    path = h.config_path()
-    if not path.is_file():
-        _seed_config()
-        return
+        seed()
     try:
         os.chown(path, 0, grp.getgrnam(PROGRAM_GROUP).gr_gid)
     except (KeyError, OSError) as exc:
         h.error(f"{path} could not be owned by root:{PROGRAM_GROUP}: {exc}")
         return
     try:
-        os.chmod(path, 0o640)
+        os.chmod(path, TABLE_MODE)
     except OSError as exc:
-        h.error(f"{path} could not be set to 0640: {exc.strerror}")
+        h.error(f"{path} could not be set to {TABLE_MODE:04o}: {exc.strerror}")
+
+
+def _edit_config(edit: Callable[[str], str]) -> None:
+    """spec 3.5: `guarden.toml` has several writers, so it is read again under the lock."""
+    path = h.config_path()
+    with lock("modules"):
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        conf.write_file(path, edit(text), TABLE_MODE, (0, users.group_id(PROGRAM_GROUP)))
 
 
 def _repair_autostart() -> None:
@@ -237,24 +203,10 @@ def _selection_recorded(selection: list[str]) -> bool:
 
 
 def _seed_modules(selection: list[str]) -> None:
-    """Record the selection under the `modules` lock, re-reading under it.
-
-    spec 3.5: two writers share `[modules] enabled`, so the write takes the lock
-    and re-reads the file under it rather than trusting what it saw before it. A
-    `weedr module add` that appended while this waited for the lock is therefore
-    still in the list, and this writer adds its selection alongside it rather
-    than replacing the key — which is what makes the two writers compose instead
-    of overwriting one another.
-    """
-    with lock("modules"):
-        merged = list(dict.fromkeys([*_enabled_modules(), *selection]))
-        gid = users.group_id(PROGRAM_GROUP)
-        conf.write_file(
-            h.config_path(),
-            h.set_string_list(_read_text(h.config_path()), "modules", "enabled", merged),
-            0o640,
-            (0, gid),
-        )
+    """The merge happens under the lock, so a module `weedr module add` appended while
+    this waited for it is still in the list."""
+    _edit_config(lambda text: h.set_string_list(
+        text, "modules", "enabled", list(dict.fromkeys([*_enabled_modules(), *selection]))))
 
 
 def _admin_user() -> str:
@@ -262,14 +214,7 @@ def _admin_user() -> str:
 
 
 def _record_admin_user(user: str) -> None:
-    with lock("modules"):
-        gid = users.group_id(PROGRAM_GROUP)
-        conf.write_file(
-            h.config_path(),
-            h.set_string_key(_read_text(h.config_path()), "host", "admin_user", user),
-            0o640,
-            (0, gid),
-        )
+    _edit_config(lambda text: h.set_string_key(text, "host", "admin_user", user))
 
 
 def install_items(
@@ -337,8 +282,8 @@ def install_items(
         Item(
             "guarden.toml is 0640 root:guarden, so the unprivileged programs "
             "read it and no service user does",
-            _config_moded,
-            _converge_config_mode,
+            lambda: _table_moded(config_path),
+            lambda: _converge_table_mode(config_path, _seed_config),
         ),
         Item(
             "old autostart self-links are repaired or removed, so an upgrade "
@@ -349,8 +294,8 @@ def install_items(
         Item(
             "the operator's edge overrides are 0640 root:guarden, so `loom` running "
             "as guarden can read a pin",
-            lambda: _overrides_moded(OVERRIDES_MODE, "root", PROGRAM_GROUP),
-            lambda: _converge_overrides_mode(OVERRIDES_MODE, "root", PROGRAM_GROUP),
+            lambda: _table_moded(paths.OVERRIDES_TOML),
+            lambda: _converge_table_mode(paths.OVERRIDES_TOML, _seed_overrides),
         ),
         Item(
             f"every per-project staging directory is "
@@ -360,47 +305,14 @@ def install_items(
             projects.staging_converged,
             projects.converge_staging,
         ),
-        Item("guarden's programs are installed root-owned", installedtree._programs_installed,
-             installedtree._install_programs),
-        Item(
-            "every installed program starts with an interpreter line, so /usr/bin "
-            "runs it rather than the shell quoting it",
-            installedtree._programs_runnable,
-            installedtree._make_programs_runnable,
-        ),
-        Item(
-            "every program is on PATH as a symlink into /usr/lib/guarden/bin",
-            lambda: all(installedtree._program_linked(program)
-                        for program in installedtree._PROGRAMS),
-            installedtree._link_programs,
-        ),
-        Item("guarden's templates are installed", installedtree._templates_installed,
-             installedtree._install_templates),
+        *installedtree.program_items(),
         Item(
             "the edge's basic-auth directory exists at the path the edge unit mounts",
             lambda: basicauth.HTPASSWD_DIR.is_dir(),
             basicauth.ensure_directory,
         ),
-        Item(
-            "the package list is installed where the installed programs read it",
-            installedtree._packagelist_installed,
-            installedtree._install_packagelist,
-        ),
-        Item(
-            "guarden's module definitions are installed, and a module can be added without "
-            "re-running this phase",
-            installedtree._modules_installed,
-            installedtree._install_modules,
-        ),
-        *[
-            Item(f"the pinned {name} record exists, and a missing digest means no fetch",
-                 lambda name=name: hostpath(*hostpackages.artefact_record(name)).is_file(),
-                 lambda name=name: h.write_file(
-                     hostpath(*hostpackages.artefact_record(name)),
-                     h.template(hostpackages.artefact_record_name(name)),
-                     0o644))
-            for name in hostpackages.PINNED_ARTEFACTS
-        ],
+        *installedtree.definition_items(),
+        *hostpackages.record_items(),
         h.text_item("the tmpfiles entry recreates /run/guarden at every boot",
                     hostpath(*TMPFILES_DIR, "guarden-tmpfiles.conf"),
                     h.template("guarden-tmpfiles.conf")),
@@ -501,13 +413,9 @@ def install_items(
             _write_derived_alias,
         )
     )
-    if hostpackages._installed("ferm", packagelist.family(family)):
+    if packagelist.is_installed("ferm", packagelist.family(family)):
         items.extend(hostfirewall.firewall_items(family))
     return items
-
-
-def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8") if path.is_file() else ""
 
 
 def _alias() -> str:
@@ -551,7 +459,7 @@ def _derived_alias() -> str:
 _OVERLAP_WARNED = False
 
 
-def _warn_on_pinned_overlap() -> None:
+def warn_on_pinned_overlap() -> None:
     """A canary, not a refusal: the host's own routes against the pinned subnet.
 
     The pinned addressing is safe only while the host's own on-link routes do
@@ -595,23 +503,10 @@ def _alias_is_derived() -> bool:
 
 
 def _write_derived_alias() -> None:
-    """Write the derived alias: one key, the `modules` lock, `0640` root:guarden.
-
-    `guarden.toml` has three writers and two of them share a key, so the write
-    re-reads under the lock rather than trusting what it saw before it (spec
-    3.5). An empty derivation writes nothing: there is no address to record and
-    the drift line stands.
-    """
+    """An empty derivation writes nothing: there is no address to record and the drift stands."""
     derived = _derived_alias()
     if not derived:
         h.error("[network] pasta_options carries no -g value, so ingress.alias cannot "
                 "be derived; the pinned set names the gateway the alias is")
         return
-    with lock("modules"):
-        gid = users.group_id(PROGRAM_GROUP)
-        conf.write_file(
-            h.config_path(),
-            h.set_string_key(_read_text(h.config_path()), "ingress", "alias", derived),
-            0o640,
-            (0, gid),
-        )
+    _edit_config(lambda text: h.set_string_key(text, "ingress", "alias", derived))

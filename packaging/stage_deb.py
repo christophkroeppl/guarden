@@ -40,15 +40,12 @@ def fake_run_or_die(*argv, **kw):
 
 hosttool.run_or_die = fake_run_or_die
 
-installedtree._install_programs()
-installedtree._install_templates()
-installedtree._install_modules()
-installedtree._install_packagelist()
-# _link_programs() uses staging paths; create correct absolute links for the
+installedtree.install_tree()
+# installedtree's own links use staging paths; create correct absolute links for the
 # final install location instead.
 usr_bin = pkgroot / "usr" / "bin"
 usr_bin.mkdir(parents=True, exist_ok=True)
-for program in installedtree._PROGRAMS:
+for program in installedtree.PROGRAMS:
     link = usr_bin / program
     if link.is_symlink() or link.exists():
         link.unlink()
