@@ -182,7 +182,7 @@ KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 def entries(name: str, escaped_ref=None):
     """Every `ssh:` entry in a service's installed manifest."""
     record = registry.load(name)
-    document = manifest_mod.installed(name, record.app if record else "")
+    document = manifest_mod.installed(record) if record else None
     return [] if document is None else _list(document.ssh)
 
 
@@ -367,7 +367,7 @@ def _leftovers() -> _list[_Grant]:
             if record is None:
                 declared[name] = []
             elif record.source_hash:
-                document = manifest_mod.installed(name, record.app)
+                document = manifest_mod.installed(record)
                 if document is not None:
                     declared[name] = _list(document.ssh)
         except (errors.GuardenError, OSError) as exc:

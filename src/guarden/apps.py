@@ -182,7 +182,7 @@ def named(apps: list[App], name: str) -> App | None:
     return None
 
 
-def resolve(tree: Path, name: str, domain: str = "") -> App:
+def resolve(tree: Path, apps: list[App], name: str) -> App:
     """The app a service name names, or the refusal that says what the tree ships.
 
     The tree is **input** (spec 1.2) — a poke's staged tree, a service's copied
@@ -196,7 +196,6 @@ def resolve(tree: Path, name: str, domain: str = "") -> App:
     resolve. A tree that ships apps and not *this* one is the other case, and
     there the list of what it does ship is the useful half.
     """
-    apps = discover(tree, domain=domain)
     app = named(apps, name)
     if app is not None:
         return app
@@ -303,13 +302,13 @@ def check(document: manifest_mod.Manifest, apps: list[App], path: Path) -> None:
             )
 
 
-def order(apps: list[App], domain: str = "") -> list[App]:
+def order(apps: list[App], environment: str, domain: str = "") -> list[App]:
     """Every app, providers before consumers.
 
     A poke creates services in dependency order (spec 4) and `edges.check`
     refuses an edge whose provider has no registry entry, so the order is what
     makes a repository's own edges installable in one poke. The graph is the
-    `app:` entries of each app's manifest, and it is read from the tree rather
+    `app:` entries of each app's manifest for this track, and it is read from the tree rather
     than from the registry because nothing has been created yet.
 
     A cycle is exit `2`: two apps that each need the other cannot be created in
@@ -327,8 +326,9 @@ def order(apps: list[App], domain: str = "") -> list[App]:
     dependencies: dict[str, set[str]] = {app.name: set() for app in apps}
     pods: dict[str, str] = {}
     for app in apps:
-        document = manifest_mod.read(_manifest(app.root), domain=domain)
-        check(document, apps, _manifest(app.root))
+        path = manifest_mod.in_tree(app.root, environment)
+        document = manifest_mod.read(path, domain=domain)
+        check(document, apps, path)
         if document.pod_name:
             owner = pods.get(document.pod_name)
             if owner is not None:

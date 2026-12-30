@@ -587,7 +587,7 @@ def _drop_passwords(record: registry.Registry, ref: str, unclaimed: dict[str, di
     if not dropped:
         return
     try:
-        dropped -= {key.name for key in gate.schema_for(record.service, record.app).keys}
+        dropped -= {key.name for key in gate.schema_for(record).keys}
     except errors.GuardenError as exc:
         sys.stderr.write(errors.warn(
             f"{record.service} keeps {', '.join(sorted(dropped))}: its schema does not say "
@@ -693,7 +693,7 @@ def _serving(provider: registry.Registry, port: int) -> str | None:
     readable here and nowhere else — and it is read from the provider, never from the
     consumer, because a consumer cannot know which container answers a port it does
     not own."""
-    document = manifest_mod.installed(provider.service, provider.app)
+    document = manifest_mod.installed(provider)
     if document is None:
         return None
     for entry in [*document.routes, *document.ports]:

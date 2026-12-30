@@ -582,24 +582,29 @@ def read(path: Path, domain: str = "") -> Manifest:
     return loads(raw, path, domain)
 
 
+def _candidates(directory: Path, environment: str | None) -> list[Path]:
+    """Where an app's manifest may be, the track's own file before the base one."""
+    own = (f"service.{environment}.yml", f"{environment}.service.yml") if environment else ()
+    return [*(directory / MANIFEST_REL.parent / name for name in own), directory / MANIFEST_REL]
+
+
 def in_tree(directory: Path, environment: str | None = None) -> Path:
     """The path of an app's manifest: the track's own file when there is one, else the base."""
-    if environment:
-        for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
-            path = directory / MANIFEST_REL.parent / candidate
-            if path.is_file():
-                return path
-    return directory / MANIFEST_REL
+    *own, base = _candidates(directory, environment)
+    return next((path for path in own if path.is_file()), base)
 
 
-def installed(service: str, app: str = "") -> Manifest | None:
-    """The manifest in an installed service's home, or `None` when there is none.
+def installed(record) -> Manifest | None:
+    """The manifest an installed service runs with, from its home: that of its app and its
+    track. `None` when there is none.
 
     One that is there and cannot be read is refused, which is not the same answer.
     """
-    path = paths.manifest_in_home(service, app)
-    raw = servicetree.document(path)
-    return None if raw is None else loads(raw, path)
+    for path in _candidates(paths.app_home(record.service, record.app), record.environment):
+        raw = servicetree.document(path)
+        if raw is not None:
+            return loads(raw, path)
+    return None
 
 
 def loads(raw: bytes, path: Path, domain: str = "") -> Manifest:

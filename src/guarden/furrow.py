@@ -485,7 +485,7 @@ def _wanted(shipped: list, resolved: names.Resolved, project: str, domain: str =
     app = apps.of(resolved.name, project, resolved.track.name)
     if app:
         return [_named(shipped, app, resolved.name)]
-    return apps.order(shipped, domain=domain)
+    return apps.order(shipped, resolved.track.name, domain)
 
 
 def _named(shipped: list, app: str, service: str):

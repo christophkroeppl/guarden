@@ -9,6 +9,7 @@ from unittest import mock
 
 from guarden import (
     apps,
+    builds,
     clone,
     compose,
     creator,
@@ -146,7 +147,7 @@ class ParsersTest(unittest.TestCase):
             (render.CONTAINER_NAME_RE, "web"), (clone.CONTAINER_NAME, "web"),
             (images.REFERENCE, "localhost/web:1"), (overrides.TCP_ENTRYPOINT_RE, "tcp1"),
             (snapshotid._NUMBER, "7"), (durations._WHOLE, "1h"), (hostfence._DNS_HOST_RE, "a.b"),
-            (edgeconf.ADDRESS, ":80"), (weedr.CANDIDATE_TAG, ":candidate-1"),
+            (edgeconf.ADDRESS, ":80"), (builds.CANDIDATE_TAG, ":candidate-1"),
             (creator.CONTAINER_RE, "web"), (creator.IMAGE_RE, "web:1"), (creator.TAG_RE, "1"),
             (creator._PLAIN_SCALAR_RE, "web"),
             (rules.NAME_RE, "allow"), (rules.TOKEN_RE, "tcp"), (rules.ADDRESS_RE, "10.0.0.1/8"),
@@ -264,6 +265,18 @@ class ParsersTest(unittest.TestCase):
                 if len(files) > 1:
                     root = base / "myapp"
                     self.assertEqual(render.load_manifest(root, env).project, "envproj")
+        with self.subTest(protects="apps are ordered by the manifests of the track"):
+            needs = "project: shop\nneeds:\n  - {app: web, as: web, port: 80, auth: none}\n"
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, body in (("api/.guarden/service.staging.yml", needs),
+                                   ("web/.guarden/service.yml", "project: shop\n")):
+                    (root / name).parent.mkdir(parents=True)
+                    (root / name).write_text(body)
+                shipped = apps.discover(root, "staging")
+                self.assertEqual([app.name for app in apps.order(shipped, "staging")],
+                                 ["web", "api"])
+                self.assertEqual(apps.resolve(root, shipped, "api").root, root / "api")
         with self.subTest(protects="track manifest loaded"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -602,12 +615,12 @@ class ParsersTest(unittest.TestCase):
                      mock.patch.object(registry, "load", return_value=make_context().record), \
                      mock.patch.object(paths, "service_home", return_value=home), \
                      mock.patch.object(imageusers, "_probe_image", return_value=(10001, 10001)), \
-                     mock.patch.object(weedr, "_build_declared", side_effect=built), \
+                     mock.patch.object(builds, "_build_declared", side_effect=built), \
                      mock.patch.object(paths, "LOCKS", home / "locks"), \
                      mock.patch.object(imageusers, "installed_images",
                                        return_value=installed or {}), \
-                     mock.patch.object(weedr, "_invalidate_owner") as asked_again, \
-                     mock.patch.object(weedr, "_retag") as named, \
+                     mock.patch.object(imageusers, "invalidate_owner") as asked_again, \
+                     mock.patch.object(builds, "_retag") as named, \
                      mock.patch.object(compose, "convert",
                                        side_effect=AssertionError("the converter ran")):
                     weedr._build(SimpleNamespace(name="app-staging", from_=None))

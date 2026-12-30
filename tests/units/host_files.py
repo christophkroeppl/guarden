@@ -17,6 +17,7 @@ from guarden import (
     errors,
     firewall,
     hosttool,
+    manifest,
     paths,
     registry,
     service,
@@ -45,7 +46,7 @@ class FirewallHost(TempHost):
         self.have(APP_NAME, APP, web=20020)
         self.have("other-production", OTHER, web=20030)
         for name in (APP_NAME, "other-production"):
-            self.put(paths.manifest_in_home(name),
+            self.put(paths.service_home(name) / manifest.MANIFEST_REL,
                      "units: compose.yaml\nports:\n  - {container: web, port: 18080}\n"
                      "routes:\n  - {container: web, port: 3000, host: web}\n")
 
@@ -104,7 +105,7 @@ class AcceptTest(FirewallHost):
                     name, uid=APP, instances={"one": one, "two": two},
                     route_hosts={"shop": "preview.shop"},
                     route_destinations={"shop": destination}, route_refs={"shop": ["one"]}), ME)
-                self.put(paths.manifest_in_home(name), "routes:\n"
+                self.put(paths.service_home(name) / manifest.MANIFEST_REL, "routes:\n"
                          "  - {container: api, port: 80, host: gone}\n")
                 for ref, label, container in (("one", "shop", "web"), ("two", "gone", "api")):
                     self.put(paths.SHARED / name / "instances" / ref / "routes.toml",
@@ -161,7 +162,8 @@ class FaultTest(FirewallHost):
         self.install()
         healthy = (firewall.SERVICES_DIR / f"{APP_NAME}.conf").read_text()
         self.have("broken-production", 1003, web=20040)
-        self.put(paths.manifest_in_home("broken-production"), b"\xff\xfe routes: [")
+        self.put(paths.service_home("broken-production") / manifest.MANIFEST_REL,
+                 b"\xff\xfe routes: [")
         self.grant("broken-production", '[ports]\nopen = ["18081/tcp"]\n')
         said = self.install()
         self.assertEqual(

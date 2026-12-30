@@ -156,25 +156,19 @@ def source_hash(directory: Path) -> str:
 
 def copy_into_home(
     tree: Path, name: str, owner: tuple[int, int], *,
-    was_app: str = "", track_manifest: Path | None = None, domain: str = "",
+    was_app: str = "", domain: str = "",
 ) -> None:
     """Make the home hold this tree and nothing an earlier deploy copied from another.
 
-    `was_app` is the app root of that earlier deploy. A track's own manifest is copied
-    a second time, as the base one, and every manifest in the home gets its domain.
+    `was_app` is the app root of that earlier deploy. Every manifest in the home gets its
+    domain.
     """
     home = paths.service_home(name)
     copied = servicetree.files(tree, _excluded_from_source)
-    if track_manifest:
-        copied.add(manifest_mod.MANIFEST_REL)
     own_home = tree == home
     if not own_home:
         _drop_stale_source(name, was_app, copied)
     _copy_source(tree, name, owner)
-    if track_manifest:
-        servicetree.copy(
-            track_manifest, home / manifest_mod.MANIFEST_REL, owner, from_anywhere=True
-        )
     if not own_home:
         registry.save_source(name, copied)
     _resolve_home_manifests(home, domain)
@@ -184,19 +178,21 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
     """Take out of the home what an earlier deploy copied and this tree no longer ships.
 
     What was copied is read from the root-owned list beside the registry entry, so a
-    file the service wrote itself stays. A home without a list was last deployed by a
-    guarden that kept none: there, only the unit source and the manifests count. An
-    ignore file a build wrote goes too: it repeats the patterns of an earlier tree.
+    file the service wrote itself stays, unless it is a manifest: what a service may do is
+    the source's to say. A home without a list was last deployed by a guarden that kept
+    none: there, only the unit source counts beside the manifests. An ignore file a build
+    wrote goes too: it repeats the patterns of an earlier tree.
     """
     home = paths.service_home(name)
     held = registry.load_source(name)
     if held is None:
         root = paths.app_root(home, app)
         quadlet = root / render.QUADLET_DIR
-        places = {root / compose.COMPOSE_REL, *_manifest_yml_files(home)}
+        places = {root / compose.COMPOSE_REL}
         if servicetree.is_directory(quadlet):
             places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
+    held |= {path.relative_to(home) for path in _manifest_yml_files(home)}
     held |= {Path(ignore) for ignore in _BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
@@ -234,7 +230,7 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int]) -> None:
     **A file that is not copied is not in the context, and that is not the
     same as being excluded from it.** The exclusion in the context's own
     ignore file is a second thing and is written at BUILD time
-    (`weedr._build_declared`), because the home's store grows after this copy and a
+    (`builds.build`), because the home's store grows after this copy and a
     copy-time exclusion would be a statement about the past.
 
     **A link is carried and never followed**, on either side: the source is a

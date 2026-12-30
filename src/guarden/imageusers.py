@@ -284,6 +284,43 @@ def _record_owners(current, name: str, escaped_ref: str | None,
     current.owner_units = {}
 
 
+def invalidate_owner(name: str, references: list[str]) -> None:
+    """Take the probe's answer away from a rebuilt image, so the next start is
+    the probe's condition again for the units that name it.
+
+    `owner_image` records the REFERENCE and the build re-tags it, which is
+    why the reference is not an anchor: whatever the record holds for one of
+    `references` was read from the image that tag used to point at. Under the
+    registry lock and re-read inside it, the way every other registry writer
+    does it (spec 3.5) — a start probing this record must not have its answer
+    overwritten by a copy read before the build finished.
+
+    Two shapes, matching what the record holds. The scalar anchor goes whole:
+    `owner_uid`, `owner_gid` and `owner_image` are ONE answer, and a record
+    missing the uid is the probe's condition for every image. A per-unit entry
+    goes only for the image it names, so a service whose other unit names an
+    untouched image keeps that pair — and the probe's plan then asks for the
+    rebuilt one alone.
+    """
+    with conf.lock(f"record-{name}", "registry"):
+        record = registry.load(name)
+        if record is None:
+            return
+        stale = {images.full(reference) for reference in references}
+        touched = False
+        if record.owner_image and images.full(record.owner_image) in stale:
+            record.owner_uid = None
+            record.owner_gid = None
+            record.owner_image = None
+            touched = True
+        for stem, entry in list(record.owner_units.items()):
+            if images.full(entry.image) in stale:
+                del record.owner_units[stem]
+                touched = True
+        if touched:
+            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
+
+
 def _probe_image(name: str, reference: str) -> tuple[int, int]:
     """The uid and gid THIS image declares, read at first start — one image at
     a time, because a service's units may name several.

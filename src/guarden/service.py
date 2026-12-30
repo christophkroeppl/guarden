@@ -196,7 +196,7 @@ def _deploy_tree(source: Source, name: str) -> Path:
     return paths.service_home(name)
 
 
-def _app_name(source: Source, resolved, tree: Path, domain: str = "") -> str:
+def _app_name(source: Source, resolved, shipped: list[apps_mod.App]) -> str:
     """The app this deploy is of, by name, from the one thing that says it.
 
     **A repository that ships one app at its root answers that app whatever the
@@ -218,7 +218,6 @@ def _app_name(source: Source, resolved, tree: Path, domain: str = "") -> str:
     would be a service whose own later `ingest` resolves an app it does not
     hold.
     """
-    shipped = apps_mod.discover(tree, domain=domain)
     if len(shipped) == 1 and not shipped[0].name:
         return apps_mod.ROOT_APP
     if source.kind == "service":
@@ -247,7 +246,7 @@ def _app_name(source: Source, resolved, tree: Path, domain: str = "") -> str:
     return apps_mod.ROOT_APP
 
 
-def _deploy_root(source: Source, resolved, tree: Path, domain: str = "") -> str:
+def _deploy_root(source: Source, resolved, tree: Path, shipped: list[apps_mod.App]) -> str:
     """The app root inside the tree, refused unless that tree ships the app.
 
     Discovery is by the manifest's location (spec 5.3), so the refusal names the
@@ -255,9 +254,7 @@ def _deploy_root(source: Source, resolved, tree: Path, domain: str = "") -> str:
     a deploy that asked for the old name meets the list rather than a service
     nobody deployed.
     """
-    return apps_mod.resolve(
-        tree, _app_name(source, resolved, tree, domain), domain=domain
-    ).relative(tree)
+    return apps_mod.resolve(tree, shipped, _app_name(source, resolved, shipped)).relative(tree)
 
 
 def _source_label(source: Source) -> tuple[str, list[str]]:
@@ -436,12 +433,12 @@ def _create(
     existing = registry.load(resolved.name)
     tree = _deploy_tree(source, resolved.name)
     sourcetree.refuse_symlinked_manifests(tree)
-    app = _deploy_root(source, resolved, tree, config.domain)
+    shipped = apps_mod.discover(tree, resolved.track.name, config.domain)
+    app = _deploy_root(source, resolved, tree, shipped)
     directory = tree.joinpath(*app.split("/")) if app else tree
     held = source.kind == "service"
-    shipped = apps_mod.discover(tree, resolved.track.name, config.domain)
     if not app or len(shipped) <= 1:
-        apps_mod.order(shipped, domain=config.domain)
+        apps_mod.order(shipped, resolved.track.name, config.domain)
     manifest_path = manifest_mod.in_tree(directory, resolved.track.name)
     manifest = manifest_mod.accept(manifest_path, held=held, domain=config.domain)
     apps_mod.check(manifest, shipped, manifest_path)
@@ -578,12 +575,9 @@ def _create(
     root_owner = (0, users.group_id(units.GUARDEN_GROUP))
 
     sourcetree.make_tree(resolved.name, owner, resolved.escaped_ref)
-    base_manifest_path = directory / manifest_mod.MANIFEST_REL
-    track_manifest = manifest_path != base_manifest_path and manifest_path.is_file()
     sourcetree.copy_into_home(
         tree, resolved.name, owner,
         was_app=existing.app if existing is not None else "",
-        track_manifest=manifest_path if track_manifest else None,
         domain=config.domain,
     )
 
@@ -635,7 +629,7 @@ def _create(
             for edge in manifest.needs
             if edge.tunnelled and edge.auth != edges.AUTH_NONE
         )
-        gate.mint_generated(record, gate.schema_for(resolved.name, app), now, external)
+        gate.mint_generated(record, gate.schema_for(record), now, external)
 
     if outcome.fresh_volumes:
         record.deployment(resolved.escaped_ref).unseeded = True
@@ -1487,7 +1481,7 @@ def ensure_volumes(
     They belong to the service user, and retention comes from the track's
     defaults.
     """
-    manifest = manifest_mod.installed(name, record.app)
+    manifest = manifest_mod.installed(record)
     if manifest is None:
         return
 

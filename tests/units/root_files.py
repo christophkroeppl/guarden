@@ -15,6 +15,7 @@ from unittest import mock
 from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
+    builds,
     clone,
     compose,
     conf,
@@ -44,12 +45,14 @@ from guarden import (
     share,
     sourcetree,
     ssh,
+    startgate,
     tcproute,
     units,
     unitsource,
     users,
     volumes,
     weedr,
+    weedrparser,
 )
 
 SHOP = "shop-staging"
@@ -252,6 +255,34 @@ class ServiceTreeTest(TempHost):
         deploy()
         self.assertEqual((self.home / ".containerignore").read_text(), "the service's own\n")
 
+    def test_the_manifest_of_a_track_is_the_installed_one_of_its_app(self) -> None:
+        for app in ("", "apps/web"):
+            with self.subTest(app=app):
+                own = paths.app_root(self.home, app) / ".guarden"
+                self.put(own / "service.yml", "project: shop\nstate: [base]\n")
+                self.put(own / "service.production.yml", "project: shop\nstate: [other]\n")
+                shop = record(SHOP, app=app)
+                self.assertEqual(manifest.installed(shop).state, ["base"])
+                for name in ("staging.service.yml", "service.staging.yml"):
+                    self.put(own / name, f"project: shop\nstate: [{name[:7]}]\n")
+                    self.assertEqual(manifest.installed(shop).state, [name[:7]])
+
+    def test_a_home_holds_no_manifest_its_source_does_not_ship(self) -> None:
+        tree, shipped = self.root / "tree", "apps/web/.guarden/staging.service.yml"
+        self.put(tree / shipped, "project: shop\n")
+        for listed in (None, set(), {manifest.MANIFEST_REL}):
+            with self.subTest(listed=listed):
+                paths.registry_source(SHOP).unlink(missing_ok=True)
+                if listed is not None:
+                    registry.save_source(SHOP, listed)
+                for name in (".guarden/service.yml", "apps/web/.guarden/service.staging.yml",
+                             "apps/web/.guarden/service.yml"):
+                    self.put(self.home / name, "project: shop\nstate: [other]\n")
+                sourcetree.copy_into_home(tree, SHOP, ME, was_app="apps/web")
+                self.assertEqual(
+                    [str(path.relative_to(self.home)) for path in self.home.rglob("*.yml")],
+                    [shipped])
+
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
         taken.mkdir()
@@ -342,7 +373,7 @@ class VolumeTest(TempHost):
         self.assertFalse([one for one in self.commands if "delete-config" in one])
 
     def test_a_volume_made_at_a_start_is_the_service_users(self) -> None:
-        self.put(paths.manifest_in_home(SHOP), "project: shop\nbulk: [cache]\n")
+        self.put(paths.service_home(SHOP) / manifest.MANIFEST_REL, "project: shop\nbulk: [cache]\n")
         held = registry.load(SHOP)
         held.owner_uid = held.owner_gid = 10001
         with mock.patch.object(volumes, "create_bulk") as made, \
@@ -365,7 +396,7 @@ class VolumeTest(TempHost):
 
         with mock.patch.object(servicetree, "copy", copy_then_swap), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "symbolic link"):
-            weedr._build_declared(
+            builds._build_declared(
                 home, home, SHOP, [entry], lambda _built: None, lambda _built: None, None)
         self.assertEqual(os.listdir(outside / "app"), ["Containerfile"])
         self.assertFalse([one for one in self.commands if "build" in one])
@@ -411,7 +442,7 @@ class SshWithdrawalTest(TempHost):
     def declare(self, name: str, *entries: str) -> list[manifest.SshExposure]:
         text = "project: shop\n" + ("ssh:\n" if entries else "") + "".join(
             f"  - {{{entry}, key: SSH_KEY}}\n" for entry in entries)
-        self.put(paths.manifest_in_home(name), text)
+        self.put(paths.service_home(name) / manifest.MANIFEST_REL, text)
         return ssh.entries(name)
 
     def expose(self, name: str, *entries: str) -> None:
@@ -494,7 +525,7 @@ class SshWithdrawalTest(TempHost):
         for broken in ("project: shop\n", "ssh: [", None):
             with self.subTest(manifest=broken):
                 self.expose(SHOP, entry)
-                path = paths.manifest_in_home(SHOP)
+                path = paths.service_home(SHOP) / manifest.MANIFEST_REL
                 path.unlink() if broken is None else path.write_text(broken)
                 self.assertEqual(ssh.revoke(name=SHOP, scope="exec", key=self.KEY), "revoked")
                 self.assertNotIn(self.KEY, ssh._user_file("alice").read_text())
@@ -506,7 +537,7 @@ class SshWithdrawalTest(TempHost):
 
     def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
         entry = "container: web, user: alice, scope: "
-        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        disable = weedrparser.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
         for scope in ("exec", "tui"):
             with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
                 self.expose(SHOP, entry + scope)
@@ -827,10 +858,25 @@ class UnitTest(TempHost):
         before = [path.read_bytes() for path in old]
         files = units._rendered_files(out, SHOP, None, registry.load(SHOP))
         full = units._File(self.root / "full", "new", mock.Mock(side_effect=OSError("full")))
-        with self.assertRaisesRegex(OSError, "full"):
+        with self.assertRaisesRegex(OSError, "full"), \
+             contextlib.redirect_stderr(io.StringIO()) as said:
             units._put_in_place([*files, full])
+        self.assertEqual(said.getvalue(), "")
         self.assertEqual([path.read_bytes() for path in old], before)
         self.assertFalse([path for path in fresh if path.exists()])
+        for number, file in enumerate(files):
+            def written_then_interrupted(path, text, real=file.put) -> None:
+                real(path, text)
+                if text == "new":
+                    raise KeyboardInterrupt
+
+            cut_off = units._File(file.path, "new", written_then_interrupted)
+            with self.subTest(interrupted=file.path), self.assertRaises(KeyboardInterrupt), \
+                 contextlib.redirect_stderr(io.StringIO()) as said:
+                units._put_in_place([*files[:number], cut_off])
+            self.assertEqual([path.read_bytes() for path in old], before)
+            self.assertFalse([path for path in fresh if path.exists()])
+            self.assertEqual(said.getvalue(), "")
         units._put_in_place(files)
         self.assertEqual([path.read_text() for path in (*old[:2], *fresh)], ["new"] * 5)
         self.assertFalse(old[2].exists())
@@ -859,18 +905,19 @@ class UnitTest(TempHost):
         tags = [web, installed, waits, refused, other, gone, "localhost/mine:1"]
         with mock.patch.object(images, "held", return_value=tags), \
              mock.patch.object(images, "in_containers", return_value=[waits]), \
-             mock.patch.object(weedr, "_drop_candidates") as dropped:
-            weedr._drop_leftover_tags(SHOP, None)
+             mock.patch.object(builds, "_drop_candidates") as dropped:
+            builds._drop_leftover_tags(SHOP, None)
             dropped.assert_called_once_with(SHOP, [web, gone])
             alpha = images.deployment_key("alpha")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [web, refused, gone])
             self.unit("web", "x-alpha").write_text(f"[Container]\nImage={web}\n")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
     def test_a_refused_start_unlinks_what_the_gate_stops(self) -> None:
         self.unit("web").write_text("[Container]\nSecret=MINE\n")
+        self.put(paths.cred_blob(SHOP, "MINE"), "a placeholder")
         resolved = SimpleNamespace(name=SHOP, escaped_ref=None)
         finished = SimpleNamespace(source_hash="1", ingest="a")
         cut_off = SimpleNamespace(source_hash=None, ingest="a")
@@ -881,12 +928,41 @@ class UnitTest(TempHost):
             verdict = gate.Verdict(state=gate.BLOCKED, reason="no", unsatisfied=(missing,))
             record = SimpleNamespace(deployment=lambda _ref, held=held: held)
             with self.subTest(held=held, missing=missing), \
-                 mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+                 mock.patch.object(startgate, "_start_verdict", return_value=verdict), \
                  mock.patch.object(gate, "write"), \
                  mock.patch.object(runner, "autostart") as autostart:
                 with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
-                    weedr._refuse_unstartable(resolved, record)
+                    startgate.refuse_unstartable(resolved, record, NOW)
                 self.assertEqual(autostart.called, unlinks)
+
+    def test_a_url_nobody_can_compose_unlinks_the_unit_that_asks_for_it(self) -> None:
+        self.unit("web").write_text("[Container]\nSecret=DB_URL\n")
+        held = registry.load(SHOP)
+        held.edges = {"db": {"as": "db", "auth": edges.AUTH_DATABASE}}
+        held.urls = {"DB_URL": {"edge": "db", "database": "shop", "refs": [""]}}
+        cut_off = SimpleNamespace(source_hash=None, ingest="a")
+        resolved = SimpleNamespace(name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=True))
+        for planted, unlinks in ((False, True), (True, False)):
+            if planted:
+                self.put(paths.cred_blob(SHOP, "DB_URL"), "a url")
+            with self.subTest(planted=planted), \
+                 mock.patch.object(type(held), "deployment", return_value=cut_off), \
+                 mock.patch.object(runner, "autostart") as autostart, \
+                 self.refused(errors.HOST_NOT_AS_ASSUMED, "DB_PASSWORD"):
+                startgate.refuse_unstartable(resolved, held, NOW, ["DB_PASSWORD", "DB_URL"])
+            self.assertEqual(autostart.called, unlinks)
+
+    def test_a_deploy_is_refused_for_what_only_its_new_units_ask_for(self) -> None:
+        self.unit("web").write_text("[Container]\nImage=x\n")
+        new = unitsource.decode(b"[Container]\nSecret=NEW\n", Path("web.container"))
+        outcome = SimpleNamespace(builds=frozenset())
+        for gated in (True, False):
+            resolved = SimpleNamespace(
+                name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=gated))
+            with self.subTest(gated=gated), contextlib.redirect_stderr(io.StringIO()):
+                startgate.ready(resolved, NOW, None, outcome)
+                with self.refused(errors.HOST_NOT_AS_ASSUMED, f"weedr secret set {SHOP} NEW"):
+                    startgate.ready(resolved, NOW, {"web.container": new}, outcome)
 
     def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
         web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
@@ -900,11 +976,11 @@ class UnitTest(TempHost):
                 (units.unit_dir(SHOP) / "web.container").unlink()
             else:
                 self.unit("web").write_text(f"[Container]\nImage={installed}\n")
-            for builds, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
+            for makes, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
                 with mock.patch.object(images, "held", return_value=held):
                     self.assertEqual(
-                        service._tree_of_images(resolved, built, frozenset(builds), two), wanted,
-                        (installed, builds, held))
+                        service._tree_of_images(resolved, built, frozenset(makes), two), wanted,
+                        (installed, makes, held))
 
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
         self.unit("web", "alpha")
@@ -1007,11 +1083,11 @@ class BrokenFileTest(TempHost):
                       route_destinations={"web": "edge"}, source_hash="x",
                       publication={"web": 20000})
         registry.save(shop, ME)
-        path = paths.manifest_in_home(SHOP)
+        path = paths.service_home(SHOP) / manifest.MANIFEST_REL
         path.parent.mkdir(parents=True)
         elsewhere = self.put(self.root / "elsewhere", "- [marker\n")
         readers = {
-            "gate": lambda: gate.schema_for(SHOP),
+            "gate": lambda: gate.schema_for(shop),
             "edge": lambda: edges._serving(shop, 8080),
             "ports": lambda: ports.open_port(SHOP, "8080/tcp"),
             "tcp": lambda: tcproute._manifest_route(SHOP, "web"),
@@ -1049,14 +1125,14 @@ class BrokenFileTest(TempHost):
         everyone_refuses(errors.REJECTED_INPUT, "not valid YAML")
 
         path.unlink()
-        self.assertIsNone(manifest.installed(SHOP))
-        self.assertEqual(gate.schema_for(SHOP).keys, ())
+        self.assertIsNone(manifest.installed(shop))
+        self.assertEqual(gate.schema_for(shop).keys, ())
         self.assertEqual(ssh.entries(SHOP), [])
         self.assertFalse(firewall._load_services()[0].manifest_fault)
 
     def test_a_manifest_that_cannot_be_read_does_not_keep_a_service_public(self) -> None:
         settings = self.config(ingress='tunnel_domain = "example.com"')
-        path = paths.manifest_in_home(SHOP)
+        path = paths.service_home(SHOP) / manifest.MANIFEST_REL
         self.put(path.with_name("elsewhere"))
         path.symlink_to("elsewhere")
         self.replace(service, "claim_route_hosts",

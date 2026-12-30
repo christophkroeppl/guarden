@@ -212,21 +212,22 @@ def write(entry: registry.Registry, verdict: Verdict, now: str) -> None:
             registry.save(held, (0, users.group_id(GUARDEN_GROUP)))
 
 
-def schema_for(service: str, app: str = "") -> secretschema.Schema:
+def schema_for(record: registry.Registry) -> secretschema.Schema:
     """The service's own schema, from the copy in its home.
 
     A poke's staging tree is removed once the deploy returns, so the home is the
     only place the shape of a service's credentials outlives the deploy that
-    carried it, and it is the same file the renderer reads. `app` is the app root
-    the record carries (spec 5.3): a repository that ships several apps holds one
+    carried it, and it is the same file the renderer reads. The record carries the
+    app root (spec 5.3): a repository that ships several apps holds one
     manifest per app, so the home's root holds no manifest at all for one of
     them.
     """
-    manifest = manifest_mod.installed(service, app)
+    manifest = manifest_mod.installed(record)
     if manifest is None or not manifest.schema:
         return secretschema.Schema(path=ABSENT)
     return secretschema.read(
-        paths.app_home(service, app) / manifest.schema, root=paths.service_home(service)
+        paths.app_home(record.service, record.app) / manifest.schema,
+        root=paths.service_home(record.service),
     )
 
 

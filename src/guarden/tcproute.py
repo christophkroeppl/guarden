@@ -30,7 +30,7 @@ def _manifest_route(service: str, label: str):
             f"{service} has no registry entry, so it has no TCP route to claim",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    document = manifest_mod.installed(service, record.app)
+    document = manifest_mod.installed(record)
     if document is None:
         raise errors.GuardenError(
             f"{service} has no manifest in its home, so it has no TCP route to claim",
