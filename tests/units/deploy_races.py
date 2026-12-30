@@ -20,6 +20,7 @@ from guarden import (
     paths,
     publications,
     registry,
+    runner,
     service,
     share,
     tool,
@@ -276,7 +277,7 @@ class DeployTest(Host):
                 self.subTest(words=words),
                 mock.patch.object(service, "_create", return_value=(
                     service.Outcome(resolved=resolved, app=""), install)),
-                mock.patch.object(service, "stop_units", stop_units),
+                mock.patch.object(runner, "stop_units", stop_units),
                 self.assertRaises(errors.GuardenError) as caught,
             ):
                 service.create(resolved, None, None, "", ready=mock.Mock(side_effect=ready))

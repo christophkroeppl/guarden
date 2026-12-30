@@ -37,6 +37,7 @@ from guarden import (
     registry,
     render,
     roots,
+    runner,
     secretschema,
     service,
     servicetree,
@@ -751,8 +752,8 @@ class UnitTest(TempHost):
             self.assertEqual(units.units_of(SHOP), ["web", "web-feature\\x2fx"])
             self.assertEqual(units.pods_of(SHOP), ["web", "web-feature\\x2fx"])
             self.assertEqual(gate.unit_requests(SHOP), ["TOKEN"])
-            service.stop_units(SHOP)
-            service.start_units(SHOP)
+            runner.stop_units(SHOP)
+            runner.start_units(SHOP)
             units._stop_stale_unit(SHOP, "web.service")
         self.assertEqual(said.getvalue().count("'--help.container'"), 1)
         named = [argv for argv in self.commands if argv[0] == "systemctl"
@@ -881,7 +882,7 @@ class UnitTest(TempHost):
             with self.subTest(held=held, missing=missing), \
                  mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
                  mock.patch.object(gate, "write"), \
-                 mock.patch.object(service, "autostart") as autostart:
+                 mock.patch.object(runner, "autostart") as autostart:
                 with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
                     weedr._refuse_unstartable(resolved, record)
                 self.assertEqual(autostart.called, unlinks)

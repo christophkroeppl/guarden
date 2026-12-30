@@ -105,6 +105,11 @@ def unit_requests(service: str, escaped_ref: str | None = None) -> list[str]:
     return requests_of(found)
 
 
+def is_blocked(record: registry.Registry | None) -> bool:
+    """Whether the gate's recorded answer holds this service back."""
+    return bool(record and record.gate and record.gate.get("state") == BLOCKED)
+
+
 def requests_of(declared: Iterable[unitsource.Unit]) -> list[str]:
     """The credentials these units ask for, before or after they are installed."""
     wanted: list[str] = []

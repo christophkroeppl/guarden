@@ -54,6 +54,7 @@ from guarden import (
     registry,
     render,
     report,
+    runner,
     service,
     servicetree,
     snapper,
@@ -1153,7 +1154,7 @@ def _start_guided(name: str) -> None:
         )
     imageusers.ensure_owner_line(name)
     service.ensure_firewall_convergence(name)
-    service.start_units(name)
+    runner.start_units(name)
     sys.stdout.write(f"started {name}\n")
     unit = units_of[0]
     container = f"{name}-{units_of[0]}"
@@ -1436,7 +1437,7 @@ def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> 
         unfinished = held is not None and held.ingest and not held.source_hash
         installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
         if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
-            service.autostart(resolved.name, resolved.escaped_ref, [])
+            runner.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1452,7 +1453,7 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
     _refuse_unstartable(resolved, record)
     if not units.units_of(resolved.name, resolved.escaped_ref):
@@ -1474,7 +1475,7 @@ def _start(args) -> int:
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
     if record.owner_image:
         imageusers.warn_root_magic(resolved.name, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     _prune_images(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
@@ -1549,16 +1550,16 @@ def _restart(args) -> int:
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_unstartable(resolved, record)
     imageusers.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
-    service.stop_units(resolved.name, resolved.escaped_ref)
+    runner.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:
         imageusers.warn_root_magic(resolved.name, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"restarted {resolved.name}\n")
     return 0
 
@@ -1580,8 +1581,8 @@ def _stop(args) -> int:
     record = registry.load(resolved.name)
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
-    service.stop_units(resolved.name, resolved.escaped_ref)
-    service.autostart(resolved.name, resolved.escaped_ref, [])
+    runner.stop_units(resolved.name, resolved.escaped_ref)
+    runner.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 

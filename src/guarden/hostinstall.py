@@ -20,7 +20,7 @@ from guarden import (
     paths,
     projects,
     registry,
-    service,
+    runner,
     ssh,
     sudoers,
     users,
@@ -178,7 +178,7 @@ def _edit_config(edit: Callable[[str], str]) -> None:
 def _repair_autostart() -> None:
     for name in registry.names():
         try:
-            service.autostart_repair(name)
+            runner.autostart_repair(name)
         except errors.GuardenError as exc:
             h.error(f"the boot links of {name} were not repaired: {exc.message}")
 
@@ -288,7 +288,7 @@ def install_items(
         Item(
             "old autostart self-links are repaired or removed, so an upgrade "
             "fixes links an older start wrote wrong",
-            lambda: all(service.autostart_links_right(name) for name in registry.names()),
+            lambda: all(runner.autostart_links_right(name) for name in registry.names()),
             _repair_autostart,
         ),
         Item(

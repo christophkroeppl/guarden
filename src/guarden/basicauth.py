@@ -57,6 +57,7 @@ from guarden import (
     overrides,
     paths,
     registry,
+    runner,
     servicetree,
     tool,
     unitsource,
@@ -304,11 +305,9 @@ def _edge_running(edge: str, units: list[str]) -> bool:
 
 
 def _start_edge(edge: str) -> None:
-    from guarden import service as service_mod
-
     try:
-        service_mod.stop_units(edge)
-        service_mod.start_units(edge)
+        runner.stop_units(edge)
+        runner.start_units(edge)
     except (errors.GuardenError, OSError) as exc:
         raise errors.GuardenError(
             f"the edge {edge} is down: {exc}; "

@@ -52,7 +52,7 @@ from guarden import (
     names,
     paths,
     registry,
-    service,
+    runner,
     servicetree,
     snapper,
     tool,
@@ -251,10 +251,10 @@ class _Units:
     def stop(self) -> None:
         """Stop them, for a boot too: what comes next may be cut off."""
         name, ref = self._resolved.name, self._resolved.escaped_ref
-        self._linked = service.linked_units(name, ref)
-        self._was_running = service.running_units(name, ref)
-        service.stop_units(name, ref)
-        service.autostart(name, ref, [])
+        self._linked = runner.linked_units(name, ref)
+        self._was_running = runner.running_units(name, ref)
+        runner.stop_units(name, ref)
+        runner.autostart(name, ref, [])
 
     def start_again(self) -> None:
         """Start what ran when it was stopped, and nothing that did not."""
@@ -264,11 +264,11 @@ class _Units:
         label = _label(self._resolved)
         command = f"start it with `weedr service start {label}`"
         try:
-            service.autostart(name, ref, self._linked)
+            runner.autostart(name, ref, self._linked)
             if not self._was_running:
                 self.said = f"{label} was stopped before and stays stopped; {command}"
                 return
-            service.start_units(name, ref, only=self._was_running)
+            runner.start_units(name, ref, only=self._was_running)
         except (errors.GuardenError, OSError) as exc:
             raise errors.GuardenError(
                 f"{label} does not run as it did: {errors.oneline(str(exc))}; {command}",
@@ -299,7 +299,7 @@ def _acting(resolved, *sources: str) -> Iterator[_Units]:
             with _records(resolved.name, *sources):
                 yield held
         except BaseException:
-            if not service.half_swapped(resolved.name, resolved.escaped_ref):
+            if not runner.half_swapped(resolved.name, resolved.escaped_ref):
                 try:
                     held.start_again()
                 except errors.GuardenError as exc:
@@ -377,7 +377,7 @@ def _plan(
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_half_swapped(source_record)
-    service.refuse_unseeded(source_record)
+    runner.refuse_unseeded(source_record)
     available = {volume.name for volume in _state(source_record)}
     moment = source.when or _moment()
     plan: list[Plan] = []
@@ -670,13 +670,13 @@ def _settle(target, holder, seed: dict[str, registry.Seed]) -> None:
 def take_back(resolved) -> None:
     """Undo the exchange a killed fork or rollback left half-made, if there is one."""
     name, escaped = resolved.name, resolved.escaped_ref
-    if not service.half_swapped(name, escaped):
+    if not runner.half_swapped(name, escaped):
         return
     with conf.lock(f"record-{name}"):
         target = registry.load(name)
         if target is None or not target.half_swapped(escaped):
             return
-        service.stop_units(name, escaped)
+        runner.stop_units(name, escaped)
         with volumes.workshop(name) as shop:
             _move_back(resolved, target, shop)
             holder = _seeded(target, escaped)

@@ -24,6 +24,7 @@ from guarden import (
     projects,
     publications,
     registry,
+    runner,
     secretschema,
     service,
     servicetree,
@@ -767,8 +768,8 @@ class SecurityPolicyTest(unittest.TestCase):
                                    lambda _service, stored: entry.write_text(stored)), \
                  mock.patch.object(basicauth, "_edge_units", return_value=("edge", [])), \
                  mock.patch.object(basicauth, "_edge_running", return_value=True), \
-                 mock.patch.object(service, "stop_units"), \
-                 mock.patch.object(service, "start_units", start):
+                 mock.patch.object(runner, "stop_units"), \
+                 mock.patch.object(runner, "start_units", start):
                 refused_with(self, lambda: credentials.plant("shop", "GUARDEN_BASICAUTH",
                                                              "new"),
                              errors.HOST_NOT_AS_ASSUMED, reason, "was not rotated")

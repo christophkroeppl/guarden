@@ -659,8 +659,8 @@ def drop_running(c):
 
 KILL_AT_STOP = """
 import os, signal, sys
-from guarden import service, weedr
-service.stop_units = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+from guarden import runner, weedr
+runner.stop_units = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
 sys.argv = ["weedr", *sys.argv[1:]]
 raise SystemExit(weedr.main())
 """
