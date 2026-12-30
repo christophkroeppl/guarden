@@ -1107,7 +1107,7 @@ def _busy() -> bool:
     two pokes of one sha collapse into one request, so the wait is on the claim
     and not on this process alone.
     """
-    return any(entry.get("state") in (QUEUED,) + RUNNING for entry in _entries())
+    return any(entry.get("state") in (QUEUED,) + RUNNING for entry in _entries_fresh())
 
 
 def _entries_fresh() -> list[dict]:
@@ -1123,9 +1123,10 @@ def _entries_fresh() -> list[dict]:
 
 def _settled(mine: str) -> int | None:
     """The caller's outcome: `0` deployed, `1` failed, `None` not yet."""
-    if not _path(mine).is_file():
-        return 0
-    entry = _read(mine)
+    with conf.lock("queue"):
+        if not _path(mine).is_file():
+            return 0
+        entry = _read(mine)
     if entry.get("state") != FAILED:
         return None
     sys.stderr.write(
