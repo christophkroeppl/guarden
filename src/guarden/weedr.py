@@ -10,6 +10,7 @@ would grant the capability with it. There is no `weedr redeploy` — deploying i
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import pwd
@@ -19,7 +20,7 @@ import socket
 import stat
 import sys
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path
 
@@ -61,6 +62,7 @@ from guarden import (
     tcproute,
     tool,
     units,
+    unitsource,
     users,
     volumes,
 )
@@ -661,21 +663,20 @@ def _create(args, allow_default: bool, verb: str) -> int:
     return code
 
 
-def _ready(resolved, leaving: Collection[Path], outcome: service.Outcome) -> None:
-    """Refuse, before a deploy stops anything, what the start would refuse after it, and put
-    the images of its build in place once nothing does."""
-    waiting = images_mod.waiting(
-        images_mod.held(resolved.name), resolved.escaped_ref, outcome.source_hash
-    )
-    unbuilt = sorted(outcome.builds - waiting.keys())
-    if unbuilt and not outcome.converged:
+def _ready(resolved, rendered: dict[str, unitsource.Unit] | None, outcome: service.Outcome) -> None:
+    """Refuse, before a deploy changes anything, what the start would refuse after it."""
+    unbuilt = outcome.builds - set(images_mod.held(resolved.name)) if outcome.builds else ()
+    if unbuilt:
         raise errors.GuardenError(
-            f"{resolved.name}: {', '.join(unbuilt)} was not built from this tree",
+            f"{resolved.name}: {', '.join(sorted(map(images_mod.declared, unbuilt)))} was not "
+            f"built from this tree",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    _refuse_unstartable(resolved, _record_for(resolved.name), leaving)
+    _refuse_unstartable(
+        resolved, _record_for(resolved.name),
+        None if rendered is None else gate.requests_of(rendered.values()),
+    )
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
-    _adopt(resolved.name, resolved.escaped_ref, waiting)
 
 
 def _start_installed(args) -> None:
@@ -1389,7 +1390,7 @@ def _gate(args) -> int:
 
 
 def _start_verdict(
-    resolved, record, now: str, leaving: Collection[Path] = ()
+    resolved, record, now: str, requests: list[str] | None = None
 ) -> gate.Verdict:
     """The gate's answer for a start, asked again once a missing URL is composed: the
     record and the planted password are all that takes.
@@ -1398,14 +1399,16 @@ def _start_verdict(
     containers of this start are created with the values the gate has judged, however a
     blob got there. A blob no unit asks for cannot stop the start.
     """
-    for key in gate.unit_requests(resolved.name, leaving):
+    if requests is None:
+        requests = gate.unit_requests(resolved.name, resolved.escaped_ref)
+    for key in requests:
         with conf.lock("creds"):
             credentials.store(resolved.name, key)
 
     def ask() -> gate.Verdict:
         return gate.evaluate(
             resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
-            now, edges.url_keys(record), leaving,
+            now, edges.url_keys(record), requests,
         )
 
     verdict = ask()
@@ -1416,15 +1419,22 @@ def _start_verdict(
     return ask()
 
 
-def _refuse_unstartable(resolved, record, leaving: Collection[Path] = ()) -> None:
-    """Record the gate's answer for a start, and refuse one whose credentials are not there."""
+def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> None:
+    """Record the gate's answer for a start, and refuse one whose credentials are not there.
+    `requests` are those of units a deploy has not installed. While a deploy is not finished,
+    the schema in the home is not that of what is installed, which still boots unless its own
+    units ask for what is missing."""
     now = _now()
-    verdict = _start_verdict(resolved, record, now, leaving)
+    verdict = _start_verdict(resolved, record, now, requests)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
-        service.autostart(resolved.name, resolved.escaped_ref, [])
+        held = record.deployment(resolved.escaped_ref)
+        unfinished = held is not None and held.ingest and not held.source_hash
+        installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
+        if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
+            service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1456,7 +1466,6 @@ def _start(args) -> int:
         if resolved.ref:
             previews.instance_of(resolved, current)
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
-    _adopt(resolved.name, resolved.escaped_ref, _waiting(resolved, current))
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
@@ -1464,6 +1473,7 @@ def _start(args) -> int:
     if record.owner_image:
         service.warn_root_magic(resolved.name, record, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
+    _prune_images(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1539,9 +1549,7 @@ def _restart(args) -> int:
     _refuse_slot_start(resolved, record, "restart")
     service.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_unstartable(resolved, record)
-    waiting = _waiting(resolved, record)
-    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref, waiting)
-    _adopt(resolved.name, resolved.escaped_ref, waiting)
+    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
@@ -1591,11 +1599,10 @@ def _build(args) -> int:
     The build runs on a copy of the tree under the service's home, never on the
     staged tree itself: guarden writes its ignore exclusion into the context,
     and the staged tree belongs to `hose`. Every image is built to a candidate
-    tag first, so a failure on the third image leaves all `:latest` tags and running
-    containers as they were. A build by hand gives the declared references their new
-    images once every build succeeded and every image's user could be read. A
-    deploy's images wait under `images.deploy_tag` for the install that stops the
-    units, or for the first start of one that was installed behind a blocked gate.
+    tag first, so a failure on the third image leaves all images in use and running
+    containers as they were. Once every build succeeded and every image's user could be
+    read, a deploy's images get the names its units will carry (`images.deploy_tag`),
+    and those of a build by hand the names the installed units carry.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1661,51 +1668,45 @@ def _build(args) -> int:
     source = render.declared_source(base, manifest)
     render.check_containers(manifest, source)
 
+    ref = resolved.escaped_ref
+    named = {
+        container: images_mod.declared_or_built(base, resolved.name, container)
+        for container in source.containers()
+    }
+
     def accept(candidates: dict[str, str]) -> None:
-        named = {
-            container: images_mod.declared_or_built(base, resolved.name, container)
-            for container in source.containers()
-        }
         _service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
-    ref = resolved.escaped_ref
-
     def take(candidates: dict[str, str]) -> None:
-        if not from_arg:
-            _adopt(resolved.name, ref, candidates)
-            return
-        built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
-        _retag(resolved.name, {
-            images_mod.deploy_tag(image, ref, built_from): candidate
-            for image, candidate in candidates.items()
-        })
+        if from_arg:
+            built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
+            names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
+                        for image in candidates}
+        else:
+            installed = _service_mod.installed_images(resolved.name, ref)
+            names_of = {images_mod.declared(name): name for name in installed.values()}
+        tags = {names_of.get(images_mod.full(image), image): tag
+                for image, tag in candidates.items()}
+        with conf.lock(f"record-{resolved.name}"):
+            _retag(resolved.name, tags)
+        _invalidate_owner(resolved.name, list(tags))
 
-    if manifest.build:
-        built = _build_declared(base, home, resolved.name, manifest.build, accept, take, ref)
-    elif from_arg:
-        root_recipe = base / "Containerfile"
-        if not root_recipe.is_file():
-            raise errors.GuardenError(
-                "the staged tree declares no build: entries and no Containerfile, so there "
-                "is nothing to build from it",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
+    entries = manifest.build
+    if not entries:
+        recipe = next(
+            (name for name in ("Containerfile", "Dockerfile") if (base / name).is_file()), None
+        )
+        asked = images_mod.built(base, manifest, resolved.name)
         entries = [
-            manifest_mod.Build(
-                container=container,
-                dockerfile="Containerfile",
-                context=".",
-                image=images_mod.declared_or_built(base, resolved.name, container),
-            )
-            for container in source.containers()
-        ]
-        built = _build_declared(base, home, resolved.name, entries, accept, take, ref)
-    else:
-        built = []
-        app_dir = paths.app_home(resolved.name, record.app)
-        for container in source.containers():
-            built.extend(_build_container(home, app_dir, resolved.name, container))
-        _took_effect(resolved.name, ref, built)
+            manifest_mod.Build(container=container, dockerfile=recipe, context=".", image=image)
+            for container, image in named.items()
+            if images_mod.full(image) in asked or not (asked or from_arg)
+        ] if recipe else []
+    built = []
+    if entries:
+        with conf.lock(f"build-{resolved.name}", how=fcntl.LOCK_SH):
+            built = _build_declared(base, home, resolved.name, entries, accept, take,
+                                    images_mod.deployment_key(ref) if from_arg else None)
 
     if not built:
         raise errors.GuardenError(
@@ -1714,8 +1715,8 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    for ref in built:
-        sys.stdout.write(f"{ref}\n")
+    for image in built:
+        sys.stdout.write(f"{image}\n")
     return 0
 
 
@@ -1727,34 +1728,55 @@ def _candidate(reference: str) -> str:
     return f"{name}:candidate-{os.getpid()}-{tool.began(os.getpid())}-{tag}"
 
 
-def _drop_leftover_candidates(service: str, escaped_ref: str | None) -> None:
-    """The tags of builds that were killed: the process each one names is gone. A tag
-    from before the start time was part of it names its process by the pid alone. And
-    those of deploys that were refused or cut off, and of previews that are gone; what
-    this deployment has installed keeps the images it waits to start with."""
+def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
+    """The names nothing needs any longer, before a build adds its own: those of builds that
+    were killed (the process each one names is gone; a tag from before the start time was part
+    of it names its process by the pid alone), of older or refused deploys of the deployment
+    that `deploying` is the key of, of previews that are gone, and the declared name a
+    deploy's own name has taken over from.
+    What an installed unit names or a container was made from stays, and so do the images
+    a deployment has built and not installed yet: only its own deploy, one at a time, knows
+    that it needs them no longer."""
 
     def runs(pid: str, began: str | None) -> bool:
         now = tool.began(int(pid))
         return now is not None and began in (None, str(now))
 
-    tags = images_mod.held(service)
-    record = _record_for(service)
+    refs = [None, *_record_for(service_name).instances]
     installed = {
-        images_mod.deployment_key(ref): record.deployment(ref)
-        for ref in (None, *record.instances)
+        images_mod.full(image)
+        for ref in refs for image in service.installed_images(service_name, ref).values()
     }
-    own = images_mod.deployment_key(escaped_ref)
+    used = installed | set(images_mod.in_containers(service_name))
+    replaced = {images_mod.declared(image) for image in installed}
+    others = {images_mod.deployment_key(ref) for ref in refs} - {deploying}
 
     def left_over(tag: str) -> bool:
+        if tag in used:
+            return False
         if found := images_mod.DEPLOY_TAG.match(tag):
-            held = installed.get(found[2])
-            return held is None or (
-                found[2] == own and (held.source_hash or "")[:16] != found[3]
-            )
+            return found[2] not in others
         found = CANDIDATE_TAG.search(tag)
-        return bool(found) and not runs(*found.groups())
+        return not runs(*found.groups()) if found else tag in replaced
 
-    _drop_candidates(service, [tag for tag in tags if left_over(tag)])
+    _drop_candidates(
+        service_name, [tag for tag in images_mod.held(service_name) if left_over(tag)])
+
+
+def _prune_images(service_name: str) -> None:
+    """Remove every image that has no name and no container. A running build of the service
+    has such images of its own, so it holds the lock and the next start does this."""
+    try:
+        with conf.lock(f"build-{service_name}", how=fcntl.LOCK_EX | fcntl.LOCK_NB):
+            tool.run(
+                tool.runuser_as(service_name, "podman", "image", "prune", "--force"),
+                cwd=paths.service_home(service_name), limit=tool.LONG_LIMIT,
+            )
+    except BlockingIOError:
+        return
+    except (errors.GuardenError, OSError) as exc:
+        sys.stderr.write(errors.warn(
+            f"{service_name}: old images stay: {errors.oneline(str(exc))}") + "\n")
 
 
 def _drop_candidates(service: str, tags: list[str]) -> None:
@@ -1785,7 +1807,7 @@ def _build_declared(
     entries: list[manifest_mod.Build],
     accept: Callable[[dict[str, str]], None],
     take: Callable[[dict[str, str]], None],
-    escaped_ref: str | None,
+    deploying: str | None,
 ) -> list[str]:
     """Build each manifest `build:` entry from a scratch copy of the tree.
 
@@ -1805,7 +1827,11 @@ def _build_declared(
         with suppress(errors.GuardenError):
             servicetree.remove(scratch)
 
-    _drop_leftover_candidates(service, escaped_ref)
+    try:
+        _drop_leftover_tags(service, deploying)
+    except (errors.GuardenError, OSError) as exc:
+        sys.stderr.write(errors.warn(
+            f"{service}: old image names stay: {errors.oneline(str(exc))}") + "\n")
     servicetree.remove(scratch)
     try:
         servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
@@ -1893,73 +1919,6 @@ def _retag(service: str, images: dict[str, str]) -> None:
                     f"{service}: {image} could not be put back: {errors.oneline(str(exc))}"
                 ) + "\n")
         raise
-
-
-def _adopt(service: str, escaped_ref: str | None, images: dict[str, str]) -> None:
-    """Let new images take effect: the references name them from here on."""
-    if not images:
-        return
-    with conf.lock(f"record-{service}"):
-        _retag(service, images)
-    _took_effect(service, escaped_ref, list(images))
-
-
-def _took_effect(service: str, escaped_ref: str | None, references: list[str]) -> None:
-    """The references name new images: what was read from the old ones goes, and so does
-    what still waits for this deployment, which is older."""
-    _invalidate_owner(service, references)
-    own = images_mod.deployment_key(escaped_ref)
-    _drop_candidates(service, [
-        tag for tag in images_mod.held(service)
-        if (found := images_mod.DEPLOY_TAG.match(tag)) and found[2] == own
-    ])
-
-
-def _waiting(resolved, record) -> dict[str, str]:
-    """The images of the installed version that wait for its first start. An install that
-    was refused has recorded no tree, so its images are never among them."""
-    held = record.deployment(resolved.escaped_ref)
-    if held is None or not held.source_hash:
-        return {}
-    return images_mod.waiting(
-        images_mod.held(resolved.name), resolved.escaped_ref, held.source_hash
-    )
-
-
-def _build_container(home: Path, app_dir: Path, service: str, container: str) -> list[str]:
-    """Build one container's image, returning the tagged references."""
-    context_file = next(
-        (
-            app_dir / name
-            for name in ("Containerfile", "Dockerfile")
-            if (app_dir / name).is_file()
-        ),
-        None,
-    )
-    if context_file is None:
-        return []
-    image_ref = images_mod.declared_or_built(app_dir, service, container)
-    from guarden import service as _service_mod
-    _service_mod.write_build_exclusions(home, (0, 0))
-    podman = tool.runuser_as(
-        service,
-        "podman",
-        "build",
-        "--tag",
-        image_ref,
-        "-f",
-        str(context_file),
-        ".",
-    )
-    with servicetree.directory(home) as held:
-        result = tool.call(podman, cwd=held, limit=tool.LONG_LIMIT)
-    if not result.ok:
-        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        raise errors.GuardenError(
-            f"build {service}: podman build exited {result.returncode}: {detail}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return [image_ref]
 
 
 def _invalidate_owner(name: str, references: list[str]) -> None:
@@ -3525,7 +3484,7 @@ def _reprobe(args) -> int:
             f"{resolved.name} has no registry entry, so there is nothing to reprobe",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    images = list(service._installed_images(resolved.name, resolved.escaped_ref).values())
+    images = list(service.installed_images(resolved.name, resolved.escaped_ref).values())
     _invalidate_owner(resolved.name, list(dict.fromkeys(images)))
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")

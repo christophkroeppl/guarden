@@ -11,6 +11,7 @@ from kit import (
     cat,
     ev,
     finish_thread,
+    image_ref,
     local_run,
     make_tree,
     podman_as,
@@ -283,7 +284,8 @@ def x_over_tunnel(c):
 
 
 def preview_y(c):
-    rc, out, err, _ = next_sha(c, "feature/y", make_tree("shop-preview", "vy", config=False))
+    files = make_tree("shop-preview", "vy", config=False)
+    rc, out, err, sha = next_sha(c, "feature/y", files)
     c.check("preview y poke rc", rc == 0, ev(out, err))
     text = wait_inst(c, "feature/y", ["version=vy", "marker=v1"])
     c.check("preview y serves vy on forked staging data",
@@ -319,6 +321,11 @@ def preview_y(c):
             rc == 0 and got.strip() == "only-x" and missing == 0,
             f"exec_rc={rc} {ev(out, err)} xdir={xdir} got={got!r} ydir={ydir} "
             f"missing_rc={missing}")
+    R(c, ["weedr", "service", "restart", "shop-preview/feat/x-y"], "restart preview x", timeout=300)
+    text = wait_inst(c, "feat/x-y", ["version=vx"], timeout=60)
+    c.check("a restart of preview x after the deploy of y runs the image of x (#83)",
+            "version=vx" in text, ev(text))
+    before_own_names(c, files, sha)
     code, body = x_over_tunnel(c)
     c.check("preview x keeps its route beside a preview that declares none",
             code == 0 and "version=vx" in body, f"rc={code} {ev(body)}")
@@ -327,6 +334,28 @@ def preview_y(c):
     foreign = [p for p in out.splitlines() if ".snapshots" not in p.split("/")]
     c.check("root owns nothing but .snapshots in the preview service's tree",
             rc == 0 and not foreign, f"rc={rc} {ev(err)} root-owned={foreign[:10]}")
+
+
+def before_own_names(c, files, sha):
+    """Preview y as a guarden before #83 left it: its unit names the declared reference."""
+    home = "/var/lib/guarden/services/shop-preview"
+    units = [f"{home}/home/.config/containers/systemd/web-feature\\x2fy.container",
+             f"{home}/home/feature\\x2fy/.config/containers/systemd/web.container"]
+    own = image_ref(c, "shop-preview", "web-feature\\x2fy")
+    rc, out, err = podman_as(c, "shop-preview", "tag", own, IMAGE)
+    c.must(rc == 0, f"tag {IMAGE} rc={rc}: {ev(out, err)}")
+    for unit in units:
+        R(c, ["sed", "-i", f"s#^Image=.*#Image={IMAGE}#", unit], "the unit of an older guarden")
+    R(c, ["weedr", "service", "restart", "shop-preview/feature/y"], "restart the old preview",
+      timeout=300)
+    text = wait_inst(c, "feature/y", ["version=vy"], timeout=60)
+    c.check("a preview of an older guarden restarts before its next deploy (#83)",
+            "version=vy" in text, ev(text))
+    rc, out, err, _ = poke(c, "feature/y", files, sha)
+    text = wait_inst(c, "feature/y", ["version=vy"], timeout=60)
+    c.check("the next deploy, of the same commit even, gives it an image of its own (#83)",
+            rc == 0 and "version=vy" in text
+            and image_ref(c, "shop-preview", "web-feature\\x2fy") == own, ev(out, err, text))
 
 
 def rollback(c):
@@ -570,7 +599,8 @@ def same_time(c):
         trees = [("main", make_tree("shop-staging", "v1", plain=f"base{n}"))]
         for ref in ("p", "q"):
             image = f"localhost/shop-race-{ref}:{n}"
-            rc, out, err = podman_as(c, "shop-preview", "tag", IMAGE, image)
+            rc, out, err = podman_as(c, "shop-preview", "tag",
+                                     image_ref(c, "shop-preview", "web-c"), image)
             c.must(rc == 0, f"tag {image} rc={rc}: {ev(out, err)}")
             trees.append((ref, prebuilt(
                 make_tree("shop-preview", "vrace", plain=f"{ref}{n}", config=False), image)))
@@ -627,6 +657,15 @@ def drop_running(c):
             f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
 
 
+KILL_AT_STOP = """
+import os, signal, sys
+from guarden import service, weedr
+service.stop_units = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+sys.argv = ["weedr", *sys.argv[1:]]
+raise SystemExit(weedr.main())
+"""
+
+
 def ingest_over_deploy(c):
     """Two ingests of one service overlap, and the one that began last is killed."""
     home = "/var/lib/guarden/services/shop-staging/home/src/version.txt"
@@ -660,11 +699,36 @@ def ingest_over_deploy(c):
                                  f"shop@{shas['vfirst']}"], timeout=900)
         c.check(f"a deploy of the first answers {expected}", rc == 0 and expected in out
                 and cat(c, home).strip() == "vfirst", f"rc={rc} {ev(out, err)}")
+    second = f"shop@{shas['vsecond']}"
+    R(c, ["weedr", "service", "build", "shop-staging", "--from", "poke", second],
+      "build the second", timeout=900)
+    rc, out, err = c.vm.run(["python3", "-c", KILL_AT_STOP, *ingest[1:], second, "--stop"],
+                            timeout=900)
+    text = wait_body(c, "shop-staging", ["version=vfirst"], timeout=60)
+    c.check("a deploy that is killed right before its stop leaves the old version running (#84)",
+            rc == 137 and "version=vfirst" in text, f"rc={rc} {ev(out, err, text)}")
+    uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
+    pin = f"/etc/containers/systemd/users/{uid}/shop.pod.d/50-guarden-keepid.conf"
+    R(c, f"test -s {pin} && systemctl --user --machine shop-staging@ daemon-reload && "
+         "systemctl --user --machine shop-staging@ restart shop-pod.service web.service",
+      "systemd restarts what the killed deploy left, with its pin", timeout=300)
+    text = wait_body(c, "shop-staging", ["version=vsecond"], timeout=60)
+    c.check("what it had written is the whole new version (#84)",
+            "version=vsecond" in text and "uid=10001" in text, ev(text))
+    rc, out, err = c.vm.run(["furrow", "deploy", "shop-staging", "--from", "poke", second],
+                            timeout=900)
+    text = wait_body(c, "shop-staging", ["version=vsecond"], timeout=60)
+    c.check("and the next deploy finishes it (#84)", rc == 0 and "deployed" in out
+            and "version=vsecond" in text, f"rc={rc} {ev(out, err, text)}")
     R(c, ["rm", "-r", *(f"/var/lib/guarden/staging/shop/{sha}" for sha in shas.values())],
       "remove the staged trees", timeout=60)
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging is back at v1", rc == 0 and "version=v1" in text, ev(out, err, text))
+    rc, out, err = podman_as(c, "shop-staging", "images", "--filter", "dangling=true",
+                             "--format", "{{.ID}}")
+    c.check("no deploy leaves an image that nothing names or runs (#83)",
+            rc == 0 and not out.split(), f"rc={rc} {ev(out, err)}")
 
 
 HANG = """

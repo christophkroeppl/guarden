@@ -297,7 +297,7 @@ def _unit_image(source: Source, container: str, context: Context) -> str:
     the declared `Image=`, or the reference this service's build tags when the
     unit declares none.
 
-    The same two spellings `_installed_images` answers with, because the
+    The same two spellings `installed_images` answers with, because the
     record's `owner_image` holds one of them and comparing a unit against any
     third spelling would read "not this image" for a unit the record does
     answer.
@@ -352,6 +352,7 @@ class Context:
     config: Config
     granted: Overrides
     track: Track
+    tree: str | None = None
 
     def publications(self) -> dict[str, int]:
         """This unit directory's publications: an instance's own, or the
@@ -1579,6 +1580,8 @@ def build(
     plan = Plan(warnings=list(source.warnings))
     refuse_directives(source)
     check_containers(document, source)
+    if context is not None and context.tree:
+        _name_built_images(directory, document, source, context, context.tree)
     for container, unit in source.units.items():
         check_exec(unit, f"{source.origin}: {container}")
     mounts = check_volumes(document, source)
@@ -1687,6 +1690,18 @@ def build(
     ):
         plan.add(relative, text)
     return plan
+
+
+def _name_built_images(
+    directory: Path, document: manifest_mod.Manifest, source: Source, context: Context, tree: str
+) -> None:
+    built = images.built(directory, document, context.service)
+    for container, unit in source.units.items():
+        image = _unit_image(source, container, context)
+        if images.full(image) in built:
+            unit.put(
+                "Container", "Image", [images.deploy_tag(image, context.instance, tree)]
+            )
 
 
 def pin_dropin(service: str, pin: str) -> str:
@@ -2840,7 +2855,8 @@ def load_manifest(
 
 
 def resolve_context(
-    service: str, instance: str | None, record: registry.Registry | None
+    service: str, instance: str | None, record: registry.Registry | None,
+    tree: str | None = None,
 ) -> Context:
     """The host's half of a `render`: the service's record, the configuration, the
     overrides and the track. A file that will not parse is the host, so it is
@@ -2871,6 +2887,7 @@ def resolve_context(
         config=config,
         granted=overrides_mod.load(service),
         track=track,
+        tree=tree,
     )
 
 

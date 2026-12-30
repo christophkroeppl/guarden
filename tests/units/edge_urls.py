@@ -535,7 +535,7 @@ class RecordLockTest(UrlHost):
                  "[Container]\nImage=x\nSecret=DB_PASSWORD,type=env\nSecret=DB_URL,type=env\n")
         url = self.value(SLOT, "DB_URL")
         paths.cred_blob(SLOT, "DB_URL").unlink()
-        gated = SimpleNamespace(name=SLOT, track=SimpleNamespace(gated=True))
+        gated = SimpleNamespace(name=SLOT, escaped_ref=None, track=SimpleNamespace(gated=True))
         verdict = weedr._start_verdict(gated, registry.load(SLOT), NOW)
         self.assertNotEqual(verdict.state, gate.BLOCKED, verdict.reason)
         self.assertEqual(self.value(SLOT, "DB_URL"), url)

@@ -238,8 +238,8 @@ def compose_tree(version):
 def built_from_home(c):
     """The home holds the podman store beside the tree, a poke's staged tree does not."""
     R(c, ["weedr", "service", "build", "shop-staging"], "build from the home", timeout=900)
-    rc, out, err = podman_as(c, "shop-staging", "run", "--rm", "--user", "root", kit.IMAGE,
-                             "find", "/all", "-maxdepth", "3")
+    rc, out, err = podman_as(c, "shop-staging", "run", "--rm", "--user", "root",
+                             kit.image_ref(c, "shop-staging"), "find", "/all", "-maxdepth", "3")
     built = set(out.split())
     c.check("the image has the tree, without the podman store and what .dockerignore names",
             rc == 0 and {"/all/Containerfile", "/all/extra/note.txt"} <= built
@@ -518,9 +518,17 @@ def rotate(c):
             "version=vprod2" in text and "marker=vprod" in text
             and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
     asks_more = make_tree("shop-production", "vprod3", db=True, template_root=True)
-    asks_more[".guarden/.env.schema"] += kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD)
-    refused_deploy(c, "shop-production", "release", asks_more, "version=vprod2",
+    asks_more[".guarden/.env.schema"] += (
+        kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD) + "//   @required\n")
+    refused_deploy(c, "shop-production", "release", asks_more, ["version=vprod2"],
                    "weedr secret set shop-production API_TOKEN")
+    rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-production"], timeout=300)
+    c.check("a restart is refused while the home asks for a missing credential",
+            rc == 1 and "API_TOKEN" in out + err, f"rc={rc} {ev(out, err)}")
+    state = web_after_boot(c, "shop-production", "active")
+    text = wait_body(c, "shop-production", ["version=vprod2"], timeout=120)
+    c.check("a boot after a deploy and a restart the gate refused runs the old version",
+            state == "active" and "version=vprod2" in text, f"web.service={state} {ev(text)}")
     R(c, f"cp -a {PROD_CREDS} {KEPT_CREDS}/new && rm {PROD_CREDS}/DB_PASSWORD.cred",
       "remove prod db blob so the gate blocks again", timeout=60)
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod3", db=True,
@@ -530,7 +538,7 @@ def rotate(c):
             rc == 0 and "version=vprod2" in text and "vprod3" not in text
             and 'state = "blocked"' in reg(c, "shop-production"),
             f"rc={rc} {ev(out, err, text)}")
-    crashed(c, "shop-production", "version=vprod2", "a blocked gate")
+    crashed(c, "shop-production", ["version=vprod2"], "a blocked gate")
     blobs_restored(c)
 
 
@@ -585,7 +593,8 @@ def worker_remove(c):
     units = HOME + "shop-staging/home/.config/containers/systemd"
     R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/stdin", f"{units}/stray.container"],
       "a unit no manifest names", timeout=30,
-      input=f"[Container]\nImage={kit.IMAGE}\nContainerName=stray-own-name\nExec=sleep infinity\n")
+      input=f"[Container]\nImage={kit.image_ref(c, 'shop-staging')}\n"
+            "ContainerName=stray-own-name\nExec=sleep infinity\n")
     user_systemctl(c, "shop-staging", "daemon-reload")
     user_systemctl(c, "shop-staging", "start", "stray.service")
     names = podman_as(c, "shop-staging", "ps", "--format", "{{.Names}}")[1].split()
@@ -639,7 +648,7 @@ def broken(c):
             f"before={before_sha} after={after_sha}")
     ok1, after_info = info(c, "shop-staging")
     oki1, after_img = image_id(c, "shop-staging")
-    c.check("container and :latest image unchanged by broken deploys",
+    c.check("container and image unchanged by broken deploys",
             ok0 and ok1 and oki0 and oki1 and after_info == before_info
             and after_img == before_img,
             f"info ok={ok0}/{ok1} {before_info} -> {after_info}; image {before_img} -> {after_img}")
@@ -673,10 +682,10 @@ def crashed(c, svc, serves, after):
     for verb in ("stop", "start"):
         R(c, ["systemctl", "--user", "--machine", f"{svc}@", verb, "web.service"],
           f"{verb} the unit of {svc} without guarden", timeout=120)
-    text = wait_body(c, svc, [serves], timeout=60)
+    text = wait_body(c, svc, serves, timeout=60)
     _, back = info(c, svc)
     c.check(f"a unit of {svc} that restarts after {after} runs the old image (#82)",
-            serves in text and back.split()[1:2] != before.split()[1:2]
+            all(line in text for line in serves) and back.split()[1:2] != before.split()[1:2]
             and back.split()[-1] == before.split()[-1], f"{before} -> {back} {ev(text)}")
 
 
@@ -685,15 +694,15 @@ def refused_deploy(c, svc, ref, files, serves, says):
     _, before = info(c, svc)
     sha = re.search(r"deployed_sha = .*", reg(c, svc)).group(0)
     rc, out, err, _ = next_sha(c, ref, files)
-    text = wait_body(c, svc, [serves], timeout=60)
+    text = wait_body(c, svc, serves, timeout=60)
     ok, after = info(c, svc)
     record = reg(c, svc)
     c.check(f"a refused deploy of {svc} leaves the old container answering ({says}) (#78)",
-            rc == 1 and ok and after == before and serves in text,
+            rc == 1 and ok and after == before and all(line in text for line in serves),
             f"rc={rc} {before} -> {after} {ev(out, err, text)}")
     c.check(f"it names the cause and the way out ({says}) (#78)",
             says in out + err and "what ran still runs" in out + err
-            and "deploy again" in out + err, ev(out, err))
+            and "deploy again" in out + err and "restart it" not in out + err, ev(out, err))
     c.check(f"the record keeps the commit that runs, and says it is not done ({says}) (#78)",
             sha in record and "source_hash" not in record, ev(sha, record))
     crashed(c, svc, serves, f"a refused deploy ({says})")
@@ -715,10 +724,11 @@ def half_installed(c):
             and after == before and "version=v2" in text,
             f"{before} -> {after} rc={rc} {ev(out, err, text)}")
     R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
-    dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
-    R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)
-    half = {**staging_tree(), "src/version.txt": "vhalf\n"}
-    refused_deploy(c, "shop-staging", "main", half, "version=v2", "did not install")
+    configs = HOME + "shop-staging/home/etc/app"
+    R(c, ["chattr", "+i", configs], "make the install fail after it wrote the units", timeout=30)
+    half = make_tree("shop-staging", "vhalf", plain="half", cfg="half", token=True)
+    old = ["version=v2", "plain=hello-1", "config=mode=cfg2"]
+    refused_deploy(c, "shop-staging", "main", half, old, "did not install")
     copied = cat(c, HOME + "shop-staging/home/src/version.txt").strip()
     c.check("the install failed half way, after the tree was copied", copied == "vhalf", copied)
     R(c, ["weedr", "service", "stop", "shop-staging"], "stop the service", timeout=300)
@@ -726,7 +736,7 @@ def half_installed(c):
     state = user_systemctl(c, "shop-staging", "is-active", "web.service")
     c.check("a refused deploy of a stopped service leaves it stopped (#78)",
             rc == 1 and state != "active", f"rc={rc} web.service={state} {ev(out, err)}")
-    R(c, ["chattr", "-i", dropins], "let the install succeed again", timeout=30)
+    R(c, ["chattr", "-i", configs], "let the install succeed again", timeout=30)
     for how, again in (
         ("start", lambda: R(c, ["weedr", "service", "start", "shop-staging"], "start it",
                             timeout=300)),
@@ -735,9 +745,9 @@ def half_installed(c):
         ("boot", lambda: web_after_boot(c, "shop-staging", "active")),
     ):
         again()
-        text = wait_body(c, "shop-staging", ["version=v2"], timeout=120)
-        c.check(f"a {how} after a refused deploy runs the old image (#82)",
-                "version=v2" in text, ev(text))
+        text = wait_body(c, "shop-staging", old, timeout=120)
+        c.check(f"a {how} after a refused deploy runs the old version (#82, #84)",
+                all(line in text for line in old), ev(text))
     odd = HOME + "shop-staging/home/.guarden/quadlet/-odd.container"
     R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/null", odd],
       "a unit file the install warns about", timeout=30)
@@ -749,9 +759,10 @@ def half_installed(c):
     c.check("the last good tree is deployed again, not called unchanged",
             rc == 0 and "deployed shop-staging" in out and "version=v2" in text
             and "marker=v1" in text, f"rc={rc} {ev(out, err, text)}")
-    tags = podman_as(c, "shop-staging", "images", "--format", "{{.Tag}}")[1].split()
-    c.check("no image of a refused deploy waits any longer (#82)",
-            "latest" in tags and not [tag for tag in tags if tag.startswith("deploy-")], str(tags))
+    tags = podman_as(c, "shop-staging", "images", "--format", "{{.Repository}}:{{.Tag}}")[1]
+    c.check("no image of a refused deploy is left (#82)",
+            [tag for tag in tags.split() if "/shop-web:" in tag]
+            == [kit.image_ref(c, "shop-staging")], tags)
 
 
 def ownership(c):
@@ -771,10 +782,21 @@ def add_edit(c):
              f"{home}/.guarden/quadlet/web.container":
                  cat(c, f"{home}/.guarden/quadlet/web.container")}
     S["prod_hashes"] = {p: fingerprint(t) for p, t in saved.items()}
+    R(c, f"sed -i 's|services/shop-production/home|services/shop-staging/home|g' "
+         f"{home}/.guarden/quadlet/web.container && "
+         f"printf '\\nEnvironment=PLAIN=edited-1\\n' >> {home}/.guarden/quadlet/web.container",
+      "edit the source's environment only", timeout=60)
+    ran = kit.image_ref(c, "shop-staging")
+    R(c, ["weedr", "service", "add", "shop-staging", "--from", "shop-production"],
+      "add the edited environment", timeout=600)
+    R(c, ["weedr", "service", "restart", "shop-staging"], "restart it without a build",
+      timeout=300)
+    text = wait_body(c, "shop-staging", ["plain=edited-1", "version=v2"], timeout=120)
+    c.check("an add that changes no image runs the one that is there",
+            "plain=edited-1" in text and "version=v2" in text
+            and kit.image_ref(c, "shop-staging") == ran, f"{ran} {ev(text)}")
     R(c, f"sed -i 's|localhost/shop-web:latest|localhost/shop-web:edited|g' "
          f"{home}/.guarden/service.yml {home}/.guarden/quadlet/web.container && "
-         f"sed -i 's|services/shop-production/home|services/shop-staging/home|g' "
-         f"{home}/.guarden/quadlet/web.container && "
          f"printf '\\nEnvironment=PLAIN=edited-2\\n' >> {home}/.guarden/quadlet/web.container",
       "edit source service tree", timeout=60)
     rc, out, err = c.vm.run(OVERLAPPING_ADDS, timeout=600)
@@ -794,11 +816,9 @@ def add_edit(c):
     c.check("the source's secret is in its own store and in no copy",
             rc == 1 and not out and secret in secretsdata(c, "shop-production"), ev(out, err))
     R(c, ["weedr", "service", "remove", "twin-staging"], "remove the second copy", timeout=300)
-    unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
-    unit_text = cat(c, unit)
-    image_line = next((ln for ln in unit_text.splitlines() if ln.startswith("Image=")), "none")
-    c.check("edited image tag installed", "Image=localhost/shop-web:edited" in unit_text,
-            f"unit Image line: {image_line}; expected Image=localhost/shop-web:edited")
+    named = kit.image_ref(c, "shop-staging")
+    c.check("edited image tag installed",
+            re.fullmatch(r"localhost/shop-web:deploy-\w+-\w+-edited", named), named)
     R(c, ["weedr", "service", "build", "shop-staging"], "build edited image", timeout=900)
     R(c, ["weedr", "service", "restart", "shop-staging"], "restart staging on edited source",
       timeout=300)

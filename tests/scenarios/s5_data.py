@@ -556,6 +556,7 @@ def undone(c):
             and "data=v4" in text and "cache=v4" in text and info(c, STG)[1] != before,
             f"rc={rc} {ev(out, err, text)} state={asides}")
     unit = f"{HOME}{STG}/home/.config/containers/systemd/web.container"
+    named = kit.image_ref(c, STG)
     R(c, ["sed", "-i", "s#^Image=.*#Image=localhost/no-such-image:latest#", unit],
       "staging can no longer start")
     rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", when], timeout=600)
@@ -566,7 +567,7 @@ def undone(c):
             and f"weedr service start {STG}" in said[0] and said[1].startswith("error:")
             and held in said[1], f"rc={rc} {ev(out, err)}")
     R(c, ["umount", "-l", held], "the mount is gone")
-    R(c, ["sed", "-i", "s#^Image=.*#Image=localhost/dataapp-web:latest#", unit],
+    R(c, ["sed", "-i", f"s#^Image=.*#Image={named}#", unit],
       "staging can start again")
     got = {v: host_read(c, vol_path(STG, v) + "/data/marker") for v in ("data", "app-cache")}
     c.check("both volumes hold what they held", got == {"data": "v4", "app-cache": "v4"}, str(got))

@@ -236,8 +236,16 @@ def info(c, svc, container="web"):
     return (rc == 0, out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}")
 
 
-def image_id(c, svc, ref=IMAGE):
-    rc, out, err = podman_as(c, svc, "image", "inspect", "--format", "{{.Id}}", ref)
+def image_ref(c, svc, unit="web"):
+    """The image an installed unit names: a deploy gives each version a name of its own."""
+    text = cat(c, f"/var/lib/guarden/services/{svc}/home/.config/containers/systemd/"
+                  f"{unit}.container")
+    found = re.search(r"^Image=(.+)$", text, re.M)
+    return found.group(1) if found else f"no Image= in {ev(text)}"
+
+
+def image_id(c, svc):
+    rc, out, err = podman_as(c, svc, "image", "inspect", "--format", "{{.Id}}", image_ref(c, svc))
     return (rc == 0, out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}")
 
 

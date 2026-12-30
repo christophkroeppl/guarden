@@ -16,8 +16,9 @@ import hashlib
 import os
 import shutil
 import sys
-from collections.abc import Callable, Collection, Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 
 from guarden import conf, errors, paths, registry, servicetree, tool, unitsource, users
@@ -34,6 +35,24 @@ ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
 LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
 LEGACY_ORDER_TARGET = "guarden-order.target"
+
+
+@dataclass(frozen=True)
+class Deploy:
+    """What a deploy does inside its install: `ready` refuses what could not start, given
+    the directory of the rendered units, and `stop` stops the old version."""
+
+    ready: Callable[[Path], None]
+    stop: Callable[[], None]
+
+
+@dataclass(frozen=True)
+class _File:
+    """One file an install puts in place. A `text` of `None` takes the file away."""
+
+    path: Path
+    text: str | None
+    put: Callable[[Path, str | bytes | None], None]
 
 
 def render_dir(service: str, escaped_ref: str | None = None) -> Path:
@@ -96,6 +115,7 @@ def render_units(
     service: str,
     escaped_ref: str | None = None,
     unsaved: registry.Registry | None = None,
+    tree: str | None = None,
 ) -> Path:
     """Run `loom` as `guarden` and return the directory it rendered into.
 
@@ -103,7 +123,8 @@ def render_units(
     mutator never writes into a tree the unprivileged renderer owns, and it
     cannot create it either — a directory root owns is a directory `guarden`
     cannot render into. `unsaved` is the record to render with in place of the
-    registry's: what an ingest would save, for a check that saves nothing.
+    registry's: what an ingest would save, for a check that saves nothing. `tree` is the
+    hash of the source whose images the units name.
     """
     out = render_dir(service, escaped_ref)
     gid = users.group_id(GUARDEN_USER)
@@ -131,6 +152,8 @@ def render_units(
     )
     if escaped_ref:
         argv.extend(["--instance", escaped_ref])
+    if tree:
+        argv.extend(["--tree", tree])
     document = None
     if unsaved is not None:
         argv.append("--record-from-stdin")
@@ -322,14 +345,16 @@ def install(
     escaped_ref: str | None = None,
     source_hash: str | None = None,
     ingest: str | None = None,
-    stop: Callable[[Collection[Path]], None] | None = None,
+    deploy: Deploy | None = None,
+    tree: str | None = None,
 ) -> list[str]:
-    """Render and install. `stop` is a deploy's: it gets the unit files that are about to
-    go and stops the units. It runs when every file is written and before the install is
-    recorded as done, so an install that fails has stopped nothing, and one that is cut
-    off is not taken for a finished one."""
+    """Render and install. Nothing of the installed version is touched before the render
+    and all that `deploy.ready` can refuse, and the files that cannot all be written are
+    put back, so an install that fails before the stop leaves the old version whole. The
+    install is recorded as done last: one that is cut off is not taken for a finished one,
+    and the next deploy does it again."""
     with conf.lock(f"render-{service}"):
-        return _install(source, service, escaped_ref, source_hash, ingest, stop)
+        return _install(source, service, escaped_ref, source_hash, ingest, deploy, tree)
 
 
 def _refuse_collisions(
@@ -387,105 +412,139 @@ def _install(
     escaped_ref: str | None,
     source_hash: str | None,
     ingest: str | None,
-    stop: Callable[[Collection[Path]], None] | None,
+    deploy: Deploy | None,
+    tree: str | None,
 ) -> list[str]:
     """Render and install. What a module's own unit binds is granted first, at every
     install, so the mount an upgraded module gained heals with the next one."""
     if _module_source(source, service):
         for allowed in allow_mounts(source, service):
             sys.stdout.write(f"{service} may bind {allowed}\n")
-    out = render_units(source, service, escaped_ref)
+    out = render_units(source, service, escaped_ref, tree=tree)
     record = registry.load(service)
     if record is None:
         raise errors.GuardenError(
             f"{service} has no registry entry, so there is nothing to install units into",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    owner = owner_of(record)
-    written: list[str] = []
-    rendered_container_names = {
-        path.name
-        for path in _files(out / "units")
-        if path.name.endswith(".container")
-    }
-    rendered_pod_names = {
-        path.name
-        for path in _files(out / "units")
-        if path.name.endswith(".pod")
-    }
-    _refuse_collisions(
-        service, escaped_ref, record, rendered_container_names, rendered_pod_names
-    )
+    rendered = {path.name for path in _files(out / "units")}
+    containers = {name for name in rendered if name.endswith(".container")}
+    pods = {name for name in rendered if name.endswith(".pod")}
+    _refuse_collisions(service, escaped_ref, record, containers, pods)
+    stale, stems_by_kind = _stale_units(service, escaped_ref, record, containers, pods)
     digest = source_hash or (
         module_source_hash(source) if _module_source(source, service) else None
     )
+    if deploy is not None:
+        deploy.ready(out / "units")
     if digest:
         _record_source_hash(service, escaped_ref, None)
 
-    for path in sorted(_files(out / "units")):
-        relative = path.relative_to(out / "units")
-        body = path.read_text(encoding="utf-8")
-        target = unit_dir(service, escaped_ref) / relative
-        servicetree.write(target, body, paths.TREE_MODE, owner)
-        written.append(str(target))
-        entry = search_entry(relative, escaped_ref)
-        if entry is not None:
-            mirror = unit_dir(service) / entry
-            servicetree.write(mirror, body, paths.TREE_MODE, owner)
-            written.append(str(mirror))
-
-    user_units = out / "systemd"
-    rendered_user_units = (
-        {path.relative_to(user_units) for path in _files(user_units)}
-        if user_units.is_dir()
-        else set()
-    )
-    user_directory = user_unit_dir(service, escaped_ref)
-    for relative in sorted(rendered_user_units):
-        path = user_units / relative
-        target = user_directory / relative
-        servicetree.write(target, path.read_text(encoding="utf-8"), USER_UNIT_MODE, owner)
-        written.append(str(target))
-
-    written += _config_files(out, service, owner)
+    user_units = _files(out / "systemd")
+    files = _rendered_files(out, service, escaped_ref, record)
     drop_legacy_order(service, sorted(record.instances))
-
-    _install_admin_dropins(out, service, escaped_ref, written)
-
-    shared = out / "shared"
-    if shared.is_dir():
-        gid = users.group_id(GUARDEN_GROUP)
-        service_dir = paths.SHARED / service
-        directories = [service_dir]
-        if escaped_ref:
-            directories.append(service_dir / "instances")
-            directories.append(service_dir / "instances" / escaped_ref)
-        for directory in directories:
-            directory.mkdir(parents=True, exist_ok=True)
-            conf.set_owner(directory, (0, gid))
-            os.chmod(directory, SHARED_MODE)
-        target_dir = directories[-1]
-        for path in sorted(_files(shared)):
-            target = target_dir / path.relative_to(shared)
-            conf.write_file(target, path.read_text(encoding="utf-8"), SHARED_FILE_MODE,
-                            (0, gid))
-            written.append(str(target))
-
     reload_system()
-    record = registry.load(service) or record
-    stale, stems_by_kind = _stale_units(
-        service, escaped_ref, record, rendered_container_names, rendered_pod_names
-    )
-    if stop is not None:
-        stop(set(stale))
+    _put_in_place(files)
+    written = [str(file.path) for file in files if file.text is not None]
+    if deploy is not None:
+        deploy.stop()
+    user_directory = user_unit_dir(service, escaped_ref)
+    kept = {path.name for path in user_units}
     for name in servicetree.names(user_directory):
-        if name.endswith((".path", ".service")) and Path(name) not in rendered_user_units:
+        if name.endswith((".path", ".service")) and name not in kept:
             servicetree.remove(user_directory / name)
     if stale:
         _sweep_stale_units(service, escaped_ref, record, stale, stems_by_kind, written)
     if digest:
         _record_source_hash(service, escaped_ref, digest, ingest)
     return written
+
+
+def _rendered_files(out: Path, service: str, escaped_ref: str | None, record) -> list[_File]:
+    """Every file a render puts on the host, each at its place.
+
+    The home is a mirror of the container's filesystem at the paths a config file is
+    declared for, so the unit source's bind mount is `<home>/<target>:<target>` and reads
+    the same on every track.
+    """
+    owner = owner_of(record)
+
+    def in_tree(mode: int) -> Callable[[Path, str | bytes | None], None]:
+        def put(path: Path, text: str | bytes | None) -> None:
+            if text is None:
+                servicetree.remove(path)
+            else:
+                servicetree.write(path, text, mode, owner)
+        return put
+
+    def below(name: str) -> list[tuple[Path, str]]:
+        return [
+            (path.relative_to(out / name), path.read_text(encoding="utf-8"))
+            for path in _files(out / name)
+        ]
+
+    files: list[_File] = []
+    for relative, text in below("units"):
+        files.append(
+            _File(unit_dir(service, escaped_ref) / relative, text, in_tree(paths.TREE_MODE)))
+        entry = search_entry(relative, escaped_ref)
+        if entry is not None:
+            files.append(_File(unit_dir(service) / entry, text, in_tree(paths.TREE_MODE)))
+    for relative, text in below("systemd"):
+        files.append(
+            _File(user_unit_dir(service, escaped_ref) / relative, text, in_tree(USER_UNIT_MODE)))
+    for relative, text in below("config"):
+        files.append(
+            _File(paths.service_home(service) / relative, text, in_tree(SYSTEM_UNIT_MODE)))
+    files += _admin_dropins(out, record, escaped_ref)
+    shared = paths.SHARED / service
+    if escaped_ref:
+        shared = shared / "instances" / escaped_ref
+    files += [_File(shared / relative, text, _put_shared) for relative, text in below("shared")]
+    return files
+
+
+def _put_shared(path: Path, text: str | bytes | None) -> None:
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
+    gid = users.group_id(GUARDEN_GROUP)
+    for directory in reversed(path.parents):
+        if paths.SHARED in directory.parents:
+            directory.mkdir(parents=True, exist_ok=True)
+            conf.set_owner(directory, (0, gid))
+            os.chmod(directory, SHARED_MODE)
+    conf.write_file(path, text, SHARED_FILE_MODE, (0, gid))
+
+
+def _put_in_place(files: list[_File]) -> None:
+    """Write every file, or put back what was there: a restart must not find half of a
+    version."""
+    before: list[tuple[_File, bytes | None | servicetree.Refused]] = []
+    try:
+        for file in files:
+            try:
+                content = _content(file.path)
+            except servicetree.Refused as exc:
+                content = exc
+            file.put(file.path, file.text)
+            before.append((file, content))
+    except BaseException:
+        for file, content in reversed(before):
+            try:
+                if isinstance(content, servicetree.Refused):
+                    raise content
+                file.put(file.path, content)
+            except (errors.GuardenError, OSError) as exc:
+                sys.stderr.write(errors.warn(
+                    f"{file.path} could not be put back: {errors.oneline(str(exc))}") + "\n")
+        raise
+
+
+def _content(path: Path) -> bytes | None:
+    if paths.SERVICES in path.parents:
+        return servicetree.read(path)
+    return path.read_bytes() if path.is_file() else None
 
 
 def _systemctl_user(service: str, *argv: str):
@@ -746,80 +805,47 @@ def _sweep_stale_units(
 QUADLET_KINDS = (".container.d", ".container", ".pod.d", ".pod")
 
 
-def _install_admin_dropins(
-    out: Path, service: str, escaped_ref: str | None, written: list[str]
-) -> None:
-    """Guarden's own drop-in, into podman's uid-scoped search path.
+def _admin_dropins(out: Path, record, escaped_ref: str | None) -> list[_File]:
+    """Guarden's own drop-in of every rendered unit, in podman's uid-scoped search path.
 
-    **One file, one writer, one place.** The render's `admin/` directory
-    holds `50-guarden-keepid.conf` and nothing else, and this writes it into
-    `/etc/containers/systemd/users/<uid>/<unit>.container.d/` — the
-    directory the generator reads for a unit whose base file lives in the
-    service's home (measured, `probe-quadlet-dropins.md` row 8).
+    **The admin's own `90-admin.conf` in that directory is never written and never
+    deleted.** It is the human's file, and the alphabetical order is what makes it win:
+    `50-` merges before `90-`, and the last value of a scalar key is the effective one.
 
-    **The admin's own `90-admin.conf` in that directory is never written and
-    never deleted.** It is the human's file, and the alphabetical order is
-    what makes it win: `50-` merges before `90-`, and the last value of a
-    scalar key is the effective one. This function writes one named file and
-    touches nothing else in the directory — it does not clear the directory,
-    and it does not remove a file it did not write.
+    A pod the render gives no pin keeps the file it has: the record cannot answer for an
+    image it has not seen, and the start reads that image and writes or removes the pin
+    (`service._pin_pods`). A container's own file is an older guarden's, and goes.
 
-    **The instance's own unit is a separate file.** An instance's units are
-    given an entry in the service's own quadlet directory named
-    `<unit>-<escaped-ref>` (`entry_stem`), and the generator reads THAT
-    name — so the instance's drop-in is named for the entry, not for the
-    unit's own stem. A drop-in written under the plain stem would sit in a
-    directory the generator never reads for an instance.
-
-    The mode is `0644` and the owner root, because the generator reads this
-    path as the service user and a root-owned `0600` file there yields no
-    generated unit at all (measured: `probe-quadlet-dropins.md` row 10).
+    An instance's drop-in is named for its entry in the service's own quadlet directory
+    (`entry_stem`), the name the generator reads. The mode is `0644` and the owner root,
+    because the generator reads this path as the service user and a root-owned `0600` file
+    there yields no generated unit at all (measured: `probe-quadlet-dropins.md` row 10).
     """
-    admin = out / "admin"
-    record = registry.load(service)
-    if record is None or not record.uid:
-        return
-    rendered = {
-        path.name[: -len(".container")] for path in sorted(_files(out / "units"))
-        if path.name.endswith(".container")
-    }
-    rendered_pods = {
-        path.name[: -len(".pod")] for path in sorted(_files(out / "units"))
-        if path.name.endswith(".pod")
-    }
-    pinned = {
-        path.relative_to(admin).parts[0][: -len(".container.d")]
-        for path in sorted(_files(admin))
-        if path.relative_to(admin).parts[0].endswith(".container.d")
-    }
-    pinned_pods = {
-        path.relative_to(admin).parts[0][: -len(".pod.d")]
-        for path in sorted(_files(admin))
-        if path.relative_to(admin).parts[0].endswith(".pod.d")
-    }
-    for path in sorted(_files(admin)):
-        relative = path.relative_to(admin)
-        stem = relative.parts[0]
-        if stem.endswith(".container.d"):
-            unit = stem[: -len(".container.d")]
-            if escaped_ref:
-                unit = entry_stem(unit, escaped_ref)
-            directory = paths.admin_dropin_dir(record.uid, unit)
-        elif stem.endswith(".pod.d"):
-            unit = stem[: -len(".pod.d")]
-            if escaped_ref:
-                unit = entry_stem(unit, escaped_ref)
-            directory = paths.admin_pod_dropin_dir(record.uid, unit)
+    def put(path: Path, text: str | bytes | None) -> None:
+        if text is None:
+            remove_admin_dropin(path)
         else:
-            continue
-        target = directory / path.name
-        write_admin_dropin(target, path.read_text(encoding="utf-8"))
-        written.append(str(target))
-    _drop_stale_admin_dropins(record.uid, rendered, escaped_ref, pinned, ".container")
-    _drop_stale_admin_dropins(record.uid, rendered_pods, escaped_ref, pinned_pods, ".pod")
+            write_admin_dropin(path, text)
+
+    if not record.uid:
+        return []
+    files = []
+    for suffix, directory_for in (
+        (".container", paths.admin_dropin_dir),
+        (".pod", paths.admin_pod_dropin_dir),
+    ):
+        for unit in _files(out / "units"):
+            if not unit.name.endswith(suffix):
+                continue
+            stem = unit.name.removesuffix(suffix)
+            text = _content(out / "admin" / f"{unit.name}.d" / paths.KEEPID_DROPIN)
+            target = directory_for(record.uid, entry_stem(stem, escaped_ref)) / paths.KEEPID_DROPIN
+            if text is not None or suffix == ".container":
+                files.append(_File(target, text.decode() if text is not None else None, put))
+    return files
 
 
-def write_admin_dropin(target: Path, text: str) -> None:
+def write_admin_dropin(target: Path, text: str | bytes) -> None:
     with _changing(target):
         for parent in [*paths.admin_parents(), target.parent]:
             parent.mkdir(parents=True, exist_ok=True)
@@ -842,45 +868,6 @@ def _changing(target: Path) -> Iterator[None]:
             f"{errors.oneline(str(exc.strerror or exc))}",
             errors.HOST_NOT_AS_ASSUMED,
         ) from exc
-
-
-def _drop_stale_admin_dropins(
-    uid: int,
-    rendered: set[str],
-    escaped_ref: str | None,
-    pinned: set[str],
-    kind: str = ".container",
-) -> None:
-    """Guarden's own file, gone for a unit the render gives no pin to.
-
-    **A stale pin is worse than a missing one.** The record answers a unit
-    with no pair — the image changed, or the record was edited to say the
-    image declares no user — and the render then produces no drop-in for it.
-    The file left behind would still carry a `UserNS=` line, the generator
-    would still merge it, and the mapping it names would still be in force:
-    the container would run under a pin the record no longer claims.
-
-    So the file guarden owns is removed for every unit THIS render produced
-    and gave **no** drop-in to. `pinned` is the set this render DID write, and
-    a unit in it is left alone — which is what keeps this from deleting the
-    file that was written a moment ago.
-
-    The removal is narrow on purpose: another unit's directory — the
-    service's own `<unit>.container.d` beside an instance's
-    `<unit>-<ref>.container.d` — is not this render's business, and neither
-    is the admin's own file, which is never touched at all.
-    """
-    root = paths.ADMIN_UNITS / str(uid)
-    if not root.is_dir():
-        return
-    for stem in sorted(rendered - pinned):
-        unit = entry_stem(stem, escaped_ref)
-        directory = (
-            paths.admin_pod_dropin_dir(uid, unit)
-            if kind == ".pod"
-            else paths.admin_dropin_dir(uid, unit)
-        )
-        remove_admin_dropin(directory / paths.KEEPID_DROPIN)
 
 
 def entry_stem(unit: str, escaped_ref: str | None) -> str:
@@ -1008,34 +995,12 @@ def _files(directory: Path) -> list[Path]:
     ) else []
 
 
-def _config_files(out: Path, service: str, owner: tuple[int, int]) -> list[str]:
-    """The rendered config files, into the service home at each target's own path.
-
-    The home is a mirror of the container's filesystem at the paths the service
-    needs configured, so the unit source's bind mount is `<home>/<target>:<target>`
-    and reads the same on every track. The file is the service user's own — a
-    root-owned file inside a service's home is the one thing spec 2 forbids — and
-    so is every directory its path needs.
-    """
-    source = out / "config"
-    if not source.is_dir():
-        return []
-    home = paths.service_home(service)
-    written: list[str] = []
-    for path in sorted(_files(source)):
-        target = home / path.relative_to(source)
-        servicetree.write(target, path.read_text(encoding="utf-8"), SYSTEM_UNIT_MODE, owner)
-        written.append(str(target))
-    return written
-
-
 def reload_system() -> None:
     result = tool.call(["systemctl", "daemon-reload"])
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
-            f"systemctl daemon-reload did not succeed after writing units, so they are on disk "
-            f"and unknown to systemd: {detail}",
+            f"systemctl daemon-reload did not succeed: {detail}",
             errors.HOST_NOT_AS_ASSUMED,
         )
 

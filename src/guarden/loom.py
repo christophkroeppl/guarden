@@ -64,6 +64,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="the escaped ref, on an instance track",
     )
     render.add_argument(
+        "--tree",
+        metavar="HASH",
+        help="the hash of the source tree, which names the images built from it",
+    )
+    render.add_argument(
         "--record-from-stdin",
         action="store_true",
         help="read the service's registry record from standard input, not from the registry",
@@ -95,7 +100,7 @@ def do_render(args: argparse.Namespace) -> int:
         source, record.environment if record is not None else None, domain=domain
     )
     unit_source = render_mod.resolve_unit_source(source, document)
-    context = render_mod.resolve_context(args.service, args.instance, record)
+    context = render_mod.resolve_context(args.service, args.instance, record, args.tree)
     plan = render_mod.build(source, document, unit_source, context)
     render_mod.write(plan, out)
     _report(plan)

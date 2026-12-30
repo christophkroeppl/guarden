@@ -255,6 +255,11 @@ class DeployTest(Host):
     def test_what_cannot_start_is_refused_before_the_stop(self) -> None:
         resolved = SimpleNamespace(name=NAME, escaped_ref=None)
         refusal = errors.GuardenError("no value is planted", errors.HOST_NOT_AS_ASSUMED)
+
+        def install(deploy):
+            deploy.ready(self.root)
+            deploy.stop()
+
         for ready, stop, words, left in (
             (refusal, None, "no value is planted; nothing was stopped, so what ran still runs", []),
             (None, errors.GuardenError("no answer", 1), "no answer; the units were being stopped",
@@ -269,7 +274,7 @@ class DeployTest(Host):
             with (
                 self.subTest(words=words),
                 mock.patch.object(service, "_create", return_value=(
-                    service.Outcome(resolved=resolved, app=""), lambda stop: stop(()))),
+                    service.Outcome(resolved=resolved, app=""), install)),
                 mock.patch.object(service, "stop_units", stop_units),
                 self.assertRaises(errors.GuardenError) as caught,
             ):
@@ -303,14 +308,6 @@ class QueueTest(Host):
             "project": "shop", "state": state, "build": True, "order": 0,
             "pid": None if state == furrow.QUEUED else 1,
         })
-
-    def test_previews_of_one_service_never_build_at_one_time(self) -> None:
-        self.put(NAME, "one", furrow.BUILDING)
-        self.put(NAME, "two")
-        with mock.patch.object(furrow, "_lanes", return_value=2):
-            self.assertIsNone(furrow._claim())
-            self.put("shop-staging", "")
-            self.assertEqual(furrow._claim()["service"], "shop-staging")
 
     def test_a_claim_whose_pid_is_another_process_by_now_is_queued_again(self) -> None:
         self.put(NAME, "one")

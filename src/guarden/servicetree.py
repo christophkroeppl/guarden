@@ -171,9 +171,9 @@ def remap_tree(
 
 
 @_one_line
-def write(path: Path, text: str, mode: int, owner: Owner) -> None:
+def write(path: Path, text: str | bytes, mode: int, owner: Owner) -> None:
     """A file with the spec 3.5 protocol, its missing parents made."""
-    body = text.encode("utf-8")
+    body = text.encode("utf-8") if isinstance(text, str) else text
     fill(path, lambda stream: stream.write(body), mode, owner)
 
 

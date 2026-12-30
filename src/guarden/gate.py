@@ -26,7 +26,7 @@ edge plants nothing on either track for the same reason.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,7 +61,7 @@ class Verdict:
     uncomposed: tuple[str, ...] = ()
 
 
-def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
+def unit_requests(service: str, escaped_ref: str | None = None) -> list[str]:
     """Every credential the service's own units ask podman for.
 
     **The unit is the request, and the schema is not the only thing that can
@@ -80,19 +80,21 @@ def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
 
     The units are read from the service's own quadlet directory, which is
     where the install put them and where the start reads them from, so the
-    gate and the start are asking the same question of the same files.
+    gate and the start are asking the same question of the same files. A start of one
+    preview asks for the units of that preview alone, its `escaped_ref`: what another
+    one lacks does not keep it down.
 
     A unit that cannot be read is an error that names it: which credentials it
     asks for is unknown, and unknown is not none. A unit that another preview's
-    drop took away meanwhile asks for nothing, and so does one in `leaving`, the
-    files a running deploy is about to remove.
+    drop took away meanwhile asks for nothing.
     """
-    wanted: list[str] = []
-    directory = paths.unit_dir(service)
+    found: list[unitsource.Unit] = []
+    home = (
+        paths.instance_home(service, escaped_ref) if escaped_ref else paths.service_home(service)
+    )
+    directory = home / paths.QUADLET
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
-        if path in leaving:
-            continue
         body = servicetree.read(path)
         if body is None:
             if name not in servicetree.names(directory):
@@ -101,7 +103,14 @@ def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
                 f"the unit source {path} could not be read: it is not a regular file",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        unit = unitsource.decode(body, path)
+        found.append(unitsource.decode(body, path))
+    return requests_of(found)
+
+
+def requests_of(declared: Iterable[unitsource.Unit]) -> list[str]:
+    """The credentials these units ask for, before or after they are installed."""
+    wanted: list[str] = []
+    for unit in declared:
         for value in unit.get("Container", "Secret"):
             key = value.split(",", 1)[0].strip()
             if not key:
@@ -114,12 +123,13 @@ def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
 
 def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str,
              derived: Mapping[str, str] | None = None,
-             leaving: Collection[Path] = ()) -> Verdict:
+             requests: list[str] | None = None) -> Verdict:
     """The verdict for one service, and the lines a caller should print for it.
 
     `derived` maps each credential guarden composes to the key it is composed from
     (`edges.url_keys`). No operator can plant one, so a missing one is reported as
-    its source when that is what is missing, and as uncomposed otherwise.
+    its source when that is what is missing, and as uncomposed otherwise. `requests` is
+    what the units of a deploy ask for while the installed ones are still the old version's.
     """
     derived = derived or {}
     uncomposed: list[str] = []
@@ -127,7 +137,7 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str,
     declared = {key.name: key for key in schema.keys}
     asked: list[str] = []
     requested: set[str] = set()
-    for key in unit_requests(service, leaving):
+    for key in unit_requests(service) if requests is None else requests:
         requested.add(key)
         if key not in asked:
             asked.append(key)

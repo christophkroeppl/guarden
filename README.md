@@ -408,9 +408,12 @@ monitoring job polls the second for disk and snapshot counts and the first for w
 `weedr service build` is a mutator verb because an unprivileged `furrow` cannot become the
 service user, and because the subuid range belongs to the service user and only it may map
 container-root into it. `furrow` never touches podman; it calls this. A build by hand takes
-effect at the next restart. A deploy's images take effect right before its units stop, or at the
-first start of a version that was installed behind a blocked gate; until then a restart, a crash
-or a reboot runs the old image, and the images of a refused deploy are never started.
+effect at the next restart. A deploy gives each image a name of its own,
+`<name>:deploy-<deployment>-<tree>-<tag>`, and that is what its unit files name, so no other deploy
+or preview changes what a restart, a crash or a reboot starts. The unit and config files are
+written right before the units stop, after everything that can refuse the deploy: a refused deploy
+leaves the old version whole. The image of the version before stays until the next build, and a
+start removes every image that no name and no container uses.
 
 One container build runs at a time by default (`build.lanes = 1`). The queue is FIFO within a
 priority, and priority comes from the track's `weight` in `/etc/guarden/guarden.toml`, so the
