@@ -152,9 +152,7 @@ def held(service: str) -> list[str]:
 
 
 def _listed(service: str, *command: str) -> list[str]:
-    result = tool.call(
-        tool.runuser_as(service, "podman", *command), cwd=paths.service_home(service)
-    )
+    result = podman(service, *command)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(

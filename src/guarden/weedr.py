@@ -2088,7 +2088,7 @@ def _reprobe(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     images = list(imageusers.installed_images(resolved.name, resolved.escaped_ref).values())
-    builds.invalidate_owner(resolved.name, list(dict.fromkeys(images)))
+    imageusers.invalidate_owner(resolved.name, list(dict.fromkeys(images)))
     imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")
     return 0

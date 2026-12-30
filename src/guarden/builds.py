@@ -26,7 +26,6 @@ from guarden import (
     servicetree,
     sourcetree,
     tool,
-    units,
     users,
 )
 from guarden import config as config_mod
@@ -96,7 +95,7 @@ def build(resolved: names.Resolved, config: config_mod.Config,
                 for image, tag in candidates.items()}
         with conf.lock(f"record-{resolved.name}"):
             _retag(resolved.name, tags)
-        invalidate_owner(resolved.name, list(tags))
+        imageusers.invalidate_owner(resolved.name, list(tags))
 
     entries = manifest.build
     if not entries:
@@ -225,22 +224,16 @@ def prune(service_name: str) -> None:
 
 def _drop_candidates(service: str, tags: list[str]) -> None:
     """Untagged and not removed: a container may still run what a tag names."""
-    home = paths.service_home(service)
     for tag in tags:
-        result = tool.call(tool.runuser_as(service, "podman", "untag", tag, tag), cwd=home)
+        result = images.podman(service, "untag", tag, tag)
         if not result.ok:
             detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
             sys.stderr.write(errors.warn(f"build {service}: {tag} stays: {detail}") + "\n")
 
 
-def _image_id(service: str, reference: str, home: Path) -> str:
+def _image_id(service: str, reference: str) -> str:
     """The image ID a reference holds now, or "" when nothing holds it."""
-    result = tool.call(
-        tool.runuser_as(
-            service, "podman", "image", "inspect", "--format", "{{.ID}}", reference
-        ),
-        cwd=home,
-    )
+    result = images.podman(service, "image", "inspect", "--format", "{{.ID}}", reference)
     return result.stdout.strip() if result.ok else ""
 
 
@@ -333,16 +326,13 @@ def _build_declared(
     return [image for image, _ in built]
 
 
-def _retag(service: str, images: dict[str, str]) -> None:
+def _retag(service: str, tags: dict[str, str]) -> None:
     """Give each reference the image that its candidate tag holds, or change none."""
-    home = paths.service_home(service)
-    previous = {image: _image_id(service, image, home) for image in images}
+    previous = {image: _image_id(service, image) for image in tags}
     retagged: list[str] = []
     try:
-        for image, candidate in images.items():
-            result = tool.call(
-                tool.runuser_as(service, "podman", "tag", candidate, image), cwd=home
-            )
+        for image, candidate in tags.items():
+            result = images.podman(service, "tag", candidate, image)
             if not result.ok:
                 detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
                 raise errors.GuardenError(
@@ -355,46 +345,10 @@ def _retag(service: str, images: dict[str, str]) -> None:
             before = previous.get(image)
             undo = ("tag", before, image) if before else ("untag", image, image)
             try:
-                tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
+                tool.run(tool.runuser_as(service, "podman", *undo),
+                         cwd=paths.service_home(service))
             except (errors.GuardenError, OSError) as exc:
                 sys.stderr.write(errors.warn(
                     f"{service}: {image} could not be put back: {errors.oneline(str(exc))}"
                 ) + "\n")
         raise
-
-
-def invalidate_owner(name: str, references: list[str]) -> None:
-    """Take the probe's answer away from a rebuilt image, so the next start is
-    the probe's condition again for the units that name it.
-
-    `owner_image` records the REFERENCE and the build re-tags it, which is
-    why the reference is not an anchor: whatever the record holds for one of
-    `references` was read from the image that tag used to point at. Under the
-    registry lock and re-read inside it, the way every other registry writer
-    does it (spec 3.5) — a start probing this record must not have its answer
-    overwritten by a copy read before the build finished.
-
-    Two shapes, matching what the record holds. The scalar anchor goes whole:
-    `owner_uid`, `owner_gid` and `owner_image` are ONE answer, and a record
-    missing the uid is the probe's condition for every image. A per-unit entry
-    goes only for the image it names, so a service whose other unit names an
-    untouched image keeps that pair — and the probe's plan then asks for the
-    rebuilt one alone.
-    """
-    with conf.lock(f"record-{name}", "registry"):
-        record = registry.load(name)
-        if record is None:
-            return
-        stale = {images.full(reference) for reference in references}
-        touched = False
-        if record.owner_image and images.full(record.owner_image) in stale:
-            record.owner_uid = None
-            record.owner_gid = None
-            record.owner_image = None
-            touched = True
-        for stem, entry in list(record.owner_units.items()):
-            if images.full(entry.image) in stale:
-                del record.owner_units[stem]
-                touched = True
-        if touched:
-            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))

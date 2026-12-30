@@ -607,7 +607,7 @@ class ParsersTest(unittest.TestCase):
                      mock.patch.object(paths, "LOCKS", home / "locks"), \
                      mock.patch.object(imageusers, "installed_images",
                                        return_value=installed or {}), \
-                     mock.patch.object(builds, "invalidate_owner") as asked_again, \
+                     mock.patch.object(imageusers, "invalidate_owner") as asked_again, \
                      mock.patch.object(builds, "_retag") as named, \
                      mock.patch.object(compose, "convert",
                                        side_effect=AssertionError("the converter ran")):
