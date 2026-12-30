@@ -69,8 +69,8 @@ def app_tree(project, version, port=8080, routes=(), firewall=(), ports=True, ex
             "src/serve.sh": serve(port)}
 
 
-def shop_tree(version, **kw):
-    return app_tree("shop", version, port=8333, routes=[{"host": "web"}],
+def shop_tree(version, host="web", **kw):
+    return app_tree("shop", version, port=8333, routes=[{"host": host}],
                     firewall=["wg-peer"], **kw)
 
 
@@ -839,6 +839,49 @@ def isolation(c):
             f"own rc={rc3} {ev(out3)} other rc={rc2} {ev(err2)}")
 
 
+def renamed_route(c):
+    login = f"{SHOP}:{decrypt(c, SHOP)}"
+
+    def answers(host):
+        return client(c, host, creds=login)[:2]
+
+    def state():
+        return reg(c, SHOP), kit.info(c, SHOP), answers("staging.web")
+
+    def refused(files, want, why, name):
+        before = state()
+        rc, out, err, _ = next_poke(c, "main", files)
+        roots_sync(c)
+        after, new_code = state(), answers("staging.shop")[0]
+        c.check(f"{name}: old record, container and host stay",
+                rc == want and why in out + err and before == after
+                and after[1][0] and after[2][0] == "200" and new_code == "404",
+                f"rc={rc} record_same={before[0] == after[0]} containers={before[1]}/{after[1]} "
+                f"old={before[2]}/{after[2]} new={new_code} {ev(out, err)}")
+
+    unbuildable = shop_tree("vunbuilt", host="shop")
+    unbuildable["Containerfile"] += "RUN false\n"
+    refused(unbuildable, 1, "podman build", "renamed route host with a failing build")
+    refused(shop_tree("vheld", host="web.example.com"), 1, f"{PROT} already holds it",
+            "route host renamed to one another service holds")
+
+    manifest = ".guarden/service.yml"
+    files = shop_tree("vrenamed")
+    files[".guarden/service.staging.yml"] = shop_tree("vrenamed", host="shop")[manifest]
+    rc, out, err, _ = next_poke(c, "main", files)
+    moved = c.wait_for(lambda: "version=vrenamed" in answers("staging.shop")[1]
+                       and answers("staging.web")[0] == "404", timeout=90)
+    c.check("poke that renames the route host deploys: new host serves it, old host 404",
+            rc == 0 and moved, f"rc={rc} new={answers('staging.shop')} "
+            f"old={answers('staging.web')} {ev(out, err)}")
+    rc, out, err, _ = next_poke(c, "main", shop_tree("vback"))
+    back = c.wait_for(lambda: "version=vback" in answers("staging.web")[1]
+                      and answers("staging.shop")[0] == "404", timeout=90)
+    c.check("rename back by dropping the track's own manifest deploys",
+            rc == 0 and back, f"rc={rc} new={answers('staging.web')} "
+            f"old={answers('staging.shop')} {ev(out, err)}")
+
+
 def broken(c):
     conf = "/etc/guarden/firewall/50-services.conf"
     rc, out, err, _ = next_poke(c, "main", shop_tree("vfinal"))
@@ -956,6 +999,7 @@ STEPS = [
     ("4.6 port grant survives concurrent deploy", port_grant),
     ("4.7 firewall rule dedupe by name", firewall),
     ("4.8 container and service isolation probes", isolation),
-    ("4.9 broken manifest never installed", broken),
-    ("4.10 reboot keeps forwarding and ssh", reboot),
+    ("4.9 renamed route host", renamed_route),
+    ("4.10 broken manifest never installed", broken),
+    ("4.11 reboot keeps forwarding and ssh", reboot),
 ]
