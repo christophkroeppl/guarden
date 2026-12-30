@@ -241,6 +241,7 @@ def forget(resolved, record) -> list[str]:
     _drop(paths.SHARED / resolved.name / "instances" / key)
     servicetree.remove(trees[1])
     edges.release(record, key)
+    record.release_routes(key)
     del record.instances[key]
 
     released = ", ".join(

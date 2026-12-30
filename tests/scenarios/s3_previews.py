@@ -76,10 +76,10 @@ def wait_inst(c, ref, needles, timeout=180):
     return c.wait_for(probe, timeout=timeout) or inst_body(c, ref)
 
 
-def routed(files):
+def routed(files, host="shop.example.com"):
     files = dict(files)
     files[".guarden/service.yml"] += ("routes:\n  - container: web\n    port: 8080\n"
-                                      "    host: shop.example.com\n")
+                                      f"    host: {host}\n")
     return files
 
 
@@ -173,10 +173,9 @@ def preview_x(c):
 
     seen_edge = {}
 
-    def edge(path, auth=False):
+    def edge(path, auth=False, host="preview.shop.example.com"):
         argv = ["curl", "-sk", "-o", "-", "-w", "\n%{http_code}", "-m", "12",
-                "--resolve", f"preview.shop.example.com:443:{c.vm.addr}",
-                f"https://preview.shop.example.com{path}"]
+                "--resolve", f"{host}:443:{c.vm.addr}", f"https://{host}{path}"]
         if auth:
             argv.insert(2, f"shop-preview:{pw}")
             argv.insert(2, "-u")
@@ -231,9 +230,29 @@ def preview_x(c):
       "roots sync after the refused ref", timeout=300)
     c.check("the other previews keep answering", bool(vx_via_edge()) and dot_via_edge(),
             f"last={seen_edge}")
+    rc, out, err, _ = next_sha(c, "dot.x", routed(
+        echo_tree("shop-preview", "vnext", config=False), host="next.example.com"))
+    c.check("preview dot.x with a renamed route host: poke rc", rc == 0, ev(out, err))
+
+    def renamed_via_edge():
+        code, body, _rc = edge("/dot.x/", auth=True, host="preview.next.example.com")
+        return code == "200" and "version=vnext" in body
+
+    c.check("the renamed preview answers on its new host",
+            bool(c.wait_for(renamed_via_edge, timeout=120)), f"last={seen_edge}")
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
+      "roots sync after the rename", timeout=300)
+    c.check("the preview that kept its host still answers after roots sync",
+            bool(c.wait_for(vx_via_edge, timeout=30)),
+            f"last={seen_edge} {ev(cat(c, '/var/lib/guarden/edge/dynamic/shop-preview.yml'))}")
+    code, body, _rc = edge("/dot.x/", auth=True)
+    c.check("the renamed preview is gone from its old host", code == "404",
+            f"code={code} {ev(body)}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop dot.x"), timeout=300)
-    c.check("drop dot.x", rc == 0 and inst_refs(c) == [ref],
-            f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
+    c.check("drop dot.x takes its own route host along and no other",
+            rc == 0 and inst_refs(c) == [ref] and "next.example.com" not in reg(c, "shop-preview")
+            and bool(vx_via_edge()),
+            f"rc={rc} refs={inst_refs(c)} last={seen_edge} {ev(out, err, reg(c, 'shop-preview'))}")
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/twig", "sync"],
       "twig sync for dashboard links", timeout=300)
     links = cat(c, "/var/lib/guarden/shared/dashboard/links.yml")
@@ -243,20 +262,24 @@ def preview_x(c):
       "expose preview service to tunnel", timeout=300)
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
       "roots sync after tunnel exposure", timeout=300)
-    warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
-    c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
     dyn = cat(c, "/var/lib/guarden/edge/dynamic/shop-preview.yml")
     c.check("dashed preview router on warpsecure carries the slug",
             "warpsecure" in dyn and "Path(`/feat-x-y`)" in dyn
             and "PathPrefix(`/feat-x-y/`)" in dyn and "/feat/x-y" not in dyn,
             ev(dyn))
-    rc, out, err = c.vm.run(["curl", "-sk", "-m", "12", "-H",
-                             "Host: preview.shop.example.com",
-                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
-                            timeout=60)
+    rc, out = x_over_tunnel(c)
     c.check("dashed preview works via warpsecure with X-Forwarded-Prefix",
             rc == 0 and "version=vx" in out and "prefix=/feat-x-y" in out,
-            f"rc={rc} warp={warp.group(1)} {ev(out, err)}")
+            f"rc={rc} {ev(out)}")
+
+
+def x_over_tunnel(c):
+    warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
+    c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
+    rc, out, err = c.vm.run(["curl", "-sSk", "-m", "12", "-H", "Host: preview.shop.example.com",
+                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
+                            timeout=60)
+    return rc, out + err
 
 
 def preview_y(c):
@@ -296,6 +319,9 @@ def preview_y(c):
             rc == 0 and got.strip() == "only-x" and missing == 0,
             f"exec_rc={rc} {ev(out, err)} xdir={xdir} got={got!r} ydir={ydir} "
             f"missing_rc={missing}")
+    code, body = x_over_tunnel(c)
+    c.check("preview x keeps its route beside a preview that declares none",
+            code == 0 and "version=vx" in body, f"rc={code} {ev(body)}")
     tree = "/var/lib/guarden/services/shop-preview"
     rc, out, err = c.vm.run(["find", tree, "-xdev", "-uid", "0"], timeout=120)
     foreign = [p for p in out.splitlines() if ".snapshots" not in p.split("/")]

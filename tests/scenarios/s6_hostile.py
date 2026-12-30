@@ -238,7 +238,7 @@ def ssh_withdrawn_by_hand(c):
     declared = cat(c, manifest)
     R(c, ["tee", manifest], "a manifest without the ssh entry",
       input=declared.replace(SSH_ENTRY, ""), timeout=30)
-    c.vm.run(["weedr", "ssh", "disable", "--name", "shop-staging", "--scope", "exec"], timeout=120)
+    c.vm.run(["weedr", "ssh", "disable", "--name", "shop-staging"], timeout=120)
     ssh_gone(c, "ssh disable")
     R(c, ["tee", manifest], "the manifest with the ssh entry", input=declared, timeout=30)
     expose_ssh(c)

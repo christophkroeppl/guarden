@@ -279,6 +279,25 @@ def _withdrawable(name, container, user, scope, escaped_ref=None) -> _list[_Gran
                     if grant.helper not in held]
 
 
+def _only_scope(name, container, user, escaped_ref=None) -> str:
+    """The scope of the one exposure there is: an installed one, or else a declared one."""
+    found = _filter(_installed(name), container, user) or _withdrawable(
+        name, container, user, None, escaped_ref)
+    exposures = {(one.user, one.container, one.scope) for one in found}
+    if not exposures:
+        raise errors.GuardenError(
+            f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
+        )
+    scopes = sorted({scope for _, _, scope in exposures})
+    if len(exposures) > 1:
+        raise errors.GuardenError(
+            f"{name} has {len(exposures)} ssh exposures to disable; name one with --scope "
+            f"({' or '.join(scopes)}), --container and --user",
+            errors.REJECTED_INPUT,
+        )
+    return scopes[0]
+
+
 def _without(path: Path, text: str) -> bool:
     """Take the lines that carry `text` out of a file, and leave every other byte."""
     try:
@@ -1067,11 +1086,12 @@ def disable(name=None, container=None, user=None, scope=None, escaped_ref=None, 
     name = _normalise_name(name, **kwargs)
     container = _normalise_container(container, **kwargs)
     user = _normalise_user(user, **kwargs)
-    scope = _normalise_scope(scope, **kwargs)
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     with conf.lock("ssh"):
-        grants = _withdrawable(name, container, user, scope, escaped_ref)
+        if scope is None:
+            scope = _only_scope(name, container, user, escaped_ref)
+        grants = _withdrawable(name, container, user, _validate_scope(scope), escaped_ref)
         if not grants:
             raise errors.GuardenError(
                 f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
