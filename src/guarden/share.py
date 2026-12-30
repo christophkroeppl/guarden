@@ -17,7 +17,7 @@ detail:
   The union of the live issuances for a hostname is rendered as one `Allow`
   policy, and that rendered document is guarden's own — it is written to
   `/var/lib/guarden/share/projection.json` before any vendor call, which is both
-  the thing an operator can read and the thing a suite can assert without a real
+  the thing an operator can read and the thing a test can assert without a real
   Cloudflare account. The vendor call copies it; it does not decide it.
 - **The reconciler is idempotent and adds before it removes.** A projection
   identical to the last one it applied makes no call at all, and a change that

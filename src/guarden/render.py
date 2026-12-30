@@ -317,9 +317,9 @@ def refuse_pinned_user(unit: Unit, pinned: str, origin: str) -> None:
     service's subuid band (ticket 277), with nothing about the run saying the
     line named a uid the container never ran as. That is the whole rationale,
     and it does not rest on who pid 1 is, which is measured two ways and
-    differs by spelling: an image that names a `USER` runs it (t352 asserts
-    `USER root` under a pin has pid 1 = 0) and an image with no `USER` line
-    runs the pinned pair (t351 asserts 2000). What never differs is where
+    differs by spelling: an image that names a `USER` runs it (`USER root`
+    under a pin has pid 1 = 0) and an image with no `USER` line
+    runs the pinned pair. What never differs is where
     each uid LANDS, and two owners of one container's user is one too many —
     the repository is not one of them. Refused only when a pin is being
     rendered: with no pin,
@@ -884,7 +884,7 @@ def refuse_directives(source: Source) -> None:
 
     **An allowlist, not a longer denylist.** What a repository may write in
     each section is `ALLOWED_QUADLET_KEYS`, measured from the units this
-    repository ships and the suites drive; every other key or section is
+    repository ships; every other key or section is
     refused in one line naming the file, the section and the key. The keys
     guarden owns (`OWNED_KEYS`) stay in the tables because a source carrying
     them renders with the host's values instead — they are dropped, never

@@ -17,7 +17,7 @@ requires = []
 # own, because it is reached through the edge by a route rather than by the
 # kernel forwarding 80 or 443 at it, and no `api` key because the dashboard is
 # not a control surface on a loopback publication of its own — the key's
-# absence is the value, and t100 asserts the absence.
+# absence is the value.
 service = "homepage-production"
 
 [[switches]]
