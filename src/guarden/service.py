@@ -1082,9 +1082,10 @@ def _refuse_public_rename(name: str, gone: set[str], public: set[str]) -> None:
     old, new = (", ".join(repr(label) for label in sorted(labels)) for labels in (gone, public))
     raise errors.GuardenError(
         f"{name}: the private route {old} is not in the manifest, and the new route {new} would "
-        f"be public on the edge; if it was renamed, write the new name in place of the old one "
-        f"in [expose] tunnel of {paths.overrides(name)}; if the new route is meant to be public, "
-        f"take the old name out of that file and deploy once without either route",
+        f"be public on the edge; if it was renamed, write the new name into [expose] tunnel of "
+        f"{paths.overrides(name)}, and in place of the old one wherever that file has it; if the "
+        f"new route is meant to be public, take the old name out of that file and deploy once "
+        f"without either route",
         errors.HOST_NOT_AS_ASSUMED,
     )
 
