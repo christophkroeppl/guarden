@@ -26,6 +26,7 @@ from guarden import (
     render,
     service,
     sourcetree,
+    units,
     users,
     volumes,
     weedr,
@@ -220,7 +221,7 @@ class ClaimTest(UrlHost):
         tree = self.root / "tree"
         self.put(tree / ".guarden/service.yml", text(needs()))
         self.put(tree / ".guarden/quadlet/web.container", "[Container]\nImage=x\n")
-        self.put(service.units_dir(SLOT) / render.ENV_FILE, "DB_HOST=pg-staging\nDB_PORT=20001\n")
+        self.put(units.unit_dir(SLOT) / render.ENV_FILE, "DB_HOST=pg-staging\nDB_PORT=20001\n")
         minted = self.value(SLOT, "DB_PASSWORD")
         slot = names.resolve(SLOT, list(self.settings.tracks), allow_default=False)
         before = paths.registry(SLOT).read_text()
@@ -403,7 +404,7 @@ class StartTest(UrlHost):
     def setUp(self) -> None:
         super().setUp()
         self.ingest(SLOT, needs())
-        self.environment = service.units_dir(SLOT) / render.ENV_FILE
+        self.environment = units.unit_dir(SLOT) / render.ENV_FILE
         self.put(self.environment, "A=1\nDB_HOST=pg-staging\nDB_PORT=20001\nOTHER_DB_PORT=20001\n")
 
     def converge(self) -> None:
@@ -520,7 +521,7 @@ class RecordLockTest(UrlHost):
         self.assertEqual(held.urls["DB_URL"]["refs"], ["one", "two"])
 
     def start(self, ref: str | None, make_volumes) -> None:
-        directory = service.units_dir(PREVIEW if ref else SLOT, ref)
+        directory = units.unit_dir(PREVIEW if ref else SLOT, ref)
         self.put(directory / "web.container", "[Container]\nImage=x\n")
         verdict = gate.Verdict(state=gate.NOT_REQUIRED, reason=None)
         with mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
@@ -531,7 +532,7 @@ class RecordLockTest(UrlHost):
 
     def test_a_missing_url_is_composed_before_the_gate_answers(self) -> None:
         self.ingest(SLOT, needs())
-        self.put(service.units_dir(SLOT) / "web.container",
+        self.put(units.unit_dir(SLOT) / "web.container",
                  "[Container]\nImage=x\nSecret=DB_PASSWORD,type=env\nSecret=DB_URL,type=env\n")
         url = self.value(SLOT, "DB_URL")
         paths.cred_blob(SLOT, "DB_URL").unlink()

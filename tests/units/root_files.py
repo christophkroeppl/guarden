@@ -748,8 +748,8 @@ class UnitTest(TempHost):
                 self.put(units.user_unit_dir(SHOP) / f"{name}{suffix}")
         said = io.StringIO()
         with contextlib.redirect_stderr(said):
-            self.assertEqual(service.units_of(SHOP), ["web", "web-feature\\x2fx"])
-            self.assertEqual(service.pods_of(SHOP), ["web", "web-feature\\x2fx"])
+            self.assertEqual(units.units_of(SHOP), ["web", "web-feature\\x2fx"])
+            self.assertEqual(units.pods_of(SHOP), ["web", "web-feature\\x2fx"])
             self.assertEqual(gate.unit_requests(SHOP), ["TOKEN"])
             service.stop_units(SHOP)
             service.start_units(SHOP)

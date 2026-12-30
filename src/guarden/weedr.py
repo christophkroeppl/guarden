@@ -1144,7 +1144,7 @@ def _start_guided(name: str) -> None:
             f"there is no registry entry for {name}, so there is nothing to start",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    units_of = service.units_of(name)
+    units_of = units.units_of(name)
     if not units_of:
         raise errors.GuardenError(
             f"{name} has no unit to start: its quadlet directory declares no container",
@@ -1454,8 +1454,8 @@ def _start(args) -> int:
     service.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
     _refuse_unstartable(resolved, record)
-    if not service.units_of(resolved.name, resolved.escaped_ref):
-        directory = service.units_dir(resolved.name, resolved.escaped_ref)
+    if not units.units_of(resolved.name, resolved.escaped_ref):
+        directory = units.unit_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
             f"{resolved.name} has no unit to start: {directory} declares no container, so "
             "nothing was installed for it and there is nothing that could be running",
@@ -1952,7 +1952,7 @@ def _invalidate_owner(name: str, references: list[str]) -> None:
                 del record.owner_units[stem]
                 touched = True
         if touched:
-            registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
 
 
 def _refuse_composed(record, key: str) -> None:

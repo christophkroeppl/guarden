@@ -61,6 +61,7 @@ from guarden import (
     render,
     servicetree,
     tool,
+    units,
     unitsource,
     users,
     volumes,
@@ -69,7 +70,6 @@ from guarden import (
     config as config_mod,
 )
 from guarden import manifest as manifest_mod
-from guarden import service as service_mod
 from guarden import snapshotid as ids
 
 ENGINE = "postgres"
@@ -208,7 +208,7 @@ def _bulk_volume(service: Service) -> registry.Volume:
 
 
 def _unit_files(service: Service) -> list[Path]:
-    directory = service_mod.units_dir(service.name)
+    directory = units.unit_dir(service.name)
     return [directory / name for name in unitsource.installed(directory, ".container")]
 
 

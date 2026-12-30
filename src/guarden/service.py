@@ -71,7 +71,6 @@ from guarden import modules as modules_mod
 from guarden import overrides as overrides_mod
 
 ADMIN_UNITS_MODE = 0o755
-GUARDEN_GROUP = "guarden"
 
 
 @dataclass(frozen=True)
@@ -542,7 +541,7 @@ def _create(
         if source.kind == "poke" and source.sha and not resolved.escaped_ref:
             existing.deployed_sha = source.sha
         with conf.lock("registry"):
-            registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
+            registry.save(existing, (0, users.group_id(units.GUARDEN_GROUP)))
         return outcome, None
 
     fresh = bool(resolved.escaped_ref) and (
@@ -572,12 +571,12 @@ def _create(
     if existing is not None:
         _begin(existing, resolved.escaped_ref, ingest)
         with conf.lock("registry"):
-            registry.save(existing, (0, users.group_id(GUARDEN_GROUP)))
+            registry.save(existing, (0, users.group_id(units.GUARDEN_GROUP)))
 
     identity = users.ensure(resolved.name, paths.service_home(resolved.name))
     outcome.uid = identity.uid
     owner = users.tree_owner(identity)
-    root_owner = (0, users.group_id(GUARDEN_GROUP))
+    root_owner = (0, users.group_id(units.GUARDEN_GROUP))
 
     sourcetree.make_tree(resolved.name, owner, resolved.escaped_ref)
     base_manifest_path = directory / manifest_mod.MANIFEST_REL
@@ -698,7 +697,7 @@ def _begin(record, escaped_ref: str | None, ingest: str | None) -> None:
 def _save_urls(record) -> None:
     """Save the record, then make its URL credentials what it claims (`edges.install`)."""
     with conf.lock("registry"):
-        registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+        registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
     edges.compose_urls(record)
 
 
@@ -719,7 +718,7 @@ def _finish(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
         if edges_gone or routes_gone or deployed != record.deployed_sha:
             record.deployed_sha = deployed
             with conf.lock("registry"):
-                registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+                registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
         return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
 
 
@@ -910,11 +909,11 @@ def create_service(
         identity = users.ensure(resolved.name, paths.service_home(resolved.name))
         outcome.uid = identity.uid
         owner = users.tree_owner(identity)
-        root_owner = (0, users.group_id(GUARDEN_GROUP))
+        root_owner = (0, users.group_id(units.GUARDEN_GROUP))
 
         sourcetree.make_tree(resolved.name, owner, resolved.escaped_ref)
 
-        quadlet_dir = units_dir(resolved.name, resolved.escaped_ref)
+        quadlet_dir = units.unit_dir(resolved.name, resolved.escaped_ref)
         servicetree.make_directory(quadlet_dir, owner)
         for path in sorted(template_dir.rglob("*")):
             if path.is_file():
@@ -1255,7 +1254,7 @@ def _check_url_names(manifest: manifest_mod.Manifest, root: Path, environment: s
 def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
     """The rendered variables, or nothing where the service put something else."""
     try:
-        content = servicetree.read(units_dir(name, escaped_ref) / render.ENV_FILE)
+        content = servicetree.read(units.unit_dir(name, escaped_ref) / render.ENV_FILE)
         return (content or b"").decode("utf-8")
     except (errors.GuardenError, UnicodeDecodeError):
         return ""
@@ -1276,7 +1275,7 @@ def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
         moved = edges.follow_publications(record)
         if moved:
             with conf.lock("registry"):
-                registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+                registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
         if not escaped_ref:
             _follow_ports(name, record)
         warnings = edges.provision_pending(record)
@@ -1301,7 +1300,7 @@ def _follow_ports(name: str, record) -> None:
         lines.append(f"{variable}={ports[variable]}" if variable in ports else line)
     if "\n".join(lines) == installed:
         return
-    path, owner = units_dir(name) / render.ENV_FILE, units.owner_of(record)
+    path, owner = units.unit_dir(name) / render.ENV_FILE, units.owner_of(record)
     servicetree.write(path, "\n".join(lines), paths.TREE_MODE, owner)
 
 
@@ -1505,26 +1504,6 @@ def _ensure_admin_units(uid: int) -> None:
         os.chmod(target, ADMIN_UNITS_MODE)
 
 
-def units_dir(name: str, escaped_ref: str | None = None) -> Path:
-    home = paths.service_home(name)
-    if escaped_ref:
-        home = home / escaped_ref
-    return home / paths.QUADLET
-
-
-def units_of(name: str, escaped_ref: str | None = None) -> list[str]:
-    return _stems(units_dir(name, escaped_ref), ".container")
-
-
-def pods_of(name: str, escaped_ref: str | None = None) -> list[str]:
-    """The pod units this service's own directory declares."""
-    return _stems(units_dir(name, escaped_ref), ".pod")
-
-
-def _stems(directory: Path, suffix: str) -> list[str]:
-    return sorted(name.removesuffix(suffix) for name in unitsource.installed(directory, suffix))
-
-
 def refuse_legacy_volumes(name: str, escaped_ref: str | None = None) -> None:
     """Refuse a `state` volume whose data is at the root, at the START and not
     only at the ingest.
@@ -1628,7 +1607,7 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
                     errors.HOST_NOT_AS_ASSUMED,
                 )
             _record_owners(current, name, escaped_ref, probed)
-            registry.save(current, (0, users.group_id(GUARDEN_GROUP)))
+            registry.save(current, (0, users.group_id(units.GUARDEN_GROUP)))
         record = current
     unit_images = installed_images(name, escaped_ref)
     pin = render.pin_of(
@@ -1659,7 +1638,7 @@ def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
     as root.
     """
     name = record.service
-    pods = pods_of(name, escaped_ref)
+    pods = units.pods_of(name, escaped_ref)
     _refuse_no_pod(name, pods, pin)
     for pod in pods:
         entry = units.entry_stem(pod, escaped_ref)
@@ -1679,7 +1658,7 @@ def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
     quadlet = shipped / ".guarden" / "quadlet"
     if quadlet.is_dir():
         wanted = sorted(path.stem for path in quadlet.glob("*.container"))
-        if wanted != units_of(name, escaped_ref):
+        if wanted != units.units_of(name, escaped_ref):
             return True
     granted = overrides_mod.load(name).mounts
     if any(mount not in granted for mount in units.host_mounts(shipped)):
@@ -1699,10 +1678,10 @@ def _units_in(directory: Path) -> dict[str, unitsource.Unit]:
 
 
 def _installed_units(name: str, escaped_ref: str | None) -> dict[str, unitsource.Unit]:
-    directory = units_dir(name, escaped_ref)
+    directory = units.unit_dir(name, escaped_ref)
     return {
         stem: unitsource.parse(directory / f"{stem}.container")
-        for stem in units_of(name, escaped_ref)
+        for stem in units.units_of(name, escaped_ref)
     }
 
 
@@ -1776,7 +1755,7 @@ def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
         name, record, _installed_units(name, escaped_ref), named,
         {image: image for image in named.values()},
     )
-    _refuse_no_pod(name, pods_of(name, escaped_ref), pin)
+    _refuse_no_pod(name, units.pods_of(name, escaped_ref), pin)
 
 
 def _is_root_declaration(declared: str) -> bool:
@@ -2318,9 +2297,9 @@ def stop_units(name: str, escaped_ref: str | None = None) -> None:
     for suffix in (".path", ".service"):
         for unit in _user_units(name, suffix, escaped_ref):
             _unit(name, "stop", unit)
-    for unit in units_of(name, escaped_ref):
+    for unit in units.units_of(name, escaped_ref):
         _unit(name, "stop", units.entry_stem(unit, escaped_ref))
-    for pod in pods_of(name, escaped_ref):
+    for pod in units.pods_of(name, escaped_ref):
         _unit(name, "stop", f"{units.entry_stem(pod, escaped_ref)}-pod")
 
 
@@ -2386,21 +2365,21 @@ def _identity_stems(name: str, escaped_ref: str | None, record) -> set[str]:
     identity's names — pointing into the generator directory alone does not
     make a link this identity's.
     """
-    def stems(directory: Path) -> set[str]:
-        return {*_stems(directory, ".container"), *_stems(directory, ".pod")}
+    def stems(ref: str | None) -> set[str]:
+        return {*units.units_of(name, ref), *units.pods_of(name, ref)}
 
     if escaped_ref:
         return {
             units.entry_stem(stem, escaped_ref)
-            for stem in stems(units_dir(name, escaped_ref))
+            for stem in stems(escaped_ref)
         }
     others: set[str] = set()
     if record is not None:
         for ref in record.instances:
             others |= {
-                units.entry_stem(stem, ref) for stem in stems(units_dir(name, ref))
+                units.entry_stem(stem, ref) for stem in stems(ref)
             }
-    return stems(units_dir(name, None)) - others
+    return stems(None) - others
 
 
 def _identity_link_names(name: str, escaped_ref: str | None, record) -> set[str]:
@@ -2519,7 +2498,7 @@ def running_units(name: str, escaped_ref: str | None = None) -> list[str]:
         for path_unit in _user_units(name, ".path", escaped_ref)
         if path_unit in active
     ]
-    for unit in units_of(name, escaped_ref):
+    for unit in units.units_of(name, escaped_ref):
         entered = units.entry_stem(unit, escaped_ref)
         if f"{entered}.service" in active:
             running.append(f"{entered}.service")
@@ -2604,7 +2583,7 @@ def start_units(
         )
     tool.call(["systemctl", "--user", "--machine", f"{name}@", "daemon-reload"])
     declared = {path_unit: path_unit for path_unit in _user_units(name, ".path", escaped_ref)}
-    for unit in units_of(name, escaped_ref):
+    for unit in units.units_of(name, escaped_ref):
         entered = units.entry_stem(unit, escaped_ref)
         declared[f"{entered}.service"] = entered
     wanted = [unit for unit in declared if only is None or unit in only]
@@ -2750,7 +2729,7 @@ def _drop_identity(record, printed: list[str]) -> None:
     printed += ssh.withdraw_undeclared(name)
     if edges.release(record, ""):
         with conf.lock("registry"):
-            registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
     if name in users.passwd_entries():
         _drop_admin_units(record.uid, printed)
         users.destroy(name, record.uid)
@@ -2799,7 +2778,7 @@ def purge(resolved, record, asides: list[Path]) -> list[str]:
 def _remove_instance(resolved, record) -> list[str]:
     printed = previews.forget(resolved, record)
     with conf.lock("registry"):
-        registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+        registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
     return printed
 
 

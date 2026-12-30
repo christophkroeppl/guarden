@@ -38,6 +38,7 @@ from guarden import (
     registry,
     secretschema,
     servicetree,
+    units,
     unitsource,
     users,
 )
@@ -89,10 +90,7 @@ def unit_requests(service: str, escaped_ref: str | None = None) -> list[str]:
     drop took away meanwhile asks for nothing.
     """
     found: list[unitsource.Unit] = []
-    home = (
-        paths.instance_home(service, escaped_ref) if escaped_ref else paths.service_home(service)
-    )
-    directory = home / paths.QUADLET
+    directory = units.unit_dir(service, escaped_ref)
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
         body = servicetree.read(path)

@@ -398,10 +398,7 @@ class Context:
         return instance.ref if instance is not None else ""
 
     def unit_dir(self) -> Path:
-        home = paths.service_home(self.service)
-        if self.instance:
-            home = paths.instance_home(self.service, self.instance)
-        return home / paths.QUADLET
+        return units.unit_dir(self.service, self.instance)
 
     def volume_path(self, kind: str, volume: str) -> Path:
         """The host path a declared volume is mounted from.

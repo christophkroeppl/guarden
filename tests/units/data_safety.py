@@ -17,6 +17,7 @@ from guarden import (
     service,
     servicetree,
     snapper,
+    units,
     users,
     volumes,
     weedr,
@@ -490,7 +491,7 @@ class StartAgainTest(unittest.TestCase):
         with mock.patch.object(service.registry, "load", return_value=None), \
              mock.patch.object(service, "_user_units", return_value=[]), \
              mock.patch.object(service, "autostart"), \
-             mock.patch.object(service, "units_of",
+             mock.patch.object(units, "units_of",
                                return_value=["db", "node", "web"]), \
              mock.patch.object(service.tool, "call", side_effect=call):
             try:

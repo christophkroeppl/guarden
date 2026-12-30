@@ -180,7 +180,7 @@ class PinTest(Host):
         return paths.admin_pod_dropin_dir(990, units.entry_stem("shop", ref)) / paths.KEEPID_DROPIN
 
     def test_a_drop_in_that_cannot_be_changed_is_one_error_and_exit_1(self) -> None:
-        directory = service.units_dir(NAME, "one")
+        directory = units.unit_dir(NAME, "one")
         directory.mkdir(parents=True)
         (directory / "shop.pod").write_text("[Pod]\n")
         blocked = self.pin_file("one").parent
@@ -198,7 +198,7 @@ class PinTest(Host):
         })
         registry.save(held, (0, 0))
         for ref in ("one", "two"):
-            directory = service.units_dir(NAME, ref)
+            directory = units.unit_dir(NAME, ref)
             directory.mkdir(parents=True)
             (directory / "web.container").write_text(f"[Container]\nImage=localhost/{ref}:1\n")
             (directory / "shop.pod").write_text("[Pod]\n")
@@ -216,7 +216,7 @@ class PinTest(Host):
         self.assertIn("UserNS=keep-id:uid=1002,gid=1002\n", self.pin_file("two").read_text())
 
     def test_no_pin_takes_the_file_away_and_a_pin_needs_a_pod(self) -> None:
-        directory = service.units_dir(NAME, "one")
+        directory = units.unit_dir(NAME, "one")
         directory.mkdir(parents=True)
         with self.assertRaises(errors.GuardenError):
             service._pin_pods(record(), "one", "keep-id:uid=1,gid=1")

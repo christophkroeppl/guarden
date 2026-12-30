@@ -74,6 +74,20 @@ def user_unit_dir(service: str, escaped_ref: str | None = None) -> Path:
     return home / ".config" / "systemd" / "user"
 
 
+def units_of(service: str, escaped_ref: str | None = None) -> list[str]:
+    return _installed_stems(service, escaped_ref, ".container")
+
+
+def pods_of(service: str, escaped_ref: str | None = None) -> list[str]:
+    """The pod units this service's own directory declares."""
+    return _installed_stems(service, escaped_ref, ".pod")
+
+
+def _installed_stems(service: str, escaped_ref: str | None, suffix: str) -> list[str]:
+    found = unitsource.installed(unit_dir(service, escaped_ref), suffix)
+    return sorted(name.removesuffix(suffix) for name in found)
+
+
 def _module_source(source: Path, service: str) -> bool:
     try:
         relative = source.resolve().relative_to(paths.MODULES.resolve())
