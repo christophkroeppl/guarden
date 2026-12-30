@@ -9,6 +9,9 @@ Documentation=file:///usr/share/doc/guarden/
 # when its state is unreadable.
 Requires=snapperd.service
 After=snapperd.service
+# A few pins in a row would reach the default limit, and the path unit that starts
+# this one would fail with it and watch nothing until the next boot.
+StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
