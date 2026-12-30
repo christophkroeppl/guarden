@@ -814,6 +814,18 @@ def firewall(c):
     c.check("last close removes rule; deny still last jump line",
             not got and "51820" not in conf and "DROP" in last_jump,
             f"delivered={got} last={last_jump.strip()} conf_tail={ev(conf)}")
+    posture = ("sed -i 's/^origin_allowlist = .*/origin_allowlist = \"%s\"/' "
+               "/etc/guarden/guarden.toml")
+    R(c, "rm -f /etc/guarden/cloudflare-ips.conf; " + posture % "cloudflare",
+      "ask for the Cloudflare allowlist", timeout=30)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=600)
+    c.check("the allowlist comes into force without a list of addresses before",
+            rc == 0 and "ctorigdstport 443 jump DROP" in cat(c, conf_path),
+            f"rc={rc} {ev(out, err)}")
+    R(c, posture % "off", "take the allowlist back", timeout=30)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=600)
+    c.check("the allowlist taken back is out of force",
+            rc == 0 and "ctorigdstport 443" not in cat(c, conf_path), f"rc={rc} {ev(out, err)}")
 
 
 def isolation(c):

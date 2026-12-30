@@ -1849,16 +1849,6 @@ def firewall_items(family: str | None = None) -> list[Item]:
         ),
     )
 
-    if registry.names():
-        items.append(
-            Item(
-                "50-services.conf and services/*.conf are what this version renders "
-                "for the registered services",
-                firewall_mod.matches_registry,
-                firewall_mod.sync,
-            )
-        )
-
     def _verify_and_raise() -> None:
         if not _verify_ssh_accept_position():
             from guarden import errors
@@ -1945,6 +1935,15 @@ def firewall_items(family: str | None = None) -> list[Item]:
                     "systemctl", "disable", "--now", "guarden-cloudflare-ips.timer"
                 )
                 and None,
+            )
+        )
+    if registry.names():
+        items.append(
+            Item(
+                "50-services.conf and services/*.conf are what this version renders "
+                "for the registered services",
+                firewall_mod.matches_registry,
+                firewall_mod.sync,
             )
         )
     return items
