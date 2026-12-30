@@ -1050,7 +1050,7 @@ def _needs(value: Any, path: Path) -> list[Edge]:
             )
         if prefix in seen:
             raise errors.GuardenError(
-                f"the manifest {path}: two needs entries use `as: {prefix}`, and it is the "
+                f"the manifest {path}: two needs entries use `as: {prefix!r}`, and it is the "
                 f"prefix of the generated variables, so it has to be unique"
             )
         seen[prefix] = 1
