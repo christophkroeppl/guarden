@@ -12,13 +12,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from temphost import ME, TempHost, answer, instance, record
+from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
     conf,
     errors,
     lineage,
     manifest,
+    names,
     overrides,
     paths,
     projects,
@@ -602,6 +603,39 @@ class UnitTest(TempHost):
         overrides.save(name, overrides.Overrides(mounts=["/opt/keep", retired]), ME)
         self.assertEqual(units.allow_mounts(source, name), ["/var/lib/guarden/tunnel"])
         self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/var/lib/guarden/tunnel"])
+
+    def test_a_check_of_a_module_with_a_new_host_path_leaves_the_grant_to_the_install(self) -> None:
+        name = "dash-staging"
+        settings = self.config("dash")
+        self.put(paths.MODULES / "dash/module.toml",
+                 f'name = "dash"\n[[services]]\nservice = "{name}"\n')
+        source = service.Source(kind="module", module="dash", service=name)
+        self.put(source.directory() / ".guarden/service.yml",
+                 "project: dash\nunits: .guarden/quadlet/\n")
+        unit = self.put(source.directory() / ".guarden/quadlet/web.container",
+                        "[Container]\nImage=x\nVolume=/srv/old:/old:ro\n")
+        self.replace(users, "passwd_entries", lambda: {name: ME, units.GUARDEN_USER: ME})
+        registry.save(record(name, installed_by="dash"), ME)
+        overrides.save(name, overrides.Overrides(mounts=["/opt/keep", "/srv/old"]), ME)
+        slot = names.resolve(name, list(settings.tracks), allow_default=False)
+
+        def check() -> bool:
+            before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+            outcome = service.create(slot, source, settings, NOW, check=True)
+            after = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+            self.assertEqual(after, before)
+            return outcome.converged
+
+        self.assertTrue(check())
+        unit.write_text(unit.read_text() + "Volume=/srv/new:/new:ro\n")
+        self.assertFalse(check())
+        registry.save(record(name, installed_by="dash", project="moved"), ME)
+        self.assertFalse(check())
+        self.answers = lambda argv, _stdin: answer(code=1) if "render" in argv else answer()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "loom exited 1"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            units.install(source.directory(), name)
+        self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/srv/new", "/srv/old"])
 
 
 if __name__ == "__main__":
