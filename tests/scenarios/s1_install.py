@@ -33,6 +33,7 @@ def install_package(c, version, change="true"):
     R(c, f"cd {release}/dist && sha256sum --check *.deb.sha256",
       f"package {version} matches the checksum beside it", timeout=60)
     rc, out, err = c.vm.run("DEBIAN_FRONTEND=noninteractive apt-get install -y "
+                            "-o DPkg::Lock::Timeout=300 "
                             f"{release}/dist/*.deb", timeout=600)
     c.must(rc == 0, f"apt installs package {version} rc={rc}: {ev(out, err)}")
 
