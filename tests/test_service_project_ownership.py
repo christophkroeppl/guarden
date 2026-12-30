@@ -119,7 +119,12 @@ class FurrowRefusalTest(unittest.TestCase):
         weedr = mock.Mock()
         with (
             mock.patch.object(
-                furrow.registry, "load", return_value=SimpleNamespace(app="")
+                furrow.registry,
+                "load",
+                return_value=furrow.registry.Registry(
+                    service="foo-staging", workload="foo", project="foo",
+                    environment="staging", uid=990, created="",
+                ),
             ),
             mock.patch.object(
                 furrow,
