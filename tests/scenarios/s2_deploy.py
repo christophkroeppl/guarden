@@ -398,7 +398,7 @@ def blob_watch(c):
     watching = c.vm.run(["systemctl", "is-active", "guarden-creds.path"])[1].strip() == "active"
     c.check("a restored blob reaches the podman store on its own", stored,
             ev(c.vm.run(journal)[1]),
-            defect="guarden-creds.path watches /etc/guarden/creds/ only, so a blob put into a "
+            defect="#69: guarden-creds.path watches /etc/guarden/creds/ only, so a blob put into a "
                    "service's own directory there is not noticed"
             if not stored and watching else None)
 
