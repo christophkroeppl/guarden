@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from guarden import apps as apps_mod
-from guarden import conf, credentials, edgeresolve, errors, exposure, gate, paths, registry, tool
+from guarden import conf, credentials, edgeresolve, errors, exposure, gate, registry, tool
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
@@ -702,10 +702,9 @@ def _serving(provider: registry.Registry, port: int) -> str | None:
     readable here and nowhere else — and it is read from the provider, never from the
     consumer, because a consumer cannot know which container answers a port it does
     not own."""
-    path = paths.manifest_in_home(provider.service, provider.app)
-    if not path.is_file():
+    document = manifest_mod.installed(provider.service, provider.app)
+    if document is None:
         return None
-    document = manifest_mod.read(path)
     for entry in [*document.routes, *document.ports]:
         if entry.port == port:
             return entry.container

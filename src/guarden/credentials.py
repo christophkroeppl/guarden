@@ -48,7 +48,7 @@ AUTO_REFUSED = "auto"
 CREDS_MODE = 0o700
 BLOB_MODE = 0o600
 
-KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 
 EXAMPLE_PREFIX = "EXAMPLE-"
 PLACEHOLDER = "changeme"

@@ -15,8 +15,13 @@ from unittest import mock
 from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
+    clone,
+    compose,
     conf,
+    edges,
     errors,
+    exposure,
+    firewall,
     furrow,
     gate,
     lineage,
@@ -25,6 +30,7 @@ from guarden import (
     names,
     overrides,
     paths,
+    ports,
     projects,
     reconcile,
     registry,
@@ -33,8 +39,11 @@ from guarden import (
     secretschema,
     service,
     servicetree,
+    share,
     ssh,
+    tcproute,
     units,
+    unitsource,
     users,
     volumes,
     weedr,
@@ -815,6 +824,84 @@ class BrokenFileTest(TempHost):
             gate.unit_requests(SHOP)
         linked.rmdir()
         self.assertEqual(gate.unit_requests(SHOP), [])
+
+    def test_the_manifest_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
+        settings = self.config()
+        shop = record(SHOP, ports_requested=[8080], route_hosts={"web": "web.example.com"},
+                      route_destinations={"web": "edge"}, source_hash="x",
+                      publication={"web": 20000})
+        registry.save(shop, ME)
+        path = paths.manifest_in_home(SHOP)
+        path.parent.mkdir(parents=True)
+        elsewhere = self.put(self.root / "elsewhere", "- [marker\n")
+        readers = {
+            "gate": lambda: gate.schema_for(SHOP),
+            "edge": lambda: edges._serving(shop, 8080),
+            "ports": lambda: ports.open_port(SHOP, "8080/tcp"),
+            "tcp": lambda: tcproute._manifest_route(SHOP, "web"),
+            "ssh": lambda: ssh.entries(SHOP),
+            "scrub": lambda: clone._scrub_rule(SimpleNamespace(name=SHOP, record=shop)),
+            "share": lambda: share.issue(SHOP, "a@example.com", "1h", settings, 0),
+            "volumes": lambda: service.ensure_volumes(SHOP, shop, settings.track("staging")),
+            "deploy": lambda: manifest.accept(path),
+        }
+
+        def everyone_refuses(code: int, *words: str) -> None:
+            for name, reader in readers.items():
+                with self.subTest(reader=name), self.refused(code, path, *words) as caught:
+                    reader()
+                self.assertNotIn("marker", caught.message)
+            said = io.StringIO()
+            with contextlib.redirect_stderr(said):
+                self.assertEqual([one.manifest_fault for one in firewall._load_services()], [True])
+            self.assertIn(str(path), said.getvalue())
+            self.assertNotIn("marker", said.getvalue())
+
+        for protects, put, word in (
+            ("a link", lambda: path.symlink_to(elsewhere), "symbolic link"),
+            ("a link to nothing", lambda: path.symlink_to(self.root / "gone"), "symbolic link"),
+            ("a FIFO", lambda: os.mkfifo(path), "not a regular file"),
+            ("a directory", path.mkdir, "not a regular file"),
+            ("a file without end", lambda: self.put(path, "#" * (servicetree.MAX_READ + 1)),
+             "larger than"),
+        ):
+            with self.subTest(protects=protects):
+                put()
+                everyone_refuses(errors.HOST_NOT_AS_ASSUMED, word)
+                path.rmdir() if path.is_dir() else path.unlink()
+        self.put(path, "routes: [\n")
+        everyone_refuses(errors.REJECTED_INPUT, "not valid YAML")
+
+        path.unlink()
+        self.assertIsNone(manifest.installed(SHOP))
+        self.assertEqual(gate.schema_for(SHOP).keys, ())
+        self.assertEqual(ssh.entries(SHOP), [])
+        self.assertFalse(firewall._load_services()[0].manifest_fault)
+
+    def test_a_manifest_that_cannot_be_read_does_not_keep_a_service_public(self) -> None:
+        settings = self.config(ingress='tunnel_domain = "example.com"')
+        path = paths.manifest_in_home(SHOP)
+        self.put(path.with_name("elsewhere"))
+        path.symlink_to("elsewhere")
+        self.replace(service, "claim_route_hosts", lambda *_args, **_kwargs: None)
+        for destination, held in (("loopback", False), ("edge", True)):
+            self.replace(exposure, "destinations", lambda *_args, to=destination: {"web": to})
+            shop = record(SHOP, route_hosts={"web": "web.example.com"})
+            with self.subTest(destination=destination):
+                refusal = self.refused(errors.HOST_NOT_AS_ASSUMED, path)
+                with refusal if held else contextlib.nullcontext():
+                    weedr._save_exposure(settings, shop, settings.track("staging"), destination)
+                self.assertEqual(registry.load(SHOP).exposure, "loopback")
+
+    def test_a_unit_source_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
+        path = self.put(paths.service_home(SHOP) / "compose.yaml")
+        path.unlink()
+        path.symlink_to(self.put(self.root / "elsewhere", "- [marker\n"))
+        for reader in (compose.document, unitsource.parse):
+            with self.subTest(reader=reader.__module__), \
+                 self.refused(errors.HOST_NOT_AS_ASSUMED, path, "symbolic link") as caught:
+                reader(path)
+            self.assertNotIn("marker", caught.message)
 
     def test_a_deploy_does_not_take_an_older_verdict_for_a_gate_that_failed(self) -> None:
         self.answers = lambda _argv, _stdin: answer(code=1, stderr="error: web.container is a link")

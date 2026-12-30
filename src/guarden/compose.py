@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import errors, paths, tool
+from guarden import errors, paths, servicetree, tool
 from guarden import manifest as manifest_mod
 
 COMPOSE_REL = Path("compose.yaml")
@@ -185,13 +185,13 @@ class Translation:
 def document(path: Path) -> dict[str, Any]:
     """A repository is a stranger's document (spec 4)."""
     try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        raise errors.GuardenError(f"the unit source {path} does not exist") from None
+        raw = servicetree.document(path)
     except OSError as exc:
         raise errors.GuardenError(
             f"the unit source {path} could not be read: {getattr(exc, 'strerror', exc)}"
         ) from exc
+    if raw is None:
+        raise errors.GuardenError(f"the unit source {path} does not exist")
     loaded = manifest_mod.load_yaml(raw, f"the unit source {path}")
     if loaded is None:
         loaded = {}

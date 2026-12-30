@@ -838,7 +838,7 @@ def _normalised_mount_source(source: str, unit: Unit, value: str) -> str:
 
 
 
-CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+CONTAINER_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*\Z")
 
 EDGE_MODULE = ("gate-traefik", "traefik-production")
 EDGE_ONLY_KEYS = ("GroupAdd", "Annotation")

@@ -32,7 +32,7 @@ UNITS = {
 }
 
 _TERM = re.compile(r"(\d+)([smhdw])")
-_WHOLE = re.compile(r"^(?:\d+[smhdw])+$")
+_WHOLE = re.compile(r"^(?:\d+[smhdw])+\Z")
 
 GO_ORDER = (("h", 3600), ("m", 60), ("s", 1))
 

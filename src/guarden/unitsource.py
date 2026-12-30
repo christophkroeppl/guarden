@@ -28,7 +28,7 @@ import shlex
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import errors
+from guarden import errors, servicetree
 
 QUOTABLE = frozenset(
     {
@@ -136,13 +136,13 @@ class Unit:
 def parse(path: Path) -> Unit:
     """Read one unit file. A unit source is input, so a broken one is exit 2."""
     try:
-        body = path.read_bytes()
-    except FileNotFoundError:
-        raise errors.GuardenError(f"the unit source {path} does not exist") from None
+        body = servicetree.document(path)
     except OSError as exc:
         raise errors.GuardenError(
             f"the unit source {path} could not be read: {exc.strerror}"
         ) from exc
+    if body is None:
+        raise errors.GuardenError(f"the unit source {path} does not exist")
     return decode(body, path)
 
 

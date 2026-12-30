@@ -2197,17 +2197,7 @@ def ensure_volumes(
     They belong to the service user, and retention comes from the track's
     defaults.
     """
-    homes = [paths.service_home(name)]
-    if escaped_ref:
-        homes.insert(0, paths.instance_home(name, escaped_ref))
-    manifest = None
-    for home in homes:
-        root = paths.app_root(home, record.app)
-        mp = _manifest_in(root)
-        if mp.is_file():
-            with _render_source(root, record.environment) as staged:
-                manifest = manifest_mod.read(staged / mp.relative_to(root))
-            break
+    manifest = manifest_mod.installed(name, record.app)
     if manifest is None:
         return
 

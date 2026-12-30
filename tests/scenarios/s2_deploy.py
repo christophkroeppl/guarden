@@ -247,6 +247,21 @@ def built_from_home(c):
             f"rc={rc} {ev(' '.join(sorted(built)), err)}")
 
 
+def linked_manifest(c):
+    manifest, elsewhere = HOME + "shop-staging/home/.guarden/service.yml", "/root/s2-elsewhere.yml"
+    R(c, f"install -m 0600 /dev/null {elsewhere} && echo '- [s2-marker' > {elsewhere} && "
+         f"runuser -u shop-staging -- sh -c 'mv {manifest} {manifest}.kept && "
+         f"ln -s {elsewhere} {manifest}'", "the service puts a link in place of its manifest",
+      timeout=30)
+    for verb in (["service", "gate"], ["secret", "list"], ["service", "build"]):
+        rc, out, err = c.vm.run(["weedr", *verb, "shop-staging"], timeout=120)
+        c.check(f"weedr {' '.join(verb)} reads no manifest through a link",
+                rc == 1 and f"{manifest} is a symbolic link" in err
+                and "s2-marker" not in out + err, f"rc={rc} {ev(out, err)}")
+    R(c, f"mv -T {manifest}.kept {manifest} && rm {elsewhere}", "put the manifest back",
+      timeout=30)
+
+
 def source_switch(c):
     home = HOME + "shop-staging/home"
     for round_ in (1, 2):
@@ -851,6 +866,7 @@ STEPS = [
     ("2.3 concurrent pokes one waits", concurrent),
     ("2.4 code change serves v2", code_change),
     ("2.4 config change rendered and served", config_change),
+    ("2.4 manifest that is a link", linked_manifest),
     ("2.4 switch between quadlet and compose", source_switch),
     ("2.5 plain variable and staging secret", plain_var),
     ("2.5 remove plain variable and token", plain_remove),
