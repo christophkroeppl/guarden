@@ -19,7 +19,7 @@ directory sits beside `dynamic/` rather than under `/etc/guarden/edge` for one
 measured reason: the bind source has to be traversable by the edge's own uid,
 and `/etc/guarden/edge` is `0750 root:guarden` (the auth-provider marker's own
 directory rule) — a path that uid cannot enter is a container that fails to
-start, which is exactly how this was found (t50-slice: `systemctl start` exit 1).
+start.
 The `edge` group is what the edge's own user holds (`GroupAdd=keep-groups`), so the
 file is readable by the container and by nobody else.
 
@@ -166,21 +166,9 @@ def mint(record, when: str) -> None:
     encrypted blob; the value is in the service's own podman store only once
     the materialiser has decrypted it there, and the store is what the
     container's `Secret=` line resolves against. So a plant that does not ask
-    leaves the value's arrival to whoever notices the blob — and the only
-    thing that notices it is the `guarden-creds.path` watcher, which fires
-    when it fires.
-
-    **Measured, because "the watcher is usually fast enough" is not a
-    guarantee.** With the watcher running, the value was in the store before
-    the ingest returned — the watcher fires on the blob's own write while the
-    mutator is still working, so the timing won the race. With
-    `guarden-creds.path` stopped, the value NEVER arrived: not immediately,
-    not after fifteen seconds, and only when `guarden-creds-boot.service` was
-    started by hand. So the watcher's arrival is a timing win and not a
-    delivery guarantee, and a box whose path unit is not running — a
-    converged host that has not been rebooted since it was installed, a host
-    where the unit failed, a host where somebody stopped it — carried a blob
-    and no store copy until the next boot.
+    leaves the value's arrival to the next `weedr service start`, or to
+    `guarden-creds.path`, which sees a new service directory and not a new
+    blob in an existing one.
 
     **So the mint asks, the way every other plant asks.** `weedr secret set`
     plants and then asks (spec 6.2: "encrypts into

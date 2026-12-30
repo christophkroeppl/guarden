@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build a Debian package (.deb) of guarden.
 set -euo pipefail
+umask 022
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -14,7 +15,8 @@ PY
 )"
 SHA="$(git rev-parse --short HEAD 2>/dev/null || echo nogit)"
 VERSION="${GUARDEN_VERSION:-${PYVER}+g${SHA}}"
-DEBVER="${VERSION}-1"
+DEBVER="${VERSION//-/\~}-1"
+export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-$(git log -1 --format=%ct 2>/dev/null || date +%s)}"
 
 DIST="$ROOT/dist"
 mkdir -p "$DIST"
@@ -56,10 +58,14 @@ Description: One VPS, a handful of projects, one edge.
  Guarden is a host provisioning and project deployment tool.
 EOF
 
-OUT="$DIST/guarden_${DEBVER}_all.deb"
+# GitHub renames a release file with a "~" in its name, and the checksum file names the package.
+NAME="guarden_${VERSION}-1_all.deb"
+OUT="$DIST/$NAME"
 dpkg-deb --build --root-owner-group "$PKGROOT" "$OUT"
 
+(cd "$DIST" && sha256sum "$NAME" > "$NAME.sha256")
+
 # Also place a copy at the repo root for convenience.
-cp "$OUT" "$ROOT/guarden_${DEBVER}_all.deb"
+cp "$OUT" "$ROOT/$NAME"
 
 echo "$OUT"

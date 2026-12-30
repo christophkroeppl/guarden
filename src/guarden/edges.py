@@ -14,12 +14,13 @@ against, so the variable, the rule and the bind cannot disagree.
 
 from __future__ import annotations
 
+import sys
 import time
 from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from guarden import apps as apps_mod
-from guarden import conf, credentials, edgeresolve, errors, exposure, paths, registry, tool
+from guarden import conf, credentials, edgeresolve, errors, exposure, gate, paths, registry, tool
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
@@ -36,7 +37,6 @@ MIN_VERSION = 100000
 READY_WAIT = 60.0
 READY_POLL = 0.5
 NOT_READY = (1, 2)  # pg_isready: refuses connections, does not answer
-SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
 
@@ -126,6 +126,33 @@ def edge_urls(consumer: str, edge: manifest_mod.Edge) -> dict[str, str]:
 
 def wanted_urls(consumer: str, document: manifest_mod.Manifest) -> set[str]:
     return {key for edge in document.needs for key in edge_urls(consumer, edge)}
+
+
+def _wanted_edges(record: registry.Registry, document: manifest_mod.Manifest,
+                  config: config_mod.Config) -> set[str]:
+    return {
+        edge_key(resolve_name(config, record.environment, edge, record.project),
+                 TUNNEL_PORT if edge.tunnelled else edge.port, edge.prefix)
+        for edge in document.needs
+    }
+
+
+def _holders(record: registry.Registry, entry: dict) -> list[str]:
+    """The refs that declare a recorded edge.
+
+    An older guarden wrote none. Every ref the service has counts then, and each
+    takes itself off at its own next ingest or removal.
+    """
+    return entry.get("refs") or sorted(record.instances) or [""]
+
+
+def _edge_credentials(entries: Iterable[dict]) -> set[str]:
+    """The credentials guarden planted for these edges; a tunnel's is the vendor's."""
+    return {
+        key_of(entry["auth"], entry["as"]) for entry in entries
+        if entry.get("as") and entry.get("via") != VIA_TUNNEL
+        and entry.get("auth") in (AUTH_DATABASE, AUTH_SECRET)
+    }
 
 
 def url_keys(record: registry.Registry) -> dict[str, str]:
@@ -380,7 +407,7 @@ def _installable(consumer: str, edge, environment: str, config: config_mod.Confi
     publication the consumer dials — or the refusal that says why it cannot.
 
     One answer for the two callers that need it: `check` asks before anything is
-    created and discards it, `install` asks again because the answer is what the
+    created and discards it, `record` asks again because the answer is what the
     edge's record has to carry. They are the same question, and a second copy of it
     would be a second answer about which port an edge dials. The provider's own
     manifest is readable here and nowhere else: its tree is `0700` to the provider
@@ -452,59 +479,88 @@ def check_claims(record: registry.Registry, document: manifest_mod.Manifest,
 
 def install(entry: registry.Registry, document: manifest_mod.Manifest,
             config: config_mod.Config, ref: str = "") -> list[str]:
-    """Every `needs:` entry: the publication it dials, its registry record and its
-    credential. Mutates `entry.edges` in memory; returns the warnings.
+    """Every `needs:` entry: its registry record and its credential. Returns the warnings.
 
-    A `url:` is only claimed here. The caller saves the record before it composes
-    one and after it releases one, so a run that dies leaves a claim without a
-    credential, which the next ingest or removal completes, and never the reverse.
+    Edges and URLs are only claimed here. The caller saves the record before it
+    composes a URL and after `release` took what is no longer declared, so a run that
+    dies leaves a claim without a credential, which the next ingest or removal
+    completes, and never the reverse.
+
+    The warning is `_credential`'s: a provider whose container is not running gets a
+    credential planted and its role deferred.
+    """
+    record(entry, document, config, ref)
+    warnings: list[str] = []
+    for edge in document.needs:
+        provider = container = None
+        if not edge.tunnelled:
+            _, provider, container, _ = _installable(
+                entry.service, edge, entry.environment, config, entry.project)
+        warnings += _credential(entry, edge, provider, container)
+    return warnings
+
+
+def record(entry: registry.Registry, document: manifest_mod.Manifest,
+           config: config_mod.Config, ref: str = "") -> None:
+    """The publication each `needs:` entry dials and the edges and URLs this ref claims,
+    in memory alone: `ingest --check` renders with them and saves nothing. What the ref
+    no longer declares stays until `release`, because the version that is running uses it
+    until the new one is installed.
 
     `check` has already refused every edge that cannot be installed, and this asks
     the same question again because its answer is what the record carries: the
     provider's own allocation, which its registry entry holds and no manifest does.
-    The warning that survives is `_credential`'s — a provider whose container is not
-    running gets a credential planted and its role deferred.
     """
-    warnings: list[str] = []
     wanted: dict[str, dict[str, str]] = {}
+
+    def claim_edge(key: str, dialled: dict) -> None:
+        held = _holders(entry, entry.edges[key]) if key in entry.edges else []
+        entry.edges[key] = {**dialled, "refs": sorted({*held, ref})}
+
     for edge in document.needs:
         if edge.tunnelled:
             name = _tunnelled(entry.service, edge, entry.environment, config)
-            warnings += _credential(entry, edge, None, None, None)
-            entry.edges[edge_key(name, TUNNEL_PORT, edge.prefix)] = {
+            claim_edge(edge_key(name, TUNNEL_PORT, edge.prefix), {
                 "port": TUNNEL_PORT,
                 "as": edge.prefix,
                 "auth": edge.auth,
                 "databases": [],
                 "via": VIA_TUNNEL,
                 "hostname": edge.hostname,
-            }
+            })
             continue
-        name, provider, container, publication = _installable(
+        name, _, _, publication = _installable(
             entry.service, edge, entry.environment, config, entry.project)
-        warnings += _credential(entry, edge, provider, container, publication)
-        entry.edges[edge_key(name, edge.port, edge.prefix)] = {
+        claim_edge(edge_key(name, edge.port, edge.prefix), {
             "port": edge.port,
             "as": edge.prefix,
             "auth": edge.auth,
             "databases": list(edge.databases),
             "publications": [publication],
-        }
+        })
         for key, database in edge_urls(entry.service, edge).items():
             wanted[key] = {"edge": edge_key(name, edge.port, edge.prefix), "database": database}
     for key, claim in wanted.items():
         refs = entry.urls.get(key, {}).get("refs", [])
         entry.urls[key] = {**claim, "refs": sorted({*refs, ref})}
-    return warnings
 
 
-def release_urls(record: registry.Registry, ref: str, kept: Iterable[str] = ()) -> bool:
-    """Take back what one ref claims, and each URL credential nobody claims any more.
+def release(record: registry.Registry, ref: str,
+            document: manifest_mod.Manifest | None = None,
+            config: config_mod.Config | None = None) -> bool:
+    """Take back every edge and URL one ref claims and `document` does not declare, and
+    each credential nobody claims any more. Without a document the ref goes entirely.
 
-    Whether the record changed; the caller saves it, after the credential is gone.
+    Whether the record changed; the caller saves it, after the credentials are gone. The
+    role and the databases stay in the provider, as they do when a service is removed.
     """
+    urls: set[str] = set()
+    kept: set[str] = set()
+    if document is not None and config is not None:
+        urls = wanted_urls(record.service, document)
+        kept = _wanted_edges(record, document, config)
     changed = False
-    for key in sorted(set(record.urls) - set(kept)):
+    for key in sorted(set(record.urls) - urls):
         claim = record.urls[key]
         if ref not in claim["refs"]:
             continue
@@ -513,7 +569,42 @@ def release_urls(record: registry.Registry, ref: str, kept: Iterable[str] = ()) 
             credentials.drop(record.service, key)
             del record.urls[key]
         changed = True
+    unclaimed = {}
+    for key in sorted(set(record.edges) - kept):
+        entry = record.edges[key]
+        holders = _holders(record, entry)
+        if ref not in holders:
+            continue
+        entry["refs"] = [held for held in holders if held != ref]
+        if not entry["refs"]:
+            unclaimed[key] = entry
+        changed = True
+    _drop_passwords(record, ref, unclaimed)
+    for key in unclaimed:
+        del record.edges[key]
     return changed
+
+
+def _drop_passwords(record: registry.Registry, ref: str, unclaimed: dict[str, dict]) -> None:
+    """Drop what was planted for these edges alone. A key the schema declares is the
+    service's own, and so is one minted for a schema while other refs live: the home
+    holds the schema of the ref that deployed last."""
+    dropped = _edge_credentials(unclaimed.values()) - _edge_credentials(
+        entry for key, entry in record.edges.items() if key not in unclaimed)
+    if set(record.instances) - {ref}:
+        dropped -= set(record.generated)
+    if not dropped:
+        return
+    try:
+        dropped -= {key.name for key in gate.schema_for(record.service, record.app).keys}
+    except errors.GuardenError as exc:
+        sys.stderr.write(errors.warn(
+            f"{record.service} keeps {', '.join(sorted(dropped))}: its schema does not say "
+            f"whether it declares them: {exc}") + "\n")
+        return
+    for key in sorted(dropped):
+        credentials.drop(record.service, key)
+        record.generated.pop(key, None)
 
 
 def follow_publications(record: registry.Registry) -> bool:
@@ -570,7 +661,7 @@ def compose_held(record: registry.Registry) -> None:
 def moved(record: registry.Registry, document: manifest_mod.Manifest,
           config: config_mod.Config, installed: str, ref: str = "") -> bool:
     """Whether a `url:` edge's installed units or its planted URL are out of date,
-    or this ref still claims a URL its manifest no longer asks for.
+    or this ref still claims an edge or a URL its manifest no longer asks for.
 
     `installed` is the unit directory's own environment file: it is per instance
     where the edge record is per service, so it answers for the ref being asked
@@ -579,6 +670,10 @@ def moved(record: registry.Registry, document: manifest_mod.Manifest,
     """
     asked = wanted_urls(record.service, document)
     if any(ref in claim["refs"] for key, claim in record.urls.items() if key not in asked):
+        return True
+    declared = _wanted_edges(record, document, config)
+    if any(ref in _holders(record, entry)
+           for key, entry in record.edges.items() if key not in declared):
         return True
     lines = set(installed.splitlines())
     for edge in document.needs:
@@ -617,7 +712,7 @@ def _serving(provider: registry.Registry, port: int) -> str | None:
     return None
 
 
-def _credential(entry: registry.Registry, edge, provider, container, publication) -> list[str]:
+def _credential(entry: registry.Registry, edge, provider, container) -> list[str]:
     """One minted value per LOCAL edge; `auth: none` and a tunnel edge plant nothing.
 
     A `secret` edge is planted in both stores because the provider has to be able to

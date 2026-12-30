@@ -3,7 +3,7 @@
 spec 6.8, 8.5. Two things live here and they are kept apart:
 
 - **A pin file**, `/var/lib/guarden/stakes/<service>:<volume>@<number>`, owned by
-  `stakes` and written by it. One file per snapshot, created and removed by
+  `guarden`, whoever pinned. One file per snapshot, created and removed by
   name, never aggregated — which is why it takes no lock and needs none: there is
   no read-modify-write to lose, and a program that maintained a shared index
   would be a program whose index could disagree with the files it indexes.
@@ -23,11 +23,12 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import errors, paths, registry, snapper, tool
+from guarden import errors, paths, registry, snapper, sudoers, tool
 from guarden import snapshotid as ids
 
 PIN_MODE = 0o660
@@ -77,64 +78,6 @@ def path_for(snapshot: ids.SnapshotId) -> Path:
     return paths.STAKES / str(snapshot)
 
 
-def _refuse_unless_listed(snapshot: ids.SnapshotId, config: str) -> None:
-    record = registry.load(snapshot.service)
-    volume = None
-    if record is not None:
-        volume = next(
-            (
-                candidate
-                for candidate in record.volume_list()
-                if candidate.name == snapshot.volume and candidate.kind == paths.STATE
-            ),
-            None,
-        )
-    if volume is None:
-        raise errors.GuardenError(
-            f"there is no snapshot {snapshot} in the configuration {config}; "
-            f"`stakes list` names the snapshots this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    result = tool.call(["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"])
-    if not result.ok:
-        raise errors.GuardenError(
-            f"the configuration {config} could not be read, so whether {snapshot} exists is "
-            f"unknown; `weedr service list` names the services this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    try:
-        document = json.loads(result.stdout)
-    except ValueError:
-        document = None
-    services = document.get("services") if isinstance(document, dict) else None
-    if not isinstance(services, list):
-        raise errors.GuardenError(
-            f"the configuration {config} could not be read, so whether {snapshot} exists is "
-            f"unknown; `weedr service list` names the services this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    counts = None
-    for entry in services:
-        if not isinstance(entry, dict) or entry.get("name") != snapshot.service:
-            continue
-        for listed in entry.get("volumes", []):
-            if isinstance(listed, dict) and listed.get("config") == config:
-                counts = listed.get("snapshots")
-    numbers = counts.get("numbers") if isinstance(counts, dict) else None
-    if not isinstance(numbers, list):
-        raise errors.GuardenError(
-            f"the configuration {config} could not be read, so whether {snapshot} exists is "
-            f"unknown; `weedr service list` names the services this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if snapshot.number not in numbers:
-        raise errors.GuardenError(
-            f"there is no snapshot {snapshot} in the configuration {config}; "
-            f"`stakes list` names the snapshots this host holds",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-
 def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     """Create the file. Idempotent: the same pin twice is one file, not two.
 
@@ -165,21 +108,30 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     _check_exists(snapshot)
     target = path_for(snapshot)
     existed = target.exists()
-    _put(target, note, os.O_TRUNC)
+    _put(target, note)
     return not existed
 
 
-def _put(target: Path, note: str, flag: int) -> None:
+def _put(target: Path, note: str) -> None:
     """Root pins too, and `guarden` can write this directory: follow no link in it."""
     paths.STAKES.mkdir(parents=True, exist_ok=True)
     try:
-        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | flag, PIN_MODE)
+        handle = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            PIN_MODE,
+        )
     except OSError as exc:
-        if exc.errno != errno.ELOOP:
+        if exc.errno not in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
             raise
         raise _not_a_pin(target) from None
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise _not_a_pin(target)
     with os.fdopen(handle, "w") as stream:
         stream.write(note)
+        if os.geteuid() == 0:
+            shutil.chown(stream.fileno(), sudoers.GUARDEN_USER, sudoers.GUARDEN_USER)
         os.fchmod(stream.fileno(), PIN_MODE)
 
 
@@ -197,6 +149,8 @@ def _read(target: Path) -> str | None:
     except OSError as exc:
         if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO):
             return None
+        if exc.errno == errno.EACCES:
+            return f"its note is not readable; `stakes pin {target.name} <note>` as root repairs it"
         raise
     if not stat.S_ISREG(os.fstat(handle).st_mode):
         os.close(handle)
@@ -207,35 +161,44 @@ def _read(target: Path) -> str | None:
 
 def _check_exists(snapshot: ids.SnapshotId) -> None:
     config = paths.snapper_config(snapshot.service, snapshot.volume)
+    numbers = _numbers(config)
+    if numbers is None:
+        raise errors.GuardenError(
+            f"the snapper configuration {config} could not be read, so whether {snapshot} "
+            f"exists is unknown; `snapper --config {config} list` as root says why",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if snapshot.number not in numbers:
+        raise errors.GuardenError(
+            f"there is no snapshot {snapshot} in the configuration {config}; "
+            f"`weedr service list` names the services and volumes this host holds",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
+def _numbers(config: str) -> list[int] | None:
+    """The snapshots of a configuration, or `None` when it could not be read.
+
+    snapper answers root alone, so any other caller asks the root side for them.
+    """
     if os.geteuid() == 0:
-        entries = snapper.entries_of(config)
-        if entries is None:
-            raise errors.GuardenError(
-                f"the configuration {config} could not be read, so whether {snapshot} exists is "
-                f"unknown; `weedr service list` names the services this host holds",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        if not any(entry.get("number") == snapshot.number for entry in entries):
-            raise errors.GuardenError(
-                f"there is no snapshot {snapshot} in the configuration {config}; "
-                f"`stakes list` names the snapshots this host holds",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-    else:
-        _refuse_unless_listed(snapshot, config)
-
-
-def write_new(snapshot: ids.SnapshotId, note: str = "") -> bool:
-    """Pin unless a pin is there already; `False` leaves that one and its note alone."""
-    _check_exists(snapshot)
-    target = path_for(snapshot)
-    try:
-        _put(target, note, os.O_EXCL)
-    except FileExistsError:
-        if _read(target) is None:
-            raise _not_a_pin(target) from None
-        return False
-    return True
+        counts = snapper.read(config)
+        return None if counts is None else counts.numbers
+    listing = tool.call(
+        ["sudo", "-n", str(paths.BIN / "weedr"), "service", "list", "--json"], limit=None
+    )
+    if not listing.ok:
+        raise errors.GuardenError(
+            f"`weedr service list` failed, so which snapshots exist is unknown: "
+            f"{errors.oneline(listing.stderr)}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    for service in json.loads(listing.stdout)["services"]:
+        for volume in service["volumes"]:
+            if volume["config"] == config:
+                counts = volume["snapshots"]
+                return None if counts is None else counts["numbers"]
+    return []
 
 
 def remove(snapshot: ids.SnapshotId) -> bool:

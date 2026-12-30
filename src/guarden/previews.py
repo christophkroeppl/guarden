@@ -98,8 +98,7 @@ def is_url_safe(ref: str) -> bool:
     spec 5.2 and ticket 220: a ref is taken raw and the escaping is internal,
     so a ref may contain `/` -- `feature/x` is a preview of feature's x branch
     and `names.systemd_escape` already maps it to `feature\x2dx`, distinct from
-    `feature-x`. Refusing `/` here would refuse the feature, and two suites
-    assert both refs get their own directory.
+    `feature-x`. Refusing `/` here would refuse the feature.
 
     What must not happen is a ref whose **decoded** form is ambiguous: a `%`
     would let `feature%2Fx` and `feature/x` be the same path after decoding.
@@ -241,8 +240,8 @@ def forget(resolved, record) -> list[str]:
     units.drop_instance_entries(resolved.name, key)
     _drop(paths.SHARED / resolved.name / "instances" / key)
     servicetree.remove(trees[1])
+    edges.release(record, key)
     del record.instances[key]
-    edges.release_urls(record, key)
 
     released = ", ".join(
         f"{container}={port}" for container, port in sorted(instance.publication.items())

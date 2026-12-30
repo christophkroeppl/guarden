@@ -3,14 +3,10 @@
 spec 2 and 2.1 are the table; this module is that table as code, so a path is
 written once and the two can be checked against each other.
 
-`GUARDEN_PREFIX` relocates the whole tree. It exists because the fast harness
-has to run the mutator on a machine that is not a guarden host: the programs
-write `/etc/guarden`, `/var/lib/guarden`, `/run/guarden` and `/etc/snapper`,
-none of which a test may touch, and a bind mount needs privileges the harness
-does not have and would not be a "fast" harness if it had them. Every root goes
-through it, `/proc/sys` included, so that a test can stage the value a host
-invariant is checked against. With it unset — which is how the box runs it —
-every path is the real one.
+`GUARDEN_PREFIX` relocates the whole tree, for tests. Every root goes through it,
+`/proc/sys` included, so that a test can stage the value a host invariant is
+checked against. With it unset — which is how the box runs it — every path is
+the real one.
 
 It is a poor candidate for widening authority. `sudo` resets the environment by
 default, so a value arriving down the poke path cannot be set by a workflow key;

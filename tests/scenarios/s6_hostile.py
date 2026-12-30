@@ -1,4 +1,5 @@
 import io
+import shlex
 import tarfile
 
 from kit import (
@@ -187,6 +188,78 @@ def refusals(c):
             f"rc={rc} {ev(out, err)}")
 
 
+OWN_LINE = "# shop-exec: the operator's own line"
+SSH_KEYS = "/etc/ssh/authorized_keys.d/shop-exec"
+SSH_ENTRY = """ssh:
+  - container: web
+    user: shop-exec
+    scope: exec
+    key: SSH_ACCESS_KEY
+"""
+SSH_ARGV = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22", "-o", "StrictHostKeyChecking=no",
+            "-o", "UserKnownHostsFile=/dev/null", "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
+
+
+def expose_ssh(c):
+    pub = " ".join(cat(c, "/root/s6-ssh-key.pub").split()[:2])
+    grant = ["--name", "shop-staging", "--container", "web", "--user", "shop-exec",
+             "--scope", "exec"]
+    R(c, ["weedr", "ssh", "enable", *grant], "ssh enable exec exposure", timeout=120)
+    R(c, ["weedr", "ssh", "authorize", *grant, "--key", pub], "authorize the key", timeout=120)
+    R(c, f"grep -qxF {shlex.quote(OWN_LINE)} {SSH_KEYS} || "
+         f"printf '%s\\n' {shlex.quote(OWN_LINE)} >> {SSH_KEYS}", "the operator's own line",
+      timeout=30)
+    rule = c.vm.run(["grep", "-rl", "^shop-exec ", "/etc/sudoers.d"], timeout=30)[1].strip()
+    c.must(rule, "no sudoers rule for shop-exec")
+    S["ssh_rule"], S["ssh_helper"] = rule, cat(c, rule).split()[-1]
+
+
+def ssh_login(c):
+    rc, out, err = c.vm.run([*SSH_ARGV, "id", "-u"], timeout=60)
+    return rc, out.strip(), ev(out, err)
+
+
+def ssh_gone(c, when):
+    config = "/etc/ssh/sshd_config.d/50-guarden-ssh.conf"
+    helper, rule = S["ssh_helper"], S["ssh_rule"]
+    rc, _, _ = c.vm.run(
+        f"test ! -e {helper} && test ! -e {rule} && ! grep -q shop-exec {config}", timeout=30)
+    c.check(f"{when} takes the helper, the sudoers rule, the key and the Match block, and leaves "
+            "the operator's line", rc == 0 and cat(c, SSH_KEYS) == OWN_LINE + "\n",
+            ev(c.vm.run(f"ls -l {helper} {rule}; cat {SSH_KEYS} {config}", timeout=30)[1]))
+    rc, _, said = ssh_login(c)
+    c.check(f"{when}: the key logs in no longer", rc == 255 and "Permission denied" in said,
+            f"rc={rc} {said}")
+
+
+def ssh_withdrawn_by_hand(c):
+    """An operator can withdraw what is installed, whatever the manifest says by now."""
+    manifest = HOME + "shop-staging/home/.guarden/service.yml"
+    declared = cat(c, manifest)
+    R(c, ["tee", manifest], "a manifest without the ssh entry",
+      input=declared.replace(SSH_ENTRY, ""), timeout=30)
+    c.vm.run(["weedr", "ssh", "disable", "--name", "shop-staging", "--scope", "exec"], timeout=120)
+    ssh_gone(c, "ssh disable")
+    R(c, ["tee", manifest], "the manifest with the ssh entry", input=declared, timeout=30)
+    expose_ssh(c)
+
+
+def leftover_ssh(c):
+    """What a guarden that removed the service without its ssh access left behind."""
+    helper = "/usr/local/sbin/guarden-ssh-0123456789ab-dispatch"
+    rule = "/etc/sudoers.d/guarden-ssh-0123456789ab"
+    keys = "/etc/ssh/authorized_keys.d/ghost-exec"
+    R(c, ["install", "-m", "0755", "/dev/stdin", helper], "the helper of a removed service",
+      input="#!/bin/sh\ncmd=$1\nexec env -i PATH=/usr/bin runuser -u ghost-staging -- env "
+            "PATH=/usr/bin XDG_RUNTIME_DIR=/run/user/4242 podman exec -i ghost-staging-web "
+            "sh -c \"$cmd\"\n", timeout=30)
+    R(c, ["install", "-m", "0440", "/dev/stdin", rule], "its sudoers rule",
+      input=f"ghost-exec ALL=(root) NOPASSWD: {helper}\n", timeout=30)
+    R(c, ["install", "-m", "0640", "/dev/stdin", keys], "its key",
+      input=f'restrict,command="sudo -n {helper}" ssh-ed25519 AAAA\n', timeout=30)
+    return helper, rule, keys
+
+
 def abuse(c):
     rc_tt, out_tt, err_tt = ssh_hose(c, opts=("-tt",))
     rc_sftp, out_sftp, err_sftp = ssh_hose(c, "sftp", opts=("-s",))
@@ -236,8 +309,12 @@ def abuse(c):
         ["stat", "-c", "%n %i %y %s", frag, shell_path], timeout=60)
     c.must(stat_rc == 0 and frag_before.strip(),
            f"stat fragment before rc={stat_rc}: {ev(frag_before, stat_err)}")
-    R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 1)",
-      timeout=900)
+    helper, rule, keys = leftover_ssh(c)
+    rc, out, err = c.vm.run(["soil", "install", "--apply"], timeout=900)
+    left = c.vm.run(f"ls {helper} {rule}; cat {keys}", timeout=30)[1]
+    c.check("soil install takes the ssh access of a removed service and names it",
+            rc == 0 and not left and "ghost-exec" in out + err and "ghost-staging" in out + err,
+            f"rc={rc} left={left} {ev(out, err)}")
     R(c, ["soil", "install", "--apply"], "soil install apply (fragment check 2)",
       timeout=900)
     stat_rc2, frag_after, stat_err2 = c.vm.run(
@@ -300,30 +377,20 @@ def abuse(c):
     R(c, ["weedr", "secret", "set", "shop-staging", "SSH_ACCESS_KEY"],
       "plant SSH_ACCESS_KEY for ssh entry", input="s6-ssh-access\n", timeout=120)
     ssh_files = make_tree("shop-staging", "v1")
-    ssh_files[".guarden/service.yml"] += ('ssh:\n  - container: web\n    user: shop-exec\n'
-                                         '    scope: exec\n    key: SSH_ACCESS_KEY\n'
-                                         'schema: .guarden/.env.schema\n')
+    ssh_files[".guarden/service.yml"] += SSH_ENTRY + "schema: .guarden/.env.schema\n"
     ssh_files[".guarden/.env.schema"] = ("// @defaultSensitive=false\n"
                                          "// @defaultRequired=infer\n\n"
                                          "// SSH_ACCESS_KEY=\n"
                                          "//   @example example-key\n")
     rc, out, err, _ = next_sha(c, "main", ssh_files)
     c.check("ssh exec entry poke rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
-    R(c, ["weedr", "ssh", "enable", "--name", "shop-staging", "--container", "web",
-          "--user", "shop-exec", "--scope", "exec"], "ssh enable exec exposure", timeout=120)
     R(c, ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", "/root/s6-ssh-key"],
       "fresh ssh keypair", timeout=60)
-    pub = " ".join(c.vm.run(["cat", "/root/s6-ssh-key.pub"], timeout=30)[1].split()[:2])
-    R(c, ["weedr", "ssh", "authorize", "--name", "shop-staging", "--container", "web",
-          "--user", "shop-exec", "--scope", "exec", "--key", pub],
-      "authorize fresh key", timeout=120)
-    ssh_argv = ["ssh", "-i", "/root/s6-ssh-key", "-p", "22",
-                "-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
-                "-o", "BatchMode=yes", "shop-exec@127.0.0.1"]
-    rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
+    expose_ssh(c)
+    rc, out, err = c.vm.run([*SSH_ARGV, "id", "-u"], timeout=60)
     c.check("ssh exec id -u is container user 10001", rc == 0 and out.strip() == "10001",
             f"rc={rc} {ev(out, err)}")
-    rc3, out3, err3 = c.vm.run([*ssh_argv, "touch", "/tmp/pwn"], timeout=60)
+    rc3, out3, err3 = c.vm.run([*SSH_ARGV, "touch", "/tmp/pwn"], timeout=60)
     absent = c.vm.run(["test", "!", "-e", "/tmp/pwn"], timeout=30)[0]
     c.check("ssh exec touch /tmp/pwn leaves no file on host",
             rc3 == 0 and absent == 0, f"rc={rc3} absent_rc={absent} {ev(out3, err3)}")
@@ -335,7 +402,7 @@ def abuse(c):
             and "passwordauthentication no" in low
             and "permituserenvironment no" in low, f"rc={rc} {ev(out, err)}")
     rc_tt, out_tt, err_tt = c.vm.run(
-        ssh_argv[:-1] + ["-tt", ssh_argv[-1], "id", "-u"], timeout=60)
+        SSH_ARGV[:-1] + ["-tt", SSH_ARGV[-1], "id", "-u"], timeout=60)
     c.check("ssh exec key asking -tt refused (PTY allocation failed)",
             rc_tt != 0 and "PTY allocation request failed" in err_tt,
             f"rc={rc_tt} {ev(out_tt, err_tt)}")
@@ -352,6 +419,7 @@ def abuse(c):
         timeout=120)
     c.check("ssh exec key asking -L refused (administratively prohibited)",
             "administratively prohibited" in out_l + err_l, ev(out_l, err_l))
+    ssh_withdrawn_by_hand(c)
     bad_user = make_tree("shop-staging", "v3")
     bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
                                                                    "USER nosuchuser")
@@ -371,6 +439,9 @@ def abuse(c):
     c.check("previous version still serves after USER refusal",
             "version=v1" in text and info(c, "shop-staging") == before,
             f"before={before} after={info(c, 'shop-staging')} {ev(text)}")
+    rc, uid, said = ssh_login(c)
+    c.check("a refused deploy leaves the ssh access its manifest no longer declares",
+            rc == 0 and uid == "10001", f"rc={rc} {said}")
     c.check("the refused build left the :latest image alone",
             image_id(c, "shop-staging") == before_image, ev(str(before_image)))
     recipe = "FROM docker.io/library/alpine:3.20\\nUSER nosuchuser\\n"
@@ -420,6 +491,7 @@ def abuse(c):
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)
     c.check("restore poke after USER refusal rc=0, serving v1",
             rc == 0 and "version=v1" in text, f"rc={rc} {ev(out, err, text)}")
+    ssh_gone(c, "a deploy without the ssh entry")
     dropped = make_tree("shop-staging", "v1")
     dropped[".guarden/service.yml"] = dropped[".guarden/service.yml"].replace(
         "bulk:\n  - chainstate\n", "")
@@ -589,6 +661,11 @@ def compromised(c):
             and kept.strip() == "target-keep-s6",
             f"rc={rc} listing={listing.split()} {ev(out, err)}")
     R(c, ["rm", "-f", f"{home}/docs"], "remove planted docs link", timeout=60)
+    manifest = f"{home}/.guarden/service.yml"
+    R(c, ["tee", "-a", manifest], "declare the ssh entry again", input=SSH_ENTRY, timeout=30)
+    expose_ssh(c)
+    R(c, ["weedr", "service", "remove", "shop-staging"], "remove the service", timeout=300)
+    ssh_gone(c, "service remove")
 
 
 STEPS = [

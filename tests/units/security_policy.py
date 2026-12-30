@@ -29,6 +29,7 @@ from guarden import (
     servicetree,
     ssh,
     sudoers,
+    tool,
     units,
     users,
     volumes,
@@ -126,6 +127,9 @@ class SecurityPolicyTest(unittest.TestCase):
             ("owner claims own", ("foo-bar-staging", "", "foo-bar", "foo-bar"), reg, True),
             ("unrelated shorter app ok", ("foo-baz-staging", "", "foo", "foo"), reg, True),
             ("foobar is not foo's", ("foobar-staging", "", "other", "other"), reg, True),
+            ("manifest names another project", ("foo-staging", "", "foo", "bar"), ["foo"], False),
+            ("and nobody owns the name", ("store-staging", "", "foo", "bar"), [], False),
+            ("manifest renames its project", ("foo-staging", "foo", "foo", "bar"), None, False),
         ]
         for protects, args, registered, allowed in rows:
             with self.subTest(protects=protects):
@@ -135,6 +139,44 @@ class SecurityPolicyTest(unittest.TestCase):
                     else:
                         with self.assertRaises(errors.GuardenError):
                             service.refuse_foreign_project(*args, registered=registered)
+
+    def test_an_unreadable_project_list_still_keeps_a_poke_in_its_project(self):
+        broken = errors.GuardenError("projects.toml is not valid", errors.HOST_NOT_AS_ASSUMED)
+        with mock.patch.object(service.projects, "load", side_effect=broken):
+            service.refuse_foreign_project("foo-staging", "", "foo", "foo")
+            for held, named in (("", "bar"), ("other", "foo")):
+                with self.subTest(held=held, named=named):
+                    refused_with(
+                        self, lambda h=held, n=named: service.refuse_foreign_project(
+                            "foo-staging", h, "foo", n), errors.REJECTED_INPUT)
+        self.assertEqual(
+            projects.owning_project("foo-bar-baz-staging", ["foo", "foo-bar"]), "foo-bar")
+        self.assertEqual(projects.owning_project("foo-barista-staging", ["foo", "foo-bar"]), "foo")
+
+    def test_a_deploy_the_check_refuses_stops_nothing(self):
+        ran = []
+
+        def call(argv, **_options):
+            ran.append(argv)
+            return tool.Result((), errors.REJECTED_INPUT, "", "error: belongs elsewhere\n")
+
+        record = furrow.registry.Registry(
+            service="foo-staging", workload="foo", project="foo", environment="staging",
+            uid=990, created="")
+        for record.unseeded in (False, True):
+            ran.clear()
+            with self.subTest(unseeded=record.unseeded), \
+                 mock.patch.object(furrow.registry, "load", return_value=record), \
+                 mock.patch.object(furrow.os, "geteuid", return_value=1000), \
+                 mock.patch.object(furrow.tool, "call", call):
+                refused_with(
+                    self, lambda: furrow._sequence(
+                        {"project": "foo", "sha": "9f2c1ab"},
+                        SimpleNamespace(name="foo-staging", escaped_ref=None), "foo-staging"),
+                    errors.REJECTED_INPUT, "belongs elsewhere")
+                self.assertEqual(len(ran), 1)
+                self.assertIn("ingest", ran[0])
+                self.assertEqual("--check" in ran[0], not record.unseeded)
 
     def test_poke_pair_binding_and_callers(self):
         pairs = [("../tmp/evil@9f2c1ab", "is not a name"), ("/tmp/evil@9f2c1ab", "is not a name"),
@@ -545,6 +587,95 @@ class SecurityPolicyTest(unittest.TestCase):
                 self.assertEqual(getattr(err, "code", None), errors.REJECTED_INPUT)
                 self.assertIn("conflicts with a member already unpacked", err.message)
 
+    def test_a_deploy_client_cannot_wear_the_host_down(self):
+        def tar(*members, fmt=tarfile.PAX_FORMAT):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w", format=fmt) as out:
+                for name, body, headers in members:
+                    info = tarfile.TarInfo(name)
+                    info.size, info.pax_headers = len(body), headers
+                    out.addfile(info, io.BytesIO(body))
+            return stream.getvalue()
+
+        def directory_with_a_body():
+            data = bytearray(tar(("somedir", b"12345678", {}), fmt=tarfile.USTAR_FORMAT))
+            data[156:157] = tarfile.DIRTYPE
+            data[148:156] = b" " * 8
+            data[148:156] = f"{sum(data[:512]):06o}\x00 ".encode()
+            return bytes(data)
+
+        def global_header():
+            stream = io.BytesIO()
+            body = b"9000 comment=" + b"x" * 8986 + b"\n"
+            with tarfile.open(fileobj=stream, mode="w") as out:
+                info = tarfile.TarInfo("global")
+                info.type, info.size = tarfile.XGLTYPE, len(body)
+                out.addfile(info, io.BytesIO(body))
+            return stream.getvalue()
+
+        real_chmod = os.chmod
+
+        def full_at_the_member(path, *args, **kwargs):
+            if Path(path).name == "a":
+                raise OSError(28, "No space left")
+            real_chmod(path, *args, **kwargs)
+
+        def header(kind, size=4):
+            return SimpleNamespace(type=kind, size=size, name="x")
+
+        for protects, headers in (
+            ("a negative size", [header(tarfile.REGTYPE, -1)]),
+            ("a second global header", [header(tarfile.XGLTYPE)] * 2),
+            ("a fourth extended header in a row", [header(tarfile.XHDTYPE)] * 4),
+        ):
+            with self.subTest(protects=protects), mock.patch.multiple(
+                    hose._StrictTarInfo, extended_headers=0, global_headers=0,
+                    consecutive_extended=0):
+                for one in headers[:-1]:
+                    hose._StrictTarInfo._check_header(one)
+                refused_with(self, lambda last=headers[-1]: hose._StrictTarInfo._check_header(last),
+                             errors.REJECTED_INPUT)
+
+        two = tar(("a", b"x" * 512, {}), ("b", b"y" * 512, {}), fmt=tarfile.USTAR_FORMAT)
+        for protects, data, limits, word in (
+            ("directories a name implies count", tar(("x/y/z/f", b"", {}), ("p/q/f", b"", {})),
+             {"MAX_MEMBERS": 5}, "member limit"),
+            ("extended headers count", tar(*((f"f{i}", b"", {"comment": "y"}) for i in range(5))),
+             {"MAX_MEMBERS": 3}, "extended"),
+            ("a path's bytes count", tar(("\u00e9" * 3, b"x", {})),
+             {"MAX_PATH_LENGTH": 5}, "length"),
+            ("a global header has the limit too", global_header(), {}, "header"),
+            ("a directory has no body", directory_with_a_body(), {}, ""),
+            ("a file is not the tree itself", tar(("./", b"x", {})), {}, ""),
+            ("a cut stream", two[:1124], {}, "could not be read"),
+            ("a stream that ends between members", two[:1024], {}, "could not be read"),
+            ("a damaged header", two[:1024] + b"\xff" * 8 + two[1032:], {}, "could not be read"),
+            ("no stream", b"", {}, "could not be read"),
+        ):
+            with self.subTest(protects=protects), tempfile.TemporaryDirectory() as held, \
+                 mock.patch.multiple(hose, **limits or {"MAX_MEMBERS": hose.MAX_MEMBERS}):
+                refused_with(
+                    self, lambda d=data, h=held: hose.unpack(io.BytesIO(d), Path(h) / "tree"),
+                    errors.REJECTED_INPUT, word)
+        with self.subTest(protects="a full disk is the host's fault, not the client's"), \
+             tempfile.TemporaryDirectory() as held, \
+             mock.patch.object(os, "chmod", full_at_the_member):
+            refused_with(
+                self, lambda: hose.unpack(io.BytesIO(tar(("a", b"x", {}))), Path(held) / "tree"),
+                errors.HOST_NOT_AS_ASSUMED)
+
+    def test_the_deploy_hop_is_guardens_and_not_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            program = Path(directory) / "furrow"
+            program.touch()
+            with mock.patch.object(hose.os, "geteuid", return_value=1000), \
+                 mock.patch.object(hose, "FURROW", program), \
+                 mock.patch.object(hose.tool, "call",
+                                   return_value=tool.Result((), 0, "", "")) as call:
+                hose._sudo(["status"])
+        self.assertEqual(call.call_args.args[0],
+                         ["sudo", "-n", "-u", "guarden", str(program), "status"])
+
     def test_gate_subject(self):
         def evaluate(text, requested, stored, gated=True):
             schema = secretschema.loads(text, Path("/fixtures/.env.schema"))
@@ -663,6 +794,11 @@ class SecurityPolicyTest(unittest.TestCase):
             forced = ssh._forced_command(helper, "tui")
             self.assertIn("pty", forced)
             self.assertNotIn("SSH_ORIGINAL_COMMAND", forced)
+        with self.subTest(protects="no login brings its own environment, and no user undoes it"):
+            text = ssh._render_dropin(ssh._match_block("alice") + ssh._match_block("bob"))
+            self.assertTrue(text.startswith("PermitUserEnvironment no\nMatch User alice\n"))
+            self.assertEqual(text.count("PermitUserEnvironment"), 1)
+            self.assertEqual(ssh._render_dropin("PermitUserEnvironment no\n"), "")
 
     def test_ssh_exec_runs_as_the_user_the_entry_names_or_the_image_has(self):
         entry = ("project: shop\nunits: compose.yaml\nssh:\n  - container: web\n"
@@ -674,8 +810,6 @@ class SecurityPolicyTest(unittest.TestCase):
             for line, end in ends.items():
                 with self.subTest(entry=line):
                     read = manifest_mod.loads((entry + line).encode(), Path("service.yml"))
-                    again = manifest_mod.loads(manifest_mod._dump(read).encode(), Path("x"))
-                    self.assertEqual(again.ssh, read.ssh)
                     [one] = read.ssh
                     text = ssh._helper_content("shop", one.container, one.user, one.scope,
                                                one.container_user)

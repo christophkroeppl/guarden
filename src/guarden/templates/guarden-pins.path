@@ -13,9 +13,6 @@
 # adding one anyway would be a rate limit on an operator's `stakes pin`.
 Description=Reconcile the snapper marks when a pin or a seed changes
 
-Requires=guarden-pin-sync.service
-After=guarden-pin-sync.service
-
 [Path]
 # `PathChanged` and not `PathExists`: the seed lives in the registry, and a
 # service's first ingest is a file appearing rather than changing.

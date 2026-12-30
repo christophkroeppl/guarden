@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 from guarden import conf, errors, paths
-from guarden import manifest as manifest_mod
 
 REGISTRY_MODE = 0o640
 SOURCE_MANUAL = "manual"
@@ -119,6 +118,10 @@ def _seeds(document: Any) -> dict[str, Seed]:
     }
 
 
+def _swap(document: dict) -> dict[str, str]:
+    return {str(key): str(aside) for key, aside in (document.get("swap") or {}).items()}
+
+
 @dataclass
 class Instance:
     ref: str
@@ -128,6 +131,8 @@ class Instance:
     seed: dict[str, Seed] = field(default_factory=dict)
     source_hash: str | None = None
     ingest: str | None = None
+    swap: dict[str, str] = field(default_factory=dict)
+    unseeded: bool = False
 
     def to_document(self) -> dict[str, Any]:
         document: dict[str, Any] = {"ref": self.ref, "created": self.created}
@@ -139,6 +144,10 @@ class Instance:
             document["source_hash"] = self.source_hash
         if self.ingest:
             document["ingest"] = self.ingest
+        if self.swap:
+            document["swap"] = dict(self.swap)
+        if self.unseeded:
+            document["unseeded"] = True
         return document
 
     @classmethod
@@ -161,6 +170,8 @@ class Instance:
             seed=_seeds(document.get("seed")),
             source_hash=document.get("source_hash"),
             ingest=document.get("ingest"),
+            swap=_swap(document),
+            unseeded=bool(document.get("unseeded")),
         )
 
 
@@ -221,8 +232,8 @@ def _probe_number(value: Any) -> int | None:
     `4242.9` truncates to a pin nobody recorded, `true` is `True` and
     `int(True)` is 1, and `inf` raises **OverflowError** out of `int()` — a
     traceback out of `weedr service start` rather than the one line spec 1.2
-    promises, which is the class the string case was fixed in (measured,
-    t350: `owner_uid = inf` came back as 21 traceback lines). The bool check
+    promises, which is the class the string case was fixed in (measured:
+    `owner_uid = inf` came back as 21 traceback lines). The bool check
     comes before the int check for the same reason, and `OverflowError` is
     caught regardless: the one conversion left is a decimal string, which
     `int()` cannot overflow on, but a reader that lets that class escape is
@@ -319,7 +330,7 @@ def _owner_units(document: dict) -> dict[str, OwnerUnit]:
     `weedr service start` — a traceback where spec 1.2 promises one line.
     The ENTRIES are guarded by `OwnerUnit.from_document` and the two scalars
     by `_probe_number`; the container itself was not, and a hand edit is
-    exactly the input those guards exist for (measured, t350: the same class
+    exactly the input those guards exist for (measured: the same class
     was paid for twice on the scalar keys).
     """
     raw = document.get("owner_units")
@@ -368,7 +379,6 @@ class Registry:
     installed_by: str | None = None
     control_surface: bool = False
     app: str = ""
-    grouping: str = manifest_mod.GROUPING_DEFAULT
     deployed_sha: str | None = None
     source_hash: str | None = None
     ingest: str | None = None
@@ -390,6 +400,14 @@ class Registry:
     immutable: dict[str, str] = field(default_factory=dict)
     basicauth: bool = False
     exposure: str | None = None
+    swap: dict[str, str] = field(default_factory=dict)
+    unseeded: bool = False
+
+    def half_swapped(self, escaped_ref: str | None = None) -> bool:
+        """Whether a fork or rollback of this service, or of one instance, was cut off
+        and its volumes may be of two different times."""
+        holder = self.instances.get(escaped_ref) if escaped_ref else self
+        return bool(holder and holder.swap)
 
     def deployment(self, escaped_ref: str | None) -> Registry | Instance | None:
         """What an ingest of this ref records about itself: `ingest` names the last one
@@ -452,6 +470,8 @@ class Registry:
             document["source_hash"] = self.source_hash
         if self.ingest:
             document["ingest"] = self.ingest
+        if self.unseeded:
+            document["unseeded"] = True
         if self.owner_uid is not None:
             document["owner_uid"] = self.owner_uid
         if self.owner_gid is not None:
@@ -510,6 +530,8 @@ class Registry:
             document["basicauth"] = True
         if self.exposure:
             document["exposure"] = {"value": self.exposure}
+        if self.swap:
+            document["swap"] = dict(self.swap)
         return document
 
     @classmethod
@@ -578,6 +600,8 @@ class Registry:
             immutable=dict(document.get("immutable") or {}),
             basicauth=bool(document.get("basicauth")),
             exposure=_exposure(document.get("exposure")),
+            swap=_swap(document),
+            unseeded=bool(document.get("unseeded")),
         )
 
 
@@ -610,12 +634,12 @@ def _owner_id(document: dict, key: str) -> int | None:
     `owner_uid` is the field an operator edits BY HAND, so a quoted value
     reaches this reader as a string — and unconverted it walked into the
     renderer's `uid and uid > 0` and out of `weedr service start` as a
-    TypeError (measured, t350), a traceback instead of the one line spec 1.2
+    TypeError (measured), a traceback instead of the one line spec 1.2
     promises. Converting is what `OwnerUnit.from_document` already does for
     the per-unit table, and every OTHER scalar a hand edit can put there — a
     float (which `int()` truncates into a pin nobody recorded), a bool (which
     `int()` makes 1), `inf` (which `int()` raises **OverflowError** on, the
-    21-line traceback measured in t350 before this reader refused it) — is
+    21-line traceback measured before this reader refused it) — is
     refused through the same helper, naming the service and the field: host
     state that does not hold what guarden wrote (spec 1.2, exit 1).
     """

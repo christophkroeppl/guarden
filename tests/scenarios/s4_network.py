@@ -69,8 +69,8 @@ def app_tree(project, version, port=8080, routes=(), firewall=(), ports=True, ex
             "src/serve.sh": serve(port)}
 
 
-def shop_tree(version, **kw):
-    return app_tree("shop", version, port=8333, routes=[{"host": "web"}],
+def shop_tree(version, host="web", **kw):
+    return app_tree("shop", version, port=8333, routes=[{"host": host}],
                     firewall=["wg-peer"], **kw)
 
 
@@ -495,6 +495,15 @@ def tunnel(c):
             and cat(c, f"/var/lib/guarden/registry/{SHOP}.toml") == shop_reg,
             f"rc={rc} {ev(out, err)}")
     edge_uid = c.vm.run(["id", "-u", EDGE], timeout=30)[1].strip()
+    provider = "/etc/guarden/edge/auth-provider"
+    marker = cat(c, provider)
+    R(c, f"echo nosuchservice-production > {provider}", "the route sync fails", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "expose", "set", TUN, "loopback"], timeout=300)
+    c.check("a withdrawal that did not reach the router says so, names the repeat and fails",
+            rc == 1 and "still" in err and "roots sync" in err and "exposure loopback" not in out
+            and 'hostname: "staging.tun"' in cat(c, "/var/lib/guarden/tunnel/config.yml"),
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["tee", provider], "the route sync works again", input=marker, timeout=30)
     R(c, ["weedr", "expose", "set", TUN, "loopback"], "expose tunnel service loopback",
       timeout=300)
     roots_sync(c, "roots sync after loopback demotion")
@@ -512,6 +521,24 @@ def tunnel(c):
             and accept_gone and code_after == "404",
             f"edge_file_gone={edge_file_gone} accept_gone={accept_gone} "
             f"code={code_after} {ev(tconf_after, svc_conf)}")
+
+
+def failed_rotation(c):
+    dropin, fail_once = "/etc/systemd/user/traefik.service.d/50-s4.conf", "/tmp/s4-fail-once"
+    R(c, ["install", "-D", "-m", "0644", "/dev/stdin", dropin], "the edge's next start fails",
+      input=f"[Service]\nExecStartPre=/bin/sh -c '! rm {fail_once}'\n", timeout=30)
+    R(c, ["install", "-o", EDGE, "/dev/null", fail_once], "once", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "secret", "set", SHOP, "GUARDEN_BASICAUTH"],
+                            input="s4-third-pw\n", timeout=300)
+    entry = cat(c, f"/var/lib/guarden/edge/basicauth/{SHOP}.htpasswd").strip()
+    old_works = c.wait_for(lambda: client_code(c, "staging.web", creds=f"{SHOP}:s4-rotated-pw")
+                           == "200", timeout=90)
+    typed = client_code(c, "staging.web", creds=f"{SHOP}:s4-third-pw")
+    c.check("a rotation the edge does not start with is taken back: the old login works",
+            rc == 1 and "was not rotated" in out + err and decrypt(c, SHOP) == "s4-rotated-pw"
+            and entry == f"{SHOP}:{sha1_entry('s4-rotated-pw')}" and old_works and typed == "401",
+            f"rc={rc} old_works={old_works} typed={typed} {ev(out, err)}")
+    R(c, ["rm", "-f", dropin, fail_once], "the edge starts again", timeout=30)
 
 
 def auth(c):
@@ -551,6 +578,7 @@ def auth(c):
             bool(ok), f"new_code={seen_new.get('code')} old_code={old_code}")
     c.check("old login refused after rotation", old_code == "401",
             f"old_code={old_code}")
+    failed_rotation(c)
     R(c, ["weedr", "basicauth", "off", SHOP], "basicauth off", timeout=120)
     roots_sync(c, "roots sync after basicauth off")
     seen_off = {}
@@ -676,6 +704,15 @@ def tcp(c):
     c.check("unclaimed slot port from client refused (curl 28, firewall drops)", rc == 28,
             f"rc={rc} slotpub={slot} {ev(out, err)}")
     R(c, ["weedr", "tcp", "open", TCP, "socks", "tcp0"], "tcp claim tcp0", timeout=300)
+    provider = "/etc/guarden/edge/auth-provider"
+    R(c, f"echo nosuchservice-production > {provider}", "the route sync fails", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "tcp", "close", TCP, "socks"], timeout=300)
+    c.check("tcp close with a failing route sync closes the port and does not answer success",
+            rc == 1 and "was released" in err
+            and "dport 1080 DNAT" not in cat(c, "/etc/guarden/firewall/50-services.conf"),
+            f"rc={rc} {ev(out, err)}")
+    R(c, f"echo authelia-production > {provider}", "the route sync works again", timeout=30)
+    R(c, ["weedr", "tcp", "open", TCP, "socks", "tcp0"], "tcp claim tcp0 again", timeout=300)
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     roots_sync(c, "roots sync after tcp claim")
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{TCP}.yml")
@@ -862,6 +899,56 @@ def isolation(c):
             f"own rc={rc3} {ev(out3)} other rc={rc2} {ev(err2)}")
 
 
+def renamed_route(c):
+    login = f"{SHOP}:{decrypt(c, SHOP)}"
+
+    def answers(host):
+        return client(c, host, creds=login)[:2]
+
+    def state():
+        return reg(c, SHOP), kit.info(c, SHOP), answers("staging.web")
+
+    def refused(files, want, why, name):
+        before = state()
+        rc, out, err, _ = next_poke(c, "main", files)
+        roots_sync(c)
+        after, new_code = state(), answers("staging.shop")[0]
+        c.check(f"{name}: old record, container and host stay",
+                rc == want and why in out + err and before == after
+                and after[1][0] and after[2][0] == "200" and new_code == "404",
+                f"rc={rc} record_same={before[0] == after[0]} containers={before[1]}/{after[1]} "
+                f"old={before[2]}/{after[2]} new={new_code} {ev(out, err)}")
+
+    unbuildable = shop_tree("vunbuilt", host="shop")
+    unbuildable["Containerfile"] += "RUN false\n"
+    refused(unbuildable, 1, "podman build", "renamed route host with a failing build")
+    refused(shop_tree("vheld", host="web.example.com"), 1, f"{PROT} already holds it",
+            "route host renamed to one another service holds")
+    private = f"/etc/guarden/services/{SHOP}/overrides.toml"
+    granted = cat(c, private)
+    R(c, ["tee", "-a", private], "the old route is private", timeout=30,
+      input='\n[expose]\ntunnel = ["web"]\n')
+    refused(shop_tree("vpublic", host="shop"), 1, private,
+            "private route renamed to a public one")
+    R(c, ["tee", private], "the old route is public again", timeout=30, input=granted)
+
+    manifest = ".guarden/service.yml"
+    files = shop_tree("vrenamed")
+    files[".guarden/service.staging.yml"] = shop_tree("vrenamed", host="shop")[manifest]
+    rc, out, err, _ = next_poke(c, "main", files)
+    moved = c.wait_for(lambda: "version=vrenamed" in answers("staging.shop")[1]
+                       and answers("staging.web")[0] == "404", timeout=90)
+    c.check("poke that renames the route host deploys: new host serves it, old host 404",
+            rc == 0 and moved, f"rc={rc} new={answers('staging.shop')} "
+            f"old={answers('staging.web')} {ev(out, err)}")
+    rc, out, err, _ = next_poke(c, "main", shop_tree("vback"))
+    back = c.wait_for(lambda: "version=vback" in answers("staging.web")[1]
+                      and answers("staging.shop")[0] == "404", timeout=90)
+    c.check("rename back by dropping the track's own manifest deploys",
+            rc == 0 and back, f"rc={rc} new={answers('staging.web')} "
+            f"old={answers('staging.shop')} {ev(out, err)}")
+
+
 def broken(c):
     conf = "/etc/guarden/firewall/50-services.conf"
     rc, out, err, _ = next_poke(c, "main", shop_tree("vfinal"))
@@ -979,6 +1066,7 @@ STEPS = [
     ("4.6 port grant survives concurrent deploy", port_grant),
     ("4.7 firewall rule dedupe by name", firewall),
     ("4.8 container and service isolation probes", isolation),
-    ("4.9 broken manifest never installed", broken),
-    ("4.10 reboot keeps forwarding and ssh", reboot),
+    ("4.9 renamed route host", renamed_route),
+    ("4.10 broken manifest never installed", broken),
+    ("4.11 reboot keeps forwarding and ssh", reboot),
 ]

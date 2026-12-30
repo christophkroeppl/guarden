@@ -89,7 +89,7 @@ SERVICE = (
     ("add", "create or reconcile a service from another service's tree"),
     ("create", "manually create a new service from a template"),
     ("remove", "remove a service, or one instance of one; alias: rm"),
-    ("purge", "delete a service's volumes; the only path in guarden that destroys data"),
+    ("purge", "delete a service and its volumes; the only path in guarden that destroys data"),
     ("gate", "evaluate the credential gate; change nothing else, and take no /<ref>"),
     ("start", "start a service or one instance; re-evaluates the gate"),
     ("stop", "stop a service or one instance"),
@@ -317,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for verb, help_text in (
         ("remove", "a whole service, or one instance with /<ref>"),
-        ("purge", "the service whose volumes are destroyed"),
+        ("purge", "the service that is destroyed, volumes included"),
         ("gate", "the service whose credential gate is evaluated"),
         ("start", "the service, or one instance"),
         ("stop", "the service, or one instance"),
@@ -617,25 +617,40 @@ def _emit(outcome: service.Outcome, verb: str) -> int:
     return 0
 
 
+def _create_seeded(resolved, source, config, now: str) -> service.Outcome:
+    outcome = service.create(resolved, source, config, now)
+    if outcome.fresh_volumes:
+        try:
+            outcome.notes += lineage.seed_new(resolved, now)
+        except errors.GuardenError as exc:
+            raise errors.GuardenError(
+                f"{exc.message}; {resolved.name} was created and not seeded, so it does not "
+                f"start until a deploy seeds it",
+                exc.code,
+            ) from exc
+    return outcome
+
+
 def _create(args, allow_default: bool, verb: str) -> int:
     config = config_mod.load()
     source = service.parse_from(args.source, verb)
     resolved = names.resolve(args.name, list(config.tracks), allow_default)
     now = _now()
     check = bool(getattr(args, "check", False))
-    outcome = service.create(resolved, source, config, now, check=check)
+    if not check:
+        lineage.take_back(resolved)
     if check:
-        return _checked(outcome)
-    if outcome.fresh_instance:
-        outcome.notes += lineage.seed_instance(resolved, now)
+        return _checked(service.create(resolved, source, config, now, check=True))
+    outcome = _create_seeded(resolved, source, config, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause}); "
-        f"the service was written but the host is not reporting success",
+        f"{resolved.name}: the service was written, but the route and /etc/hosts sync did "
+        f"not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return _emit(outcome, "created" if not outcome.converged else "converged")
@@ -1042,13 +1057,22 @@ def _create_guided_root(args) -> int:
         )
         for env in envs
     ]
+    forking = [entry.name for entry in resolved if entry.track.fork_from]
+    if forking and _caller_is_narrowed():
+        raise errors.GuardenError(
+            f"the {sudoers.GUARDEN_USER} account may not create {', '.join(forking)} from a tree: "
+            f"its track forks another service's data, and a fork is root's; run this as root",
+            errors.REJECTED_INPUT,
+        )
     service.refuse_existing([entry.name for entry in resolved])
     now = _now()
     stage = creator.stage_tree(tree)
     try:
         source = service.Source(kind="tree", tree=stage)
         for entry in resolved:
-            outcome = service.create(entry, source, config, now)
+            outcome = _create_seeded(entry, source, config, now)
+            for note in outcome.notes:
+                sys.stdout.write(f"{note}\n")
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
 
@@ -1131,14 +1155,19 @@ def _choose_template() -> str | None:
 def _remove(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    for line in service.remove(resolved, config, _now()):
+    lineage.take_back(resolved)
+    return _removed(resolved, config, service.remove(resolved, config, _now()))
+
+
+def _removed(resolved, config, lines: list[str]) -> int:
+    for line in lines:
         sys.stdout.write(f"{line}\n")
     firewall.print_diff(firewall.install(config))
     cause = _sync_routes()
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name} is removed, but the route and /etc/hosts sync did not converge",
     ):
         return 1
     return 0
@@ -1151,8 +1180,7 @@ def _purge_record(resolved):
             f"{resolved.name} has no registry entry, so there is nothing to destroy",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    if resolved.track.gated:
-        service._gated_refusal(resolved.name, resolved.track.name)
+    service.refuse_removal(resolved, record)
     volumes.refuse_planted(resolved.name, record)
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1166,7 +1194,10 @@ def _purge_record(resolved):
 
 def _purge_shown(resolved) -> tuple[frozenset, tuple]:
     record = _purge_record(resolved)
-    sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
+    sys.stdout.write(
+        f"about to destroy every volume of {resolved.name}, its user, its home, its "
+        f"credentials and its pins:\n"
+    )
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
         sys.stdout.write(f"  {volume.kind} {volume.name} {where}\n")
@@ -1182,7 +1213,7 @@ def _purge_shown(resolved) -> tuple[frozenset, tuple]:
     return shown, tuple(asides)
 
 
-def _purge_volumes(resolved, shown) -> None:
+def _purge_service(resolved, shown) -> list[str]:
     record = _purge_record(resolved)
     asides = volumes.replaced(resolved.name, record)
     current = frozenset((volume.kind, volume.name) for volume in record.volume_list())
@@ -1192,13 +1223,7 @@ def _purge_volumes(resolved, shown) -> None:
             f"destroyed; run the purge again",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    owner = units.owner_of(record)
-    for volume in record.volume_list():
-        if volume.kind == volumes.SUBVOLUME:
-            volumes.delete_config(resolved.name, volume.name, owner)
-        servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
-    for aside in asides:
-        volumes.destroy(aside, owner)
+    return service.purge(resolved, record, asides)
 
 
 def _purge(args) -> int:
@@ -1209,6 +1234,9 @@ def _purge(args) -> int:
             f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
             f"the service's data, so purging one would destroy it"
         )
+    if registry.load(resolved.name) is None:
+        _removed(resolved, config, [])
+    lineage.take_back(resolved)
     shown = _purge_shown(resolved)
     try:
         answer = input(f"type {resolved.name} to destroy every volume of it: ")
@@ -1225,9 +1253,8 @@ def _purge(args) -> int:
             errors.REJECTED_INPUT,
         )
     with conf.lock(f"record-{resolved.name}"):
-        _purge_volumes(resolved, shown)
-    sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
-    return 0
+        lines = _purge_service(resolved, shown)
+    return _removed(resolved, config, lines)
 
 
 def _list(args) -> int:
@@ -1316,7 +1343,16 @@ def _gate(args) -> int:
 
 def _start_verdict(resolved, record, now: str) -> gate.Verdict:
     """The gate's answer for a start, asked again once a missing URL is composed: the
-    record and the planted password are all that takes."""
+    record and the planted password are all that takes.
+
+    Every blob the units ask for goes into the service's podman store first, so the
+    containers of this start are created with the values the gate has judged, however a
+    blob got there. A blob no unit asks for cannot stop the start.
+    """
+    for key in gate.unit_requests(resolved.name):
+        with conf.lock("creds"):
+            credentials.store(resolved.name, key)
+
     def ask() -> gate.Verdict:
         return gate.evaluate(
             resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
@@ -1336,7 +1372,9 @@ def _start(args) -> int:
     credential and ran this starts the service with no second push (spec 6.6)."""
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -1442,8 +1480,10 @@ def _restart(args) -> int:
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -2009,14 +2049,11 @@ def _tcp_close(args) -> int:
     if rc == 0:
         firewall.print_diff(firewall.install(config_mod.load()))
         cause = _sync_routes()
-        if cause != ROUTE_SYNC_OK:
-            sys.stderr.write(
-                errors.warn(
-                    f"{args.name} {args.label}: the TCP claim was released but the route and "
-                    f"/etc/hosts sync did not converge ({cause})"
-                )
-                + "\n"
-            )
+        if _route_sync_failed(
+            cause,
+            f"{args.name} {args.label}: the TCP claim was released but the route and "
+            f"/etc/hosts sync did not converge",
+        ):
             return 1
     return rc
 
@@ -2033,27 +2070,24 @@ def _snapshot(args) -> int:
             "every service, so naming one of them would be a service the caller has to "
             "believe was excluded"
         )
-    failed = False
     if args.all:
-        lines, failed = lineage.snapshot_all(now)
-    else:
-        if not args.name:
+        services = registry.names()
+    elif args.name:
+        resolved = names.resolve(
+            args.name, list(config_mod.load().tracks), allow_default=False
+        )
+        if registry.load(resolved.name) is None:
             raise errors.GuardenError(
-                "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
-                "`--all` and a script that means one service should name it"
+                f"{resolved.name} has no registry entry, so there is nothing to snapshot",
+                errors.HOST_NOT_AS_ASSUMED,
             )
-        config = config_mod.load()
-        resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-        with conf.lock(f"record-{resolved.name}"):
-            record = registry.load(resolved.name)
-            if record is None:
-                raise errors.GuardenError(
-                    f"{resolved.name} has no registry entry, so there is nothing to snapshot",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            lines = lineage.snapshot(record, now)
-            with conf.lock("registry"):
-                registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+        services = [resolved.name]
+    else:
+        raise errors.GuardenError(
+            "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
+            "`--all` and a script that means one service should name it"
+        )
+    lines, failed = lineage.snapshot_services(services, now)
     for line in lines:
         sys.stdout.write(f"{line}\n")
     return 1 if failed else 0
@@ -2062,9 +2096,7 @@ def _snapshot(args) -> int:
 def _fork(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    if resolved.ref:
-        source = lineage.Source(service=resolved.name)
-    elif args.from_service:
+    if args.from_service:
         source = lineage.parse_source(args.from_service)
     else:
         source = lineage.lineage_of(resolved)
@@ -2074,7 +2106,8 @@ def _fork(args) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name}: the route and /etc/hosts sync did not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2096,7 +2129,8 @@ def _rollback(args) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name}: the route and /etc/hosts sync did not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2120,9 +2154,10 @@ def _mutable(args) -> int:
 
 
 def _pin_sync(args) -> int:
-    for line in reconcile.run():
+    lines, failed = reconcile.run()
+    for line in lines:
         sys.stdout.write(f"{line}\n")
-    return 0
+    return 1 if failed else 0
 
 
 
@@ -2308,7 +2343,7 @@ def _install_module(module: modules.Module, config) -> int:
             found[entry.name] = edgeconf.of_source(source, entry.name)
             modules.check_entrypoints(module, entry.name, found[entry.name])
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
-        outcome = service.create(
+        outcome = _create_seeded(
             resolved,
             service.Source(kind="module", module=module.name, service=entry.name),
             config,
@@ -2342,7 +2377,8 @@ def _install_module(module: modules.Module, config) -> int:
     if _route_sync_failed(
         cause,
         f"the module {module.name} is recorded but the route and /etc/hosts sync did "
-        f"not converge ({cause})",
+        f"not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2519,11 +2555,41 @@ ROUTE_SYNC_ROOTS_FAILED = "roots_failed"
 ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
 
 
-def _route_sync_failed(cause: str, warning: str) -> bool:
-    if cause != ROUTE_SYNC_HOSTS_FAILED:
+ROUTE_SYNC_REPEAT = {
+    ROUTE_SYNC_ROOTS_FAILED: (
+        "the edge and the tunnel still carry the routes they had before; when the cause above "
+        "is gone, `runuser -u guarden -- roots sync` repeats the sync"
+    ),
+    ROUTE_SYNC_HOSTS_FAILED: (
+        "/etc/hosts is behind the routes; when the cause above is gone, `weedr hosts sync` "
+        "repeats the sync"
+    ),
+}
+
+
+def _route_sync_failed(cause: str, what: str, tolerated: str = ROUTE_SYNC_OK) -> bool:
+    """Whether a verb must answer 1 because the routes on the host are not what it asked for.
+
+    A verb that may take a route away tolerates nothing: a route that is still up is
+    access its caller believes is gone. A verb that only prepares or adds one tolerates
+    `roots_failed`, which `_sync_routes` has warned about. For an ingest that also keeps
+    the deploy going: it runs between the stop and the start, and `furrow` syncs the
+    routes after the start and fails there.
+    """
+    if cause in (ROUTE_SYNC_OK, tolerated):
         return False
-    sys.stderr.write(errors.warn(warning) + "\n")
+    sys.stderr.write(errors.warn(f"{what} ({cause}): {ROUTE_SYNC_REPEAT[cause]}") + "\n")
     return True
+
+
+def _serves_routes() -> bool:
+    for name in config_mod.load().modules:
+        try:
+            if modules.read(name).edge() is not None:
+                return True
+        except errors.GuardenError:
+            return True
+    return False
 
 
 STUB_RESOLVER = "127.0.0.53"
@@ -2814,10 +2880,16 @@ def _sync_hosts_locked() -> None:
 
 
 def _sync_routes() -> str:
-    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync."""
+    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync.
+
+    `roots` refuses a host without an edge. That host serves no route, so there is none to
+    add or to take away.
+    """
     result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "roots"), "sync"),
                        cwd="/tmp")
     if not result.ok:
+        if not _serves_routes():
+            return ROUTE_SYNC_OK
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
@@ -2912,6 +2984,7 @@ def _module_remove(args) -> int:
     for entry in removed:
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
         try:
+            lineage.take_back(resolved)
             for line in service.remove(resolved, config, now):
                 sys.stdout.write(f"{line}\n")
             if resolved.track.gated:
@@ -2940,7 +3013,7 @@ def _module_remove(args) -> int:
     if _route_sync_failed(
         cause,
         f"the module {module.name} is removed but the route and /etc/hosts sync did "
-        f"not converge ({cause})",
+        f"not converge",
     ):
         return 1
     sys.stdout.write(f"removed the module {module.name}\n")
@@ -3121,7 +3194,7 @@ def _expose_set(args) -> int:
     if _route_sync_failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-        f"did not converge ({cause})",
+        f"did not converge",
     ):
         return 1
     sys.stdout.write(f"{record.service} exposure {args.value}\n")
@@ -3133,16 +3206,17 @@ def _expose_set(args) -> int:
 def _expose_unset(args) -> int:
     config = config_mod.load()
     record, track = _exposure_record(config, args.name)
-    if record.exposure is None:
-        sys.stdout.write(f"{record.service} is already at its default exposure\n")
-        return 0
-    cause = _write_exposure(config, record, track, None)
+    already = record.exposure is None
+    cause = _sync_routes() if already else _write_exposure(config, record, track, None)
     if _route_sync_failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-        f"did not converge ({cause})",
+        f"did not converge",
     ):
         return 1
+    if already:
+        sys.stdout.write(f"{record.service} is already at its default exposure\n")
+        return 0
     sys.stdout.write(f"{record.service} exposure default\n")
     return 0
 
@@ -3242,16 +3316,16 @@ def _basicauth_set(args, required: bool) -> int:
             granted.basicauth_required = required
             overrides.save(record.service, granted, (0, users.group_id(PROGRAM_GROUP)))
 
-    if already:
-        sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
-        return 0
     cause = _sync_routes()
     if _route_sync_failed(
         cause,
         f"{record.service}: basic-auth middleware setting is in {path}, but the route "
-        f"and /etc/hosts sync did not converge ({cause})",
+        f"and /etc/hosts sync did not converge",
     ):
         return 1
+    if already:
+        sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
+        return 0
     sys.stdout.write(
         f"{record.service} basic-auth middleware {posture}; the setting is in {path}, and the "
         f"edge has been asked to re-sync\n"

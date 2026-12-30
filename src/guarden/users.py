@@ -47,8 +47,7 @@ class Identity:
 
 
 def passwd_entries() -> dict[str, tuple[int, int]]:
-    """`name:uid:gid` from /etc/passwd. A file read, not a tool call, so it
-    costs nothing in the call log and cannot be a stale process's idea."""
+    """`name:uid:gid` from /etc/passwd. A file read, not a tool call."""
     entries: dict[str, tuple[int, int]] = {}
     for line in _read(paths.PREFIX / "etc" / "passwd"):
         parts = line.split(":")

@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import io
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -125,6 +126,26 @@ class QueueTest(Host):
         self.assertEqual(furrow._entries_fresh()[0]["state"], furrow.BUILDING)
         furrow._write({**claimed, "pid_began": claimed["pid_began"] - 1})
         self.assertEqual(furrow._entries_fresh()[0]["state"], furrow.QUEUED)
+
+    def test_a_waiting_deploy_reads_no_request_that_another_one_takes_away(self) -> None:
+        read, finishing = furrow._read, []
+
+        def read_while_it_finishes(name):
+            done = {**read(name), "outcome": 0}
+            finishing.append(threading.Thread(target=furrow._retire, args=(done,)))
+            finishing[-1].start()
+            finishing[-1].join(timeout=0.2)
+            return read(name)
+
+        for look, seen, after in (
+            (furrow._busy, True, False),
+            (lambda: furrow._settled(f"{NAME}-one@1"), None, 0),
+        ):
+            self.put(NAME, "one")
+            with mock.patch.object(furrow, "_read", side_effect=read_while_it_finishes):
+                self.assertEqual(look(), seen)
+            finishing[-1].join()
+            self.assertEqual(look(), after)
 
     def drop(self, states: list[str | None]) -> tuple[int | None, str]:
         """Drop the ref while its request goes through `states`, one for each look."""

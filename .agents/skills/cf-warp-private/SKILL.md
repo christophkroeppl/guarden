@@ -50,5 +50,5 @@ flowchart LR
 - DNAT and accepts: [`firewall.py`](../../../src/guarden/firewall.py)
 - Settings: [`config.py`](../../../src/guarden/config.py), [`guarden.toml`](../../../src/guarden/templates/guarden.toml)
 - Units: [`cloudflared`](../../../modules/cloudflared/cloudflared-production/.guarden/quadlet/), [`traefik.container`](../../../modules/gate-traefik/traefik-production/.guarden/quadlet/traefik.container)
-- Tests: [`test_hosts_fence.py`](../../../tests/test_hosts_fence.py), [`t463`](../../../tests/t463-tunnel-resolver.sh), [`t464`](../../../tests/t464-tunnel-restart.sh), [`t465`](../../../tests/t465-test-guarden-warp.sh), [`tunnel_dns_probe.py`](../../../tests/tunnel_dns_probe.py), [`warp-e2e`](../../../tools/warp-e2e)
+- Tests: [`hosts_fence.py`](../../../tests/units/hosts_fence.py), [`edge_render.py`](../../../tests/units/edge_render.py), [`s4_network.py`](../../../tests/scenarios/s4_network.py) (step `tunnel`), [`warp-e2e`](../../../tools/warp-e2e)
 - Cloudflare: [private hostname](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/private-net/cloudflared/connect-private-hostname/), [routes](https://developers.cloudflare.com/cloudflare-one/networks/routes/add-routes/), [get started](https://developers.cloudflare.com/tunnel/get-started/)

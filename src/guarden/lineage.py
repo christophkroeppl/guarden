@@ -26,17 +26,15 @@ and `weedr service fork --from <service>@<time>` both take a time, because a
 service with several state volumes has a *different* number in each
 configuration and no single number names the whole set.
 
-**A fork pins the source for the duration by creating its pin file** — not by
-taking a lock and not with a counter. The reconciler therefore cannot unmark the
-source underneath the clone and snapper's cleanup cannot run against it, and the
-pin is released on every path out of the verb, so a failed clone leaves nothing
-pinned forever.
+**A fork pins nothing while it runs.** Each clone is made under the `snapshots` lock,
+which snapper's cleanup takes too, and a snapshot that went before its clone was made
+fails the fork with nothing changed. Afterwards the recorded seed is what protects it.
 
 **A failed fork restores what it moved and starts the target.** A service left
 holding half its old volumes and half its new ones is worse than a failed fork.
 The new volumes are therefore finished in a directory no service reaches, before
 the units stop, and the exchange itself is a set of renames that is taken back
-on any error.
+on any error, and by the next command when the run was killed.
 """
 
 from __future__ import annotations
@@ -53,7 +51,6 @@ from guarden import (
     errors,
     names,
     paths,
-    pins,
     registry,
     service,
     servicetree,
@@ -73,10 +70,9 @@ class Plan:
     """One target state volume, where its source snapshot is, and whether it has one."""
 
     volume: str
-    config: str
+    source_service: str
     available: bool
     number: int | None = None
-    source_service: str = ""
 
 
 def _stamp(now: str) -> str:
@@ -100,58 +96,73 @@ def _save(record) -> None:
         registry.save(record, users.root_owner())
 
 
-def snapshot(record, now: str, into: list[str] | None = None) -> list[str]:
+def snapshot(record, now: str, lines: list[str]) -> None:
     """One **routine** snapshot per state volume, taken while the service runs.
 
     It does not stop the service: a btrfs subvolume snapshot is atomic, so each volume
     is consistent as of that instant and the service's engine recovers from the clone.
-    The `snapshots` lock is held for each, because snapper finds the volume by its path
+    Every volume is tried before the failures are raised as one: a volume is not kept
+    from its snapshot by another one's fault.
+    """
+    _refuse_half_swapped(record)
+    state = _state(record)
+    if not state:
+        lines.append(f"skipped {record.service}: no state volume")
+    failed = []
+    for volume in state:
+        try:
+            lines.append(_snapshot_volume(record, volume, now))
+        except (errors.GuardenError, OSError) as exc:
+            failed.append(errors.oneline(str(exc)))
+    for volume in _bulk(record):
+        lines.append(f"skipped the bulk volume {volume.name} of {record.service}")
+    if failed:
+        raise errors.GuardenError("; ".join(failed), errors.HOST_NOT_AS_ASSUMED)
+
+
+def _snapshot_volume(record, volume: registry.Volume, now: str) -> str:
+    """The `snapshots` lock is held, because snapper finds the volume by its path
     and the path is held in place meanwhile. A volume a purge removed is skipped; one
     that is missing while its configuration stays is an error. A routine snapshot is
     never marked, and the number it produced is recorded so an operator can ask
     `weedr service list --json` what the newest one is.
     """
-    lines: list[str] = [] if into is None else into
-    state = _state(record)
-    if not state:
-        lines.append(f"skipped {record.service}: no state volume")
-    for volume in state:
-        config = volume.config or paths.snapper_config(record.service, volume.name)
-        if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
-            if snapper.configuration_exists(config):
-                raise errors.GuardenError(
-                    f"{record.service}:{volume.name} has the snapper configuration {config} and "
-                    f"no volume, so nothing was snapshotted",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            lines.append(f"skipped the state volume {volume.name} of {record.service}: purged")
-            continue
-        with volumes.holding_volume(record.service, volume.name):
-            snapper.create(config, f"guarden routine {now}", ROUTINE)
-            number = snapper.newest_number(config, _present(record.service, volume.name))
-        if number is None:
+    config = volume.config or paths.snapper_config(record.service, volume.name)
+    if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
+        if snapper.configuration_exists(config):
             raise errors.GuardenError(
-                f"snapper took a snapshot of {config} and will not list it, so the number "
-                f"recorded for {record.service}:{volume.name} would be a guess",
+                f"{record.service}:{volume.name} has the snapper configuration {config} and "
+                f"no volume, so it was not snapshotted",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        record.volumes[volume.name].snapshots = number
-        lines.append(f"snapshotted {ids.format_id(record.service, volume.name, number)}")
-    for volume in _bulk(record):
-        lines.append(f"skipped the bulk volume {volume.name} of {record.service}")
-    return lines
+        return f"skipped the state volume {volume.name} of {record.service}: purged"
+    with volumes.holding_volume(record.service, volume.name):
+        snapper.create(config, f"guarden routine {now}", ROUTINE)
+        number = snapper.newest_number(config, _present(record.service, volume.name))
+    if number is None:
+        raise errors.GuardenError(
+            f"snapper took a snapshot of {config} and will not list it, so the number "
+            f"recorded for {record.service}:{volume.name} would be a guess",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    volume.snapshots = number
+    return f"snapshotted {ids.format_id(record.service, volume.name, number)}"
 
 
-def snapshot_all(now: str) -> tuple[list[str], bool]:
-    """Every service with a state volume, in name order, and what it skipped.
+def _refuse_half_swapped(record) -> None:
+    if record.half_swapped():
+        raise errors.GuardenError(
+            f"a fork or rollback of {record.service} was cut off, so its volumes may be of "
+            f"two different times; `weedr service start {record.service}` takes it back",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
 
-    One command for the whole host, because the nightly timer is **one timer**
-    (spec 6.9): a per-service timer is a unit to install, a timer to re-arm and
-    something to forget to remove.
-    """
+
+def snapshot_services(services: list[str], now: str) -> tuple[list[str], bool]:
+    """A routine snapshot of each service, what it skipped, and whether one failed."""
     lines: list[str] = []
     failed = False
-    for name in registry.names():
+    for name in services:
         try:
             with conf.lock(f"record-{name}"):
                 record = registry.load(name)
@@ -228,58 +239,81 @@ def lineage_of(resolved) -> Source:
 
 
 
+class _Units:
+    """The units of the service or instance a fork or rollback works on."""
+
+    def __init__(self, resolved) -> None:
+        self._resolved = resolved
+        self._was_running: list[str] | None = None
+        self._linked: list[str] = []
+        self.said = ""
+
+    def stop(self) -> None:
+        """Stop them, for a boot too: what comes next may be cut off."""
+        name, ref = self._resolved.name, self._resolved.escaped_ref
+        self._linked = service.linked_units(name, ref)
+        self._was_running = service.running_units(name, ref)
+        service.stop_units(name, ref)
+        service.autostart(name, ref, [])
+
+    def start_again(self) -> None:
+        """Start what ran when it was stopped, and nothing that did not."""
+        if self._was_running is None:
+            return
+        name, ref = self._resolved.name, self._resolved.escaped_ref
+        label = _label(self._resolved)
+        command = f"start it with `weedr service start {label}`"
+        try:
+            service.autostart(name, ref, self._linked)
+            if not self._was_running:
+                self.said = f"{label} was stopped before and stays stopped; {command}"
+                return
+            service.start_units(name, ref, only=self._was_running)
+        except (errors.GuardenError, OSError) as exc:
+            raise errors.GuardenError(
+                f"{label} does not run as it did: {errors.oneline(str(exc))}; {command}",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from exc
+        self.said = f"started {label} again"
+        idle = sorted(set(self._linked) - set(self._was_running))
+        if idle:
+            self.said += f", without {', '.join(idle)}, which did not run before; {command}"
+
+
+def _label(resolved) -> str:
+    return f"{resolved.name}/{resolved.ref}" if resolved.ref else resolved.name
+
+
 @contextmanager
-def _acting(resolved, *sources: str) -> Iterator[Callable[[], None]]:
-    """The locks one fork or rollback holds, and the call that stops the units.
+def _acting(resolved, *sources: str) -> Iterator[_Units]:
+    """The locks one fork or rollback holds, and the units it may stop.
 
-    A block that fails after it stopped them has them started again, once the records
-    are free: a start probes images and writes the record itself. Only the units
-    that were running when they were stopped are started again — a service that
-    was stopped before the fork stays stopped, and unlinked. This never starts
-    units on volumes of two different instants; a reboot or a later deploy still would.
+    The units that ran are started again once the records are free, whether the block
+    succeeded or not: a start probes images and writes the record itself. They stay
+    stopped, for a boot too, when the exchange could not be taken back.
     """
-    stopped = False
-    was_running: list[str] = []
-
-    def stop() -> None:
-        nonlocal stopped, was_running
-        was_running = service.running_units(resolved.name, resolved.escaped_ref)
-        stopped = True
-        service.stop_units(resolved.name, resolved.escaped_ref)
-
+    take_back(resolved)
+    held = _Units(resolved)
     with conf.lock(resolved.deploy_lock):
         try:
             with _records(resolved.name, *sources):
-                yield stop
-        except BaseException as failure:
-            if stopped and not _is_mixed(failure):
-                _start_again(resolved, was_running)
+                yield held
+        except BaseException:
+            if not service.half_swapped(resolved.name, resolved.escaped_ref):
+                try:
+                    held.start_again()
+                except errors.GuardenError as exc:
+                    sys.stderr.write(errors.warn(exc.message) + "\n")
             raise
-
-
-class _Mixed(errors.GuardenError):
-    """An exchange that could not be taken back, so old and new volumes are live together."""
-
-
-def _is_mixed(failure: BaseException | None) -> bool:
-    while failure is not None and not isinstance(failure, _Mixed):
-        failure = failure.__context__
-    return failure is not None
+        held.start_again()
 
 
 def _records(*services: str):
     return conf.lock(*(f"record-{name}" for name in sorted(set(services))))
 
 
-def _start_again(resolved, was_running: list[str]) -> None:
-    try:
-        service.start_units(resolved.name, resolved.escaped_ref, only=was_running)
-    except errors.GuardenError as exc:
-        sys.stderr.write(errors.warn(f"the units were not started again: {exc}") + "\n")
-
-
 def fork(resolved, source: Source, now: str) -> list[str]:
-    with _acting(resolved, source.service) as stop:
+    with _acting(resolved, source.service) as held:
         target = _target_of(resolved)
         state = _state(target)
         if not state:
@@ -288,18 +322,14 @@ def fork(resolved, source: Source, now: str) -> list[str]:
                 f"bulk volume is created empty and is never a fork source"
             )
         plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
-        wanted = _ids(plan)
-        created: list[ids.SnapshotId] = []
-        try:
-            for item in wanted:
-                with volumes.holding_volume(item.service, item.volume):
-                    if pins.write_new(item, f"held for a fork of {resolved.name}"):
-                        created.append(item)
-            warnings = _swap(resolved, target, plan, now, stop, fork=True)
-        finally:
-            for item in created:
-                pins.remove(item)
-    return [f"forked {resolved.name} from {source.service}", *warnings, *_swap_lines(plan)]
+        warnings = _swap(resolved, target, plan, now, held.stop, fork=True)
+        _end_waiting(target, resolved.escaped_ref)
+    return [
+        f"forked {_label(resolved)} from {source.service}",
+        *warnings,
+        *_swap_lines(plan),
+        held.said,
+    ]
 
 
 def _target_of(resolved):
@@ -346,26 +376,29 @@ def _plan(
             f"the fork source {source.service} has no registry entry",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    _refuse_half_swapped(source_record)
+    service.refuse_unseeded(source_record)
     available = {volume.name for volume in _state(source_record)}
     moment = source.when or _moment()
     plan: list[Plan] = []
     for volume in state:
         config = paths.snapper_config(source.service, volume.name)
         entry = Plan(
-            volume=volume.name, config=config, available=volume.name in available
+            volume=volume.name, source_service=source.service, available=volume.name in available
         )
         if not entry.available:
             plan.append(entry)
             continue
-        entry.source_service = source.service
         recorded = seed.get(volume.name)
-        present = _present(source.service, volume.name)
         with volumes.holding_volume(source.service, volume.name):
             if source.when is not None:
-                entry.number = snapper.newest_at_or_before(config, moment, present)
+                entry.number = snapper.newest_at_or_before(
+                    config, moment, _present(source.service, volume.name)
+                )
             else:
                 entry.number = _newest_or_take(
-                    config, recorded, source.service, volume.name, now, present
+                    config, recorded, source.service, volume.name, now,
+                    volumes.taken_of_live(source.service, volume.name),
                 )
         plan.append(entry)
     return plan
@@ -389,6 +422,9 @@ def _newest_or_take(
     The comparison is only made against a seed of the **same** source and volume:
     a recorded seed names a snapshot in somebody else's configuration, and its
     number there says nothing about how fresh this one is.
+
+    `present` leaves out what was taken before the source was last forked or rolled
+    back: that is the data the source was made to give up.
     """
     newest = snapper.newest_number(config, present)
     stale = (
@@ -402,14 +438,6 @@ def _newest_or_take(
     return snapper.newest_number(config, present)
 
 
-def _ids(plan: list[Plan]) -> list[ids.SnapshotId]:
-    return [
-        ids.SnapshotId(entry.source_service, entry.volume, entry.number)
-        for entry in plan
-        if entry.number
-    ]
-
-
 def _validate(plan: list[Plan], name: str) -> None:
     """The refusal that changes nothing, naming every volume without a snapshot."""
     missing = [entry.volume for entry in plan if not entry.number]
@@ -420,7 +448,7 @@ def _validate(plan: list[Plan], name: str) -> None:
         + (
             ""
             if entry.available
-            else f" (not declared by {entry.config.rsplit('-', 1)[0]!r})"
+            else f" (not declared by {entry.source_service!r})"
         )
         for entry in plan
         if not entry.number
@@ -440,6 +468,14 @@ def _seeded(target, escaped: str | None):
     return target.instances[escaped] if escaped else target
 
 
+def _end_waiting(target, escaped: str | None) -> None:
+    """The creation's seeding is settled, so its units may start and no deploy seeds again."""
+    holder = _seeded(target, escaped)
+    if holder.unseeded:
+        holder.unseeded = False
+        _save(target)
+
+
 def _swap(
     resolved,
     target,
@@ -454,13 +490,14 @@ def _swap(
     belongs to the data that is gone. A rollback leaves them: they are the same
     service's, and a time does not select a state of them.
 
-    With no `stop` the volumes are a new instance's: no unit names them yet, and what
+    With no `stop` the volumes are new: no unit has run on them, and what
     they held is dropped rather than kept beside them. The units are stopped **before**
     a subvolume is renamed, because a running container writing into a subvolume that is
     being moved is a data problem and not a cosmetic one.
 
-    The seed is saved before the exchange and put back if it fails, so a record that
-    cannot be written changes nothing.
+    What the exchange is about to do is in the record before the first rename, and leaves
+    it with the last: a run that is killed between the two is taken back by the next
+    start, deploy, fork or rollback, and until then nothing starts the units.
     """
     _validate(plan, resolved.name)
     escaped = resolved.escaped_ref
@@ -483,60 +520,177 @@ def _swap(
         if stop is not None:
             stop()
         holder = _seeded(target, escaped)
-        before = holder.seed
-        replaced = None
-        if fork:
-            holder.seed = _seed_of(plan)
-            _save(target)
+        holder.swap = {
+            key: _free_aside(path, _stamp(now)) if servicetree.is_directory(path) else ""
+            for key, path in live.items()
+        }
+        asides = [live[key].with_name(aside) for key, aside in holder.swap.items() if aside]
+        _save(target)
+        begun = done = False
         try:
-            with volumes.holding(owner, *parents):
-                _refuse_planted(resolved, target)
-                replaced = _exchange(
-                    [(shop / key, path) for key, path in live.items()], _stamp(now)
-                )
-        except BaseException:
-            if fork and replaced is None:
-                holder.seed = before
-                _save(target)
+            try:
+                with volumes.holding(owner, *parents):
+                    _refuse_planted(resolved, target)
+                    _refuse_taken(asides)
+                    begun = True
+                    _exchange(shop, live, holder.swap)
+                    done = True
+            finally:
+                if done:
+                    _settle(target, holder, _seed_of(plan) if fork else holder.seed)
+        except BaseException as failure:
+            if holder.swap:
+                try:
+                    if begun:
+                        _move_back(resolved, target, shop)
+                    _settle(target, holder, holder.seed)
+                except (errors.GuardenError, OSError) as exc:
+                    raise errors.GuardenError(
+                        f"{failure}; and it could not be taken back: "
+                        f"{errors.oneline(str(exc))}; {_label(resolved)} stays stopped until "
+                        f"`weedr service start {_label(resolved)}` takes it back",
+                        errors.HOST_NOT_AS_ASSUMED,
+                    ) from failure
             raise
     if stop is None:
-        for aside in replaced:
+        for aside in asides:
             volumes.discard(aside)
     return warnings
 
 
-def _exchange(pairs: list[tuple[Path, Path]], stamp: str) -> list[Path]:
+def _refuse_taken(asides: list[Path]) -> None:
+    for aside in asides:
+        if aside.name in servicetree.names(aside.parent):
+            raise errors.GuardenError(
+                f"{aside} is in the way, so nothing was moved", errors.HOST_NOT_AS_ASSUMED
+            )
+
+
+def _exchange(shop: Path, live: dict[str, Path], swap: dict[str, str]) -> None:
     """Every live volume renamed aside, then every new one renamed into its place.
 
     Moving them all aside **before** placing anything is what makes the failure path a
     restore rather than a merge: at no point are two different instants live under the
-    same names. A rename is noted before it is made, and taking back one that was not
-    made does nothing.
+    same names. The snapshots follow last, and never pass through the shop, which is
+    emptied by the next run.
     """
-    asides = [(live, _free_aside(live, stamp)) for _, live in pairs]
-    done: list[tuple[Path, Path]] = []
+    for key, path in live.items():
+        if swap[key]:
+            servicetree.move(path, path.with_name(swap[key]))
+    for key, path in live.items():
+        servicetree.move(shop / key, path)
+    for key, path in live.items():
+        if swap[key] and _is_state(key):
+            _hand_over_snapshots(path.with_name(swap[key]), path)
+
+
+def _is_state(key: str) -> bool:
+    return key.startswith(f"{paths.STATE}.")
+
+
+def _hand_over_snapshots(old: Path, new: Path) -> None:
+    """The snapshots of a volume, moved to the one that is in its place now.
+
+    btrfs renames no subvolume over another one, so the clone's own empty one goes first.
+    """
+    if servicetree.is_directory(old / paths.SNAPSHOTS):
+        servicetree.remove(new / paths.SNAPSHOTS)
+        if not servicetree.move(old / paths.SNAPSHOTS, new / paths.SNAPSHOTS):
+            raise errors.GuardenError(
+                f"{old / paths.SNAPSHOTS} is gone", errors.HOST_NOT_AS_ASSUMED
+            )
+
+
+def _hand_back_snapshots(new: Path, old: Path) -> None:
+    """Refused when neither volume has snapper's own directory: the service may have
+    renamed it, and `new` is destroyed next."""
+    volumes.refuse_planted_snapshots(new)
+    volumes.refuse_planted_snapshots(old)
+    if servicetree.is_directory(old / paths.SNAPSHOTS) or not servicetree.is_directory(new):
+        return
+    if not servicetree.move(new / paths.SNAPSHOTS, old / paths.SNAPSHOTS):
+        raise errors.GuardenError(
+            f"neither {new} nor {old} has a {paths.SNAPSHOTS}; put it back in {old}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
+def _move_back(resolved, target, shop: Path) -> None:
+    """Every volume the record says was moved aside, back in its place.
+
+    It can be cut off and run again. A volume that is still aside was moved, so what is
+    in its place is the clone, or an empty one a later command made; a volume that is not
+    aside was never moved or is back already. One that had nothing in its place before
+    has nothing to come back. The snapshots go back first: what is moved to the shop is
+    destroyed.
+    """
+    escaped = resolved.escaped_ref
+    swap = {}
+    for key, aside in _seeded(target, escaped).swap.items():
+        kind, volume = key.split(".", 1)
+        swap[paths.volume(resolved.name, kind, volume, escaped)] = (key, aside)
+    parents = sorted({path.parent for path in swap})
+    with volumes.holding(users.service_owner(target.service), *parents):
+        for path, (key, aside) in swap.items():
+            back = path.with_name(aside) if aside else None
+            if back is not None and not servicetree.is_directory(back):
+                if not servicetree.is_directory(path):
+                    raise errors.GuardenError(
+                        f"neither {path} nor {back} is there", errors.HOST_NOT_AS_ASSUMED
+                    )
+                continue
+            if back is not None and _is_state(key):
+                _hand_back_snapshots(path, back)
+            servicetree.move(path, shop / key)
+            if back is not None:
+                servicetree.move(back, path)
+
+
+def _settle(target, holder, seed: dict[str, registry.Seed]) -> None:
+    """The record without the swap, once the renames are on the disk to stay.
+
+    snapperd keeps a volume open by its inode, so until it ends it lists and snapshots
+    the one that was moved aside.
+    """
+    swap, before = holder.swap, holder.seed
+    tool.run(["btrfs", "filesystem", "sync", str(paths.SERVICES)])
     try:
-        for source, target in [*asides, *pairs]:
-            done.append((source, target))
-            servicetree.move(source, target)
-    except BaseException as failure:
-        stuck = []
-        for source, target in reversed(done):
-            try:
-                servicetree.move(target, source)
-            except errors.GuardenError as exc:
-                stuck.append(f"{target} could not be moved back to {source} ({exc})")
-        if stuck:
-            raise _Mixed(
-                f"{failure}; and {'; '.join(stuck)}; the units are stopped, but a deploy, "
-                f"a start or a reboot starts them: move these back first",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from failure
+        with conf.lock("snapshots"):
+            snapper.end_daemon()
+    except errors.GuardenError as exc:
+        sys.stderr.write(errors.warn(exc.message) + "\n")
+    holder.swap, holder.seed = {}, seed
+    try:
+        _save(target)
+    except BaseException:
+        holder.swap, holder.seed = swap, before
         raise
-    return [aside for _, aside in asides]
 
 
-def _free_aside(live: Path, stamp: str) -> Path:
+def take_back(resolved) -> None:
+    """Undo the exchange a killed fork or rollback left half-made, if there is one."""
+    name, escaped = resolved.name, resolved.escaped_ref
+    if not service.half_swapped(name, escaped):
+        return
+    with conf.lock(f"record-{name}"):
+        target = registry.load(name)
+        if target is None or not target.half_swapped(escaped):
+            return
+        service.stop_units(name, escaped)
+        with volumes.workshop(name) as shop:
+            _move_back(resolved, target, shop)
+            holder = _seeded(target, escaped)
+            _settle(target, holder, holder.seed)
+    sys.stderr.write(
+        errors.warn(
+            f"a fork or rollback of {_label(resolved)} was cut off; its volumes are what "
+            f"they were before it"
+        )
+        + "\n"
+    )
+
+
+def _free_aside(live: Path, stamp: str) -> str:
     """`<volume>.replaced.<timestamp>`, and never a name already in the way: two
     forks in one second each keep what they replaced."""
     taken = servicetree.names(live.parent)
@@ -545,7 +699,7 @@ def _free_aside(live: Path, stamp: str) -> Path:
     while name in taken:
         counter += 1
         name = f"{live.name}{volumes.REPLACED}{stamp}-{counter}"
-    return live.with_name(name)
+    return name
 
 
 def _clone(entry: Plan, place: Path, owner: tuple[int, int], target_name: str) -> list[str]:
@@ -602,46 +756,82 @@ def _swap_lines(plan: list[Plan]) -> list[str]:
     ]
 
 
-def seed_instance(resolved, now: str) -> list[str]:
-    """The fork an instance's creation makes, from the track's `fork_from` row.
+def seed_new(resolved, now: str) -> list[str]:
+    """The fork the creation of a service or an instance makes, from the track's
+    `fork_from` row.
 
     spec 5.3 step 12. Not `fork()`: nothing it replaces is worth keeping and there is
-    nothing to stop, because the volumes were created seconds ago and no unit names them
-    yet. It takes no deploy lock, because whoever deploys an instance already holds it
-    in the process that called this one.
+    nothing to stop, because this command created the volumes and no unit has run on
+    them. The caller says so: over a volume that was there before, this would destroy
+    it. It takes no deploy lock, because whoever deploys already holds it in the process
+    that called this one. A source that lacks a volume seeds none of them, because a
+    snapshot set is never completed from another moment. A source of another project
+    seeds nothing: a workload's name is free to whoever deploys it first on a track, and
+    its data is not. A track that lost its `fork_from` since a seeding failed seeds nothing.
     """
-    if not resolved.track.fork_from:
-        return []
-    source = lineage_of(resolved)
-    with _records(resolved.name, source.service):
+    source = lineage_of(resolved) if resolved.track.fork_from else None
+    with _records(resolved.name, *([source.service] if source else [])):
         target = _target_of(resolved)
-        state = _state(target)
-        if not state:
-            return []
-        if registry.load(source.service) is None:
-            return [
-                f"the fork source {source.service} has no registry entry, so "
-                f"{resolved.name}/{resolved.ref} starts empty"
+        said = (
+            _seed(resolved, target, source, now)
+            if source
+            else [
+                f"the {resolved.track.name!r} track names no fork source any more, so "
+                f"{_label(resolved)} starts empty"
             ]
-        plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
-        warnings = _swap(resolved, target, plan, now, fork=True)
+        )
+        _end_waiting(target, resolved.escaped_ref)
+    return said
+
+
+def _seed(resolved, target, source: Source, now: str) -> list[str]:
+    state = _state(target)
+    if not state:
+        return []
+    origin = registry.load(source.service)
+    if origin is None:
+        return [
+            f"the fork source {source.service} has no registry entry, so "
+            f"{_label(resolved)} starts empty"
+        ]
+    if origin.project != target.project:
+        return [
+            f"the fork source {source.service} belongs to another project, so "
+            f"{_label(resolved)} starts empty"
+        ]
+    lacking = sorted({one.name for one in state} - {one.name for one in _state(origin)})
+    if lacking:
+        return [
+            f"the fork source {source.service} declares no state volume "
+            f"{', '.join(lacking)}, so {_label(resolved)} starts empty"
+        ]
+    plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
+    warnings = _swap(resolved, target, plan, now, fork=True)
     return [
-        f"forked {resolved.name}/{resolved.ref} from {source.service}",
+        f"forked {_label(resolved)} from {source.service}",
         *warnings,
         *_swap_lines(plan),
     ]
 
 
 def rollback(resolved, when: datetime, now: str) -> list[str]:
-    """A stop and a swap — through `_swap`. It restores **data** and nothing else.
+    """A stop, a swap and a start. It restores **data** and nothing else.
 
-    Nothing in this path starts units again, unless it fails after it stopped them.
+    Refused for a preview: nothing snapshots an instance's own volumes, and the
+    snapshots of the service are not its data.
 
     Refused outright on a track with `gated = true`, with no flag that overrides
     it: the verb is not on the `guarden` sudoers rule at all, so this is a
     refusal an operator can only lift by conceding, in their own judgement, that
     rolling back production is the wrong next action.
     """
+    take_back(resolved)
+    if resolved.track.kind == "instance":
+        raise errors.GuardenError(
+            f"{_label(resolved)} is on the instance track {resolved.track.name!r}, and the "
+            f"volumes of an instance are not snapshotted, so there is nothing to roll back "
+            f"to; remove the instance and deploy it again to seed it anew"
+        )
     if resolved.track.gated:
         raise errors.GuardenError(
             f"{resolved.name} is on the gated track {resolved.track.name!r}, so a rollback "
@@ -649,7 +839,7 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
             f"rule. An operator who wants it does it by hand, deliberately.",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    with _acting(resolved) as stop:
+    with _acting(resolved) as held:
         target = _target_of(resolved)
         state = _state(target)
         if not state:
@@ -667,14 +857,18 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
             plan.append(
                 Plan(
                     volume=volume.name,
-                    config=config,
-                    available=True,
                     source_service=resolved.name,
+                    available=True,
                     number=number,
                 )
             )
-        warnings = _swap(resolved, target, plan, now, stop)
-    return [f"rolled {resolved.name} back to {_describe(plan)}", *warnings, *_swap_lines(plan)]
+        warnings = _swap(resolved, target, plan, now, held.stop)
+    return [
+        f"rolled {resolved.name} back to {_describe(plan)}",
+        *warnings,
+        *_swap_lines(plan),
+        held.said,
+    ]
 
 
 def _describe(plan: list[Plan]) -> str:

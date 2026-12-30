@@ -90,13 +90,19 @@ def _record_source_hash(
         registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
 
 
-def render_units(source: Path, service: str, escaped_ref: str | None = None) -> Path:
+def render_units(
+    source: Path,
+    service: str,
+    escaped_ref: str | None = None,
+    unsaved: registry.Registry | None = None,
+) -> Path:
     """Run `loom` as `guarden` and return the directory it rendered into.
 
     The out directory belongs to `guarden` and is emptied by the renderer: the
     mutator never writes into a tree the unprivileged renderer owns, and it
     cannot create it either — a directory root owns is a directory `guarden`
-    cannot render into.
+    cannot render into. `unsaved` is the record to render with in place of the
+    registry's: what an ingest would save, for a check that saves nothing.
 
     A module's shipped source is root-owned in `/usr/lib/guarden/modules`, so
     the root-side render/install path converges the host paths that source
@@ -135,7 +141,11 @@ def render_units(source: Path, service: str, escaped_ref: str | None = None) -> 
     )
     if escaped_ref:
         argv.extend(["--instance", escaped_ref])
-    result = tool.call(argv, cwd="/tmp")
+    document = None
+    if unsaved is not None:
+        argv.append("--record-from-stdin")
+        document = conf.toml_dumps(unsaved.to_document())
+    result = tool.call(argv, cwd="/tmp", stdin=document)
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
@@ -264,9 +274,8 @@ def repair_unit_dirs(
     every create that is not converged.
 
     **The FILES are not repaired, and that is deliberate.** A unit file's mode
-    is ticket 320's question — two writers disagree about it and suites pin
-    the answer it has not yet been given. A repair that re-moded the files
-    would settle that question by side effect, and this is not that ticket.
+    is ticket 320's question — two writers disagree about it. A repair that
+    re-moded the files would settle that question by side effect, and this is not that ticket.
 
     **A path that climbs out of the tree is passed over, and a planted link is
     refused** (`servicetree`).

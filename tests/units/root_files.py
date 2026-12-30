@@ -1,0 +1,755 @@
+"""Root works in trees a service can change: it follows no link and takes only its own files."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import stat
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from temphost import ME, TempHost, answer, instance, record
+
+from guarden import (
+    conf,
+    errors,
+    lineage,
+    manifest,
+    overrides,
+    paths,
+    projects,
+    reconcile,
+    registry,
+    secretschema,
+    service,
+    servicetree,
+    ssh,
+    units,
+    users,
+    volumes,
+    weedr,
+)
+
+SHOP = "shop-staging"
+FOREIGN = (ME[0] + 1, ME[1])
+
+
+def mode(path: Path) -> int:
+    return stat.S_IMODE(path.lstat().st_mode)
+
+
+class ServiceTreeTest(TempHost):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = paths.service_home(SHOP)
+        self.home.mkdir(parents=True)
+        self.source = paths.STAGING / "source"
+        self.put(self.source / "file", "new")
+        self.outside = self.root / "outside"
+        self.put(self.outside / "keep", "marker")
+        self.put(self.outside / "sub" / "keep", "marker")
+        self.before = self.state()
+        self.addCleanup(lambda: self.assertEqual(self.state(), self.before))
+
+    def state(self) -> list[tuple]:
+        return [(str(path), path.lstat().st_mode, path.is_file() and path.read_text())
+                for path in [self.outside, *sorted(self.outside.rglob("*"))]]
+
+    def test_no_operation_follows_a_link(self) -> None:
+        planted = self.home / "planted"
+        planted.symlink_to(self.outside)
+        below, keep, moved = planted / "sub", planted / "keep", self.home / "moved"
+        rows = [
+            (servicetree.make_directory, (below / "new", ME)),
+            (servicetree.create_subvolume, (below, ME)),
+            (servicetree.own, (below, ME, 0o700)),
+            (servicetree.own_tree, (below, ME, 0o700)),
+            (servicetree.write, (keep, "new", 0o600, ME)),
+            (servicetree.link, (keep, "elsewhere", ME)),
+            (servicetree.read, (keep,)),
+            (servicetree.copy, (self.source, below, ME)),
+            (servicetree.copy, (keep, self.home / "copied", ME)),
+            (servicetree.is_directory, (below,)),
+            (servicetree.names, (below,)),
+            (servicetree.remove, (below,)),
+            (servicetree.move, (below, moved)),
+            (servicetree.make_directory, (planted, ME)),
+            (servicetree.create_subvolume, (planted, ME)),
+            (servicetree.own, (planted, ME, 0o700)),
+            (servicetree.own_tree, (planted, ME, 0o700)),
+            (servicetree.copy, (self.source, planted, ME)),
+            (servicetree.names, (planted,)),
+            (servicetree.move, (planted, moved)),
+        ]
+        for operation, args in rows:
+            with self.subTest(operation=operation.__name__, path=args[0]), \
+                 self.refused(errors.HOST_NOT_AS_ASSUMED, planted):
+                operation(*args)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, planted), servicetree.directory(below):
+            self.fail("the block must not run")
+
+    def test_a_link_is_replaced_or_removed_as_a_link(self) -> None:
+        target = self.home / "target"
+        for protects, act in (
+            ("written over", lambda: servicetree.write(target, "new", 0o600, ME)),
+            ("copied over", lambda: servicetree.copy(self.source / "file", target, ME)),
+        ):
+            with self.subTest(protects=protects):
+                target.symlink_to(self.outside / "keep")
+                act()
+                self.assertFalse(target.is_symlink())
+                self.assertEqual(target.read_text(), "new")
+                target.unlink()
+        tree = self.home / "tree"
+        (tree / "deep").mkdir(parents=True)
+        (tree / "deep" / "link").symlink_to(self.outside)
+        target.symlink_to(self.outside)
+        for path in (tree, target):
+            self.assertTrue(servicetree.remove(path))
+            self.assertFalse(os.path.lexists(path))
+
+    def test_a_directory_swapped_while_root_works_is_not_followed(self) -> None:
+        (self.home / "a" / "sub").mkdir(parents=True)
+        self.put(self.home / "a" / "mine", "mine")
+        swapped = self.home / "a"
+
+        def swap() -> None:
+            swapped.rename(self.home / "real")
+            swapped.symlink_to(self.outside)
+
+        walk = servicetree._walk(servicetree._hold(self.home), self.home, None)
+        self.assertEqual(next(walk).path, swapped)
+        with servicetree.directory(swapped) as held:
+            swap()
+            self.assertEqual(sorted(os.listdir(held)), ["mine", "sub"])
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, swapped):
+            list(walk)
+
+    def test_a_path_outside_the_known_trees_needs_the_caller_to_vouch(self) -> None:
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, self.outside):
+            servicetree.write(self.outside / "new", "x", 0o600, ME)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, self.outside):
+            servicetree.copy(self.outside, self.home / "app", ME)
+        servicetree.copy(self.outside, self.home / "app", ME, from_anywhere=True)
+        self.assertEqual((self.home / "app" / "keep").read_text(), "marker")
+
+    def test_a_hard_link_gives_away_no_file_from_outside_the_tree(self) -> None:
+        elsewhere = self.put(self.home / "elsewhere", "theirs")
+        elsewhere.chmod(0o644)
+        os.link(elsewhere, self.home / "target")
+        servicetree.write(self.home / "target", "new", 0o600, ME)
+        self.assertEqual((elsewhere.read_text(), mode(elsewhere)), ("theirs", 0o644))
+
+        planted = self.home / "tree" / "planted"
+        planted.parent.mkdir()
+        os.link(elsewhere, planted)
+        with mock.patch.object(servicetree, "_give") as give, \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, planted):
+            servicetree.own_tree(planted.parent, FOREIGN)
+        give.assert_not_called()
+        planted.unlink()
+        self.put(planted.parent / "one", "ours")
+        os.link(planted.parent / "one", planted)
+        with mock.patch.object(servicetree, "_give") as give:
+            servicetree.own_tree(planted.parent, FOREIGN)
+        self.assertEqual(give.call_count, 3)
+        os.link(self.put(planted.parent / "skipped" / "two", "ours"), planted.parent / "three")
+        with mock.patch.object(servicetree, "_give") as give:
+            servicetree.own_tree(planted.parent, FOREIGN, skip=lambda path: path.name == "skipped")
+        self.assertEqual(give.call_count, 4)
+
+    def test_a_copy_keeps_links_and_drops_setuid_and_devices(self) -> None:
+        self.put(self.source / "docs" / "v1" / "page", "page")
+        (self.source / "docs" / "latest").symlink_to("v1")
+        (self.source / "dangling").symlink_to("/nowhere")
+        os.mkfifo(self.source / "fifo")
+        self.put(self.source / "skipped" / "file")
+        for content in ("one", "two"):
+            self.put(self.source / "tool", content).chmod(0o4755)
+            servicetree.copy(self.source, self.home / "app", ME,
+                             skip=lambda path: path == Path("skipped"), directory_mode=0o750)
+            copied = self.home / "app"
+            self.assertEqual(sorted(os.listdir(copied)), ["dangling", "docs", "file", "tool"])
+            self.assertEqual((copied / "tool").read_text(), content)
+            self.assertEqual((mode(copied / "tool"), mode(copied / "docs")), (0o755, 0o750))
+            self.assertEqual(os.readlink(copied / "docs" / "latest"), "v1")
+            self.assertEqual(os.readlink(copied / "dangling"), "/nowhere")
+
+    def test_a_home_is_read_without_its_store_its_snapshots_and_its_logins(self) -> None:
+        for name in (".local/share/containers/storage/secrets/data", ".config/systemd/user/x",
+                     ".ssh/id", ".bashrc", ".docker/config.json", "state/.snapshots/1/file"):
+            self.put(self.home / name, "theirs")
+        for name in ("compose.yaml", "app/.bashrc", ".docker/build"):
+            self.put(self.home / name, "ours")
+        self.assertEqual(
+            sorted(str(path.relative_to(self.home)) for path in service._tree_paths(self.home)
+                   if path.is_file()), [".docker/build", "app/.bashrc", "compose.yaml"])
+        before = service._source_hash(self.home)
+        self.put(self.home / "state/.snapshots/2/file", "newer")
+        self.assertEqual(service._source_hash(self.home), before)
+        self.put(self.home / "compose.yaml", "changed")
+        self.assertNotEqual(service._source_hash(self.home), before)
+
+    def test_a_build_never_sees_the_store_whatever_the_source_ignores(self) -> None:
+        self.put(self.home / ".dockerignore", "secret.txt\n")
+        self.put(self.home / ".containerignore", "!.local\n")
+        for _ in range(2):
+            service.write_build_exclusions(self.home, ME)
+            for name in (".dockerignore", ".containerignore"):
+                lines = (self.home / name).read_text().splitlines()
+                self.assertEqual(sorted(lines[:2]), ["!.local", "secret.txt"])
+                self.assertEqual(lines[2:], [service.BUILD_MARKER, *service.BUILD_EXCLUSIONS])
+        self.assertTrue([one for one in service.BUILD_EXCLUSIONS if ".local/share" in one])
+
+    def test_a_failed_write_leaves_no_temporary_file(self) -> None:
+        taken = self.home / "taken"
+        taken.mkdir()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, taken):
+            servicetree.write(taken, "text", 0o600, ME)
+        self.assertEqual(os.listdir(self.home), ["taken"])
+
+    def test_a_sealed_path_is_roots_until_the_block_ends(self) -> None:
+        volume = self.home / "state"
+        volume.mkdir()
+        levels = [paths.service_tree(SHOP), self.home, volume]
+        given = []
+
+        def chown(handle: int, uid: int, _gid: int) -> None:
+            given.append((os.path.realpath(f"/proc/self/fd/{handle}"), uid))
+
+        with mock.patch.object(os, "geteuid", lambda: 0), \
+             mock.patch.object(os, "fchown", chown), servicetree.sealed(volume):
+            self.assertEqual(given, [(str(level), 0) for level in levels])
+            given.clear()
+        self.assertEqual(given, [(str(level), ME[0]) for level in reversed(levels)])
+
+    def test_a_seal_that_cannot_be_undone_everywhere_is_undone_elsewhere(self) -> None:
+        volume = self.home / "state"
+        volume.mkdir()
+        levels = [paths.service_tree(SHOP), self.home, volume]
+        real = os.fchmod
+
+        def fail_on_the_home(handle: int, wanted: int) -> None:
+            if wanted == 0o700 and os.path.realpath(f"/proc/self/fd/{handle}") == str(self.home):
+                raise PermissionError(1, "Operation not permitted")
+            real(handle, wanted)
+
+        before = len(os.listdir("/proc/self/fd"))
+        for raised, expected in ((KeyError("the block's"), KeyError), (None, errors.GuardenError)):
+            for level in levels:
+                level.chmod(0o700)
+            with self.subTest(expected=expected.__name__), \
+                 mock.patch.object(os, "fchmod", fail_on_the_home), \
+                 self.assertRaises(expected), servicetree.sealed(volume):
+                if raised:
+                    raise raised
+            self.assertEqual([mode(level) for level in levels], [0o700, 0o710, 0o700])
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before)
+
+
+class VolumeTest(TempHost):
+    def setUp(self) -> None:
+        super().setUp()
+        self.tree = paths.service_tree(SHOP)
+        paths.service_home(SHOP).mkdir(parents=True)
+        registry.save(record(SHOP), ME)
+
+    def test_a_grant_reaches_only_a_volume_that_is_there(self) -> None:
+        self.put(self.root / "outside" / "data" / "victim")
+        (self.tree / "bulk").symlink_to(self.root / "outside")
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, self.tree / "bulk", "symbolic link"):
+            volumes.own_tree(self.tree / "bulk" / "data", FOREIGN)
+        gone = self.tree / "state" / "gone"
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, gone):
+            volumes.own_tree(gone, FOREIGN)
+
+    def test_what_a_killed_removal_left_sealed_is_given_back(self) -> None:
+        volume = paths.volume(SHOP, "state", "data")
+        volume.mkdir(parents=True)
+        for level in (self.tree, volume.parent, volume):
+            level.chmod(0o710)
+        with mock.patch.object(servicetree, "left_sealed",
+                               return_value=[self.tree, volume.parent, volume]):
+            volumes.delete_config(SHOP, "data", ME)
+        self.assertEqual([mode(level) for level in (self.tree, volume.parent, volume)],
+                         [0o700] * 3)
+        self.assertFalse([one for one in self.commands if "delete-config" in one])
+
+    def test_a_configuration_removed_while_this_one_waited_is_left_alone(self) -> None:
+        paths.volume(SHOP, "state", "data").mkdir(parents=True)
+        configured = self.put(paths.SNAPPER_CONFIGS / f"{SHOP}-data")
+        real = conf.lock
+
+        @contextlib.contextmanager
+        def another_removal_was_first(*names):
+            with real(*names):
+                configured.unlink(missing_ok=True)
+                yield
+
+        with mock.patch.object(conf, "lock", another_removal_was_first):
+            volumes.delete_config(SHOP, "data", ME)
+        self.assertFalse([one for one in self.commands if "delete-config" in one])
+
+    def test_a_volume_made_at_a_start_is_the_service_users(self) -> None:
+        self.put(paths.manifest_in_home(SHOP), "project: shop\nbulk: [cache]\n")
+        held = registry.load(SHOP)
+        held.owner_uid = held.owner_gid = 10001
+        with mock.patch.object(volumes, "create_bulk") as made, \
+             mock.patch.object(volumes, "retention_from"):
+            service.ensure_volumes(SHOP, held, SimpleNamespace())
+        self.assertEqual(made.call_args.args[:3], (SHOP, "cache", ME))
+
+    def test_a_build_context_swapped_for_a_link_is_not_built(self) -> None:
+        home, outside = paths.service_home(SHOP), self.root / "outside"
+        for tree in (home, outside):
+            self.put(tree / "app" / "Containerfile", "FROM scratch\n")
+        entry = manifest.Build(container="web", dockerfile="Containerfile", context="app",
+                               image="localhost/shop:latest")
+        real = servicetree.copy
+
+        def copy_then_swap(source, target, *args, **kwargs) -> None:
+            real(source, target, *args, **kwargs)
+            target.rename(home / "kept")
+            target.symlink_to(outside)
+
+        with mock.patch.object(servicetree, "copy", copy_then_swap), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "symbolic link"):
+            weedr._build_declared(home, home, SHOP, [entry], lambda _built: None)
+        self.assertEqual(os.listdir(outside / "app"), ["Containerfile"])
+        self.assertFalse([one for one in self.commands if "build" in one])
+
+
+class SshTest(TempHost):
+    def test_two_commands_never_edit_the_login_files_at_once(self) -> None:
+        held = []
+
+        def entries(*_args):
+            held.append(self.locked("ssh"))
+            return []
+
+        with mock.patch.object(ssh, "entries", entries):
+            for verb in (ssh.enable, ssh.disable):
+                with contextlib.suppress(errors.GuardenError):
+                    verb(name=SHOP, container="web", user="alice")
+        self.assertEqual(held, [True, True])
+
+    def test_an_account_that_is_already_there_is_locked_too(self) -> None:
+        self.put(paths.PREFIX / "etc" / "passwd", "alice:x:990:990::/home/alice:/bin/bash\n")
+        self.replace(users, "passwd_entries", lambda: {"alice": (990, 990)})
+        ssh._ensure_user("alice", service=SHOP)
+        self.assertEqual([argv[0] for argv in self.commands], ["usermod", "passwd"])
+        self.assertEqual(self.commands[1], ["passwd", "--lock", "alice"])
+
+
+class SshWithdrawalTest(TempHost):
+    """What is on the host decides what is taken away, and a manifest what may stay."""
+
+    KEY = "ssh-ed25519 AAAA"
+    OWN = "ssh-ed25519 BBBB the-operator"
+    OTHER = "blog-staging"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.replace(ssh, "validate_key", lambda key: tuple(key.split()))
+        for name in (SHOP, self.OTHER):
+            registry.save(record(name, source_hash="built"), ME)
+        self.replace(users, "passwd_entries", lambda: dict.fromkeys(
+            (SHOP, self.OTHER, "alice", "bob"), ME))
+
+    def declare(self, name: str, *entries: str) -> list[manifest.SshExposure]:
+        text = "project: shop\n" + ("ssh:\n" if entries else "") + "".join(
+            f"  - {{{entry}, key: SSH_KEY}}\n" for entry in entries)
+        self.put(paths.manifest_in_home(name), text)
+        return ssh.entries(name)
+
+    def expose(self, name: str, *entries: str) -> None:
+        for entry in self.declare(name, *entries):
+            where = {"name": name, "container": entry.container, "user": entry.user,
+                     "scope": entry.scope}
+            ssh.enable(**where)
+            ssh.authorize(**where, key=self.KEY)
+
+    def access(self, user: str = "alice") -> set[tuple[str, str, str]]:
+        """The exposures a key of this user still reaches, in every file that carries one."""
+        keys = ssh._user_file(user).read_text()
+        allow = ssh._ssh_allow_path(user).read_text()
+        found = set()
+        for one in ssh._installed():
+            places = [str(one.helper) in keys, str(one.helper) in allow, one.sudoers.exists()]
+            self.assertEqual(len(set(places)), 1, places)
+            if one.user == user and places[0]:
+                found.add((one.service, one.container, one.scope))
+        self.assertEqual(keys.count("guarden-ssh-"), len(found))
+        self.assertEqual(allow.count("guarden-ssh-"), len(found))
+        config = ssh._sshd_config_path().read_text()
+        self.assertEqual(f"Match User {user}" in config, bool(found))
+        return found
+
+    def test_only_what_the_manifest_no_longer_declares_goes(self) -> None:
+        first = "container: web, user: alice, scope: exec"
+        for changed in ("container: api, user: alice, scope: exec",
+                        "container: web, user: bob, scope: exec",
+                        "container: web, user: alice, scope: tui",
+                        "container: web, user: alice, scope: exec, container_user: app"):
+            with self.subTest(changed=changed):
+                self.expose(SHOP, first)
+                self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+                self.assertEqual(self.access(), {(SHOP, "web", "exec")})
+                said = ssh.withdraw_undeclared(SHOP, self.declare(SHOP, changed))
+                self.assertEqual(len(said), 1)
+                self.assertIn("alice", said[0])
+                self.assertEqual(self.access(), set())
+
+    def test_a_shared_user_keeps_the_other_service_and_the_operators_line(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        self.expose(SHOP, entry)
+        self.expose(self.OTHER, entry)
+        keys = ssh._user_file("alice")
+        self.put(keys, keys.read_text() + self.OWN + "\n")
+        poke = self.put(ssh._user_file(ssh.HOSE_USER), ssh.forced_command("shop") + " " + self.KEY)
+        before = poke.read_text()
+        ssh.withdraw_undeclared(SHOP)
+        self.assertEqual(self.access(), {(self.OTHER, "web", "exec")})
+        ssh.withdraw_undeclared(self.OTHER)
+        self.assertEqual(self.access(), set())
+        self.assertEqual(keys.read_text(), self.OWN + "\n")
+        self.assertEqual(poke.read_text(), before)
+
+    def test_files_of_an_older_version_are_found(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: tui")
+        old = ssh._legacy_tui_helper_path(SHOP, "alice", "web")
+        new = ssh._helper_path(SHOP, "alice", "web", "tui")
+        for path in (ssh._user_file("alice"), ssh._ssh_allow_path("alice")):
+            path.chmod(0o640)
+            path.write_text(path.read_text().replace(str(new), str(old)))
+        new.rename(old)
+        ssh._sudoers_path(SHOP, "alice", "web", "tui").rename(
+            ssh._legacy_tui_sudoers_path(SHOP, "alice", "web"))
+        self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertEqual(self.access(), set())
+        hermes = "container: web, user: alice, scope: exec, container_user: app"
+        self.expose(SHOP, hermes)
+        helper = ssh._helper_path(SHOP, "alice", "web", "exec")
+        helper.write_text(
+            f"#!/bin/sh\ncmd=$1\nexec env -i PATH=/bin runuser -u {SHOP} -- env PATH=/bin podman "
+            f"exec --user hermes -e HOME=/opt/data -w /opt/data -i {SHOP}-web bash -c \"$cmd\"\n")
+        self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+
+    def test_an_operator_withdraws_whatever_the_manifest_says(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        for broken in ("project: shop\n", "ssh: [", None):
+            with self.subTest(manifest=broken):
+                self.expose(SHOP, entry)
+                path = paths.manifest_in_home(SHOP)
+                path.unlink() if broken is None else path.write_text(broken)
+                self.assertEqual(ssh.revoke(name=SHOP, scope="exec", key=self.KEY), "revoked")
+                self.assertNotIn(self.KEY, ssh._user_file("alice").read_text())
+                self.assertEqual(ssh.disable(name=SHOP, scope="exec"), "disabled")
+                self.assertEqual(self.access(), set())
+        self.declare(SHOP)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
+            ssh.disable(name=SHOP, scope="exec")
+
+    def test_a_withdrawal_that_was_cut_off_is_finished_by_the_next(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: exec")
+        with mock.patch.object(ssh, "_remove_match_block", side_effect=OSError(28, "full")), \
+             self.assertRaises(OSError):
+            ssh.withdraw_undeclared(SHOP)
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertEqual(self.access(), set())
+
+    def test_an_install_takes_what_a_removed_service_left(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        self.expose(SHOP, entry)
+        self.expose(self.OTHER, entry)
+        item = ssh.leftover_item()
+        self.assertTrue(item.holds())
+        registry.save(record(self.OTHER, source_hash=None), ME)
+        self.declare(self.OTHER)
+        self.assertTrue(item.holds(), "an ingest that did not finish decides nothing")
+        registry.delete(SHOP)
+        self.assertIn(SHOP, item.what)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            item.converge()
+        self.assertIn(f"withdrew the ssh access of alice to the container web of {SHOP}",
+                      said.getvalue())
+        self.assertTrue(item.holds())
+        self.assertEqual(self.access(), {(self.OTHER, "web", "exec")})
+
+    def test_an_sshd_that_refuses_a_reload_fails_no_deploy(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: exec")
+        refused = mock.patch.object(
+            ssh, "_reload_if", side_effect=errors.GuardenError("sshd refused"))
+        with refused, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertIn("sshd refused", said.getvalue())
+        self.assertEqual(self.access(), set())
+
+
+class StagingTest(TempHost):
+    def test_a_staging_directory_is_made_right_and_a_link_is_not(self) -> None:
+        self.put(paths.PROJECTS_TOML,
+                 '[projects.shop]\nrepository = "example/shop"\n'
+                 '[projects.shop.environments]\n"refs/heads/main" = ["production"]\n')
+        self.replace(projects, "_staging_ids", lambda: ME)
+        self.config()
+        staging = projects.staging("shop")
+        staging.mkdir(parents=True)
+        staging.chmod(0o755)
+        self.assertFalse(projects.staging_converged())
+        self.assertFalse(projects.staging_dir_ready("shop"))
+        projects.converge_staging()
+        self.assertTrue(projects.staging_converged())
+        self.assertEqual(mode(staging), projects.STAGING_MODE)
+        outside = self.root / "outside"
+        outside.mkdir()
+        outside.chmod(0o755)
+        staging.rmdir()
+        staging.symlink_to(outside)
+        self.assertFalse(projects.staging_converged())
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, staging):
+            projects.converge_staging()
+        self.assertEqual(mode(outside), 0o755)
+
+
+class SnapshotTest(TempHost):
+    CONFIG = "shop-staging-my-data"
+
+    def answers(self, argv: list[str], stdin: str | None):
+        if "create" in argv:
+            self.numbers.append(max(self.numbers, default=0) + 1)
+        if "list" in argv:
+            return answer(json.dumps({self.CONFIG: [{"number": n} for n in self.numbers]}))
+        return answer()
+
+    def test_a_fork_takes_a_snapshot_when_it_already_has_the_newest(self) -> None:
+        rows = [
+            ("the seed is the newest", [3], (SHOP, "my-data", 3), 4),
+            ("a newer one is there", [3, 5], (SHOP, "my-data", 3), 5),
+            ("the seed is of another service", [3], ("blog-staging", "my-data", 3), 3),
+            ("the seed is of another volume", [3], (SHOP, "other", 3), 3),
+            ("no seed", [3], None, 3),
+            ("no snapshot", [], None, 1),
+        ]
+        for protects, numbers, seed, wanted in rows:
+            with self.subTest(protects=protects):
+                self.numbers = list(numbers)
+                held = seed and registry.Seed(
+                    service=seed[0], volume=seed[1], number=seed[2])
+                taken = lineage._newest_or_take(
+                    self.CONFIG, held, SHOP, "my-data", "now", bool)
+                self.assertEqual(taken, wanted)
+
+    def test_a_pin_of_a_snapshot_that_is_gone_marks_no_other(self) -> None:
+        self.numbers = [2]
+        self.put(paths.SNAPPER_CONFIGS / self.CONFIG)
+        wants = [SimpleNamespace(config=self.CONFIG, number=number, author="pin",
+                                 snapshot=f"{SHOP}:my-data@{number}") for number in (3, 2)]
+        states, _unread = reconcile._read_states([self.CONFIG])
+        self.commands.clear()
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            lines = reconcile._add(wants, states)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual([argv[-1] for argv in self.commands], ["2"])
+        self.assertIn("holds no snapshot 3", said.getvalue())
+
+
+class SchemaTest(TempHost):
+    def setUp(self) -> None:
+        super().setUp()
+        self.home = paths.service_home(SHOP)
+        self.schema = self.home / ".guarden" / ".env.schema"
+        self.put(self.home / ".guarden" / "service.yml", "schema: .guarden/.env.schema\n")
+        self.put(self.schema, "# @import(../.env.base)\n# ---\nA=\n")
+        self.base = self.put(self.home / ".env.base", "B=\n")
+
+    def staged(self) -> list[str]:
+        with service._render_source(self.home, "staging") as staged:
+            read = secretschema.read(staged / ".guarden" / ".env.schema")
+            return [key.name for key in read.keys]
+
+    def test_what_was_checked_is_what_is_staged(self) -> None:
+        real = secretschema.sources
+
+        def then_swapped(path: Path, root: Path) -> dict[Path, str]:
+            read = real(path, root=root)
+            self.base.unlink()
+            self.base.symlink_to(self.put(self.root / "outside", "STOLEN=\n"))
+            self.schema.write_text("CHANGED=\n")
+            return read
+
+        with mock.patch.object(secretschema, "sources", then_swapped):
+            self.assertEqual(self.staged(), ["B", "A"])
+
+    def test_a_dead_runs_staging_is_taken_and_a_live_ones_is_not(self) -> None:
+        parent = self.root / "render-source"
+        mine, alive, other = (f"{pid}-x" for pid in (os.getpid(), 4242, 4243))
+        for name in (mine, alive, other, "4244-x", f"{10 ** 30}-x", "old-layout"):
+            self.put(parent / name / "file")
+        self.put(parent / "stray")
+
+        def kill(pid: int, _signal: int) -> None:
+            if pid == 4243:
+                raise PermissionError
+            if pid != 4242:
+                raise OverflowError if pid > 2 ** 31 else ProcessLookupError
+
+        with mock.patch.object(service.os, "kill", kill):
+            service._reap_staging(parent)
+        self.assertEqual(sorted(os.listdir(parent)), sorted([mine, alive, other]))
+
+    def test_root_reads_no_import_that_is_not_a_small_file_of_the_tree(self) -> None:
+        self.put(self.home / "real" / ".env.base", "B=\n")
+        (self.home / "linked").symlink_to("real")
+        (self.home / ".env.link").symlink_to("real/.env.base")
+        os.mkfifo(self.home / ".env.fifo")
+        half = "#" * (secretschema.MAX_BYTES // 2) + "\n"
+        self.put(self.home / ".env.one", half)
+        self.put(self.home / ".env.two", half)
+        many = "".join(f"# @import(../.env.{number})\n" for number in range(70))
+        for number in range(70):
+            self.put(self.home / f".env.{number}", "# @import(./.env.base)\n# ---\nB=\n")
+        for protects, imports, word in (
+            ("a linked directory of the tree itself", "# @import(../linked/.env.base)\n", "link"),
+            ("a linked file", "# @import(../.env.link)\n", "link"),
+            ("a FIFO is not waited for", "# @import(../.env.fifo)\n", "not a regular file"),
+            ("a directory", "# @import(../real)\n", "not a regular file"),
+            ("a control character", "# @import(../a\x1bb)\n", "control character"),
+            ("all files share the limit", "# @import(../.env.one)\n# @import(../.env.two)\n",
+             "larger than"),
+            ("too many files", many, ""),
+        ):
+            with self.subTest(protects=protects):
+                self.schema.write_text(imports + "# ---\nA=\n")
+                for reader in (secretschema.read, secretschema.sources):
+                    with self.refused(errors.REJECTED_INPUT, word):
+                        reader(self.schema, root=self.home)
+
+    def test_a_home_that_is_a_link_or_a_file_that_is_closed_is_no_empty_schema(self) -> None:
+        with mock.patch.object(secretschema.os, "open", side_effect=PermissionError(13, "denied")):
+            with self.refused(errors.REJECTED_INPUT, "denied"):
+                secretschema.read(self.schema, root=self.home)
+        self.home.rename(self.root / "elsewhere")
+        self.home.symlink_to(self.root / "elsewhere")
+        with self.refused(errors.REJECTED_INPUT, "link"):
+            secretschema.read(self.schema, root=self.home)
+
+    def test_a_linked_manifest_is_not_resolved_in_place(self) -> None:
+        target = self.put(self.root / "target.yml", "routes:\n  - host: web.${domain}\n")
+        planted = self.home / "service.yml"
+        planted.symlink_to(target)
+        with self.refused(errors.REJECTED_INPUT, "symbolic link"):
+            service._resolve_manifest_domain(planted, "example.com")
+        self.assertIn("${domain}", target.read_text())
+
+
+class UnitTest(TempHost):
+    """The preview `alpha` has the units of its own directory, named again for the service."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.podman = answer()
+        self.have(record(SHOP), "alpha", "x-alpha")
+
+    def answers(self, argv, stdin):
+        if argv[0] == "systemctl" and "show" in argv:
+            return answer("not-found")
+        return self.podman if "ps" in argv else answer()
+
+    def have(self, held: registry.Registry, *refs: str) -> None:
+        held.instances = {ref: instance(ref) for ref in refs}
+        registry.save(held, ME)
+
+    def unit(self, name: str, ref: str | None = None) -> Path:
+        return self.put(units.unit_dir(SHOP, ref) / f"{name}.container",
+                        f"[Container]\nImage=x\nContainerName={SHOP}-{name}\n")
+
+    def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
+        self.commands.clear()
+        units._sweep_stale_units(
+            SHOP, ref, registry.load(SHOP), {f"{name}.container" for name in rendered}, set(), [])
+        return [one[-1] for one in self.commands if "stop" in one]
+
+    def test_a_sweep_takes_the_retired_unit_and_no_other_owners(self) -> None:
+        for name in ("web", "retired"):
+            self.unit(name)
+            self.unit(name, "alpha")
+            self.unit(f"{name}-alpha")
+        self.unit("web", "x-alpha")
+        others = [self.unit("web-x-alpha"), self.unit("worker-alpha"), self.unit("web")]
+        dropin = self.put(paths.admin_dropin_dir(ME[0], "retired") / paths.KEEPID_DROPIN)
+        self.assertEqual(self.sweep("web", "worker-alpha"), ["retired.service"])
+        kept = [path.name for path in units.unit_dir(SHOP).glob("*.container")]
+        self.assertEqual(sorted(kept), [
+            "retired-alpha.container", "web-alpha.container", "web-x-alpha.container",
+            "web.container", "worker-alpha.container"])
+        self.assertFalse(dropin.exists())
+        self.assertEqual(self.sweep("web", ref="alpha"), ["retired-alpha.service"])
+        self.assertFalse((units.unit_dir(SHOP) / "retired-alpha.container").exists())
+        self.assertFalse((units.unit_dir(SHOP, "alpha") / "retired.container").exists())
+        for path in others:
+            self.assertTrue(path.exists(), path)
+
+    def test_a_previews_dropped_unit_is_not_the_mirror_of_another_preview(self) -> None:
+        self.unit("web", "x-alpha")
+        self.unit("web-x", "alpha")
+        mirror = self.unit("web-x-alpha")
+        self.sweep("web", ref="alpha")
+        self.assertTrue(mirror.exists())
+
+    def test_a_sweep_that_cannot_ask_podman_says_so(self) -> None:
+        self.unit("web")
+        self.unit("retired")
+        self.podman = answer(code=125, stderr="podman broken")
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "podman could not list", "podman broken"):
+            self.sweep("web")
+
+    def test_a_preview_unit_that_would_take_a_service_units_name_is_refused(self) -> None:
+        self.unit("web-alpha")
+        with self.refused(errors.REJECTED_INPUT, "web-alpha", "web.container"):
+            units._refuse_collisions(SHOP, "alpha", registry.load(SHOP), {"web.container"}, set())
+
+    def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
+        self.unit("web", "alpha")
+        mine = {name: self.put(paths.admin_dropin_dir(ME[0], name) / paths.KEEPID_DROPIN)
+                for name in ("web-alpha", "web", "web-x-alpha")}
+        admin = self.put(mine["web-alpha"].with_name("90-admin.conf"))
+        units._drop_instance_admin_dropins(SHOP, "alpha")
+        self.assertEqual([path.exists() for path in (*mine.values(), admin)],
+                         [False, True, True, True])
+
+    def test_a_registry_key_is_no_way_out_of_the_home(self) -> None:
+        outside = str(self.root / "outside")
+        refs = [outside, "../../../outside", "alpha"]
+        dropins = {}
+        for ref in (None, *refs):
+            (paths.service_home(SHOP) / (ref or "")).mkdir(parents=True, exist_ok=True)
+            dropins[ref] = self.put(
+                units.unit_dir(SHOP, ref) / "web.container.d" / units.LEGACY_ORDER_DROPIN)
+            dropins[ref].parent.chmod(0o755)
+        changed = units.repair_unit_dirs(SHOP, ME, refs)
+        self.assertEqual([mode(dropins[ref].parent) for ref in (outside, None, "alpha")],
+                         [0o755, 0o700, 0o700])
+        self.assertFalse([path for path in changed if "outside" in str(path)])
+        self.assertEqual(units.drop_legacy_order(SHOP, refs), [dropins[None], dropins["alpha"]])
+        self.assertTrue(dropins[outside].exists())
+
+    def test_an_update_keeps_the_mounts_an_operator_granted(self) -> None:
+        name = "cloudflared-production"
+        retired, = units.RETIRED_MOUNTS[name]
+        source = self.root / "module"
+        self.put(source / ".guarden/quadlet/web.container",
+                 "[Container]\nVolume=/var/lib/guarden/tunnel:/etc/cloudflared:ro\n")
+        overrides.save(name, overrides.Overrides(mounts=["/opt/keep", retired]), ME)
+        self.assertEqual(units.allow_mounts(source, name), ["/var/lib/guarden/tunnel"])
+        self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/var/lib/guarden/tunnel"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -187,6 +187,189 @@ def entries(name: str, escaped_ref=None):
     return [] if raw is None else _list(manifest_mod.loads(raw, path).ssh)
 
 
+@dataclass(frozen=True)
+class _Grant:
+    """One exposure as it is on the host. The helper carries the service, the container
+    and the scope, the sudoers rule the user, so guarden keeps no second list of them.
+    `container_user` is None in a helper of a version that chose the account itself."""
+
+    service: str
+    container: str
+    user: str
+    scope: str
+    container_user: str | None
+    helper: Path
+    sudoers: Path
+
+    def __str__(self) -> str:
+        return (f"the ssh access of {self.user or 'an unknown user'} to the container "
+                f"{self.container} of {self.service} ({self.scope})")
+
+    def declared(self, entries_list) -> bool:
+        return any(
+            (entry.container, entry.user, entry.scope) == (self.container, self.user, self.scope)
+            and self.container_user in (None, entry.container_user)
+            for entry in entries_list
+        )
+
+
+_HELPER_COMMAND = re.compile(
+    r" runuser -u (?P<service>\S+) -- .*\bpodman exec (?:--user (?P<account>\S+) )?"
+    r"(?P<fixed>-e .*)?-(?:i|it) (?P<container>\S+) (?P<run>sh -c|bash -c|hermes --tui)"
+)
+
+
+def _installed(name: str | None = None) -> _list[_Grant]:
+    """Every exposure on the host, or one service's, whatever a manifest says of it."""
+    found = []
+    for helper in sorted((paths.PREFIX / "usr/local/sbin").glob("guarden-ssh-*-dispatch")):
+        command = _HELPER_COMMAND.search(helper.read_text(errors="replace"))
+        if command is None or not command["container"].startswith(f"{command['service']}-"):
+            continue
+        if name is not None and command["service"] != name:
+            continue
+        sudoers = paths.ETC / "sudoers.d" / helper.name.removesuffix("-dispatch")
+        found.append(_Grant(
+            service=command["service"],
+            container=command["container"].removeprefix(f"{command['service']}-"),
+            user=_grant_user(helper, sudoers),
+            scope="tui" if command["run"] == "hermes --tui" else "exec",
+            container_user=None if command["fixed"] else command["account"] or "",
+            helper=helper,
+            sudoers=sudoers,
+        ))
+    return found
+
+
+def _grant_user(helper: Path, sudoers: Path) -> str:
+    """The user of a helper. A run that was cut off may have left it without its rule, and
+    then the keys and the allow list still name it."""
+    if sudoers.is_file():
+        return sudoers.read_text().partition(" ")[0]
+    for path in (*(paths.ETC / "ssh" / "authorized_keys.d").glob("*"),
+                 *(paths.ETC / "guarden" / "ssh" / "shells").glob("*.allow")):
+        if path.is_file() and str(helper) in path.read_text(errors="replace"):
+            return path.name.removesuffix(".allow")
+    return ""
+
+
+def _named_by(name: str, entry) -> _list[_Grant]:
+    """The files `enable` writes for a manifest entry, the ones of an older version too."""
+    grant = (name, entry.container, entry.user, entry.scope, None)
+    where = (name, entry.user, entry.container)
+    found = [_Grant(*grant, _helper_path(*where, entry.scope), _sudoers_path(*where, entry.scope))]
+    if entry.scope == "tui":
+        found.append(_Grant(
+            *grant, _legacy_tui_helper_path(*where), _legacy_tui_sudoers_path(*where)))
+    return found
+
+
+def _withdrawable(name, container, user, scope, escaped_ref=None) -> _list[_Grant]:
+    """What is installed and what the manifest declares: an operator can withdraw access
+    after the manifest dropped it, and with a manifest that cannot be read."""
+    found = _filter(_installed(name), container, user, scope)
+    try:
+        declared = _filter(entries(name, escaped_ref), container, user, scope)
+    except errors.GuardenError:
+        if not found:
+            raise
+        declared = []
+    held = {grant.helper for grant in found}
+    return found + [grant for entry in declared for grant in _named_by(name, entry)
+                    if grant.helper not in held]
+
+
+def _without(path: Path, text: str) -> bool:
+    """Take the lines that carry `text` out of a file, and leave every other byte."""
+    try:
+        lines = path.read_text().splitlines(keepends=True)
+    except FileNotFoundError:
+        return False
+    kept = [line for line in lines if text not in line]
+    if kept == lines:
+        return False
+    info = path.stat()
+    conf.write_file(path, "".join(kept), stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid))
+    return True
+
+
+def _take(grants: _list[_Grant]) -> bool:
+    """Remove grants from the host. The keys go first and the helper last, so a run that
+    was cut off leaves the helper, and with it the next run finds the rest."""
+    changed = False
+    for grant in grants:
+        if grant.user:
+            changed |= _without(_user_file(grant.user), str(grant.helper))
+            changed |= _without(_ssh_allow_path(grant.user), str(grant.helper))
+    going = {grant.helper for grant in grants}
+    needed = {grant.user for grant in _installed() if grant.helper not in going}
+    path = _sshd_config_path()
+    text = path.read_text() if path.is_file() else ""
+    kept = text
+    for user in {grant.user for grant in grants if grant.user} - needed:
+        allow = _ssh_allow_path(user)
+        if not (allow.is_file() and allow.read_text().strip()):
+            kept = _remove_match_block(kept, user)
+    if kept != text:
+        changed |= _write_if_changed(path, _render_dropin(kept), 0o644, (0, 0))
+    for grant in grants:
+        for file in (grant.sudoers, grant.helper):
+            changed |= file.exists()
+            file.unlink(missing_ok=True)
+    return changed
+
+
+def _withdraw(grants: _list[_Grant]) -> _list[str]:
+    """Take access away and name it. The keys are gone when sshd is asked to read its
+    configuration again, so an sshd that refuses is a warning and fails no deploy."""
+    if not _take(grants):
+        return []
+    try:
+        _reload_if(True)
+    except errors.GuardenError as exc:
+        h.warn(exc.message)
+    return [f"withdrew {grant}; a session that is open runs until it ends" for grant in grants]
+
+
+def withdraw_undeclared(name: str, declared=()) -> _list[str]:
+    """The exposures of a service that `declared`, its manifest's `ssh:`, does not carry."""
+    with conf.lock("ssh"):
+        return _withdraw([one for one in _installed(name) if not one.declared(declared)])
+
+
+def _leftovers() -> _list[_Grant]:
+    """Access no installed version declares: of a service that is gone, or of one deployed
+    before a deploy withdrew it. A service whose last ingest did not finish is left to the
+    next one, because its manifest may be the one that failed."""
+    declared: dict[str, _list] = {}
+    grants = _installed()
+    for name in {grant.service for grant in grants}:
+        try:
+            record = registry.load(name)
+            path = paths.app_home(name, record.app if record else "") / manifest_mod.MANIFEST_REL
+            if record is None:
+                declared[name] = []
+            elif record.source_hash and servicetree.read(path) is not None:
+                declared[name] = entries(name)
+        except (errors.GuardenError, OSError) as exc:
+            h.warn(f"the ssh entries of {name} could not be read: {errors.oneline(str(exc))}")
+    return [one for one in grants
+            if one.service in declared and not one.declared(declared[one.service])]
+
+
+def _withdraw_leftovers() -> None:
+    with conf.lock("ssh"):
+        for line in _withdraw(_leftovers()):
+            sys.stdout.write(f"{line}\n")
+
+
+def leftover_item() -> _Finding:
+    return _Finding(
+        lambda: [f"{one} must be declared in a manifest (it is not)" for one in _leftovers()],
+        _withdraw_leftovers,
+    )
+
+
 def _filter(entries_list, container=None, user=None, scope=None):
     out = []
     for entry in entries_list:
@@ -888,62 +1071,12 @@ def disable(name=None, container=None, user=None, scope=None, escaped_ref=None, 
     if name is None:
         raise errors.GuardenError("a service name is required", errors.REJECTED_INPUT)
     with conf.lock("ssh"):
-        all_entries = entries(name, escaped_ref)
-        selected = _filter(all_entries, container, user, scope)
-        if not selected:
+        grants = _withdrawable(name, container, user, scope, escaped_ref)
+        if not grants:
             raise errors.GuardenError(
                 f"{name} has no ssh exposure to disable", errors.HOST_NOT_AS_ASSUMED
             )
-        changed = False
-        path = _sshd_config_path()
-        try:
-            current = path.read_text()
-        except FileNotFoundError:
-            current = ""
-        new_text = current
-        for entry in selected:
-            helper = _helper_path(name, entry.user, entry.container, entry.scope)
-            if helper.exists():
-                helper.unlink()
-                changed = True
-            sudoers = _sudoers_path(name, entry.user, entry.container, entry.scope)
-            if sudoers.exists():
-                sudoers.unlink()
-                changed = True
-            changed |= _ssh_allow_command(
-                entry.user, _allow_command(helper, entry.scope), remove=True
-            )
-            changed |= _remove_legacy_tui_files(name, entry.user, entry.container)
-            legacy_helper = _legacy_tui_helper_path(name, entry.user, entry.container)
-            changed |= _ssh_allow_command(entry.user, f"sudo -n {legacy_helper}", remove=True)
-            helpers = {str(helper)}
-            if entry.scope == "tui":
-                helpers.add(str(legacy_helper))
-            user_file = _user_file(entry.user)
-            try:
-                kept = [
-                    line
-                    for line in user_file.read_text().splitlines()
-                    if not any(str(h) in line for h in helpers)
-                ]
-            except FileNotFoundError:
-                kept = []
-            original = ""
-            if user_file.exists():
-                original = user_file.read_text()
-            new_content = "".join(f"{line}\n" for line in kept)
-            if original != new_content:
-                changed |= _write_if_changed(
-                    user_file, new_content, 0o640, _key_file_owner(entry.user)
-                )
-        for u in {entry.user for entry in selected}:
-            allow = _ssh_allow_path(u)
-            remaining = allow.read_text() if allow.exists() else ""
-            if not remaining.strip() and f"Match User {u}" in new_text:
-                new_text = _remove_match_block(new_text, u)
-        new_text = _render_dropin(new_text)
-        changed |= _write_if_changed(path, new_text, 0o644, (0, 0))
-        _reload_if(changed)
+        _reload_if(_take(grants))
         return "disabled"
 
 
@@ -1044,16 +1177,12 @@ def revoke(name=None, container=None, user=None, key=None, scope=None, escaped_r
         raise errors.GuardenError("a public key is required", errors.REJECTED_INPUT)
     with conf.lock("ssh"):
         kind, blob = validate_key(key)
-        all_entries = entries(name, escaped_ref)
         if user is None:
-            candidates = [e for e in all_entries if True]
-        else:
-            candidates = [e for e in all_entries if e.user == user]
-        if container is not None:
-            candidates = [e for e in candidates if e.container == container]
-        candidates = [e for e in candidates if e.scope == scope]
-        if user is None:
-            users_found = {e.user for e in candidates}
+            users_found = {
+                grant.user
+                for grant in _withdrawable(name, container, None, scope, escaped_ref)
+                if grant.user
+            }
             if len(users_found) == 1:
                 user = next(iter(users_found))
             elif len(users_found) == 0:
