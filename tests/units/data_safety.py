@@ -351,6 +351,18 @@ class SeedNewTest(unittest.TestCase):
             self.assertTrue(caught.exception.message.startswith(f"{label} was not seeded"))
 
 
+class IncompleteSetTest(unittest.TestCase):
+    def test_a_source_and_a_volume_with_a_dash_are_named_whole(self):
+        origin = record_with("other")
+        with mock.patch.object(lineage.registry, "load", return_value=origin):
+            plan = lineage._plan(
+                record_with("app-cache"), lineage.Source("app-production"),
+                [registry.Volume(name="app-cache", kind="state")], {}, "now")
+        with self.assertRaises(errors.GuardenError) as caught:
+            lineage._validate(plan, NAME)
+        self.assertIn("app-cache (not declared by 'app-production')", caught.exception.message)
+
+
 class Killed(BaseException):
     pass
 
@@ -548,6 +560,16 @@ class SnapshotAllTest(unittest.TestCase):
 
 
 class PinsTest(unittest.TestCase):
+    def test_a_pin_that_only_root_can_read_is_listed_with_the_command_that_repairs_it(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "STAKES", pathlib.Path(directory)), \
+             mock.patch.object(pins.os, "open", side_effect=PermissionError(13, "denied")):
+            (paths.STAKES / "app-staging:data@3").write_text("kept")
+            found, stray = pins.stored()
+        self.assertEqual(stray, [])
+        self.assertIn(f"chown guarden:guarden {directory}/app-staging:data@3",
+                      found[ids.SnapshotId("app-staging", "data", 3)])
+
     def test_a_link_or_directory_in_a_pins_place_is_refused(self):
         snapshot = ids.SnapshotId("app-staging", "data", 3)
         with tempfile.TemporaryDirectory() as directory:

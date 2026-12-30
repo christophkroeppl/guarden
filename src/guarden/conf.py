@@ -147,11 +147,8 @@ def read_toml(path: Path) -> dict[str, Any]:
 def set_owner(path, owner: tuple[int, int], follow: bool = True) -> None:
     """Give a file to the user and group that own it.
 
-    Skipped when the process is not root. chown to another user is exactly the
-    privilege the mutator has on a real host and exactly what an unprivileged
-    fast harness does not, so the harness proves the **mode** and the golden VM
-    proves the **owner**. Skipping it only when the euid is not 0 means a root
-    run cannot quietly lose a `chown` that should have worked.
+    Skipped when the process is not root, which only a unit test is. A root run
+    cannot quietly lose a `chown` that should have worked.
 
     `follow=False` owns the link itself rather than what it points at, which is
     the only answer for a link whose target is not in the tree at all.

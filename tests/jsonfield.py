@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read one field out of a JSON document on stdin, for the fast harness.
+"""Read one field out of a JSON document on stdin.
 
 The one seam is the command line, and `--json` output is part of that surface:
 spec 1.2 closes the field set, so a test has to be able to name a field and a

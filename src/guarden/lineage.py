@@ -70,10 +70,9 @@ class Plan:
     """One target state volume, where its source snapshot is, and whether it has one."""
 
     volume: str
-    config: str
+    source_service: str
     available: bool
     number: int | None = None
-    source_service: str = ""
 
 
 def _stamp(now: str) -> str:
@@ -385,12 +384,11 @@ def _plan(
     for volume in state:
         config = paths.snapper_config(source.service, volume.name)
         entry = Plan(
-            volume=volume.name, config=config, available=volume.name in available
+            volume=volume.name, source_service=source.service, available=volume.name in available
         )
         if not entry.available:
             plan.append(entry)
             continue
-        entry.source_service = source.service
         recorded = seed.get(volume.name)
         with volumes.holding_volume(source.service, volume.name):
             if source.when is not None:
@@ -450,7 +448,7 @@ def _validate(plan: list[Plan], name: str) -> None:
         + (
             ""
             if entry.available
-            else f" (not declared by {entry.config.rsplit('-', 1)[0]!r})"
+            else f" (not declared by {entry.source_service!r})"
         )
         for entry in plan
         if not entry.number
@@ -849,9 +847,8 @@ def rollback(resolved, when: datetime, now: str) -> list[str]:
             plan.append(
                 Plan(
                     volume=volume.name,
-                    config=config,
-                    available=True,
                     source_service=resolved.name,
+                    available=True,
                     number=number,
                 )
             )

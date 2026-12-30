@@ -6,7 +6,7 @@
 # and a package named in both is a package that can drift.
 #
 # The golden VM is the harness that cannot be faked: a throwaway machine with
-# real tools, proving the claims the fast harness cannot — that a rootless
+# real tools, proving the claims a unit test cannot — that a rootless
 # container reaches a dependency by the pinned alias, that nothing
 # unprivileged binds below 1024, and that a clone of a live data volume starts
 # and recovers. `tools/golden-vm` is the entry point and asserts none of it; a
