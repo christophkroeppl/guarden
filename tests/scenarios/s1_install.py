@@ -12,6 +12,8 @@ ALL_PHASES = ("packages", "storage", "sysctl", "install", "firewall", "units")
 TOML1 = HOST_TOML.replace("enabled = []", 'enabled = ["gate-traefik", "homepage"]')
 TOML1 = TOML1.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example.com"')
 TOML1 += "[swap]\nmax_gib = 1\n"
+DROPPED = "s1-dropped-by-the-next-release.j2"
+OLDER = "S1_OLDER_RELEASE = 1"
 REPO = Path(__file__).resolve().parents[2]
 HOME_UNIT = "/var/lib/guarden/services/{svc}/home/.config/containers/systemd/web.container"
 MODULES = ("gate-traefik", "homepage", "cloudflared", "auth-authelia",
@@ -21,9 +23,32 @@ SERVICES = ("traefik-production", "homepage-production", "cloudflared-production
             "oxicloud-production", "vaultwarden-production")
 
 
+def install_package(c, version, change="true"):
+    release = "/root/release"
+    rc, out, err = c.vm.run(
+        f"rm -rf {release} && cp -a /home/ubuntu/guarden {release} && cd {release} && "
+        f"rm -rf dist && {change} && env -u PYTHONPATH -u GUARDEN_ROOT -u GUARDEN_PREFIX "
+        f"GUARDEN_VERSION={version} packaging/build-deb.sh", timeout=300)
+    c.must(rc == 0, f"build package {version} rc={rc}: {ev(out, err)}")
+    R(c, f"cd {release}/dist && sha256sum --check *.deb.sha256",
+      f"package {version} matches the checksum beside it", timeout=60)
+    rc, out, err = c.vm.run("DEBIAN_FRONTEND=noninteractive apt-get install -y "
+                            f"{release}/dist/*.deb", timeout=600)
+    c.must(rc == 0, f"apt installs package {version} rc={rc}: {ev(out, err)}")
+
+
+def installed_soil(c, *args):
+    rc, out, err = c.vm.run(["env", "-u", "PYTHONPATH", "-u", "GUARDEN_ROOT", "soil", *args],
+                            timeout=1200)
+    c.must(rc == 0, f"packaged soil {' '.join(args)} rc={rc}: {ev(out, err)}")
+
+
 def install(c):
     write_host_config(c, TOML1)
-    soil_phases(c, ALL_PHASES)
+    install_package(c, "9.0.0-alpha.1", f"touch src/guarden/templates/{DROPPED} && "
+                                        f"echo '{OLDER}' >> src/guarden/soil.py")
+    for phase in ALL_PHASES:
+        installed_soil(c, phase, "--apply")
     rc, out, err = c.vm.run(["systemctl", "is-active", "guarden-pins.path"], timeout=60)
     c.check("the watch for pins runs before any reboot", out.strip() == "active", ev(out, err))
     grant_project(c)
@@ -76,6 +101,17 @@ def install(c):
     c.check("ferm ssh chain jumps first with dport 22 accept, no masquerade anywhere",
             rc == 0 and ssh_ok and "MASQUERADE" not in out,
             ev("\n".join(ln for ln in out.splitlines() if "ssh" in ln or "MASQUERADE" in ln)))
+
+
+def upgrade_package(c):
+    lib = "/usr/lib/guarden"
+    R(c, f"test -e {lib}/templates/{DROPPED} && grep -qxF '{OLDER}' {lib}/lib/guarden/soil.py "
+         f"&& grep -qxF '{OLDER}' {lib}/bin/soil", "the host runs the older package", timeout=30)
+    install_package(c, "9.0.0")
+    installed_soil(c, "install", "--apply")
+    installed_soil(c, "--check")
+    R(c, f"test ! -e {lib}/templates/{DROPPED} && ! grep -rqxF '{OLDER}' {lib}/lib {lib}/bin",
+      "the newer package replaced the older one's files", timeout=30)
 
 
 def hash_tree(c):
@@ -447,11 +483,12 @@ def reboot(c):
 
 
 STEPS = [
-    ("1.1 soil install shipped config", install),
-    ("1.2 second install changes nothing", second_install),
-    ("1.3 drift reported and repaired", drift),
-    ("1.4 swap and zram", swap_zram),
-    ("1.5 modules and templates", modules_templates),
-    ("1.6 guided create over pty", guided),
-    ("1.7 reboot converges", reboot),
+    ("1.1 the release package installs the shipped config", install),
+    ("1.2 a newer release package upgrades the host", upgrade_package),
+    ("1.3 second install changes nothing", second_install),
+    ("1.4 drift reported and repaired", drift),
+    ("1.5 swap and zram", swap_zram),
+    ("1.6 modules and templates", modules_templates),
+    ("1.7 guided create over pty", guided),
+    ("1.8 reboot converges", reboot),
 ]
