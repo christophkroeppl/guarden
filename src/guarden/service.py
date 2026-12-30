@@ -1062,11 +1062,46 @@ def _destinations(
         record,
         track,
         config.modules,
-        set(granted.expose_tunnel) if granted else set(),
+        set(granted.expose_tunnel),
         [route.host for route in manifest.routes],
     )
     recorded = getattr(record, "route_destinations", None) or {}
+    known = {*recorded, *(record.route_hosts if record is not None else ())}
+    _refuse_public_rename(
+        name,
+        gone={
+            *granted.expose_tunnel,
+            *granted.expose_tunnel_only,
+            *(host for host, destination in recorded.items() if destination != exposure.EDGE),
+        } - resolved.keys(),
+        public={
+            route.host
+            for route in manifest.routes
+            if route.protocol != "tcp"
+            and route.host not in known
+            and resolved[route.host] == exposure.EDGE
+        },
+    )
     return {host: recorded.get(host, destination) for host, destination in resolved.items()}
+
+
+def _refuse_public_rename(name: str, gone: set[str], public: set[str]) -> None:
+    """A private route that is gone beside a new public one may be the same route under
+    a new name, and a push must not publish it: the operator says which it is.
+
+    A new TCP route is not asked about: it is public only once `weedr tcp open` names it.
+    """
+    if not gone or not public:
+        return
+    old, new = (", ".join(repr(label) for label in sorted(labels)) for labels in (gone, public))
+    raise errors.GuardenError(
+        f"{name}: the private route {old} is not in the manifest, and the new route {new} would "
+        f"be public on the edge; if it was renamed, write the new name into [expose] tunnel of "
+        f"{paths.overrides(name)}, and in place of the old one wherever that file has it; if the "
+        f"new route is meant to be public, take the old name out of that file and deploy once "
+        f"without either route",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
 
 
 
