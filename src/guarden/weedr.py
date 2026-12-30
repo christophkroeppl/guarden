@@ -1432,8 +1432,11 @@ def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> 
     if verdict.state == gate.BLOCKED:
         held = record.deployment(resolved.escaped_ref)
         unfinished = held is not None and held.ingest and not held.source_hash
-        installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
-        if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
+        refused = {*verdict.unsatisfied, *verdict.uncomposed}
+        if not unfinished or any(
+            key in refused or not credentials.planted(resolved.name, key)
+            for key in gate.unit_requests(resolved.name, resolved.escaped_ref)
+        ):
             service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"

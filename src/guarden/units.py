@@ -520,20 +520,18 @@ def _put_shared(path: Path, text: str | bytes | None) -> None:
 def _put_in_place(files: list[_File]) -> None:
     """Write every file, or put back what was there: a restart must not find half of a
     version."""
-    before: list[tuple[_File, bytes | None | servicetree.Refused]] = []
+    before: list[tuple[_File, bytes | None | str]] = []
     try:
         for file in files:
-            try:
-                content = _content(file.path)
-            except servicetree.Refused as exc:
-                content = exc
+            before.append((file, _content_or_refusal(file.path)))
             file.put(file.path, file.text)
-            before.append((file, content))
     except BaseException:
         for file, content in reversed(before):
             try:
-                if isinstance(content, servicetree.Refused):
-                    raise content
+                if _content_or_refusal(file.path) == content:
+                    continue
+                if isinstance(content, str):
+                    raise servicetree.Refused(content)
                 file.put(file.path, content)
             except (errors.GuardenError, OSError) as exc:
                 sys.stderr.write(errors.warn(
@@ -545,6 +543,13 @@ def _content(path: Path) -> bytes | None:
     if paths.SERVICES in path.parents:
         return servicetree.read(path)
     return path.read_bytes() if path.is_file() else None
+
+
+def _content_or_refusal(path: Path) -> bytes | None | str:
+    try:
+        return _content(path)
+    except servicetree.Refused as exc:
+        return exc.message
 
 
 def _systemctl_user(service: str, *argv: str):

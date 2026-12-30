@@ -827,10 +827,25 @@ class UnitTest(TempHost):
         before = [path.read_bytes() for path in old]
         files = units._rendered_files(out, SHOP, None, registry.load(SHOP))
         full = units._File(self.root / "full", "new", mock.Mock(side_effect=OSError("full")))
-        with self.assertRaisesRegex(OSError, "full"):
+        with self.assertRaisesRegex(OSError, "full"), \
+             contextlib.redirect_stderr(io.StringIO()) as said:
             units._put_in_place([*files, full])
+        self.assertEqual(said.getvalue(), "")
         self.assertEqual([path.read_bytes() for path in old], before)
         self.assertFalse([path for path in fresh if path.exists()])
+        for number, file in enumerate(files):
+            def written_then_interrupted(path, text, real=file.put) -> None:
+                real(path, text)
+                if text == "new":
+                    raise KeyboardInterrupt
+
+            cut_off = units._File(file.path, "new", written_then_interrupted)
+            with self.subTest(interrupted=file.path), self.assertRaises(KeyboardInterrupt), \
+                 contextlib.redirect_stderr(io.StringIO()) as said:
+                units._put_in_place([*files[:number], cut_off])
+            self.assertEqual([path.read_bytes() for path in old], before)
+            self.assertFalse([path for path in fresh if path.exists()])
+            self.assertEqual(said.getvalue(), "")
         units._put_in_place(files)
         self.assertEqual([path.read_text() for path in (*old[:2], *fresh)], ["new"] * 5)
         self.assertFalse(old[2].exists())
@@ -871,6 +886,7 @@ class UnitTest(TempHost):
 
     def test_a_refused_start_unlinks_what_the_gate_stops(self) -> None:
         self.unit("web").write_text("[Container]\nSecret=MINE\n")
+        self.put(paths.cred_blob(SHOP, "MINE"), "a placeholder")
         resolved = SimpleNamespace(name=SHOP, escaped_ref=None)
         finished = SimpleNamespace(source_hash="1", ingest="a")
         cut_off = SimpleNamespace(source_hash=None, ingest="a")
@@ -887,6 +903,35 @@ class UnitTest(TempHost):
                 with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
                     weedr._refuse_unstartable(resolved, record)
                 self.assertEqual(autostart.called, unlinks)
+
+    def test_a_url_nobody_can_compose_unlinks_the_unit_that_asks_for_it(self) -> None:
+        self.unit("web").write_text("[Container]\nSecret=DB_URL\n")
+        held = registry.load(SHOP)
+        held.edges = {"db": {"as": "db", "auth": edges.AUTH_DATABASE}}
+        held.urls = {"DB_URL": {"edge": "db", "database": "shop", "refs": [""]}}
+        cut_off = SimpleNamespace(source_hash=None, ingest="a")
+        resolved = SimpleNamespace(name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=True))
+        for planted, unlinks in ((False, True), (True, False)):
+            if planted:
+                self.put(paths.cred_blob(SHOP, "DB_URL"), "a url")
+            with self.subTest(planted=planted), \
+                 mock.patch.object(type(held), "deployment", return_value=cut_off), \
+                 mock.patch.object(service, "autostart") as autostart, \
+                 self.refused(errors.HOST_NOT_AS_ASSUMED, "DB_PASSWORD"):
+                weedr._refuse_unstartable(resolved, held, ["DB_PASSWORD", "DB_URL"])
+            self.assertEqual(autostart.called, unlinks)
+
+    def test_a_deploy_is_refused_for_what_only_its_new_units_ask_for(self) -> None:
+        self.unit("web").write_text("[Container]\nImage=x\n")
+        new = unitsource.decode(b"[Container]\nSecret=NEW\n", Path("web.container"))
+        outcome = SimpleNamespace(builds=frozenset())
+        for gated in (True, False):
+            resolved = SimpleNamespace(
+                name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=gated))
+            with self.subTest(gated=gated), contextlib.redirect_stderr(io.StringIO()):
+                weedr._ready(resolved, None, outcome)
+                with self.refused(errors.HOST_NOT_AS_ASSUMED, f"weedr secret set {SHOP} NEW"):
+                    weedr._ready(resolved, {"web.container": new}, outcome)
 
     def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
         web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
