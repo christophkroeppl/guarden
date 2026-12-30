@@ -40,11 +40,13 @@ sys.argv = ["weedr", *sys.argv[2:]]
 raise SystemExit(weedr.main())
 """
 
-KILL_BEFORE_SEED = """
+KILL_BEFORE = """
 import os, signal, sys
-from guarden import lineage, weedr
-lineage.seed_new = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
-sys.argv = ["weedr", *sys.argv[1:]]
+from guarden import lineage, volumes, weedr
+module, name = sys.argv[1].split(".")
+setattr({"lineage": lineage, "volumes": volumes}[module], name,
+        lambda *_: os.kill(os.getpid(), signal.SIGKILL))
+sys.argv = ["weedr", *sys.argv[2:]]
 raise SystemExit(weedr.main())
 """
 
@@ -175,6 +177,14 @@ def pins(c):
     c.check("a pin root made is guarden's to read and to write",
             rc == 0 and owner_of(c, pin) == "guarden" and "restore point" in
             as_guarden(c, "list")[1], f"rc={rc} {ev(out, err)}")
+    R(c, f"chown root:root {pin} && chmod 0600 {pin}", "a pin file that is root's", timeout=30)
+    rc, out, err = as_guarden(c, "pin", sid, "mine")
+    c.check("a pin file of root is refused in one line that says what to do (#81)",
+            rc == 1 and err.count("\n") == 1 and f"`stakes pin {sid} <note>` as root" in err,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["stakes", "pin", sid, "restore point"], "root repairs it", timeout=120)
+    rc, out, err = as_guarden(c, "pin", sid, "restore point")
+    c.check("and then guarden writes it again", rc == 0, f"rc={rc} {ev(out, err)}")
     rc, out, err = as_guarden(c, "pin", f"nosuch-production:data@{n1}")
     c.check("a pin for a service that is not there is refused by name",
             rc == 1 and err.startswith("error: there is no snapshot nosuch-production"),
@@ -678,11 +688,29 @@ def named_volume(c):
     podman_as(c, STG, "volume", "rm", "legacy")
 
 
+def killed_before_volumes(c):
+    name = "dataapp-preview/feature/w"
+    rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE, "volumes.create_state", "service",
+                             "add", name, "--from", STG], timeout=600)
+    record = reg(c, "dataapp-preview")
+    c.must(rc == 137 and "unseeded" in record and "[volumes" not in record,
+           f"the creation was not killed before its volumes: rc={rc} {ev(out, err, record)}")
+    rc, out, err, _ = next_poke(c, "feature/w", data_tree("vprev"))
+    record, root = reg(c, "dataapp-preview"), HOME + "dataapp-preview/instances"
+    data = c.vm.run(f"cat {root}/*/state/data/data/marker", timeout=30)[1].strip()
+    c.check("the next deploy gives a creation killed before its volumes all of them, seeded (#81)",
+            rc == 0 and data == "v1" and "unseeded" not in record
+            and all(f"[volumes.{vol}]" in record for vol in ("data", "app-cache", "chainstate")),
+            f"rc={rc} data={data} {ev(out, err, record)}")
+    R(c, ["weedr", "service", "remove", name], "remove that preview", timeout=300)
+
+
 def preview(c):
     named_volume(c)
+    killed_before_volumes(c)
     name = "dataapp-preview/feature/x"
-    rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE_SEED, "service", "add", name,
-                             "--from", STG], timeout=600)
+    rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE, "lineage.seed_new", "service", "add",
+                             name, "--from", STG], timeout=600)
     c.must(rc == 137, f"the creation was not killed before its seeding: rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "start", name], timeout=300)
     c.check("a preview whose creation was killed before its seeding does not start empty",

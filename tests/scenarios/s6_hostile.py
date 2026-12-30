@@ -43,7 +43,7 @@ def quad(manifest_extra="", unit_extra="", manifest_old=None, manifest_new=None)
 def candidate_tags(c):
     rc, out, err = podman_as(c, "shop-staging", "images", "--format", "{{.Repository}}:{{.Tag}}")
     c.must(rc == 0 and "shop-web" in out, f"podman images rc={rc}: {ev(out, err)}")
-    return [tag for tag in out.split() if ":candidate-" in tag]
+    return [tag for tag in out.split() if ":candidate-" in tag or ":deploy-" in tag]
 
 
 def comp(service_extra="", volumes="      - data:/data\n", build_extra="", ports_line=""):

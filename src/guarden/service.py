@@ -149,6 +149,8 @@ class Outcome:
     uid: int = 0
     app: str = ""
     fresh_volumes: bool = False
+    source_hash: str = ""
+    builds: frozenset[str] = frozenset()
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     finish: Callable[[], list[str]] = list
@@ -412,7 +414,7 @@ def refuse_foreign_project(
 
 def create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool = False,
-    ready: Callable[[Collection[Path]], None] | None = None,
+    ready: Callable[[Collection[Path], Outcome], None] | None = None,
 ) -> Outcome:
     """Create or converge a service, or answer `check` and change nothing.
 
@@ -422,9 +424,9 @@ def create(
     the render, the builds and the starts are outside it.
 
     `ready` is given by a deploy that starts the units next. It refuses what could not
-    start, told which unit files are leaving, and only then are the units stopped: all
-    that can refuse comes first, and what ran runs on. Such a caller runs `finish` itself,
-    because the start must follow whether that succeeds or not.
+    start, told which unit files are leaving, and puts the new images in place; only then
+    are the units stopped: all that can refuse comes first, and what ran runs on. Such a
+    caller runs `finish` itself, because the start must follow whether that succeeds or not.
     """
     if check:
         return _create(resolved, source, config, now, check)[0]
@@ -432,7 +434,7 @@ def create(
 
     def stop(leaving: Collection[Path]) -> None:
         nonlocal stopping
-        ready(leaving)
+        ready(leaving, outcome)
         stopping = True
         stop_units(resolved.name, resolved.escaped_ref)
         autostart(resolved.name, resolved.escaped_ref, [])
@@ -468,7 +470,7 @@ def _after_refusal(stopping: bool) -> str:
         )
     return (
         "nothing was stopped, so what ran still runs; repair this and deploy again, and do not "
-        "restart it before that: its files and images may already be the new version's"
+        "restart it before that: its files may already be the new version's"
     )
 
 
@@ -510,6 +512,12 @@ def _create(
         if source.kind in ("poke", "service", "tree")
         else ""
     )
+    outcome.source_hash = source_hash
+    if source.kind == "poke":
+        built = {entry.image for entry in manifest.build} or _built_images(
+            directory, manifest, resolved.name
+        )
+        outcome.builds = frozenset(images.full(image) for image in built)
     granted = overrides_mod.load(resolved.name)
     _check_volume_owners(manifest, resolved.name, granted)
     converged = existing is not None and _converged(
@@ -531,6 +539,11 @@ def _create(
             and set(units.host_mounts(directory)) <= set(granted.mounts)
         )
     if check:
+        if converged and outcome.builds:
+            tags = images.held(resolved.name)
+            converged = outcome.builds <= set(tags) and not images.waiting(
+                tags, resolved.escaped_ref, source_hash
+            )
         if not converged and existing is not None and source.kind != "module":
             existing.project = project
             _allocate(resolved, existing, manifest, config, source, destinations)
@@ -550,7 +563,7 @@ def _create(
                 )
                 rendered = _units_in(out / "units")
             images_named = _images_of(resolved.name, rendered)
-            built = _built_images(directory, manifest, images_named)
+            built = _built_images(directory, manifest, resolved.name)
             refuse_image_users(
                 resolved.name,
                 existing,
@@ -2414,18 +2427,16 @@ def _images_of(name: str, declared: dict[str, unitsource.Unit]) -> dict[str, str
     }
 
 
-def _built_images(
-    directory: Path, manifest: manifest_mod.Manifest, images_named: dict[str, str]
-) -> set[str]:
+def _built_images(directory: Path, manifest: manifest_mod.Manifest, name: str) -> set[str]:
     """The images this tree builds, which are not there to be read before the build."""
     built = {entry.image for entry in manifest.build}
     compose_file = directory / compose.COMPOSE_REL
     if compose_file.is_file():
         declared = compose.services(compose.document(compose_file), compose_file)
         built |= {
-            images_named[stem]
+            images.declared_or_built(directory, name, stem)
             for stem, body in declared.items()
-            if "build" in body and stem in images_named
+            if "build" in body
         }
     return built
 
@@ -2466,13 +2477,16 @@ def refuse_image_users(
     return pin
 
 
-def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
-    """`refuse_image_users` for the installed units. Every image is read again: the
-    record's answer may be from the image a reference named before."""
+def refuse_installed_users(
+    name: str, record, escaped_ref: str | None, waiting: dict[str, str]
+) -> None:
+    """`refuse_image_users` for the installed units and the images `waiting` for their start.
+    Every image is read again: the record's answer may be from the image a reference named
+    before."""
     named = _installed_images(name, escaped_ref)
     pin = refuse_image_users(
         name, record, _units_in(units_dir(name, escaped_ref)), named,
-        {image: image for image in named.values()},
+        {image: waiting.get(images.full(image), image) for image in named.values()},
     )
     _refuse_no_pod(name, pods_of(name, escaped_ref), pin)
 

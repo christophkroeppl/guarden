@@ -315,7 +315,20 @@ def plain_remove(c):
             and rc2 == 0 and out2.strip() == "tok-value-1", ev(text, unit, out2, err2))
 
 
+def unbuilt(c):
+    """A first deploy whose build fails, twice: the tree is installed, the image is not there."""
+    files = make_tree("shop-production", "vprod", db=True, template_root=True)
+    files["Containerfile"] = BROKEN_FILE
+    rc, out, err, sha = next_sha(c, "release", files)
+    c.check("a first deploy with a broken build is refused", rc == 1
+            and "podman build" in out + err, f"rc={rc} {ev(out, err)}")
+    rc, out, err, _ = poke(c, "release", files, sha)
+    c.check("the same commit after a failed build is built again (#82)", rc == 1
+            and "podman build" in out + err, f"rc={rc} {ev(out, err)}")
+
+
 def gate(c):
+    unbuilt(c)
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod", db=True,
                                                        template_root=True))
     c.check("gated poke rc 0, gate explains waiting", rc == 0
@@ -492,6 +505,7 @@ def rotate(c):
             rc == 0 and "version=vprod2" in text and "vprod3" not in text
             and 'state = "blocked"' in reg(c, "shop-production"),
             f"rc={rc} {ev(out, err, text)}")
+    crashed(c, "shop-production", "version=vprod2", "a blocked gate")
     blobs_restored(c)
 
 
@@ -628,6 +642,19 @@ def named_volume(c):
     podman_as(c, "shop-staging", "volume", "rm", "legacy")
 
 
+def crashed(c, svc, serves, after):
+    """The container goes down, and systemd starts it again as it knows the unit."""
+    _, before = info(c, svc)
+    for verb in ("stop", "start"):
+        R(c, ["systemctl", "--user", "--machine", f"{svc}@", verb, "web.service"],
+          f"{verb} the unit of {svc} without guarden", timeout=120)
+    text = wait_body(c, svc, [serves], timeout=60)
+    _, back = info(c, svc)
+    c.check(f"a unit of {svc} that restarts after {after} runs the old image (#82)",
+            serves in text and back.split()[1:2] != before.split()[1:2]
+            and back.split()[-1] == before.split()[-1], f"{before} -> {back} {ev(text)}")
+
+
 def refused_deploy(c, svc, ref, files, serves, says):
     """A deploy the host refuses after the build: what ran is not touched, whatever failed."""
     _, before = info(c, svc)
@@ -644,6 +671,7 @@ def refused_deploy(c, svc, ref, files, serves, says):
             and "deploy again" in out + err, ev(out, err))
     c.check(f"the record keeps the commit that runs, and says it is not done ({says}) (#78)",
             sha in record and "source_hash" not in record, ev(sha, record))
+    crashed(c, svc, serves, f"a refused deploy ({says})")
 
 
 def half_installed(c):
@@ -674,6 +702,17 @@ def half_installed(c):
     c.check("a refused deploy of a stopped service leaves it stopped (#78)",
             rc == 1 and state != "active", f"rc={rc} web.service={state} {ev(out, err)}")
     R(c, ["chattr", "-i", dropins], "let the install succeed again", timeout=30)
+    for how, again in (
+        ("start", lambda: R(c, ["weedr", "service", "start", "shop-staging"], "start it",
+                            timeout=300)),
+        ("restart", lambda: R(c, ["weedr", "service", "restart", "shop-staging"], "restart it",
+                              timeout=300)),
+        ("boot", lambda: web_after_boot(c, "shop-staging", "active")),
+    ):
+        again()
+        text = wait_body(c, "shop-staging", ["version=v2"], timeout=120)
+        c.check(f"a {how} after a refused deploy runs the old image (#82)",
+                "version=v2" in text, ev(text))
     odd = HOME + "shop-staging/home/.guarden/quadlet/-odd.container"
     R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/null", odd],
       "a unit file the install warns about", timeout=30)
@@ -685,6 +724,9 @@ def half_installed(c):
     c.check("the last good tree is deployed again, not called unchanged",
             rc == 0 and "deployed shop-staging" in out and "version=v2" in text
             and "marker=v1" in text, f"rc={rc} {ev(out, err, text)}")
+    tags = podman_as(c, "shop-staging", "images", "--format", "{{.Tag}}")[1].split()
+    c.check("no image of a refused deploy waits any longer (#82)",
+            "latest" in tags and not [tag for tag in tags if tag.startswith("deploy-")], str(tags))
 
 
 def ownership(c):

@@ -11,6 +11,7 @@ from guarden import (
     compose,
     edges,
     errors,
+    images,
     manifest,
     names,
     overrides,
@@ -559,20 +560,23 @@ class ParsersTest(unittest.TestCase):
                 (home / "compose.yaml").write_text(
                     f"services:\n  web:\n    image: localhost/app:1\n{user}")
 
-                def built(_tree, _home, _service, entries, accept):
-                    accept({entry.image: f"{entry.image}-candidate" for entry in entries})
-                    return [entry.image for entry in entries]
+                def built(_tree, _home, _service, entries, accept, take, _ref):
+                    images = {entry.image: f"{entry.image}-candidate" for entry in entries}
+                    accept(images)
+                    take(images)
+                    return list(images)
 
                 with mock.patch.object(config_mod, "load", return_value=make_context().config), \
                      mock.patch.object(registry, "load", return_value=make_context().record), \
                      mock.patch.object(paths, "service_home", return_value=home), \
                      mock.patch.object(service, "probe_image", return_value=(10001, 10001)), \
                      mock.patch.object(weedr, "_build_declared", side_effect=built), \
-                     mock.patch.object(weedr, "_invalidate_owner") as invalidated, \
+                     mock.patch.object(weedr, "_adopt") as adopted, \
                      mock.patch.object(compose, "convert",
                                        side_effect=AssertionError("the converter ran")):
                     weedr._build(SimpleNamespace(name="app-staging", from_=None))
-                    invalidated.assert_called_once_with("app-staging", ["localhost/app:1"])
+                    adopted.assert_called_once_with(
+                        "app-staging", None, {"localhost/app:1": "localhost/app:1-candidate"})
 
         with self.subTest(protects="a build needs the declared names, image and user only"):
             build()
@@ -580,6 +584,20 @@ class ParsersTest(unittest.TestCase):
             refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
         with self.subTest(protects="a build entry that tags another image is refused"):
             refused(self, lambda: build(tag="localhost/other:1"), "must agree")
+
+    def test_a_deploys_image_waits_under_the_name_of_its_ref_and_tree(self):
+        web, worker = "localhost/shop:web", "localhost/shop:worker-1"
+        tags = [images.deploy_tag(image, ref, tree) for image, ref, tree in (
+            (web, "a", "1" * 64), (worker, "a", "1" * 64), (web, "a", "2" * 64),
+            (web, None, "1" * 64))]
+        self.assertEqual(images.waiting([*tags, web, "<none>:<none>"], "a", "1" * 64),
+                         {web: tags[0], worker: tags[1]})
+        self.assertEqual(images.waiting(tags, "b", "1" * 64), {})
+        self.assertEqual(images.waiting(tags, "a", None), {})
+        for named, listed in (("shop", "localhost/shop:latest"),
+                              ("me/shop:1", "localhost/me/shop:1"),
+                              ("box:5000/shop", "box:5000/shop:latest"), (web, web)):
+            self.assertEqual(images.full(named), listed)
 
     def test_repository_text_reaches_no_other_line_of_a_unit(self):
         def document(body):

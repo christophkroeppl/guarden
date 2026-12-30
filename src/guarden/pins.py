@@ -122,6 +122,12 @@ def _put(target: Path, note: str) -> None:
             PIN_MODE,
         )
     except OSError as exc:
+        if exc.errno == errno.EACCES:
+            raise errors.GuardenError(
+                f"the pin file {target} is another user's; `stakes pin {target.name} <note>` "
+                f"as root repairs it",
+                errors.HOST_NOT_AS_ASSUMED,
+            ) from None
         if exc.errno not in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
             raise
         raise _not_a_pin(target) from None

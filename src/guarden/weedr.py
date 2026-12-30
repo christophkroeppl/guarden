@@ -651,7 +651,7 @@ def _create(args, allow_default: bool, verb: str) -> int:
     if not getattr(args, "stop", False):
         return _follow(service.create(resolved, source, config, now), verb, now)
     outcome = service.create(
-        resolved, source, config, now, ready=lambda leaving: _ready(resolved, leaving))
+        resolved, source, config, now, ready=lambda *ending: _ready(resolved, *ending))
     code = 1
     try:
         code = _follow(outcome, verb, now, stopped=True)
@@ -661,10 +661,21 @@ def _create(args, allow_default: bool, verb: str) -> int:
     return code
 
 
-def _ready(resolved, leaving: Collection[Path]) -> None:
-    """Refuse, before a deploy stops anything, what the start would refuse after it."""
+def _ready(resolved, leaving: Collection[Path], outcome: service.Outcome) -> None:
+    """Refuse, before a deploy stops anything, what the start would refuse after it, and put
+    the images of its build in place once nothing does."""
+    waiting = images_mod.waiting(
+        images_mod.held(resolved.name), resolved.escaped_ref, outcome.source_hash
+    )
+    unbuilt = sorted(outcome.builds - waiting.keys())
+    if unbuilt and not outcome.converged:
+        raise errors.GuardenError(
+            f"{resolved.name}: {', '.join(unbuilt)} was not built from this tree",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     _refuse_unstartable(resolved, _record_for(resolved.name), leaving)
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
+    _adopt(resolved.name, resolved.escaped_ref, waiting)
 
 
 def _start_installed(args) -> None:
@@ -1460,6 +1471,7 @@ def _start(args) -> int:
         if resolved.ref:
             previews.instance_of(resolved, current)
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
+    _adopt(resolved.name, resolved.escaped_ref, _waiting(resolved, current))
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
     service.ensure_owner_line(resolved.name, resolved.escaped_ref)
@@ -1542,7 +1554,9 @@ def _restart(args) -> int:
     _refuse_slot_start(resolved, record, "restart")
     service.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_unstartable(resolved, record)
-    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
+    waiting = _waiting(resolved, record)
+    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref, waiting)
+    _adopt(resolved.name, resolved.escaped_ref, waiting)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
@@ -1591,10 +1605,12 @@ def _build(args) -> int:
 
     The build runs on a copy of the tree under the service's home, never on the
     staged tree itself: guarden writes its ignore exclusion into the context,
-    and the staged tree belongs to `hose`. Every image is built to a
-    `:candidate` tag first and the declared references are retagged only after
-    every build succeeded and every image's user could be read, so a failure on
-    the third image leaves all `:latest` tags and running containers as they were.
+    and the staged tree belongs to `hose`. Every image is built to a candidate
+    tag first, so a failure on the third image leaves all `:latest` tags and running
+    containers as they were. A build by hand gives the declared references their new
+    images once every build succeeded and every image's user could be read. A
+    deploy's images wait under `images.deploy_tag` for the install that stops the
+    units, or for the first start of one that was installed behind a blocked gate.
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
@@ -1667,8 +1683,20 @@ def _build(args) -> int:
         }
         _service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
+    ref = resolved.escaped_ref
+
+    def take(candidates: dict[str, str]) -> None:
+        if not from_arg:
+            _adopt(resolved.name, ref, candidates)
+            return
+        built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
+        _retag(resolved.name, {
+            images_mod.deploy_tag(image, ref, built_from): candidate
+            for image, candidate in candidates.items()
+        })
+
     if manifest.build:
-        built = _build_declared(base, home, resolved.name, manifest.build, accept)
+        built = _build_declared(base, home, resolved.name, manifest.build, accept, take, ref)
     elif from_arg:
         root_recipe = base / "Containerfile"
         if not root_recipe.is_file():
@@ -1686,12 +1714,13 @@ def _build(args) -> int:
             )
             for container in source.containers()
         ]
-        built = _build_declared(base, home, resolved.name, entries, accept)
+        built = _build_declared(base, home, resolved.name, entries, accept, take, ref)
     else:
         built = []
         app_dir = paths.app_home(resolved.name, record.app)
         for container in source.containers():
             built.extend(_build_container(home, app_dir, resolved.name, container))
+        _invalidate_owner(resolved.name, built)
 
     if not built:
         raise errors.GuardenError(
@@ -1700,44 +1729,52 @@ def _build(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    _invalidate_owner(resolved.name, built)
-
     for ref in built:
         sys.stdout.write(f"{ref}\n")
     return 0
 
 
-CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+))?$")
+CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+)(?:-.+)?)?$")
 
 
 def _candidate(reference: str) -> str:
-    base, separator, tag = reference.rpartition(":")
-    suffix = f"candidate-{os.getpid()}-{tool.began(os.getpid())}"
-    if not separator or "/" in tag:
-        return f"{reference}:{suffix}"
-    return f"{base}:{suffix}"
+    name, _, tag = images_mod.full(reference).rpartition(":")
+    return f"{name}:candidate-{os.getpid()}-{tool.began(os.getpid())}-{tag}"
 
 
-def _drop_leftover_candidates(service: str, home: Path) -> None:
+def _drop_leftover_candidates(service: str, escaped_ref: str | None) -> None:
     """The tags of builds that were killed: the process each one names is gone. A tag
-    from before the start time was part of it names its process by the pid alone."""
+    from before the start time was part of it names its process by the pid alone. And
+    those of deploys that were refused or cut off, and of previews that are gone; what
+    this deployment has installed keeps the images it waits to start with."""
 
     def runs(pid: str, began: str | None) -> bool:
         now = tool.began(int(pid))
         return now is not None and began in (None, str(now))
 
-    result = tool.call(
-        tool.runuser_as(service, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}"),
-        cwd=home,
-    )
-    _drop_candidates(service, home, [
-        tag for tag in tool.lines(result)
-        if (found := CANDIDATE_TAG.search(tag)) and not runs(*found.groups())
-    ])
+    tags = images_mod.held(service)
+    record = _record_for(service)
+    installed = {
+        images_mod.deployment_key(ref): record.deployment(ref)
+        for ref in (None, *record.instances)
+    }
+    own = images_mod.deployment_key(escaped_ref)
+
+    def left_over(tag: str) -> bool:
+        if found := images_mod.DEPLOY_TAG.match(tag):
+            held = installed.get(found[2])
+            return held is None or (
+                found[2] == own and (held.source_hash or "")[:16] != found[3]
+            )
+        found = CANDIDATE_TAG.search(tag)
+        return bool(found) and not runs(*found.groups())
+
+    _drop_candidates(service, [tag for tag in tags if left_over(tag)])
 
 
-def _drop_candidates(service: str, home: Path, tags: list[str]) -> None:
+def _drop_candidates(service: str, tags: list[str]) -> None:
     """Untagged and not removed: a container may still run what a tag names."""
+    home = paths.service_home(service)
     for tag in tags:
         result = tool.call(tool.runuser_as(service, "podman", "untag", tag, tag), cwd=home)
         if not result.ok:
@@ -1762,10 +1799,13 @@ def _build_declared(
     service: str,
     entries: list[manifest_mod.Build],
     accept: Callable[[dict[str, str]], None],
+    take: Callable[[dict[str, str]], None],
+    escaped_ref: str | None,
 ) -> list[str]:
     """Build each manifest `build:` entry from a scratch copy of the tree.
 
     `accept` is given each image and its candidate, and raises to keep the old images.
+    `take` is given the same next: the candidate tags go when it returns.
     """
     from guarden import service as _service_mod
 
@@ -1780,7 +1820,7 @@ def _build_declared(
         with suppress(errors.GuardenError):
             servicetree.remove(scratch)
 
-    _drop_leftover_candidates(service, home)
+    _drop_leftover_candidates(service, escaped_ref)
     servicetree.remove(scratch)
     try:
         servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
@@ -1833,36 +1873,67 @@ def _build_declared(
                 )
             built.append((entry.image, candidate))
         accept(dict(built))
-        previous = {image: _image_id(service, image, home) for image, _ in built}
-        retagged: list[str] = []
-        try:
-            for image, candidate in built:
-                result = tool.call(
-                    tool.runuser_as(service, "podman", "tag", candidate, image), cwd=home
-                )
-                if not result.ok:
-                    detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-                    raise errors.GuardenError(
-                        f"build {service}: podman tag exited {result.returncode}: {detail}",
-                        errors.HOST_NOT_AS_ASSUMED,
-                    )
-                retagged.append(image)
-        except errors.GuardenError:
-            for image in retagged:
-                before = previous.get(image)
-                undo = ("tag", before, image) if before else ("rmi", image)
-                try:
-                    tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
-                except (errors.GuardenError, OSError) as exc:
-                    sys.stderr.write(errors.warn(
-                        f"build {service}: {image} could not be put back: "
-                        f"{errors.oneline(str(exc))}"
-                    ) + "\n")
-            raise
+        take(dict(built))
     finally:
         drop_scratch()
-        _drop_candidates(service, home, [candidate for _, candidate in built])
+        _drop_candidates(service, [candidate for _, candidate in built])
     return [image for image, _ in built]
+
+
+def _retag(service: str, images: dict[str, str]) -> None:
+    """Give each reference the image that its candidate tag holds, or change none."""
+    home = paths.service_home(service)
+    previous = {image: _image_id(service, image, home) for image in images}
+    retagged: list[str] = []
+    try:
+        for image, candidate in images.items():
+            result = tool.call(
+                tool.runuser_as(service, "podman", "tag", candidate, image), cwd=home
+            )
+            if not result.ok:
+                detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+                raise errors.GuardenError(
+                    f"{service}: podman tag exited {result.returncode}: {detail}",
+                    errors.HOST_NOT_AS_ASSUMED,
+                )
+            retagged.append(image)
+    except errors.GuardenError:
+        for image in retagged:
+            before = previous.get(image)
+            undo = ("tag", before, image) if before else ("untag", image, image)
+            try:
+                tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
+            except (errors.GuardenError, OSError) as exc:
+                sys.stderr.write(errors.warn(
+                    f"{service}: {image} could not be put back: {errors.oneline(str(exc))}"
+                ) + "\n")
+        raise
+
+
+def _adopt(service: str, escaped_ref: str | None, images: dict[str, str]) -> None:
+    """Let new images take effect: the references name them from here on. What else waits
+    for this deployment is older, and goes."""
+    if not images:
+        return
+    with conf.lock(f"record-{service}"):
+        _retag(service, images)
+    _invalidate_owner(service, list(images))
+    own = images_mod.deployment_key(escaped_ref)
+    _drop_candidates(service, [
+        tag for tag in images_mod.held(service)
+        if (found := images_mod.DEPLOY_TAG.match(tag)) and found[2] == own
+    ])
+
+
+def _waiting(resolved, record) -> dict[str, str]:
+    """The images of the installed version that wait for its first start. An install that
+    was refused has recorded no tree, so its images are never among them."""
+    held = record.deployment(resolved.escaped_ref)
+    if held is None or not held.source_hash:
+        return {}
+    return images_mod.waiting(
+        images_mod.held(resolved.name), resolved.escaped_ref, held.source_hash
+    )
 
 
 def _build_container(home: Path, app_dir: Path, service: str, container: str) -> list[str]:
@@ -1923,15 +1994,15 @@ def _invalidate_owner(name: str, references: list[str]) -> None:
         record = registry.load(name)
         if record is None:
             return
-        stale = set(references)
+        stale = {images_mod.full(reference) for reference in references}
         touched = False
-        if record.owner_image in stale:
+        if record.owner_image and images_mod.full(record.owner_image) in stale:
             record.owner_uid = None
             record.owner_gid = None
             record.owner_image = None
             touched = True
         for stem, entry in list(record.owner_units.items()):
-            if entry.image in stale:
+            if images_mod.full(entry.image) in stale:
                 del record.owner_units[stem]
                 touched = True
         if touched:

@@ -374,7 +374,7 @@ weedr service remove myapp-staging       # alias: weedr service rm
 weedr service purge myapp-staging                     # the only way data dies
 
 weedr service snapshot myapp-production  # take a snapshot, without stopping anything
-weedr service rollback myapp-production --to 2026-09-27T03:00:00Z
+weedr service rollback myapp-staging --to 2026-09-27T03:00:00Z
 weedr service fork myapp-staging --from myapp-production
 weedr service build myapp-staging            # podman build, as the service user, from its own home
 
@@ -407,7 +407,10 @@ monitoring job polls the second for disk and snapshot counts and the first for w
 
 `weedr service build` is a mutator verb because an unprivileged `furrow` cannot become the
 service user, and because the subuid range belongs to the service user and only it may map
-container-root into it. `furrow` never touches podman; it calls this.
+container-root into it. `furrow` never touches podman; it calls this. A build by hand takes
+effect at the next restart. A deploy's images take effect right before its units stop, or at the
+first start of a version that was installed behind a blocked gate; until then a restart, a crash
+or a reboot runs the old image, and the images of a refused deploy are never started.
 
 One container build runs at a time by default (`build.lanes = 1`). The queue is FIFO within a
 priority, and priority comes from the track's `weight` in `/etc/guarden/guarden.toml`, so the

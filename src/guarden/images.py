@@ -23,10 +23,11 @@ services' images into one tag.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from pathlib import Path
 
-from guarden import compose, unitsource
+from guarden import compose, errors, paths, tool, unitsource
 
 LOCAL_PREFIX = "localhost"
 BUILD_TAG = "latest"
@@ -35,6 +36,8 @@ QUADLET_DIR = Path(".guarden") / "quadlet"
 COMPOSE_REL = Path("compose.yaml")
 
 REFERENCE = re.compile(rf"^{re.escape(LOCAL_PREFIX)}/([a-z0-9][a-z0-9._-]*):([^/\s]+)$")
+
+DEPLOY_TAG = re.compile(r"^(.+):deploy-([0-9a-f]{12})-([0-9a-f]{16})-(.+)$")
 
 REFERENCE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-/:@]*")
 
@@ -130,3 +133,49 @@ def declared_or_built(directory: Path, service: str, container: str) -> str:
     is a build.
     """
     return unit_image(directory, container) or reference_for(service)
+
+
+def full(reference: str) -> str:
+    """The reference as podman lists it, when it holds an image built here under that name."""
+    first, slash, _ = reference.partition("/")
+    if not slash or not ("." in first or ":" in first or first == LOCAL_PREFIX):
+        reference = f"{LOCAL_PREFIX}/{reference}"
+    if ":" not in reference.rpartition("/")[2]:
+        reference = f"{reference}:{BUILD_TAG}"
+    return reference
+
+
+def held(service: str) -> list[str]:
+    """Every tagged image in the service's own store."""
+    result = tool.call(
+        tool.runuser_as(service, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}"),
+        cwd=paths.service_home(service),
+    )
+    if not result.ok:
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"{service}: podman could not list its images: {detail}", errors.HOST_NOT_AS_ASSUMED
+        )
+    return tool.lines(result)
+
+
+def deployment_key(escaped_ref: str | None) -> str:
+    return hashlib.sha256((escaped_ref or "").encode()).hexdigest()[:12]
+
+
+def deploy_tag(reference: str, escaped_ref: str | None, source_hash: str) -> str:
+    """Where a deploy's build leaves its image: a reference names what a restart, a crash or
+    a boot starts, and that stays the old image until nothing can refuse the new one. The tag
+    names the deployment and its tree, so an image of a refused deploy matches no record."""
+    name, _, tag = full(reference).rpartition(":")
+    return f"{name}:deploy-{deployment_key(escaped_ref)}-{source_hash[:16]}-{tag}"
+
+
+def waiting(tags: list[str], escaped_ref: str | None, source_hash: str | None) -> dict[str, str]:
+    """The images built from this tree that have not taken effect: each reference and its tag."""
+    wanted = (deployment_key(escaped_ref), (source_hash or "")[:16])
+    return {
+        f"{found[1]}:{found[4]}": tag
+        for tag in tags
+        if (found := DEPLOY_TAG.match(tag)) and (found[2], found[3]) == wanted
+    }

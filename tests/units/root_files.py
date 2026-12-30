@@ -355,7 +355,8 @@ class VolumeTest(TempHost):
 
         with mock.patch.object(servicetree, "copy", copy_then_swap), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "symbolic link"):
-            weedr._build_declared(home, home, SHOP, [entry], lambda _built: None)
+            weedr._build_declared(
+                home, home, SHOP, [entry], lambda _built: None, lambda _built: None, None)
         self.assertEqual(os.listdir(outside / "app"), ["Containerfile"])
         self.assertFalse([one for one in self.commands if "build" in one])
 

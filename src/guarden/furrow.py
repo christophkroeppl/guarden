@@ -33,7 +33,6 @@ from guarden import (
     paths,
     projects,
     registry,
-    servicetree,
     sudoers,
     tool,
 )
@@ -677,32 +676,6 @@ def _drop_failed(failed: dict[str, int], service: str, failure: errors.GuardenEr
     sys.stderr.write(failure.report("furrow preview drop") + "\n")
 
 
-def _images_missing(resolved: names.Resolved, app: str) -> bool:
-    """Whether a declared build image is absent from the service's store.
-
-    A previously failed build has already copied the tree and recorded its
-    source hash, so a same-sha retry converges and would skip the build while
-    the units start an image that was never produced. The store is the fact,
-    not the hash.
-    """
-    home = paths.service_home(resolved.name)
-    base = home.joinpath(*app.split("/")) if app else home
-    from guarden import service as service_mod
-
-    path = service_mod._manifest_in(base, resolved.track.name)
-    if not path.is_file():
-        return False
-    document = manifest_mod.loads(servicetree.read(path) or b"", path)
-    for entry in document.build:
-        result = tool.call(
-            tool.runuser_as(resolved.name, "podman", "image", "exists", entry.image),
-            cwd="/tmp",
-        )
-        if not result.ok:
-            return True
-    return False
-
-
 HOSTS_FENCE_TIMEOUT = 10.0
 HOSTS_FENCE_POLL = 0.2
 
@@ -957,8 +930,6 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
         unchanged = False
     else:
         unchanged = not _would_change(entry, target)
-        if unchanged and entry.get("build") and _images_missing(resolved, existing.app):
-            unchanged = False
 
     record = registry.load(resolved.name)
     app = record.app if record is not None else ""
