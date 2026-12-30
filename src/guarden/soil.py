@@ -471,19 +471,14 @@ def main(argv: list[str] | None = None) -> int:
     if modules and args.command not in (None, "install"):
         return _reject("--modules is `soil install`'s.")
 
-    if args.command is None:
-        if not (args.check or args.apply):
-            return _reject("one of --check or --apply is required.")
-        if args.check:
-            return _check(list(PHASES), modules=modules)
-        return _apply(list(PHASES), modules=modules)
-
     if not (args.check or args.apply):
         return _reject("one of --check or --apply is required.")
 
+    phases = [args.command] if args.command else list(PHASES)
+    hostprep.wait_for_boot()
     if args.check:
-        return _check([args.command], modules=modules)
-    return _apply([args.command], modules=modules)
+        return _check(phases, modules=modules)
+    return _apply(phases, modules=modules)
 
 
 if __name__ == "__main__":

@@ -213,20 +213,10 @@ install_convert_hook() {
     err "offline from a rescue environment instead"
     return 1
   }
-  if ! command -v btrfs-convert >/dev/null 2>&1; then
-    log "installing btrfs-progs..."
-    if command -v apt-get >/dev/null 2>&1; then
-        apt-get update && apt-get install -y btrfs-progs
-    elif command -v dnf >/dev/null 2>&1; then
-        dnf install -y btrfs-progs
-    elif command -v pacman >/dev/null 2>&1; then
-        pacman -Sy --noconfirm --needed btrfs-progs
-    else
-        err "no supported package manager to install btrfs-progs"
-        return 1
-    fi
-  fi
-  command -v btrfs-convert >/dev/null 2>&1 || { err "btrfs-convert missing"; return 1; }
+  command -v btrfs-convert >/dev/null 2>&1 || {
+    err "btrfs-convert missing: run \`soil packages --apply\` first"
+    return 1
+  }
   log "installing dracut module to ${DRACUT_MODULE_DST}..."
   install -d -m 0755 "$DRACUT_MODULE_DST"
   for f in module-setup.sh guarden-convert-hook.sh; do

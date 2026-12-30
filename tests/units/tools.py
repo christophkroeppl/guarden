@@ -115,6 +115,25 @@ class ToolTest(unittest.TestCase):
                 self.assertEqual([pid for pid in children if not gone(pid)], [])
 
 
+class LockedToolTest(unittest.TestCase):
+    """The tool answers from a file with one line fewer at every run."""
+
+    TOOL = 'read -r said < "$0"; sed -i 1d "$0"; echo "$said" >&2; [ "$said" = done ]'
+
+    def left_after(self, *answers, wait):
+        with tempfile.TemporaryDirectory() as directory:
+            answered = Path(directory) / "answers"
+            answered.write_text("\n".join(answers) + "\n")
+            with mock.patch.multiple(hosttool, LOCKED_WAIT=wait, LOCKED_RETRY=0.01):
+                result = hosttool.run("sh", "-c", self.TOOL, str(answered), locked="is locked")
+            return result.err.strip(), len(answered.read_text().splitlines())
+
+    def test_only_a_lock_is_waited_for_and_not_for_ever(self):
+        self.assertEqual(self.left_after("is locked", "is locked", "done", wait=60), ("done", 0))
+        self.assertEqual(self.left_after("no network", "done", wait=60), ("no network", 1))
+        self.assertEqual(self.left_after("is locked", "done", wait=-1), ("is locked", 1))
+
+
 class SoilFinishTest(unittest.TestCase):
     def test_a_system_manager_that_does_not_answer_is_a_warning(self):
         said = io.StringIO()
@@ -125,6 +144,31 @@ class SoilFinishTest(unittest.TestCase):
         self.assertIn("warning: systemctl daemon-reload did not succeed", said.getvalue())
         self.assertIn("no answer", said.getvalue())
         sshd.assert_called_once_with()
+
+
+class BootTest(unittest.TestCase):
+    def looks(self, *answers, wait=60):
+        """How often soil asked for these answers of the system manager, and what it said."""
+        said = io.StringIO()
+        with mock.patch.object(hosttool, "run", side_effect=answers) as run, \
+             mock.patch.object(hostprep, "BOOT_WAIT", wait), \
+             mock.patch.object(time, "sleep"), contextlib.redirect_stderr(said):
+            hostprep.wait_for_boot()
+        return run.call_count, said.getvalue()
+
+    def test_soil_waits_for_what_the_boot_still_starts_and_for_nothing_else(self):
+        def jobs(text, code=0):
+            return hosttool.Result((), code, text, "")
+
+        firewall = "77 guarden-firewall.service start waiting\n"
+        swap = "78 dev-zram0.swap restart running\n"
+        other = "9 guarden-install.service start running\n10 guarden-hosts.path stop waiting\n"
+        self.assertEqual(self.looks(jobs(firewall + other), jobs(swap), jobs(other)), (3, ""))
+        self.assertEqual(self.looks(jobs("No jobs running.\n")), (1, ""))
+        silent = errors.GuardenError("no answer")
+        self.assertEqual(self.looks(silent, jobs("", 1), jobs("")), (3, ""))
+        self.assertEqual(self.looks(jobs(firewall), wait=-1), (
+            1, "warning: not started after -1 s of waiting: guarden-firewall.service\n"))
 
 
 class StateFileTest(unittest.TestCase):

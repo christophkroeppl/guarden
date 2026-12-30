@@ -25,11 +25,13 @@ import shutil
 import stat
 import subprocess
 import sys
+import time
 import tomllib
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from guarden import paths, tool
 
@@ -41,6 +43,9 @@ MODE_CONFIG = 0o640
 MODE_SUDOERS = 0o440
 
 LOCK_GROUP = "guarden"
+
+LOCKED_WAIT = 600
+LOCKED_RETRY = 5
 
 
 def hostpath(*parts: str) -> Path:
@@ -102,7 +107,21 @@ class Result:
         return self.out.strip()
 
 
-def run(*argv: str, limit: float = tool.LIMIT) -> Result:
+def run(*argv: str, limit: float = tool.LIMIT, locked: str = "") -> Result:
+    """`_run_once`, again for `LOCKED_WAIT` seconds while it fails and prints `locked`.
+
+    `locked` is what a tool says when another program holds its lock. apt's own
+    `DPkg::Lock::Timeout` covers two of its four locks, and not the index's.
+    """
+    deadline = time.monotonic() + LOCKED_WAIT
+    while True:
+        result = _run_once(argv, limit)
+        if result.ok or not locked or locked not in result.err or time.monotonic() > deadline:
+            return result
+        time.sleep(LOCKED_RETRY)
+
+
+def _run_once(argv: tuple[str, ...], limit: float) -> Result:
     """A tool that may be absent, and that has `limit` seconds to answer.
 
     No answer in that time is not a no: it raises, so nothing is converged on it.
@@ -125,9 +144,9 @@ def run(*argv: str, limit: float = tool.LIMIT) -> Result:
     return Result(tuple(argv), done.returncode, done.stdout, done.stderr)
 
 
-def run_or_die(*argv: str, **limited: float) -> Result:
+def run_or_die(*argv: str, **how: Any) -> Result:
     """A tool that had to work. Its failure is soil's failure, and is reported."""
-    result = run(*argv, **limited)
+    result = run(*argv, **how)
     if not result.ok:
         reason = result.err.strip().splitlines()
         error(f"{argv[0]} {' '.join(argv[1:])}: {reason[0] if reason else result.code}")
