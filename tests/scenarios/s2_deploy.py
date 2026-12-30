@@ -518,7 +518,8 @@ def rotate(c):
             "version=vprod2" in text and "marker=vprod" in text
             and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
     asks_more = make_tree("shop-production", "vprod3", db=True, template_root=True)
-    asks_more[".guarden/.env.schema"] += kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD)
+    asks_more[".guarden/.env.schema"] += (
+        kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD) + "//   @required\n")
     refused_deploy(c, "shop-production", "release", asks_more, ["version=vprod2"],
                    "weedr secret set shop-production API_TOKEN")
     rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-production"], timeout=300)
