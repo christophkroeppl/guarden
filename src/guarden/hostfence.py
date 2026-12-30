@@ -23,9 +23,10 @@ FENCE_END = "# END guarden cloudflared"
 BEGIN_BYTES = FENCE_BEGIN.encode("utf-8")
 END_BYTES = FENCE_END.encode("utf-8")
 
-STUB_RESOLVER = "127.0.0.53"
-HOSTS_VERIFY_TIMEOUT = 6.0
-HOSTS_VERIFY_POLL = 0.25
+_STUB_RESOLVER = "127.0.0.53"
+_DNS_TIMEOUT = 1.5
+_HOSTS_VERIFY_TIMEOUT = 6.0
+_HOSTS_VERIFY_POLL = 0.25
 
 _DNS_HOST_RE = re.compile(
     r"^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
@@ -76,7 +77,7 @@ def _validate_entry(alias: str, hostname: str) -> tuple[str, str]:
     return _validate_alias(alias), _validate_hostname(hostname)
 
 
-def valid_hostname(hostname: str) -> bool:
+def _valid_hostname(hostname: str) -> bool:
     try:
         _validate_hostname(hostname)
     except HostsError:
@@ -340,20 +341,18 @@ def _parse_response(data: bytes, query_id: int) -> tuple[str, list[str]]:
     return _RCODES.get(flags & 0x0F, str(flags & 0x0F)), addresses
 
 
-def _udp_exchange(server: str, port: int, payload: bytes, timeout: float) -> bytes:
-    family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
-    with socket.socket(family, socket.SOCK_DGRAM) as sock:
-        sock.settimeout(timeout)
-        sock.sendto(payload, (server, port))
+def _udp_exchange(payload: bytes) -> bytes:
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(_DNS_TIMEOUT)
+        sock.sendto(payload, (_STUB_RESOLVER, 53))
         response, _address = sock.recvfrom(65535)
         return response
 
 
-def _tcp_exchange(server: str, port: int, payload: bytes, timeout: float) -> bytes:
-    family = socket.AF_INET6 if ipaddress.ip_address(server).version == 6 else socket.AF_INET
-    with socket.socket(family, socket.SOCK_STREAM) as sock:
-        sock.settimeout(timeout)
-        sock.connect((server, port))
+def _tcp_exchange(payload: bytes) -> bytes:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.settimeout(_DNS_TIMEOUT)
+        sock.connect((_STUB_RESOLVER, 53))
         sock.sendall(struct.pack("!H", len(payload)) + payload)
         header = b""
         while len(header) < 2:
@@ -371,20 +370,14 @@ def _tcp_exchange(server: str, port: int, payload: bytes, timeout: float) -> byt
         return response
 
 
-def query_a(
-    name: str,
-    transport: str,
-    server: str = STUB_RESOLVER,
-    port: int = 53,
-    timeout: float = 2.0,
-) -> tuple[str, list[str]]:
+def _query_a(name: str, transport: str) -> tuple[str, list[str]]:
     query_id = random.randrange(0, 65536)
     query = _build_query(name, query_id)
     try:
         if transport == "udp":
-            response = _udp_exchange(server, port, query, timeout)
+            response = _udp_exchange(query)
         elif transport == "tcp":
-            response = _tcp_exchange(server, port, query, timeout)
+            response = _tcp_exchange(query)
         else:
             raise HostsError(f"unknown DNS transport {transport!r}")
         return _parse_response(response, query_id)
@@ -392,32 +385,26 @@ def query_a(
         raise
     except (OSError, ValueError) as exc:
         raise HostsError(
-            f"raw DNS {transport} query for {name!r} at {server}:{port} failed: {exc}"
+            f"raw DNS {transport} query for {name!r} at {_STUB_RESOLVER}:53 failed: {exc}"
         ) from None
 
 
-def probe_name(
-    name: str,
-    expected: str | None = None,
-    server: str = STUB_RESOLVER,
-    port: int = 53,
-    timeout: float = 1.5,
-) -> None:
+def _probe_name(name: str, expected: str | None = None) -> None:
     for transport in ("udp", "tcp"):
-        status, addresses = query_a(name, transport, server, port, timeout)
+        status, addresses = _query_a(name, transport)
         if status != "NOERROR":
             raise HostsError(
-                f"raw DNS {transport} query for {name!r} at {server}:{port} returned {status}"
+                f"raw DNS {transport} query for {name!r} at {_STUB_RESOLVER}:53 returned {status}"
             )
         if expected is None:
             if not addresses:
                 raise HostsError(
-                    f"raw DNS {transport} query for {name!r} at {server}:{port} returned no "
+                    f"raw DNS {transport} query for {name!r} at {_STUB_RESOLVER}:53 returned no "
                     f"addresses"
                 )
         elif expected not in addresses:
             raise HostsError(
-                f"raw DNS {transport} query for {name!r} at {server}:{port} returned "
+                f"raw DNS {transport} query for {name!r} at {_STUB_RESOLVER}:53 returned "
                 f"{', '.join(addresses) or 'no addresses'}, not {expected!r}"
             )
 
@@ -516,15 +503,15 @@ def _known_hosts_candidates(original: bytes) -> list[str]:
     for name in sorted(names):
         if name not in candidates:
             candidates.append(name)
-    return [name for name in candidates if valid_hostname(name)]
+    return [name for name in candidates if _valid_hostname(name)]
 
 
 def _precondition_resolver(original: bytes, target: Path) -> None:
     first = _first_nameserver()
-    if first != STUB_RESOLVER:
+    if first != _STUB_RESOLVER:
         seen = f"the first nameserver is {first!r}" if first else "there is no nameserver"
         raise errors.GuardenError(
-            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {STUB_RESOLVER} as "
+            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {_STUB_RESOLVER} as "
             f"its first nameserver ({seen}); {target} was left unchanged",
             errors.HOST_NOT_AS_ASSUMED,
         )
@@ -533,10 +520,10 @@ def _precondition_resolver(original: bytes, target: Path) -> None:
         return
     candidate = candidates[0]
     try:
-        probe_name(candidate)
+        _probe_name(candidate)
     except HostsError as failure:
         raise errors.GuardenError(
-            f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not answer raw DNS UDP and "
+            f"the systemd-resolved stub at {_STUB_RESOLVER}:53 did not answer raw DNS UDP and "
             f"TCP for the hosts file name {candidate!r} ({failure.message}); "
             f"{target} was left unchanged",
             errors.HOST_NOT_AS_ASSUMED,
@@ -544,21 +531,21 @@ def _precondition_resolver(original: bytes, target: Path) -> None:
 
 
 def _verify_active_fence(hostname: str, alias: str) -> None:
-    deadline = time.monotonic() + HOSTS_VERIFY_TIMEOUT
+    deadline = time.monotonic() + _HOSTS_VERIFY_TIMEOUT
     last = ""
     while True:
         try:
-            probe_name(hostname, expected=alias)
+            _probe_name(hostname, expected=alias)
             return
         except HostsError as failure:
             last = failure.message
         if time.monotonic() >= deadline:
             raise errors.GuardenError(
-                f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not return {alias!r} "
+                f"the systemd-resolved stub at {_STUB_RESOLVER}:53 did not return {alias!r} "
                 f"for the managed hostname {hostname!r} over raw UDP and TCP ({last})",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        time.sleep(HOSTS_VERIFY_POLL)
+        time.sleep(_HOSTS_VERIFY_POLL)
 
 
 def sync() -> None:
@@ -567,8 +554,6 @@ def sync() -> None:
     try:
         with conf.lock("hosts"):
             _sync_locked()
-    except errors.GuardenError:
-        raise
     except OSError as exc:
         detail = exc.strerror or str(exc)
         raise errors.GuardenError(

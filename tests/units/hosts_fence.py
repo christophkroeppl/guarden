@@ -141,10 +141,10 @@ class HostsSyncTest(TempHost):
         self.put(paths.RESOLV_CONF, "nameserver 127.0.0.53\n")
         self.resolves = True
         self.probed: list[str] = []
-        self.replace(hostfence, "HOSTS_VERIFY_TIMEOUT", 0.0)
-        self.replace(hostfence, "probe_name", self.probe)
+        self.replace(hostfence, "_HOSTS_VERIFY_TIMEOUT", 0.0)
+        self.replace(hostfence, "_probe_name", self.probe)
 
-    def probe(self, name, expected=None, **_options) -> None:
+    def probe(self, name, expected=None) -> None:
         self.probed.append(name)
         if expected is not None and not self.resolves:
             raise hostfence.HostsError("wrong answer")

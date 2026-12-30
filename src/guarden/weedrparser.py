@@ -6,7 +6,7 @@ import argparse
 
 from guarden import cli
 
-SERVICE = (
+_SERVICE = (
     ("ingest", "create or reconcile a service from a poke's staged tree"),
     ("add", "create or reconcile a service from another service's tree"),
     ("create", "manually create a new service from a template"),
@@ -27,25 +27,25 @@ SERVICE = (
     ("reprobe", "re-probe a service's image owner and write its keep-id line"),
 )
 
-SECRET = (
+_SECRET = (
     ("set", "plant a value, encrypted, with the terminal's echo off"),
     ("list", "the key names and whether each is set; never a value"),
     ("materialise", "decrypt the blobs into a service's podman store"),
 )
 
-EXPOSE = (
+_EXPOSE = (
     ("set", "record a service's exposure for its environment: loopback, tunnel or public"),
     ("unset", "return a service to its default exposure"),
     ("list", "every service's recorded exposure and what it resolves to"),
 )
 
-BASICAUTH = (
+_BASICAUTH = (
     ("off", "turn the default basic-auth middleware off for one service"),
     ("on", "put the middleware back; the same login is re-attached"),
     ("list", "every service's basic-auth posture: the mint and the operator's setting"),
 )
 
-SSH = (
+_SSH = (
     ("enable", "enable container-only SSH exposure for a manifest ssh entry"),
     ("disable", "disable container-only SSH exposure for a manifest ssh entry"),
     ("authorize", "authorize a public key for a manifest ssh user"),
@@ -53,19 +53,19 @@ SSH = (
     ("list", "list a service's manifest ssh exposures and authorized keys"),
 )
 
-PORT = (
+_PORT = (
     ("list", "requested, granted and pending, per service"),
     ("open", "grant a public port the manifest requested"),
     ("close", "revoke a granted public port"),
 )
 
-TCP = (
+_TCP = (
     ("list", "every service's TCP slot claims and the free slots"),
     ("open", "claim an edge TCP slot for one TCP route"),
     ("close", "release a TCP route's slot"),
 )
 
-FIREWALL = (
+_FIREWALL = (
     ("list", "every requested rule, deduplicated by content, with its services"),
     ("open", "install a requested rule the manifest asked for"),
     ("close", "revoke a granted rule"),
@@ -74,9 +74,9 @@ FIREWALL = (
     ("sync", "re-render all firewall rules from current registry state"),
 )
 
-PIN = (("sync", "recompute the snapper marks from the pin files and the registries"),)
+_PIN = (("sync", "recompute the snapper marks from the pin files and the registries"),)
 
-CLONE = (
+_CLONE = (
     ("snapshot", "a throwaway container cut from a snapshot"),
     ("dump", "a dump out of a service's running database"),
     ("transform", "the scrub, and what it removed"),
@@ -84,20 +84,20 @@ CLONE = (
     ("remove", "the throwaway container and the clone it runs against"),
 )
 
-SHARE = (
+_SHARE = (
     ("issue", "record a time-bounded grant to reach a tunnel route"),
     ("revoke", "end one issuance immediately"),
     ("list", "every issuance, live, expired and revoked, with its deadline"),
     ("reconcile", "recompute the vendor's Access policies from the record"),
 )
 
-MODULE = (
+_MODULE = (
     ("list", "the enabled modules and the available ones"),
     ("add", "install a module's services, groups and grants"),
     ("remove", "the inverse, in the order spec 6.2 states"),
 )
 
-PROJECT = (
+_PROJECT = (
     ("list", "every project and the tracks its refs may deploy to"),
     ("add", "register a project and its repository"),
     ("remove", "forget a project; alias: rm"),
@@ -106,29 +106,29 @@ PROJECT = (
     ("revoke", "remove one poke key"),
 )
 
-HOSTS = (
+_HOSTS = (
     ("sync", "write the fenced /etc/hosts resolution block from the generated tunnel hosts list"),
 )
 
-GROUPS = (
-    ("service", "identities, volumes, units, snapshots, forks and rollbacks", SERVICE),
-    ("secret", "the values a service's containers are given", SECRET),
-    ("port", "the public ports an admin has granted", PORT),
-    ("tcp", "the edge TCP slots a service's TCP routes are carried on", TCP),
-    ("pin", "the privileged bridge into snapper", PIN),
-    ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
-    ("share", "the time-bounded grants that reach a tunnel route", SHARE),
-    ("module", "the shipped bundles of services and shared programs", MODULE),
-    ("hosts", "the root-managed fenced host /etc/hosts resolution block", HOSTS),
-    ("firewall", "the firewall rules a service asks for", FIREWALL),
-    ("expose", "the per-service exposure record: loopback, tunnel or public", EXPOSE),
+_GROUPS = (
+    ("service", "identities, volumes, units, snapshots, forks and rollbacks", _SERVICE),
+    ("secret", "the values a service's containers are given", _SECRET),
+    ("port", "the public ports an admin has granted", _PORT),
+    ("tcp", "the edge TCP slots a service's TCP routes are carried on", _TCP),
+    ("pin", "the privileged bridge into snapper", _PIN),
+    ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", _CLONE),
+    ("share", "the time-bounded grants that reach a tunnel route", _SHARE),
+    ("module", "the shipped bundles of services and shared programs", _MODULE),
+    ("hosts", "the root-managed fenced host /etc/hosts resolution block", _HOSTS),
+    ("firewall", "the firewall rules a service asks for", _FIREWALL),
+    ("expose", "the per-service exposure record: loopback, tunnel or public", _EXPOSE),
     ("basicauth", "the per-service opt-out from the default basic-auth middleware",
-     BASICAUTH),
-    ("project", "repositories, their refs and their poke keys", PROJECT),
-    ("ssh", "container-only SSH exposure and authorized keys", SSH),
+     _BASICAUTH),
+    ("project", "repositories, their refs and their poke keys", _PROJECT),
+    ("ssh", "container-only SSH exposure and authorized keys", _SSH),
 )
 
-EPILOG = """\
+_EPILOG = """\
 `remove` is the only verb with an alias, and it is `rm`: weedr service rm,
 weedr project rm. Nothing else in guarden has one, and nothing else will.
 
@@ -155,10 +155,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="weedr",
         description="The privileged mutator.",
-        epilog=EPILOG,
+        epilog=_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    top = cli.add_groups(parser, "group", GROUPS)
+    top = cli.add_groups(parser, "group", _GROUPS)
 
     for verb, help_text in (
         ("ingest", "the service to create, with a ref on an instance track"),
