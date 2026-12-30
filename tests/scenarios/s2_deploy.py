@@ -170,8 +170,22 @@ def concurrent(c):
             f"rcs={rcs} winner={winner} sha={match.group(1) if match else 'none'} {ev(text)}")
 
 
+def settled(c, want):
+    state = user_systemctl(c, "shop-staging", "is-active", "web.service")
+    jobs = user_systemctl(c, "shop-staging", "list-jobs")
+    c.check(f"the deploy returned when its unit was {want}, with no job left (#44)",
+            state == want and "web.service" not in jobs, f"state={state} jobs={ev(jobs)}")
+
+
 def code_change(c):
+    files = make_tree("shop-staging", "v2")
+    files[".guarden/quadlet/web.container"] += "Exec=/no-such-program\n"
+    rc, out, err, _ = next_sha(c, "main", files)
+    settled(c, "failed")
+    c.check("a container that cannot start fails the deploy, which names it",
+            rc == 1 and "web" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2"))
+    settled(c, "active")
     c.check("code change poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"])
     c.check("serves v2, data marker survives",
@@ -502,6 +516,15 @@ def broken(c):
         "shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, broken_manifest=True))
     c.check("broken manifest poke refused rc=2 naming boguskey",
             rc == 2 and "boguskey" in out + err, f"rc={rc} {ev(out, err)}")
+    unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
+    for path, version in (("/usr/lib/guarden/modules/gate-traefik/module.toml", "vmodule"),
+                          (unit, "v2")):
+        R(c, f"cp -p {path} /root/s2-kept && sed -i '1i broken' {path}", f"break {path}",
+          timeout=30)
+        rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": f"{version}\n"})
+        R(c, f"cp -p /root/s2-kept {path}", f"repair {path}", timeout=30)
+        c.check(f"a deploy names the broken {path} (#38)",
+                rc != 0 and path in out + err, f"rc={rc} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=90)
     c.check("old version serving, data intact",
             "version=v2" in text and "marker=v1" in text, ev(text))
