@@ -95,7 +95,7 @@ assert_exit 2
 assert_stderr_has "weight"
 assert_stderr_has "guarden.toml"
 
-# `grouping` is a declaration with two spellings, and the one that is not built is
+# `grouping` has one value, and a value that is not built is
 # refused by name rather than accepted and rendered as the default: a key that reads
 # back what the repository wrote and deploys something else is the silent shape the
 # closed key set exists to prevent.
@@ -109,15 +109,14 @@ assert_stderr_has "one-service"
 assert_stderr_has "one-service-per-app"
 assert_stderr_has "not implemented"
 
-# The value that IS built is accepted, and it is the default, so a repository that
-# writes it down gets what it asked for.
+# The one value is accepted, and it is what a repository without the key gets too.
 seed "$project/.guarden/service.yml" "project: myapp" "units: compose.yaml" \
   "grouping: one-service-per-app"
 run loom check "$project"
 assert_exit 0
 assert_stderr_empty
 
-# A value that is neither is refused with the value and the two spellings named.
+# Any other value is refused with the value and the one that is built named.
 seed "$project/.guarden/service.yml" "project: myapp" "units: compose.yaml" \
   "grouping: two-services"
 run loom check "$project"
