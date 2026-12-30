@@ -13,6 +13,7 @@ import argparse
 import json
 import os
 import pwd
+import re
 import shutil
 import socket
 import stat
@@ -102,7 +103,7 @@ SERVICE = (
     ("mutable", "clear chattr +i on a snapshot and its record, in one act"),
     ("build", "podman build, as the service user"),
     ("commit", "record the deployed sha after a successful build (option B)"),
-    ("reprobe", "re-probe a service's image owner and re-render its units"),
+    ("reprobe", "re-probe a service's image owner and write its keep-id line"),
 )
 
 PROGRAM_GROUP = "guarden"
@@ -1471,6 +1472,7 @@ def _restart(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_unplanted(resolved.name, verdict)
+    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
@@ -1635,12 +1637,42 @@ def _build(args) -> int:
     return 0
 
 
+CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+))?$")
+
+
 def _candidate(reference: str) -> str:
     base, separator, tag = reference.rpartition(":")
-    suffix = f"candidate-{os.getpid()}"
+    suffix = f"candidate-{os.getpid()}-{tool.began(os.getpid())}"
     if not separator or "/" in tag:
         return f"{reference}:{suffix}"
     return f"{base}:{suffix}"
+
+
+def _drop_leftover_candidates(service: str, home: Path) -> None:
+    """The tags of builds that were killed: the process each one names is gone. A tag
+    from before the start time was part of it names its process by the pid alone."""
+
+    def runs(pid: str, began: str | None) -> bool:
+        now = tool.began(int(pid))
+        return now is not None and began in (None, str(now))
+
+    result = tool.call(
+        tool.runuser_as(service, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}"),
+        cwd=home,
+    )
+    _drop_candidates(service, home, [
+        tag for tag in tool.lines(result)
+        if (found := CANDIDATE_TAG.search(tag)) and not runs(*found.groups())
+    ])
+
+
+def _drop_candidates(service: str, home: Path, tags: list[str]) -> None:
+    """Untagged and not removed: a container may still run what a tag names."""
+    for tag in tags:
+        result = tool.call(tool.runuser_as(service, "podman", "untag", tag, tag), cwd=home)
+        if not result.ok:
+            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+            sys.stderr.write(errors.warn(f"build {service}: {tag} stays: {detail}") + "\n")
 
 
 def _image_id(service: str, reference: str, home: Path) -> str:
@@ -1678,6 +1710,7 @@ def _build_declared(
         with suppress(errors.GuardenError):
             servicetree.remove(scratch)
 
+    _drop_leftover_candidates(service, home)
     servicetree.remove(scratch)
     try:
         servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
@@ -1758,6 +1791,7 @@ def _build_declared(
             raise
     finally:
         drop_scratch()
+        _drop_candidates(service, home, [candidate for _, candidate in built])
     return [image for image, _ in built]
 
 

@@ -190,13 +190,13 @@ def config_change(c):
     c.check("container serves new config", "config=mode=cfg2" in text, ev(text))
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2",
                                                     template_root=True))
-    c.check("config template at tree root renders at start (#22)", rc == 0, ev(out, err))
+    c.check("config template at tree root renders at the deploy (#22)", rc == 0, ev(out, err))
     pin = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d/50-guarden-keepid.conf"
-    R(c, f"rm {pin} {cfg}", "take away what a start renders", timeout=30)
+    R(c, f"rm {pin}", "take away what a start writes", timeout=30)
     R(c, ["weedr", "service", "restart", "shop-staging"],
       "restart with the config template at the tree root (#22)", timeout=300)
     text = wait_body(c, "shop-staging", ["config=mode=cfg2"], timeout=120)
-    c.check("the restart rendered the config and the keep-id line again",
+    c.check("the restart wrote the keep-id line again and kept the config",
             cat(c, cfg).startswith("mode=cfg2") and "UserNS=keep-id" in cat(c, pin)
             and "config=mode=cfg2" in text, ev(text))
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2"))

@@ -203,24 +203,25 @@ def _reclaim(entries: list[dict]) -> list[dict]:
     with nobody behind it is a lane nothing will ever free.
     """
     for entry in entries:
-        if entry.get("state") in RUNNING and not _alive(entry.get("pid")):
+        if entry.get("state") in RUNNING and not _alive(entry):
             entry["state"] = QUEUED
             entry["lane"] = None
-            entry["pid"] = None
+            _claimed_by(entry, None)
             _write(entry)
     return entries
 
 
-def _alive(pid: object) -> bool:
-    if not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
+def _alive(entry: dict) -> bool:
+    """Whether the process that claimed this request still runs. The queue outlives a
+    reboot, so another process may have the claim's pid by now."""
+    pid = entry.get("pid")
+    began = tool.began(pid) if isinstance(pid, int) else None
+    return began is not None and entry.get("pid_began") in (None, began)
+
+
+def _claimed_by(entry: dict, pid: int | None) -> None:
+    entry["pid"] = pid
+    entry["pid_began"] = tool.began(pid) if pid else None
 
 
 def _ordered(entries: list[dict]) -> list[dict]:
@@ -260,6 +261,8 @@ def _claim() -> dict | None:
     A request that needs a build waits for a free lane; one that pulls a
     prebuilt image never does, because it competes for no resource with anything
     and putting it behind a lane would make the box feel broken for no reason.
+    Two builds of one service never run at once, whatever the lanes allow: its previews
+    build the same image reference, and the lane is held until the start has read it.
     The claim and the lane are one act because both are the state of
     the queue directory and nothing else takes this lock.
     """
@@ -271,17 +274,19 @@ def _claim() -> dict | None:
             if not entry.get("build"):
                 entry["state"] = DEPLOYING
                 entry["lane"] = None
-                entry["pid"] = os.getpid()
+                _claimed_by(entry, os.getpid())
                 _write(entry)
                 return entry
-            if len(builders) >= lanes:
+            if len(builders) >= lanes or any(
+                row.get("service") == entry.get("service") for row in builders
+            ):
                 continue
             taken = {row.get("lane") for row in builders}
             entry["state"] = BUILDING
             entry["lane"] = next(
                 (number for number in range(1, lanes + 1) if number not in taken), None
             )
-            entry["pid"] = os.getpid()
+            _claimed_by(entry, os.getpid())
             _write(entry)
             return entry
     return None
@@ -302,7 +307,7 @@ def _retire(entry: dict) -> None:
             return
         entry["state"] = FAILED
         entry["lane"] = None
-        entry["pid"] = None
+        _claimed_by(entry, None)
         entry["finished_at"] = _now()
         _write(entry)
 
@@ -531,7 +536,7 @@ def _write_request(resolved: names.Resolved, project: str, sha: str, position: i
             "escaped_ref": resolved.escaped_ref,
             "queued_at": _now(),
         }
-        if entry.get("state") in RUNNING and _alive(entry.get("pid")):
+        if entry.get("state") in RUNNING and _alive(entry):
             return entry
         entry["sha"] = sha
         entry["project"] = project
@@ -541,7 +546,7 @@ def _write_request(resolved: names.Resolved, project: str, sha: str, position: i
         entry["build"] = build
         entry["state"] = QUEUED
         entry["lane"] = None
-        entry["pid"] = None
+        _claimed_by(entry, None)
         entry["error"] = None
         _write(entry)
     return entry
@@ -606,17 +611,21 @@ def _project_drop(project: str, asked: names.Resolved) -> int:
     """The ref's instance of every app of one project, on the track `asked` names.
 
     The queue is read before the registry: a request that has left the queue by then
-    has its instance on record, so a deploy cannot slip between the two answers.
+    has its instance on record, so a deploy cannot slip between the two answers. A
+    deploy that runs is waited for, to its end and its removal from the queue. One that
+    is only queued is not: no process may be there to start it.
     """
     _require_granted_project(project)
     failed: dict[str, int] = {}
     dropped = False
     while True:
-        waiting = any(
-            entry.get("project") == project and entry.get("ref") == asked.ref
-            and entry.get("state") in (QUEUED, *RUNNING)
-            for entry in _entries_fresh()
-        )
+        states = {
+            entry.get("state") for entry in _entries_fresh()
+            if entry.get("project") == project and entry.get("ref") == asked.ref
+        }
+        if states & set(RUNNING):
+            time.sleep(POLL)
+            continue
         services = _services_with_ref(project, asked, failed)
         if not services:
             break
@@ -629,9 +638,9 @@ def _project_drop(project: str, asked: names.Resolved) -> int:
             except errors.GuardenError as failure:
                 _drop_failed(failed, service, failure)
     _sync_roots()
-    if waiting:
+    if QUEUED in states:
         raise errors.GuardenError(
-            f"a deploy of {asked.ref} for {project} is still queued or running and would "
+            f"a deploy of {asked.ref} for {project} is still queued and would "
             f"create its instance after this drop; run the drop again when it is done",
             errors.HOST_NOT_AS_ASSUMED,
         )
