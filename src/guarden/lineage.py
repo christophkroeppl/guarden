@@ -448,14 +448,6 @@ def _newest_or_take(
     return snapper.newest_number(config, present)
 
 
-def _ids(plan: list[Plan]) -> list[ids.SnapshotId]:
-    return [
-        ids.SnapshotId(entry.source_service, entry.volume, entry.number)
-        for entry in plan
-        if entry.number
-    ]
-
-
 def _validate(plan: list[Plan], name: str) -> None:
     """The refusal that changes nothing, naming every volume without a snapshot."""
     missing = [entry.volume for entry in plan if not entry.number]
@@ -608,6 +600,20 @@ def _hand_over_snapshots(old: Path, new: Path) -> None:
         servicetree.move(old / paths.SNAPSHOTS, new / paths.SNAPSHOTS)
 
 
+def _hand_back_snapshots(new: Path, old: Path) -> None:
+    """Refused when neither volume has snapper's own directory: the service may have
+    renamed it, and `new` is destroyed next."""
+    volumes.refuse_planted_snapshots(new)
+    volumes.refuse_planted_snapshots(old)
+    if servicetree.is_directory(old / paths.SNAPSHOTS) or not servicetree.is_directory(new):
+        return
+    if not servicetree.move(new / paths.SNAPSHOTS, old / paths.SNAPSHOTS):
+        raise errors.GuardenError(
+            f"neither {new} nor {old} has a {paths.SNAPSHOTS}; put it back in {old}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+
+
 def _move_back(resolved, target, shop: Path) -> None:
     """Every volume the record says was moved aside, back in its place.
 
@@ -633,8 +639,7 @@ def _move_back(resolved, target, shop: Path) -> None:
                     )
                 continue
             if back is not None and _is_state(key):
-                if not servicetree.is_directory(back / paths.SNAPSHOTS):
-                    servicetree.move(path / paths.SNAPSHOTS, back / paths.SNAPSHOTS)
+                _hand_back_snapshots(path, back)
             servicetree.move(path, shop / key)
             if back is not None:
                 servicetree.move(back, path)

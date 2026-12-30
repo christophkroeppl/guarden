@@ -134,7 +134,7 @@ def create_state(
         _give_back(target, owner)
         create_subvolume(target, owner)
         if servicetree.is_directory(target / paths.SNAPSHOTS):
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
         if not snapper.configuration_exists(config):
             with servicetree.sealed(target):
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
@@ -242,7 +242,7 @@ def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
     for volume in record.volume_list():
         target = paths.volume(name, volume.kind, volume.name, escaped_ref)
         if servicetree.is_directory(target) and volume.kind == SUBVOLUME:
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
 
 
 def _planted_snapshots(target) -> bool:
@@ -257,7 +257,7 @@ def snapshots_planted(name: str, vol: str, escaped_ref: str | None = None) -> bo
     return _planted_snapshots(paths.volume(name, SUBVOLUME, vol, escaped_ref))
 
 
-def _refuse_planted_snapshots(target) -> None:
+def refuse_planted_snapshots(target) -> None:
     """Refuse a `.snapshots` that is not the directory snapper made in a volume.
 
     The volume is the service's, so it can rename that directory and put a link, or
@@ -336,7 +336,7 @@ def holding_volume(name: str, vol: str) -> Iterator[None]:
     """A service's state volume, and snapper's own directory in it, held in place."""
     target = paths.volume(name, SUBVOLUME, vol)
     with holding(users.service_owner(name), target):
-        _refuse_planted_snapshots(target)
+        refuse_planted_snapshots(target)
         yield
 
 
@@ -399,7 +399,7 @@ def destroy(path: Path, owner: tuple[int, int]) -> None:
     A snapshot is a read-only subvolume, which only btrfs can delete.
     """
     with holding(owner, path):
-        _refuse_planted_snapshots(path)
+        refuse_planted_snapshots(path)
         for number in servicetree.names(path / paths.SNAPSHOTS):
             snapshot = path / paths.SNAPSHOTS / number / "snapshot"
             if servicetree.is_directory(snapshot):
@@ -442,7 +442,7 @@ def delete_config(
         if not snapper.configuration_exists(config):
             return
         with servicetree.sealed(target):
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
             if not servicetree.is_directory(target / paths.SNAPSHOTS):
                 servicetree.create_subvolume(
                     target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE

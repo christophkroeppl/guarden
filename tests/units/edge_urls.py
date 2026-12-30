@@ -580,7 +580,7 @@ class RecordLockTest(UrlHost):
 
         with mock.patch.object(self, "answers", answers), \
              mock.patch.object(lineage, "_the_subvolume"), \
-             mock.patch.object(volumes, "_refuse_planted_snapshots"):
+             mock.patch.object(volumes, "refuse_planted_snapshots"):
             lineage.immutable(snapshot, "why")
             self.assertEqual(registry.load(SLOT).immutable, {"data": "why"})
             lineage.mutable(snapshot)

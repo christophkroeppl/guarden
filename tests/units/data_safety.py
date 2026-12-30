@@ -372,6 +372,7 @@ class TakeBackTest(unittest.TestCase):
             with mock.patch.object(paths, "SERVICES", services), \
                  mock.patch.object(paths, "CLONING", cloning), \
                  mock.patch.object(volumes, "holding", lambda *_: contextlib.nullcontext()), \
+                 mock.patch.object(volumes, "refuse_planted_snapshots"), \
                  mock.patch.object(lineage.users, "service_owner", return_value=(1, 1)):
                 for shop, limit, act in (
                     ("a", killed_exchange,
@@ -400,6 +401,16 @@ class TakeBackTest(unittest.TestCase):
                     self.assertEqual(left, old)
                     undone.add(tuple(ended))
         self.assertEqual(undone, {("c",), ("b", "c"), ("a", "c"), ("a", "b", "c")})
+
+    def test_an_undo_destroys_no_snapshots_the_service_hid(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "SERVICES", pathlib.Path(directory)):
+            new, old = (pathlib.Path(directory) / NAME / "state" / name for name in "no")
+            (new / "hidden" / "1").mkdir(parents=True)
+            old.mkdir()
+            with self.assertRaises(errors.GuardenError) as caught:
+                lineage._hand_back_snapshots(new, old)
+            self.assertIn("neither", caught.exception.message)
 
     def test_a_whole_swap_hands_the_snapshots_of_the_state_volumes_over(self):
         with mock.patch.object(lineage, "_move_back"):
