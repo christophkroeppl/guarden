@@ -18,7 +18,7 @@ from guarden import (
     furrow,
     gate,
     hose,
-    hostprep,
+    hostpackages,
     hosttool,
     paths,
     projects,
@@ -376,7 +376,7 @@ class SecurityPolicyTest(unittest.TestCase):
             os.chmod(installed, 0o755)
             record_dir = prefix / "etc" / "guarden"
             record_dir.mkdir(parents=True)
-            machine = hostprep._machine()
+            machine = hostpackages._machine()
 
             def converge(archive_bytes, fmt="tar.xz", sha=None):
                 artefact = root / f"artefact.{fmt}"
@@ -391,7 +391,7 @@ class SecurityPolicyTest(unittest.TestCase):
                 (record_dir / "podlet.release").write_text(record)
                 with mock.patch.object(paths, "BIN", bindir), \
                      mock.patch.object(hosttool, "PREFIX", prefix):
-                    items = hostprep.packages_items("debian")
+                    items = hostpackages.packages_items("debian")
                     item = next(i for i in items if "pinned podlet" in i.what)
                     item.converge()
 
@@ -418,7 +418,7 @@ class SecurityPolicyTest(unittest.TestCase):
             ]
             for protects, archive_bytes, fmt, sha, word in rows:
                 with self.subTest(protects=protects):
-                    with self.assertRaises(hostprep.IncompleteRecord) as caught:
+                    with self.assertRaises(hostpackages.IncompleteRecord) as caught:
                         converge(archive_bytes, fmt, sha)
                     self.assertIn(word, str(caught.exception))
                     self.assertEqual(installed.read_bytes(), b"old-program")
