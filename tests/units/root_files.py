@@ -869,6 +869,24 @@ class UnitTest(TempHost):
             weedr._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
+    def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
+        web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
+        made = images.deploy_tag(web, None, two)
+        resolved = SimpleNamespace(name=SHOP, escaped_ref=None)
+        for installed, built, tree in (
+            (images.deploy_tag(web, None, one), {web}, one), (web, {web}, None),
+            ("docker.io/library/nginx:1", {web}, two), (None, {web}, two),
+        ):
+            if installed is None:
+                (units.unit_dir(SHOP) / "web.container").unlink()
+            else:
+                self.unit("web").write_text(f"[Container]\nImage={installed}\n")
+            for builds, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
+                with mock.patch.object(images, "held", return_value=held):
+                    self.assertEqual(
+                        service._tree_of_images(resolved, built, frozenset(builds), two), wanted,
+                        (installed, builds, held))
+
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
         self.unit("web", "alpha")
         mine = {name: self.put(paths.admin_dropin_dir(ME[0], name) / paths.KEEPID_DROPIN)

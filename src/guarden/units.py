@@ -124,7 +124,7 @@ def render_units(
     cannot create it either — a directory root owns is a directory `guarden`
     cannot render into. `unsaved` is the record to render with in place of the
     registry's: what an ingest would save, for a check that saves nothing. `tree` is the
-    hash of the source: the units name the images a deploy of it builds.
+    hash of the source whose images the units name.
     """
     out = render_dir(service, escaped_ref)
     gid = users.group_id(GUARDEN_USER)
@@ -346,6 +346,7 @@ def install(
     source_hash: str | None = None,
     ingest: str | None = None,
     deploy: Deploy | None = None,
+    tree: str | None = None,
 ) -> list[str]:
     """Render and install. Nothing of the installed version is touched before the render
     and all that `deploy.ready` can refuse, and the files that cannot all be written are
@@ -353,7 +354,7 @@ def install(
     install is recorded as done last: one that is cut off is not taken for a finished one,
     and the next deploy does it again."""
     with conf.lock(f"render-{service}"):
-        return _install(source, service, escaped_ref, source_hash, ingest, deploy)
+        return _install(source, service, escaped_ref, source_hash, ingest, deploy, tree)
 
 
 def _refuse_collisions(
@@ -412,13 +413,14 @@ def _install(
     source_hash: str | None,
     ingest: str | None,
     deploy: Deploy | None,
+    tree: str | None,
 ) -> list[str]:
     """Render and install. What a module's own unit binds is granted first, at every
     install, so the mount an upgraded module gained heals with the next one."""
     if _module_source(source, service):
         for allowed in allow_mounts(source, service):
             sys.stdout.write(f"{service} may bind {allowed}\n")
-    out = render_units(source, service, escaped_ref, tree=source_hash)
+    out = render_units(source, service, escaped_ref, tree=tree)
     record = registry.load(service)
     if record is None:
         raise errors.GuardenError(

@@ -525,7 +525,7 @@ def _create(
     ) and not edges.moved(
         existing, manifest, config, _installed_environment(resolved.name, resolved.escaped_ref),
         resolved.escaped_ref or "",
-    ) and not (outcome.builds and built & _named_images(resolved.name, resolved.escaped_ref))
+    ) and outcome.builds <= _named_images(resolved.name, resolved.escaped_ref)
     # A module's source is guarden's own and unhashed, so a module that grew or
     # dropped an entrypoint would otherwise answer `converged` and never move
     # its publications. The publication set is what the module declares: a
@@ -719,17 +719,12 @@ def _create(
     def install(deploy: units.Deploy | None) -> None:
         if source.kind == "module":
             return
-        if source_hash and source.kind != "poke" and (
-            kept := {image for image in _named_images(resolved.name, resolved.escaped_ref)
-                     if images.declared(image) in built}
-        ):
-            images.carry(resolved.name, kept, lambda image: images.deploy_tag(
-                images.declared(image), resolved.escaped_ref, source_hash))
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
             outcome.notes += units.install(
-                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, deploy
+                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, deploy,
+                _tree_of_images(resolved, built, outcome.builds, source_hash or None),
             )
 
     outcome.finish = lambda: _finish(resolved, manifest, config, ingest, source.sha)
@@ -2423,6 +2418,20 @@ def _images_of(name: str, declared: dict[str, unitsource.Unit]) -> dict[str, str
 
 def _named_images(name: str, escaped_ref: str | None) -> set[str]:
     return {images.full(image) for image in installed_images(name, escaped_ref).values()}
+
+
+def _tree_of_images(
+    resolved: names.Resolved, built: set[str], builds: frozenset[str], source_hash: str | None
+) -> str | None:
+    """The tree in the image names of an install: its own when its images (`builds`) are there,
+    or no image is. Any other install keeps the one the installed units name, so they run the
+    image that is there until a build replaces it."""
+    kept = [image for image in _named_images(resolved.name, resolved.escaped_ref)
+            if images.declared(image) in built]
+    if not kept or (builds and builds <= set(images.held(resolved.name))):
+        return source_hash
+    trees = [found[3] for image in kept if (found := images.DEPLOY_TAG.match(image))]
+    return next(iter(trees), None)
 
 
 def refuse_image_users(

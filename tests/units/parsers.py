@@ -620,6 +620,8 @@ class ParsersTest(unittest.TestCase):
             tag = images.deploy_tag("localhost/app:1", None, "1" * 64)
             build(installed={"web": tag})
             build(installed={"web": tag}, entries=False)
+        with self.subTest(protects="two containers of one image, and a pulled one"):
+            build(installed={"new": "docker.io/library/nginx:1", "web": tag})
         with self.subTest(protects="a user of its own under a pinned image user is refused"):
             refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
         with self.subTest(protects="a build entry that tags another image is refused"):

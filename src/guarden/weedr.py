@@ -1421,14 +1421,16 @@ def _start_verdict(
 
 def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> None:
     """Record the gate's answer for a start, and refuse one whose credentials are not there.
-    `requests` are those of units a deploy has not installed: what is installed still boots."""
+    `requests` are those of units a deploy has not installed. While a deploy is not finished,
+    the schema in the home is not that of what is installed, which still boots."""
     now = _now()
     verdict = _start_verdict(resolved, record, now, requests)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
-        if requests is None:
+        held = record.deployment(resolved.escaped_ref)
+        if held.source_hash or not held.ingest:
             service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
@@ -1675,13 +1677,13 @@ def _build(args) -> int:
     def take(candidates: dict[str, str]) -> None:
         if from_arg:
             built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
-            names_of = {image: images_mod.deploy_tag(image, ref, built_from)
+            names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
                         for image in candidates}
         else:
             installed = _service_mod.installed_images(resolved.name, ref)
-            names_of = {image: installed[container]
-                        for container, image in named.items() if container in installed}
-        tags = {names_of.get(image, image): tag for image, tag in candidates.items()}
+            names_of = {images_mod.declared(name): name for name in installed.values()}
+        tags = {names_of.get(images_mod.full(image), image): tag
+                for image, tag in candidates.items()}
         with conf.lock(f"record-{resolved.name}"):
             _retag(resolved.name, tags)
         _invalidate_owner(resolved.name, list(tags))

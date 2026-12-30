@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable
 from pathlib import Path
 
 from guarden import compose, errors, paths, tool, unitsource
@@ -168,12 +167,12 @@ def deployment_key(escaped_ref: str | None) -> str:
     return hashlib.sha256((escaped_ref or "").encode()).hexdigest()[:12]
 
 
-def deploy_tag(reference: str, escaped_ref: str | None, source_hash: str) -> str:
+def deploy_tag(reference: str, escaped_ref: str | None, tree: str) -> str:
     """The name an image built here has in the unit that runs it: the declared reference,
     the deployment and its tree. No other deploy moves it, so a restart, a crash or a boot
     starts the image its unit was rendered for."""
     name, _, tag = full(reference).rpartition(":")
-    return f"{name}:deploy-{deployment_key(escaped_ref)}-{source_hash[:16]}-{tag}"
+    return f"{name}:deploy-{deployment_key(escaped_ref)}-{tree[:16]}-{tag}"
 
 
 def declared(tag: str) -> str:
@@ -195,17 +194,6 @@ def built(directory: Path, manifest, service: str) -> set[str]:
             if "build" in body
         }
     return {full(reference) for reference in references}
-
-
-def carry(service: str, installed: set[str], names_of: Callable[[str], str]) -> None:
-    """Give the installed images the names their units get next, when no build follows."""
-    there = set(held(service))
-    for image in sorted(installed & there):
-        if (name := names_of(image)) not in there:
-            tool.run(
-                tool.runuser_as(service, "podman", "tag", image, name),
-                cwd=paths.service_home(service),
-            )
 
 
 def in_containers(service: str) -> list[str]:

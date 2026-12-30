@@ -521,9 +521,12 @@ def rotate(c):
     asks_more[".guarden/.env.schema"] += kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD)
     refused_deploy(c, "shop-production", "release", asks_more, ["version=vprod2"],
                    "weedr secret set shop-production API_TOKEN")
+    rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-production"], timeout=300)
+    c.check("a restart is refused while the home asks for a missing credential",
+            rc == 1 and "API_TOKEN" in out + err, f"rc={rc} {ev(out, err)}")
     state = web_after_boot(c, "shop-production", "active")
     text = wait_body(c, "shop-production", ["version=vprod2"], timeout=120)
-    c.check("a boot after a deploy the gate refused runs the old version",
+    c.check("a boot after a deploy and a restart the gate refused runs the old version",
             state == "active" and "version=vprod2" in text, f"web.service={state} {ev(text)}")
     R(c, f"cp -a {PROD_CREDS} {KEPT_CREDS}/new && rm {PROD_CREDS}/DB_PASSWORD.cred",
       "remove prod db blob so the gate blocks again", timeout=60)
@@ -782,13 +785,15 @@ def add_edit(c):
          f"{home}/.guarden/quadlet/web.container && "
          f"printf '\\nEnvironment=PLAIN=edited-1\\n' >> {home}/.guarden/quadlet/web.container",
       "edit the source's environment only", timeout=60)
+    ran = kit.image_ref(c, "shop-staging")
     R(c, ["weedr", "service", "add", "shop-staging", "--from", "shop-production"],
       "add the edited environment", timeout=600)
     R(c, ["weedr", "service", "restart", "shop-staging"], "restart it without a build",
       timeout=300)
     text = wait_body(c, "shop-staging", ["plain=edited-1", "version=v2"], timeout=120)
     c.check("an add that changes no image runs the one that is there",
-            "plain=edited-1" in text and "version=v2" in text, ev(text))
+            "plain=edited-1" in text and "version=v2" in text
+            and kit.image_ref(c, "shop-staging") == ran, f"{ran} {ev(text)}")
     R(c, f"sed -i 's|localhost/shop-web:latest|localhost/shop-web:edited|g' "
          f"{home}/.guarden/service.yml {home}/.guarden/quadlet/web.container && "
          f"printf '\\nEnvironment=PLAIN=edited-2\\n' >> {home}/.guarden/quadlet/web.container",
