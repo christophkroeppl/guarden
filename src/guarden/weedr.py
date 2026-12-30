@@ -747,25 +747,10 @@ def _edge_units(name: str) -> None:
 def _filter_set(name: str) -> None:
     """Re-render the uid-matched filter set for a service the registry holds.
 
-    The set is not only publications and edges: every registry uid also carries
-    the two owner-matched `127.0.0.53:53` accepts for the host's stub resolver,
-    above the loopback deny (spec 7.6) — without them that uid's first
-    `podman pull` meets the deny and no first deploy of a new workload can
-    complete. So a service with neither a publication nor an edge still
-    changes the set, and creation has to reach this render: a service created
-    from a template asks for nothing at all, and before ticket 296 its uid
-    had no accept.
-
-    An edge counts on its own account as well: the publication it dials belongs
-    to the provider, but the consumer's **uid** joins that publication's accept
-    set, so a consumer with no publication of its own still changes the set.
-
-    A service that brings only its uid renders whenever the host holds a
-    rendered set — the firewall installed **or** `50-services.conf` already
-    written by another verb — because that is when there is a set to be
-    missing from: the deny and every accept are files, and whatever exists is
-    what the first `soil firewall --apply` loads, so a uid absent from an
-    existing file meets the deny from the moment it does (spec 7.6).
+    An edge counts as well as a publication: the port it dials belongs to the provider,
+    but the consumer's uid joins that port's accept set. A service with neither still
+    has a file of its own under `services/`, so it is rendered whenever the host holds
+    a set already.
 
     Publication allocation is persisted in the registry before this runs and
     is independent of it: a firewall render failure must not undo or fail an

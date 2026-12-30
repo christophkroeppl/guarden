@@ -43,7 +43,6 @@ from guarden.hosttool import warn
 SERVICES_CONF = paths.FIREWALL / "50-services.conf"
 SERVICES_DIR = paths.FIREWALL_SERVICES
 SERVICES_MODE = 0o640
-SERVICE_MODE = 0o640
 UNIT = "guarden-firewall.service"
 UNIT_PATH = ("etc", "systemd", "system", UNIT)
 INPUT_CHAIN = "guarden-in"
@@ -303,11 +302,6 @@ def admin_uid(config) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     return accounts[config.admin_user][0]
-
-
-def service_uids(services) -> set[int]:
-    """Every loaded service's uid, from the registry and nowhere else."""
-    return {loaded.record.uid for loaded in services if loaded.record.uid}
 
 
 def edge_uids(services) -> set[int]:
@@ -803,7 +797,7 @@ def render(config, grants: list[Grant], services, tcp_claims) -> tuple[str, dict
         *bind_policing_lines(services),
         "    mod conntrack ctstate (ESTABLISHED RELATED) jump ACCEPT;",
         f"    mod owner uid-owner 0 daddr {LOOPBACK} proto tcp jump ACCEPT;",
-        *rules.resolver_lines(service_uids(services)),
+        *rules.resolver_lines(),
         *(
             f"    jump {service_chain_name(loaded.record.service)};"
             for loaded in services
@@ -1004,47 +998,71 @@ def load_set() -> None:
         return
     detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
     raise errors.GuardenError(
-        f"{SERVICES_CONF} is written but {UNIT} did not load it: {detail or result.returncode}. "
-        f"`soil firewall --apply` installs the unit",
+        f"{UNIT} did not load the new rules, so the old ones stay: "
+        f"{detail or result.returncode}. Run `weedr firewall sync` once it can",
         errors.HOST_NOT_AS_ASSUMED,
     )
 
 
-def install(config) -> str:
+def _wanted(config) -> dict[Path, str]:
+    """Every file weedr owns here, as the registry and the grants render it now."""
+    services = _load_services()
+    tcp_claims = tcpslots.claims()
+    main_body, service_bodies = render(
+        config, collect(services, tcp_claims), services, tcp_claims
+    )
+    return {
+        SERVICES_CONF: main_body,
+        **{SERVICES_DIR / f"{name}.conf": body for name, body in service_bodies.items()},
+    }
+
+
+def _installed_files() -> dict[Path, str]:
+    return {
+        path: _read_file(path)
+        for path in (SERVICES_CONF, *SERVICES_DIR.glob("*.conf"))
+        if path.is_file()
+    }
+
+
+def _write_files(files: dict[Path, str]) -> None:
+    SERVICES_DIR.mkdir(parents=True, exist_ok=True)
+    before = _installed_files()
+    for path in before.keys() - files.keys():
+        path.unlink()
+    for path, body in files.items():
+        if before.get(path) != body:
+            conf.write_file(path, body, SERVICES_MODE, owner=owner())
+
+
+def matches_registry() -> bool:
+    """Whether the installed files are what `sync` would write. An upgrade changes the
+    render, and nothing else on a quiet host asks for one."""
     with conf.lock("firewall"):
-        services = _load_services()
-        tcp_claims = tcpslots.claims()
-        main_body, service_bodies = render(
-            config, collect(services, tcp_claims), services, tcp_claims
-        )
+        try:
+            return _wanted(config_mod.load()) == _installed_files()
+        except errors.GuardenError as failure:
+            warn(f"the firewall rules cannot be rendered: {failure}")
+            return False
 
-        SERVICES_DIR.mkdir(parents=True, exist_ok=True)
 
-        current_services = {loaded.record.service for loaded in services}
-        for path in SERVICES_DIR.glob("*.conf"):
-            if path.stem not in current_services:
-                path.unlink()
-
-        before_main = _read_file(SERVICES_CONF)
-        main_changed = main_body != before_main
-        if main_changed:
-            conf.write_file(SERVICES_CONF, main_body, SERVICES_MODE, owner=owner())
-
-        service_changed = False
-        service_diffs: list[str] = []
-        for name, body in service_bodies.items():
-            path = SERVICES_DIR / f"{name}.conf"
-            before = _read_file(path)
-            if body != before:
-                conf.write_file(path, body, SERVICE_MODE, owner=owner())
-                service_changed = True
-                service_diffs.append(_diff(before, body, path))
-
-        if main_changed or service_changed:
+def install(config) -> str:
+    """Render, write and load the rules. The files are the loaded rules: a set that does
+    not load is taken back, so a boot loads the old one and the next sync tries again."""
+    with conf.lock("firewall"):
+        wanted, before = _wanted(config), _installed_files()
+        if wanted == before:
+            return ""
+        _write_files(wanted)
+        try:
             load_set()
-
-        diff = "".join([_diff(before_main, main_body, SERVICES_CONF), *service_diffs])
-    return diff
+        except errors.GuardenError:
+            _write_files(before)
+            raise
+    return "".join(
+        _diff(before.get(path, ""), wanted.get(path, ""), path)
+        for path in sorted(before.keys() | wanted.keys())
+    )
 
 
 def _diff(before: str, after: str, path) -> str:

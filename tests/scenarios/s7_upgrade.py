@@ -148,7 +148,8 @@ def old_install(c):
                             input=archive.stdout, timeout=300)
     c.must(rc == 0, f"extract old archive rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run("apt-get update -qq && apt-get install -y -qq --reinstall "
-                            "--download-only python3-jinja2 fail2ban", timeout=600)
+                            "-o DPkg::Lock::Timeout=300 --download-only "
+                            "python3-jinja2 fail2ban", timeout=600)
     c.must(rc == 0, f"packages the upgrade installs are in apt's cache rc={rc}: {ev(out, err)}")
     write_host_config(c)
     for phase in PHASES:
@@ -260,6 +261,10 @@ def after_upgrade(c):
     for phase in PHASES:
         rc, out, err = inst(c, ["soil", phase, "--check"], timeout=600)
         c.check(f"soil {phase} --check clean", rc == 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["runuser", "-u", "_apt", "--", "getent", "ahostsv4",
+                             "archive.ubuntu.com"], timeout=60)
+    c.check("the upgraded firewall is in force: apt's user resolves a name",
+            rc == 0 and out.strip(), f"rc={rc} {ev(out, err)}")
     intact(c, "post-upgrade")
     text = wait_http(c, "v1", timeout=90)
     c.check("service still answers v1, no redeploy yet", "v1" in text, ev(text))
