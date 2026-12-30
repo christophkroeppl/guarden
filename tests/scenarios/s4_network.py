@@ -514,6 +514,24 @@ def tunnel(c):
             f"code={code_after} {ev(tconf_after, svc_conf)}")
 
 
+def failed_rotation(c):
+    dropin, fail_once = "/etc/systemd/user/traefik.service.d/50-s4.conf", "/tmp/s4-fail-once"
+    R(c, ["install", "-D", "-m", "0644", "/dev/stdin", dropin], "the edge's next start fails",
+      input=f"[Service]\nExecStartPre=/bin/sh -c '! rm {fail_once}'\n", timeout=30)
+    R(c, ["install", "-o", EDGE, "/dev/null", fail_once], "once", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "secret", "set", SHOP, "GUARDEN_BASICAUTH"],
+                            input="s4-third-pw\n", timeout=300)
+    entry = cat(c, f"/var/lib/guarden/edge/basicauth/{SHOP}.htpasswd").strip()
+    old_works = c.wait_for(lambda: client_code(c, "staging.web", creds=f"{SHOP}:s4-rotated-pw")
+                           == "200", timeout=90)
+    typed = client_code(c, "staging.web", creds=f"{SHOP}:s4-third-pw")
+    c.check("a rotation the edge does not start with is taken back: the old login works",
+            rc == 1 and "was not rotated" in out + err and decrypt(c, SHOP) == "s4-rotated-pw"
+            and entry == f"{SHOP}:{sha1_entry('s4-rotated-pw')}" and old_works and typed == "401",
+            f"rc={rc} old_works={old_works} typed={typed} {ev(out, err)}")
+    R(c, ["rm", "-f", dropin, fail_once], "the edge starts again", timeout=30)
+
+
 def auth(c):
     pw = decrypt(c, SHOP)
     entry = cat(c, f"/var/lib/guarden/edge/basicauth/{SHOP}.htpasswd").strip()
@@ -551,6 +569,7 @@ def auth(c):
             bool(ok), f"new_code={seen_new.get('code')} old_code={old_code}")
     c.check("old login refused after rotation", old_code == "401",
             f"old_code={old_code}")
+    failed_rotation(c)
     R(c, ["weedr", "basicauth", "off", SHOP], "basicauth off", timeout=120)
     roots_sync(c, "roots sync after basicauth off")
     seen_off = {}
@@ -676,6 +695,15 @@ def tcp(c):
     c.check("unclaimed slot port from client refused (curl 28, firewall drops)", rc == 28,
             f"rc={rc} slotpub={slot} {ev(out, err)}")
     R(c, ["weedr", "tcp", "open", TCP, "socks", "tcp0"], "tcp claim tcp0", timeout=300)
+    provider = "/etc/guarden/edge/auth-provider"
+    R(c, f"echo nosuchservice-production > {provider}", "the route sync fails", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "tcp", "close", TCP, "socks"], timeout=300)
+    c.check("tcp close with a failing route sync closes the port and does not answer success",
+            rc == 1 and "was released" in err
+            and "dport 1080 DNAT" not in cat(c, "/etc/guarden/firewall/50-services.conf"),
+            f"rc={rc} {ev(out, err)}")
+    R(c, f"echo authelia-production > {provider}", "the route sync works again", timeout=30)
+    R(c, ["weedr", "tcp", "open", TCP, "socks", "tcp0"], "tcp claim tcp0 again", timeout=300)
     conf = cat(c, "/etc/guarden/firewall/50-services.conf")
     roots_sync(c, "roots sync after tcp claim")
     dyn = cat(c, f"/var/lib/guarden/edge/dynamic/{TCP}.yml")
