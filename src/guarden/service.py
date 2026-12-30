@@ -1199,7 +1199,7 @@ def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
 
 
 def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
-    """The consumer's edges, made ready for a start: each `url:` edge follows a provider
+    """The consumer's edges, made ready for a start: each edge follows a provider
     whose publication moved, and each database edge gets the role its ingest could not
     create.
 
@@ -1210,13 +1210,13 @@ def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
         record = registry.load(name)
         if record is None:
             return []
-        moved = edges.follow_publications(record)
+        moved, warnings = edges.follow_publications(record)
         if moved:
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
         if not escaped_ref:
             _follow_ports(name, record)
-        warnings = edges.provision_pending(record)
+        warnings += edges.provision_pending(record)
     if moved:
         try:
             firewall_mod.sync()

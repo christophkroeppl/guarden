@@ -598,27 +598,39 @@ def _drop_passwords(record: registry.Registry, ref: str, unclaimed: dict[str, di
         record.generated.pop(key, None)
 
 
-def follow_publications(record: registry.Registry) -> bool:
-    """Point each recorded `url:` edge at what its provider publishes now; whether one moved.
+def follow_publications(record: registry.Registry) -> tuple[bool, list[str]]:
+    """Point each recorded edge at what its provider publishes now: whether one moved, and
+    a warning per provider that cannot be read, whose edge keeps the port it has.
 
     The registry says which edges there are. The consumer's own manifest is not
     asked: the service can write it, and only an ingest may grant an edge.
     """
     changed = False
-    for key in {claim["edge"] for claim in record.urls.values()}:
-        entry, provider = record.edges[key], registry.load(provider_of(key))
-        container = _serving(provider, entry["port"]) if provider else None
+    warnings: list[str] = []
+    for key, entry in record.edges.items():
+        if entry.get("via") == VIA_TUNNEL:
+            continue
+        try:
+            provider = registry.load(provider_of(key))
+            container = _serving(provider, entry["port"]) if provider else None
+        except errors.GuardenError as exc:
+            warnings.append(errors.warn(
+                f"{record.service} keeps the port it has for {provider_of(key)}: {exc}"))
+            continue
         publication = provider.publication.get(container) if container else None
-        if publication is not None and entry["publications"] != [publication]:
+        if publication is not None and entry.get("publications") != [publication]:
             entry["publications"] = [publication]
             changed = True
-    return changed
+    return changed, warnings
 
 
 def recorded_ports(record: registry.Registry) -> dict[str, str]:
-    """The `<AS>_PORT` line of each recorded `url:` edge, by its variable."""
-    recorded = [record.edges[claim["edge"]] for claim in record.urls.values()]
-    return {f"{entry['as'].upper()}_PORT": str(entry["publications"][0]) for entry in recorded}
+    """The `<AS>_PORT` line of each recorded edge to a local provider, by its variable."""
+    return {
+        f"{entry['as'].upper()}_PORT": str(entry["publications"][0])
+        for entry in record.edges.values()
+        if entry.get("publications")
+    }
 
 
 def compose_urls(record: registry.Registry) -> None:
@@ -845,7 +857,12 @@ def provision_pending(record: registry.Registry) -> list[str]:
             )
             continue
         port = entry.get("port")
-        container = _serving(provider, port) if isinstance(port, int) else None
+        try:
+            container = _serving(provider, port) if isinstance(port, int) else None
+        except errors.GuardenError as exc:
+            warnings.append(errors.warn(
+                f"the role of {record.service} in {provider.service} was not created: {exc}"))
+            continue
         if container is None:
             warnings.append(
                 errors.warn(

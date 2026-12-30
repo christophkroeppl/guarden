@@ -423,6 +423,21 @@ class StartTest(UrlHost):
                          before.replace("\nDB_PORT=20001", "\nDB_PORT=20002"))
         self.assertIn(":20002/", self.value(SLOT, "DB_URL"))
 
+    def test_an_edge_without_a_url_follows_the_port_too(self) -> None:
+        self.ingest(SLOT, needs(""))
+        self.publish(20002)
+        self.converge()
+        self.assertIn("\nDB_PORT=20002\nOTHER_DB_PORT=20001\n", self.environment.read_text())
+        (edge,) = registry.load(SLOT).edges.values()
+        self.assertEqual(edge["publications"], [20002])
+
+    def test_a_provider_that_cannot_be_read_does_not_keep_its_consumer_down(self) -> None:
+        self.put(paths.service_home("pg-staging") / manifest.MANIFEST_REL, "project: [")
+        before = self.environment.read_text()
+        warnings = service.converge_edges(SLOT)
+        self.assertIn("keeps the port it has for pg-staging", "\n".join(warnings))
+        self.assertEqual(self.environment.read_text(), before)
+
     def test_a_start_grants_nothing_the_home_asks_for(self) -> None:
         self.put(paths.service_home(SLOT) / manifest.MANIFEST_REL, text(
             needs("OTHER_URL", databases="stolen"), needs("EXTRA_URL", "extra", MOVED)))
