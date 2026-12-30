@@ -19,6 +19,7 @@ from guarden import (
     edges,
     errors,
     gate,
+    imageusers,
     lineage,
     names,
     paths,
@@ -560,7 +561,7 @@ class RecordLockTest(UrlHost):
             return self.root
 
         with mock.patch.object(service, "require_template", created_meanwhile), \
-             mock.patch.object(service, "_template_nonroot_uid", return_value=None), \
+             mock.patch.object(imageusers, "template_nonroot_uid", return_value=None), \
              mock.patch.object(users, "ensure", side_effect=AssertionError("created")), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "already has a registry entry"):
             service.create_service(self.resolved(), None, NOW, "postgres")

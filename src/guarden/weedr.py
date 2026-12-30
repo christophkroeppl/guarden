@@ -40,6 +40,7 @@ from guarden import (
     firewallrules,
     gate,
     hostfence,
+    imageusers,
     lineage,
     modules,
     names,
@@ -1150,7 +1151,7 @@ def _start_guided(name: str) -> None:
             f"{name} has no unit to start: its quadlet directory declares no container",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    service.ensure_owner_line(name)
+    imageusers.ensure_owner_line(name)
     service.ensure_firewall_convergence(name)
     service.start_units(name)
     sys.stdout.write(f"started {name}\n")
@@ -1469,10 +1470,10 @@ def _start(args) -> int:
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
     _prune_images(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
@@ -1550,13 +1551,13 @@ def _restart(args) -> int:
     _refuse_slot_start(resolved, record, "restart")
     service.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_unstartable(resolved, record)
-    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
+    imageusers.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
     service.start_units(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"restarted {resolved.name}\n")
     return 0
@@ -1674,7 +1675,7 @@ def _build(args) -> int:
     }
 
     def accept(candidates: dict[str, str]) -> None:
-        service.refuse_image_users(resolved.name, record, source.units, named, candidates)
+        imageusers.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
     def take(candidates: dict[str, str]) -> None:
         if from_arg:
@@ -1682,7 +1683,7 @@ def _build(args) -> int:
             names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
                         for image in candidates}
         else:
-            installed = service.installed_images(resolved.name, ref)
+            installed = imageusers.installed_images(resolved.name, ref)
             names_of = {images_mod.declared(name): name for name in installed.values()}
         tags = {names_of.get(images_mod.full(image), image): tag
                 for image, tag in candidates.items()}
@@ -1744,7 +1745,7 @@ def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
     refs = [None, *_record_for(service_name).instances]
     installed = {
         images_mod.full(image)
-        for ref in refs for image in service.installed_images(service_name, ref).values()
+        for ref in refs for image in imageusers.installed_images(service_name, ref).values()
     }
     used = installed | set(images_mod.in_containers(service_name))
     replaced = {images_mod.declared(image) for image in installed}
@@ -3481,9 +3482,9 @@ def _reprobe(args) -> int:
             f"{resolved.name} has no registry entry, so there is nothing to reprobe",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    images = list(service.installed_images(resolved.name, resolved.escaped_ref).values())
+    images = list(imageusers.installed_images(resolved.name, resolved.escaped_ref).values())
     _invalidate_owner(resolved.name, list(dict.fromkeys(images)))
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")
     return 0
 

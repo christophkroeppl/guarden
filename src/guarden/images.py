@@ -163,6 +163,60 @@ def _listed(service: str, *command: str) -> list[str]:
     return tool.lines(result)
 
 
+def podman(name: str, *argv: str) -> tool.Result:
+    """podman as the service user, from the service's own home.
+
+    The probe runs unprivileged as the service identity; the mutator's own hand
+    stays on the unit write.
+
+    **`USER` and `LOGNAME` are named for the service, and that is measured
+    rather than decoration — but the reason is NOT the one this file used to
+    give.** The old text said "`runuser -u` swaps the uid but keeps the
+    caller's environment, and the caller is root — so podman saw `USER=root`".
+    **That was REFUTED by measurement on the golden VM** (util-linux 2.41.3,
+    podman 5.7.0), and the refutation is recorded in `tool.py` where the
+    scrub lives:
+
+    ```
+    $ runuser -u probe-svc -- env | grep -E '^(HOME|USER|LOGNAME)='
+    HOME=/var/lib/guarden/services/probe-svc/home
+    LOGNAME=probe-svc
+    USER=probe-svc
+    ```
+
+    **`runuser` SETS `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` for a
+    non-root target and inherits everything ELSE verbatim.** The measurement
+    that produced the refuted claim was `setpriv`, which genuinely keeps the caller's
+    environment — the comment named both tools and only the second behaved
+    that way.
+
+    **The mechanism it described is still true**, and that is what the scrub is
+    for: podman's keep-id mapping reads the subid files keyed by `$USER`, and
+    forcing `USER=root` into podman answers `cannot find UID/GID for user
+    root: no subuid ranges found for user "root" in /etc/subuid` — measured.
+    With `USER` named for the service the map is complete — measured on the
+    golden: init uid/gid 10001/10001 under `keep-id:uid=10001,gid=10001`,
+    three-row maps. A systemd user manager sets both for the service already;
+    this is the same shape for the calls this program makes itself, and
+    naming them is defence in depth against a caller that reaches podman by
+    another route.
+
+    **The environment the scrub actually changes is the one `runuser` really
+    does inherit**: `XDG_RUNTIME_DIR`, `XDG_DATA_HOME`, `XDG_CONFIG_HOME`,
+    `XDG_CACHE_HOME`, `DBUS_SESSION_BUS_ADDRESS`, `CONTAINERS_*`, `PWD` and
+    `OLDPWD`. `tool.runuser_as` is where that is decided, and this call goes
+    through it — so there is one place a `runuser -u` command is built and a
+    second call site cannot miss the scrub."""
+    home = paths.service_home(name)
+    try:
+        return tool.call(
+            tool.runuser_as(name, "podman", *argv), cwd=home,
+            limit=tool.LONG_LIMIT if argv[0] == "pull" else tool.LIMIT,
+        )
+    except errors.GuardenError as exc:
+        raise errors.GuardenError(f"{name}: {exc.message}", exc.code) from None
+
+
 def deployment_key(escaped_ref: str | None) -> str:
     return hashlib.sha256((escaped_ref or "").encode()).hexdigest()[:12]
 

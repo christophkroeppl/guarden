@@ -14,6 +14,7 @@ from unittest import mock
 from guarden import (
     errors,
     furrow,
+    imageusers,
     manifest,
     names,
     paths,
@@ -188,7 +189,7 @@ class PinTest(Host):
         blocked.write_text("a file where the directory goes")
         for pin in ("keep-id:uid=1001,gid=1001", None):
             with self.subTest(pin=pin), self.assertRaises(errors.GuardenError) as caught:
-                service._pin_pods(record(), "one", pin)
+                imageusers._pin_pods(record(), "one", pin)
             self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
             self.assertIn(str(self.pin_file("one")), caught.exception.message)
 
@@ -204,14 +205,14 @@ class PinTest(Host):
             (directory / "shop.pod").write_text("[Pod]\n")
         users = {"localhost/one:1": (1001, 1001), "localhost/two:1": (1002, 1002)}
 
-        def probe(_name, _record, reference):
+        def probe(_name, reference):
             if reference == "localhost/one:1":
-                service.ensure_owner_line(NAME, "two")
+                imageusers.ensure_owner_line(NAME, "two")
             return users[reference]
 
-        with mock.patch.object(service, "probe_image", side_effect=probe), \
+        with mock.patch.object(imageusers, "_probe_image", side_effect=probe), \
              mock.patch.object(units, "install", side_effect=AssertionError("rendered")):
-            service.ensure_owner_line(NAME, "one")
+            imageusers.ensure_owner_line(NAME, "one")
         self.assertIn("UserNS=keep-id:uid=1001,gid=1001\n", self.pin_file("one").read_text())
         self.assertIn("UserNS=keep-id:uid=1002,gid=1002\n", self.pin_file("two").read_text())
 
@@ -219,11 +220,11 @@ class PinTest(Host):
         directory = units.unit_dir(NAME, "one")
         directory.mkdir(parents=True)
         with self.assertRaises(errors.GuardenError):
-            service._pin_pods(record(), "one", "keep-id:uid=1,gid=1")
+            imageusers._pin_pods(record(), "one", "keep-id:uid=1,gid=1")
         (directory / "shop.pod").write_text("[Pod]\n")
-        service._pin_pods(record(), "one", "keep-id:uid=1,gid=1")
+        imageusers._pin_pods(record(), "one", "keep-id:uid=1,gid=1")
         self.assertTrue(self.pin_file("one").exists())
-        service._pin_pods(record(), "one", None)
+        imageusers._pin_pods(record(), "one", None)
         self.assertFalse(self.pin_file("one").exists())
 
 

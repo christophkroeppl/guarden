@@ -828,7 +828,7 @@ def _admin_dropins(out: Path, record, escaped_ref: str | None) -> list[_File]:
 
     A pod the render gives no pin keeps the file it has: the record cannot answer for an
     image it has not seen, and the start reads that image and writes or removes the pin
-    (`service._pin_pods`). A container's own file is an older guarden's, and goes.
+    (`imageusers._pin_pods`). A container's own file is an older guarden's, and goes.
 
     An instance's drop-in is named for its entry in the service's own quadlet directory
     (`entry_stem`), the name the generator reads. The mode is `0644` and the owner root,

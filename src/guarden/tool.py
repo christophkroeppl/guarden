@@ -282,7 +282,7 @@ def _data_home(account: str) -> Path:
     is — `paths.PODMAN_STORE`, `<home>/.local/share/containers` — is
     `<home>/.local/share`, and that is what this returns.** Setting it to the
     home itself would move the store to `<home>/containers`, which is not the
-    path `service.py`'s store walk and `paths.PODMAN_STORE` name, and every
+    path `sourcetree`'s store walk and `paths.PODMAN_STORE` name, and every
     assertion about the store would then be about a tree that is not there.
 
     **And the hostile case is the one this exists for**: with the caller's own
@@ -299,7 +299,7 @@ def _runtime_dir(account: str) -> Path:
     """The service's own `/run/user/<uid>`, when the manager has made it.
 
     The user manager comes up asynchronously after an ingest, so the directory
-    is not always there. `service.py`'s probe has always set
+    is not always there. `images.podman` has always set
     `XDG_RUNTIME_DIR` only when it exists, and that condition is kept: a
     `XDG_RUNTIME_DIR` naming a directory that is not there is worse than none,
     because podman fails on the missing path rather than falling back.
