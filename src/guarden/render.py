@@ -1441,14 +1441,8 @@ def check_ingress(document: manifest_mod.Manifest, context: Context) -> str:
 
 def is_edge(service: str) -> bool:
     """Whether an enabled module installed this service as the edge."""
-    for name in config_mod.load().modules:
-        try:
-            entry = modules_mod.read(name).edge()
-        except errors.GuardenError:
-            continue
-        if entry is not None and entry.name == service:
-            return True
-    return False
+    found = modules_mod.edge_services(config_mod.load().modules)
+    return any(entry.name == service for _, entry in found)
 
 
 def routed_names(service: str) -> list[str]:
@@ -1487,20 +1481,17 @@ def ingress_ports(service: str) -> list[str]:
     if record is None or not is_edge(service):
         return []
     out: list[str] = []
-    for module in config_mod.load().modules:
-        try:
-            entry = modules_mod.read(module).edge()
-        except errors.GuardenError:
+    for module, entry in modules_mod.edge_services(config_mod.load().modules):
+        if entry.name != service:
             continue
-        if entry is None or entry.name != service:
-            continue
-        for endpoint, port, protocol in modules_mod.read(module).ingress_for(service):
+        source = modules_mod.source_of(module.name, entry.name)
+        for endpoint, port, protocol in module.ingress_for(service):
             publication = record.publication.get(endpoint)
             if publication is None:
                 continue
             suffix = "/udp" if protocol == "udp" else ""
             out.append(f"{LOOPBACK}:{publication}:{port}{suffix}")
-        for endpoint, _port, _protocol in modules_mod.read(module).tcp_ingress_for(service):
+        for endpoint, _port, _protocol in module.tcp_ingress_for(service):
             publication = record.publication.get(endpoint)
             if publication is None:
                 sys.stderr.write(
@@ -1511,7 +1502,7 @@ def ingress_ports(service: str) -> list[str]:
                     + "\n"
                 )
                 continue
-            found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
+            found = edgeconf.of_source(source, entry.name)
             declared = found.get(endpoint)
             if declared is None or not declared.port:
                 sys.stderr.write(
@@ -1526,7 +1517,7 @@ def ingress_ports(service: str) -> list[str]:
         if entry.api:
             publication = record.publication.get(publications_mod.API)
             port = edgeconf.api_port(
-                edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name),
+                edgeconf.of_source(source, entry.name),
                 entry.name,
             )
             if publication is not None and port:
@@ -1534,7 +1525,7 @@ def ingress_ports(service: str) -> list[str]:
         for endpoint in (entry.tunnel_entrypoint, entry.tunnel_tls_entrypoint):
             if not endpoint:
                 continue
-            found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
+            found = edgeconf.of_source(source, entry.name)
             publication = record.publication.get(endpoint)
             ep = found.get(endpoint)
             port = ep.port if ep is not None else 0

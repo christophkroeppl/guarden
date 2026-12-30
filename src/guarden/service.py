@@ -481,12 +481,15 @@ def _create(
     # its publications. The publication set is what the module declares: a
     # name the record lacks is a slot the edge would listen on and bind
     # nothing, and a name the module no longer declares is a reserved port
-    # that has to be released.
+    # that has to be released. A host path its unit newly binds is granted by
+    # the install, so until then a render would refuse it.
     if converged and existing is not None and source.kind == "module":
-        if set(_wanted(manifest, source)) != set(existing.publication):
-            converged = False
+        converged = (
+            set(_wanted(manifest, source)) == set(existing.publication)
+            and set(units.host_mounts(directory)) <= set(granted.mounts)
+        )
     if check:
-        if not converged and existing is not None:
+        if not converged and existing is not None and source.kind != "module":
             existing.project = project
             _allocate(resolved, existing, manifest, config, source, destinations)
             edges.record(existing, manifest, config, resolved.escaped_ref or "")

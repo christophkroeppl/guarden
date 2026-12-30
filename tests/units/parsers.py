@@ -591,17 +591,20 @@ class ParsersTest(unittest.TestCase):
         for protects, body, word in (
             ("a value", 'runtime: "crun\\nMount=type=bind,source=/,destination=/h"', "runtime"),
             ("a label", 'labels: ["a=b\\n[Service]\\nExecStartPre=/bin/sh"]', "labels"),
-            ("a key", '"a\\nb": 1', ""),
+            ("a key", '"a\\nb": 1', "web.a\\nb"),
             ("an environment name", 'environment: {"A\\nB": "1"}', "environment"),
             ("a key of the health check", 'healthcheck: {"te\\nst": ["CMD", "true"]}', ""),
             ("a tab in a command", 'command: "echo\\ta"', "command"),
         ):
             with self.subTest(protects=protects):
-                with self.assertRaises(errors.GuardenError) as caught:
-                    document(body)
-                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
-                self.assertIn("control character", caught.exception.message)
-                self.assertIn(word, caught.exception.message)
+                refused(self, lambda one=body: document(one), "control character", word)
+        with self.subTest(protects="a key declared twice, in a value that is itself replaced"):
+            twice = 'x: {"a\\nb": 1, "a\\nb": 2}\n    x: 1'
+            refused(self, lambda: document(twice), "declared twice")
+        needs = 'needs:\n  - {service: db-staging, port: 1, auth: none, as: "db\\n"}\n'
+        refused(self, lambda: read_manifest(f"units: compose.yaml\n{needs}"), "'db\\n'")
+        needs = "needs:\n" + "  - {service: db-staging, port: 1, auth: none, as: db}\n" * 2
+        refused(self, lambda: read_manifest(f"units: compose.yaml\n{needs}"), "as: db`")
         document('environment: {"FOO": "a\\nb=1"}\n    entrypoint: ["sh", "-c", "a\\nb"]')
 
         for line in (

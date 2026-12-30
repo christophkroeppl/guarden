@@ -114,6 +114,9 @@ def execute(argv: Sequence[str], limit: float | None, send: Any = None, asked: s
     it. It stays in this session, which is where sudo looks for its ticket.
     """
     log.debug("ran: %s", " ".join(argv))
+    if argv[0] == "snapper":
+        # In a locale the host lacks, snapper prints a warning before its real error.
+        popen["env"] = {**os.environ, "LC_ALL": "C.UTF-8"}
     if limit is None:
         return subprocess.run(argv, input=send, check=False, **popen)
     if send is not None:
