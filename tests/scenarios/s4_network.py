@@ -892,6 +892,13 @@ def renamed_route(c):
     refused(unbuildable, 1, "podman build", "renamed route host with a failing build")
     refused(shop_tree("vheld", host="web.example.com"), 1, f"{PROT} already holds it",
             "route host renamed to one another service holds")
+    private = f"/etc/guarden/services/{SHOP}/overrides.toml"
+    granted = cat(c, private)
+    R(c, ["tee", "-a", private], "the old route is private", timeout=30,
+      input='\n[expose]\ntunnel = ["web"]\n')
+    refused(shop_tree("vpublic", host="shop"), 1, private,
+            "private route renamed to a public one")
+    R(c, ["tee", private], "the old route is public again", timeout=30, input=granted)
 
     manifest = ".guarden/service.yml"
     files = shop_tree("vrenamed")
