@@ -72,7 +72,7 @@ class SecurityPolicyTest(unittest.TestCase):
         with self.subTest(protects="allowlist excludes purge/rollback/grants"):
             may = {"weedr firewall list", "weedr firewall show", "weedr firewall sync",
                    "weedr module list", "weedr port list", "weedr secret list",
-                   "weedr service build", "weedr service commit", "weedr service create",
+                   "weedr service build", "weedr service create",
                    "weedr service gate", "weedr service ingest", "weedr service list",
                    "weedr service remove", "weedr service restart", "weedr service snapshot",
                    "weedr service start", "weedr service status", "weedr service stop",

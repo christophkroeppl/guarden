@@ -1,9 +1,9 @@
 """furrow — the build queue and the deploy order.
 
 spec 6.6. Unprivileged, and the only program that calls weedr on a schedule.
-The order is the point: ensure, render, build, gate, stop, install,
-start, with the build and the gate both landing before the stop so a failed
-either leaves the running container running. It never touches podman.
+The order is the point: ensure, render, build, gate, install, start. The
+install stops the units as its last step, so a failed build, gate or install
+leaves the running container running. It never touches podman.
 
 A request is a service, a ref and a sha and never a path. A lane claimed in the
 queue directory bounds BUILDS; `deploy-<service>`, held from the first step to
@@ -33,6 +33,7 @@ from guarden import (
     paths,
     projects,
     registry,
+    servicetree,
     sudoers,
     tool,
 )
@@ -382,7 +383,7 @@ def _poke(values: list[str] | None, sha_argument: str | None, known: bool, name:
     return project, sha
 
 
-def _wants_build(source: Path, domain: str = "") -> bool:
+def _wants_build(source: Path, environment: str, domain: str = "") -> bool:
     """Whether the staged tree asks for an image to be built.
 
     Read from the repository's own declaration rather than from a render,
@@ -391,17 +392,11 @@ def _wants_build(source: Path, domain: str = "") -> bool:
     carrying a `build:` key is the second spelling; a quadlet unit has none —
     its build is the manifest's `build:` entry, read above.
     """
-    guarden_dir = source / manifest_mod.MANIFEST_REL.parent
-    candidates = sorted(guarden_dir.glob("service*.yml")) + sorted(
-        guarden_dir.glob("*.service.yml")
-    )
-    for path in candidates:
-        try:
-            declared = manifest_mod.read(path, domain=domain)
-        except errors.GuardenError:
-            continue
-        if declared.build:
-            return True
+    from guarden import service as service_mod
+
+    path = service_mod._manifest_in(source, environment)
+    if manifest_mod.read(path, domain=domain).build:
+        return True
     compose_file = source / compose.COMPOSE_REL
     if compose_file.is_file():
         document = compose.document(compose_file)
@@ -449,7 +444,7 @@ def _enqueue(args) -> list[dict]:
                 project,
                 sha,
                 position,
-                _wants_build(app.root, config.domain),
+                _wants_build(app.root, resolved.track.name, config.domain),
                 bool(args.now),
             )
         )
@@ -547,7 +542,8 @@ def _step(name: str, detail: str) -> None:
 
 
 def _weedr(verb: str, target: str, doing: str, *extra: str) -> int:
-    """One mutator verb, and the exit code it answered with.
+    """One mutator verb, and the exit code it answered with. What an ingest warned
+    about is passed on when it succeeds; a failure carries it in its error.
 
     The return code is returned rather than thrown away because `gate` is the
     one verb whose non-zero answer is an answer: it is `1` on a blocked gate and
@@ -564,6 +560,8 @@ def _weedr(verb: str, target: str, doing: str, *extra: str) -> int:
             if verb != "gate" and result.returncode == 2
             else errors.HOST_NOT_AS_ASSUMED,
         )
+    if verb == "ingest":
+        sys.stderr.write(result.stderr)
     return result.returncode
 
 
@@ -694,10 +692,7 @@ def _images_missing(resolved: names.Resolved, app: str) -> bool:
     path = service_mod._manifest_in(base, resolved.track.name)
     if not path.is_file():
         return False
-    try:
-        document = manifest_mod.read(path)
-    except errors.GuardenError:
-        return False
+    document = manifest_mod.loads(servicetree.read(path) or b"", path)
     for entry in document.build:
         result = tool.call(
             tool.runuser_as(resolved.name, "podman", "image", "exists", entry.image),
@@ -817,6 +812,13 @@ def _gate(resolved: names.Resolved) -> tuple[str, str]:
             f"cannot tell whether to start it",
             errors.HOST_NOT_AS_ASSUMED,
         )
+    if (result.returncode == 1) != (state == "blocked"):
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"the credential gate of {resolved.name} was not evaluated: {detail}; "
+            f"nothing was stopped, so repair this and deploy again",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     return state, str(verdict.get("reason") or "the gate recorded no reason")
 
 
@@ -927,11 +929,11 @@ def _deploy(entry: dict) -> int:
 
 
 def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
-    """ensure, render, build, gate, stop, install, start — in that order.
+    """ensure, render, build, gate, install, start — in that order.
 
-    A step that raises ends the sequence there, and the build and the gate both
-    land before the stop, so a failed either leaves the running container
-    running.
+    A step that raises ends the sequence there. The install stops the units itself, as
+    its last step, so a build, a gate or an install that is refused leaves the running
+    container running.
 
     The render is the mutator's: its `ingest` renders a new app, and its
     `ingest --check` renders a changed one and answers with what refused it.
@@ -983,7 +985,7 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     _step("gate", f"{label}: {state}")
 
     if state == "blocked":
-        _install(entry, resolved, target, app)
+        _install(entry, target, app)
         message = (
             f"{label} deployed, waiting for the credential gate — reason: {reason}; "
             "autostart links removed"
@@ -993,11 +995,7 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
         entry["error"] = message
         return 0
 
-    if not unchanged:
-        _step("stop", f"{label}: weedr service stop")
-        _weedr("stop", target, f"the units of {target} did not stop")
-
-    _install(entry, resolved, target, app)
+    _install(entry, target, app, *(() if unchanged else ("--stop",)))
 
     _step("start", f"{label}: weedr service start")
     _weedr("start", target, f"{target} did not start")
@@ -1035,7 +1033,7 @@ def _would_change(entry: dict, target: str) -> bool:
     )
 
 
-def _install(entry: dict, resolved: names.Resolved, target: str, app: str) -> None:
+def _install(entry: dict, target: str, app: str, *stop: str) -> None:
     """The mutator verb that installs the rendered units and records the sha.
 
     `weedr service ingest` is the reconcile verb on the grant and it re-renders
@@ -1043,26 +1041,13 @@ def _install(entry: dict, resolved: names.Resolved, target: str, app: str) -> No
     the record in one call. Calling it a second time for the install is what the
     order has: the units on disk come from the mutator's own render of the
     service's home, not from the unprivileged render this program held.
-
-    **Option B:** `deployed_sha` is committed by `weedr service commit`, a
-    separate subprocess call that runs after the build and the gate have both
-    succeeded. A failed build never reaches this call, so the record never
-    claims a sha that did not run. The commit runs in its own process so it
-    takes the `registry` lock without holding `deploy-<service>`, avoiding the
-    rank-order check that the in-process save tripped.
     """
-    _step("install", f"{apps.label(target, app)}: weedr service ingest --from poke")
+    _step("install", " ".join(
+        (f"{apps.label(target, app)}: weedr service ingest --from poke", *stop)))
     _weedr(
         "ingest", target, f"the rendered units of {target} did not install",
-        *_ingest_argv(entry),
+        *_ingest_argv(entry), *stop,
     )
-    if entry.get("sha") and not resolved.escaped_ref:
-        _step("commit", f"{apps.label(target, app)}: {entry['sha']}")
-        _weedr(
-            "commit", target,
-            f"the deployed_sha of {target} was not recorded",
-            entry["sha"],
-        )
 
 
 def _drain(mine: str) -> int:

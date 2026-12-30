@@ -323,12 +323,43 @@ def edge_uids(services) -> set[int]:
     return found
 
 
+@dataclass(frozen=True)
+class _Route:
+    host: str
+    container: str
+    protocol: str
+
+
+def _routes(loaded) -> list[_Route]:
+    """The routes of a service: its manifest's, or for previews each one's own.
+
+    Previews share one home, whose manifest is the one that deployed last, so each is
+    asked for the slice its own render installed and the hosts it holds.
+    """
+    record = loaded.record
+    if not record.instances:
+        declared = loaded.manifest.routes if loaded.manifest is not None else []
+        return [_Route(route.host, route.container, route.protocol) for route in declared]
+    found = []
+    for ref in record.instances:
+        rendered = conf.read_toml(
+            paths.SHARED / record.service / "instances" / ref / "routes.toml")
+        held = record.hosts_of(ref)
+        found += [
+            _Route(row["label"], row["container"], row.get("protocol", "http"))
+            for section in ("traefik", "cloudflared") for row in rendered.get(section, [])
+            if row.get("label") in held and row.get("container")
+        ]
+    return found
+
+
 def route_publications(loaded, destination: str | None = None) -> set[str]:
     """The publication names this service's own manifest gives a route.
 
-    Read from the manifest in the service's home, which is `0700` to the
+    A service's are read from the manifest in its home, which is `0700` to the
     service: the firewall has to converge whether or not anybody has rendered
-    the units, and a rendered file is not the input it is derived from.
+    the units, and a rendered file is not the input it is derived from. Previews
+    are the exception (`_routes`).
 
     With `destination`, only the routes whose **recorded** destination is that
     one (ticket 293): the edge is granted what it serves, a `tunnel` route is
@@ -337,12 +368,10 @@ def route_publications(loaded, destination: str | None = None) -> set[str]:
     pre-293 reading `tunnel_publications` gives it.
     """
     record = loaded.record
-    if loaded.manifest is None:
-        return set()
     claimed = set(loaded.overrides.tcp_routes)
     routes = [
         route
-        for route in loaded.manifest.routes
+        for route in _routes(loaded)
         if route.protocol != "tcp" or route.host in claimed
     ]
     if destination is not None:
@@ -458,18 +487,15 @@ def tunnel_publications(loaded) -> set[str]:
     field existed, and the edge's own accept already covers it.
 
     **The answer is the SERVICE's container names, and an instance's publication
-    carries the same names.** An instance renders the same manifest, so the
-    container behind a route is the same name in both — and the accept set below
-    is keyed by that name, so one answer serves both publications. What
-    distinguishes them is the port, and the port is the instance's own.
+    carries the same names.** The accept set below is keyed by that name, so one
+    answer serves every publication. What distinguishes them is the port, and the
+    port is the instance's own.
     """
-    if loaded.manifest is None:
-        return set()
     claimed = set(loaded.overrides.tcp_routes)
     record = loaded.record
     return {
         route.container
-        for route in loaded.manifest.routes
+        for route in _routes(loaded)
         if record.route_destinations.get(route.host) == "tunnel"
         and (route.protocol != "tcp" or route.host in claimed)
     }
@@ -483,11 +509,7 @@ def tcp_route_containers(loaded) -> set[str]:
     accept is different from an HTTP route's -- cloudflared must reach Traefik,
     never the container.
     """
-    if loaded.manifest is None:
-        return set()
-    return {
-        route.container for route in loaded.manifest.routes if route.protocol == "tcp"
-    }
+    return {route.container for route in _routes(loaded) if route.protocol == "tcp"}
 
 
 def _service_accept_map(

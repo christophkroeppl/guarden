@@ -12,18 +12,24 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from temphost import ME, TempHost, answer, instance, record
+from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
     conf,
     errors,
+    furrow,
+    gate,
     lineage,
     manifest,
+    modules,
+    names,
     overrides,
     paths,
     projects,
     reconcile,
     registry,
+    render,
+    roots,
     secretschema,
     service,
     servicetree,
@@ -204,6 +210,37 @@ class ServiceTreeTest(TempHost):
                 self.assertEqual(sorted(lines[:2]), ["!.local", "secret.txt"])
                 self.assertEqual(lines[2:], [service.BUILD_MARKER, *service.BUILD_EXCLUSIONS])
         self.assertTrue([one for one in service.BUILD_EXCLUSIONS if ".local/share" in one])
+
+    def test_a_deploy_takes_the_ignore_file_a_build_wrote(self) -> None:
+        def deploy(**files: str) -> None:
+            tree = self.root / "tree"
+            for name in service.BUILD_IGNORE_NAMES:
+                (tree / name).unlink(missing_ok=True)
+            for name, content in {"Containerfile": "FROM scratch\n", **files}.items():
+                self.put(tree / name, content)
+            copied = servicetree.files(tree)
+            service._drop_stale_source(SHOP, "", copied)
+            service._copy_source(tree, SHOP, ME)
+            registry.save_source(SHOP, copied)
+
+        def build() -> set[str]:
+            service.write_build_exclusions(self.home, ME)
+            return {line for name in service.BUILD_IGNORE_NAMES
+                    for line in (self.home / name).read_text().splitlines()}
+
+        always = {service.BUILD_MARKER, *service.BUILD_EXCLUSIONS}
+        for shipped in service.BUILD_IGNORE_NAMES:
+            with self.subTest(shipped=shipped):
+                deploy(**{shipped: "old.txt\n"})
+                self.assertEqual(build(), {"old.txt", *always})
+                deploy(**{shipped: "new.txt\n"})
+                self.assertEqual(build(), {"new.txt", *always})
+                deploy()
+                self.assertEqual(build(), always)
+        deploy()
+        self.put(self.home / ".containerignore", "the service's own\n")
+        deploy()
+        self.assertEqual((self.home / ".containerignore").read_text(), "the service's own\n")
 
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
@@ -456,6 +493,29 @@ class SshWithdrawalTest(TempHost):
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
             ssh.disable(name=SHOP, scope="exec")
 
+    def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
+        entry = "container: web, user: alice, scope: "
+        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        for scope in ("exec", "tui"):
+            with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
+                self.expose(SHOP, entry + scope)
+                self.assertEqual(weedr._ssh_disable(disable), 0)
+                self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec")
+        self.declare(SHOP, entry + "exec", entry + "tui")
+        self.assertEqual(ssh.disable(name=SHOP), "disabled")
+        self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec", entry + "tui")
+        with self.refused(errors.REJECTED_INPUT, "--scope", "exec or tui"):
+            ssh.disable(name=SHOP)
+        self.assertEqual(len(self.access()), 2)
+        ssh.disable(name=SHOP, scope="tui")
+        self.assertEqual(self.access(), {(SHOP, "web", "exec")})
+        ssh.disable(name=SHOP)
+        self.declare(SHOP)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
+            ssh.disable(name=SHOP)
+
     def test_a_withdrawal_that_was_cut_off_is_finished_by_the_next(self) -> None:
         self.expose(SHOP, "container: web, user: alice, scope: exec")
         with mock.patch.object(ssh, "_remove_match_block", side_effect=OSError(28, "full")), \
@@ -672,8 +732,11 @@ class UnitTest(TempHost):
 
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
-        units._sweep_stale_units(
-            SHOP, ref, registry.load(SHOP), {f"{name}.container" for name in rendered}, set(), [])
+        held = registry.load(SHOP)
+        stale = units._stale_units(
+            SHOP, ref, held, {f"{name}.container" for name in rendered}, set())
+        if stale[0]:
+            units._sweep_stale_units(SHOP, ref, held, *stale, [])
         return [one[-1] for one in self.commands if "stop" in one]
 
     def test_a_sweep_takes_the_retired_unit_and_no_other_owners(self) -> None:
@@ -749,6 +812,102 @@ class UnitTest(TempHost):
         overrides.save(name, overrides.Overrides(mounts=["/opt/keep", retired]), ME)
         self.assertEqual(units.allow_mounts(source, name), ["/var/lib/guarden/tunnel"])
         self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/var/lib/guarden/tunnel"])
+
+    def test_a_check_of_a_module_with_a_new_host_path_leaves_the_grant_to_the_install(self) -> None:
+        name = "dash-staging"
+        settings = self.config("dash")
+        self.put(paths.MODULES / "dash/module.toml",
+                 f'name = "dash"\n[[services]]\nservice = "{name}"\n')
+        source = service.Source(kind="module", module="dash", service=name)
+        self.put(source.directory() / ".guarden/service.yml",
+                 "project: dash\nunits: .guarden/quadlet/\n")
+        unit = self.put(source.directory() / ".guarden/quadlet/web.container",
+                        "[Container]\nImage=x\nVolume=/srv/old:/old:ro\n")
+        self.replace(users, "passwd_entries", lambda: {name: ME, units.GUARDEN_USER: ME})
+        registry.save(record(name, installed_by="dash"), ME)
+        overrides.save(name, overrides.Overrides(mounts=["/opt/keep", "/srv/old"]), ME)
+        slot = names.resolve(name, list(settings.tracks), allow_default=False)
+
+        def check() -> bool:
+            before = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+            outcome = service.create(slot, source, settings, NOW, check=True)
+            after = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+            self.assertEqual(after, before)
+            return outcome.converged
+
+        self.assertTrue(check())
+        unit.write_text(unit.read_text() + "Volume=/srv/new:/new:ro\n")
+        self.assertFalse(check())
+        registry.save(record(name, installed_by="dash", project="moved"), ME)
+        self.assertFalse(check())
+        self.answers = lambda argv, _stdin: answer(code=1) if "render" in argv else answer()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "loom exited 1"), \
+             contextlib.redirect_stdout(io.StringIO()):
+            units.install(source.directory(), name)
+        self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/srv/new", "/srv/old"])
+
+
+class BrokenFileTest(TempHost):
+    """What cannot be read is named, and is never taken for a file that asks for nothing."""
+
+    def requests(self, unit: str | bytes) -> list[str]:
+        self.put(paths.unit_dir(SHOP) / "web.container", unit)
+        return gate.unit_requests(SHOP)
+
+    def test_a_unit_the_gate_cannot_read_is_no_unit_without_credentials(self) -> None:
+        self.assertEqual(gate.unit_requests(SHOP), [])
+        self.assertEqual(self.requests("[Container]\nSecret=TOKEN,type=mount\n"), ["TOKEN"])
+        for unit in ("Secret=TOKEN,type=mount\n", b"[Container]\nSecret=TOKEN\xff\n"):
+            with self.subTest(unit=unit), self.refused(errors.REJECTED_INPUT, "web.container"):
+                self.requests(unit)
+        linked = paths.unit_dir(SHOP) / "web.container"
+        linked.unlink()
+        linked.symlink_to(self.put(self.root / "shadow", "root:hash\n"))
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container") as caught:
+            gate.unit_requests(SHOP)
+        self.assertNotIn("hash", caught.message)
+        linked.unlink()
+        linked.mkdir()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            gate.unit_requests(SHOP)
+        linked.rmdir()
+        self.assertEqual(gate.unit_requests(SHOP), [])
+
+    def test_a_deploy_does_not_take_an_older_verdict_for_a_gate_that_failed(self) -> None:
+        self.answers = lambda _argv, _stdin: answer(code=1, stderr="error: web.container is a link")
+        slot = SimpleNamespace(name=SHOP)
+        registry.save(record(SHOP, gate={"state": "ready"}), ME)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            furrow._gate(slot)
+        registry.save(record(SHOP, gate={"state": "blocked", "reason": "TOKEN"}), ME)
+        self.assertEqual(furrow._gate(slot), ("blocked", "TOKEN"))
+
+    def test_a_broken_module_file_is_named_by_every_step_of_a_deploy_that_reads_it(self) -> None:
+        settings = self.config("gate-traefik")
+        self.put(modules.manifest_path("gate-traefik"), "name = \n")
+        for step in (lambda: render.is_edge(SHOP), weedr._render_edge_units,
+                     lambda: roots._entrypoints(settings)):
+            with self.refused(errors.HOST_NOT_AS_ASSUMED, "gate-traefik/module.toml"):
+                step()
+
+    def test_a_module_is_not_half_removed_beside_a_broken_one(self) -> None:
+        self.config("dash", "gate-traefik")
+        self.put(modules.manifest_path("dash"),
+                 'name = "dash"\n[[services]]\nservice = "dash-staging"\n')
+        self.put(modules.manifest_path("gate-traefik"), "name = \n")
+        registry.save(record("dash-staging", installed_by="dash"), ME)
+        self.replace(service, "remove", lambda *_: self.fail("a service was removed"))
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "gate-traefik/module.toml"):
+            weedr._module_remove(SimpleNamespace(name="dash"))
+
+    def test_a_broken_manifest_is_named_before_the_deploy_is_queued(self) -> None:
+        tree = self.root / "tree"
+        self.put(tree / ".guarden/service.yml", "units: compose.yaml\nboguskey: 1\n")
+        with self.refused(errors.REJECTED_INPUT, "service.yml", "boguskey"):
+            furrow._wants_build(tree, "staging")
+        self.put(tree / ".guarden/service.staging.yml",
+                 "units: compose.yaml\nbuild:\n  - {container: web, image: \"localhost/web:1\"}\n")
+        self.assertTrue(furrow._wants_build(tree, "staging"))
 
 
 if __name__ == "__main__":

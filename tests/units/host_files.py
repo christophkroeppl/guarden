@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from temphost import ADMIN, ME, TempHost, record
+from temphost import ADMIN, ME, TempHost, instance, record
 
 from guarden import (
     conf,
@@ -92,6 +92,26 @@ class AcceptTest(FirewallHost):
         for port, publication in ((443, 20003), (80, 20001)):
             self.assertIn(f"uid-owner {TUNNEL} daddr 127.0.0.1 proto tcp dport {port} "
                           f"DNAT to 127.0.0.1:{publication};", self.main())
+
+    def test_a_preview_answers_the_edge_for_its_own_routes_whoever_deployed_last(self) -> None:
+        name = "app-preview"
+        for destination, uids in (("edge", {APP, EDGE}), ("tunnel", {APP, EDGE}),
+                                  ("loopback", {APP})):
+            with self.subTest(destination=destination):
+                one, two = instance("one"), instance("two")
+                one.publication, two.publication = {"web": 20040}, {"api": 20041}
+                registry.save(record(
+                    name, uid=APP, instances={"one": one, "two": two},
+                    route_hosts={"shop": "preview.shop"},
+                    route_destinations={"shop": destination}, route_refs={"shop": ["one"]}), ME)
+                self.put(paths.manifest_in_home(name), "routes:\n"
+                         "  - {container: api, port: 80, host: gone}\n")
+                for ref, label, container in (("one", "shop", "web"), ("two", "gone", "api")):
+                    self.put(paths.SHARED / name / "instances" / ref / "routes.toml",
+                             f'[[traefik]]\nlabel = "{label}"\ncontainer = "{container}"\n')
+                self.install()
+                self.assertEqual(self.answers_to(name, 20040), uids)
+                self.assertEqual(self.answers_to(name, 20041), {APP})
 
     def test_a_tunnel_route_answers_the_edge_and_not_the_connector(self) -> None:
         self.change(APP_NAME, route_destinations={"web": "tunnel"})

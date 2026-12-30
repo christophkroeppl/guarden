@@ -16,7 +16,8 @@ import hashlib
 import os
 import shutil
 import sys
-from contextlib import suppress
+from collections.abc import Callable, Collection, Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from guarden import conf, errors, paths, registry, servicetree, tool, unitsource, users
@@ -103,18 +104,7 @@ def render_units(
     cannot create it either — a directory root owns is a directory `guarden`
     cannot render into. `unsaved` is the record to render with in place of the
     registry's: what an ingest would save, for a check that saves nothing.
-
-    A module's shipped source is root-owned in `/usr/lib/guarden/modules`, so
-    the root-side render/install path converges the host paths that source
-    names into the service's `[mounts] allow` before `loom` runs. This runs for
-    every caller installing module units, not only `weedr module add`, so an
-    upgraded module's new mount heals on the next render of an existing
-    service. Repository-owned sources never take this path and remain subject
-    to `check_mount_paths`.
     """
-    if _module_source(source, service):
-        for allowed in allow_mounts(source, service):
-            sys.stdout.write(f"{service} may bind {allowed}\n")
     out = render_dir(service, escaped_ref)
     gid = users.group_id(GUARDEN_USER)
     uid = users.passwd_entries()[GUARDEN_USER][0]
@@ -332,9 +322,14 @@ def install(
     escaped_ref: str | None = None,
     source_hash: str | None = None,
     ingest: str | None = None,
+    stop: Callable[[Collection[Path]], None] | None = None,
 ) -> list[str]:
+    """Render and install. `stop` is a deploy's: it gets the unit files that are about to
+    go and stops the units. It runs when every file is written and before the install is
+    recorded as done, so an install that fails has stopped nothing, and one that is cut
+    off is not taken for a finished one."""
     with conf.lock(f"render-{service}"):
-        return _install(source, service, escaped_ref, source_hash, ingest)
+        return _install(source, service, escaped_ref, source_hash, ingest, stop)
 
 
 def _refuse_collisions(
@@ -394,7 +389,13 @@ def _install(
     escaped_ref: str | None,
     source_hash: str | None,
     ingest: str | None,
+    stop: Callable[[Collection[Path]], None] | None,
 ) -> list[str]:
+    """Render and install. What a module's own unit binds is granted first, at every
+    install, so the mount an upgraded module gained heals with the next one."""
+    if _module_source(source, service):
+        for allowed in allow_mounts(source, service):
+            sys.stdout.write(f"{service} may bind {allowed}\n")
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
@@ -447,22 +448,11 @@ def _install(
         target = user_directory / relative
         servicetree.write(target, path.read_text(encoding="utf-8"), USER_UNIT_MODE, owner)
         written.append(str(target))
-    for name in servicetree.names(user_directory):
-        if name.endswith((".path", ".service")) and Path(name) not in rendered_user_units:
-            servicetree.remove(user_directory / name)
 
     written += _config_files(out, service, owner)
     drop_legacy_order(service, sorted(record.instances))
 
     _install_admin_dropins(out, service, escaped_ref, written)
-    _sweep_stale_units(
-        service,
-        escaped_ref,
-        record,
-        rendered_container_names,
-        rendered_pod_names,
-        written,
-    )
 
     shared = out / "shared"
     if shared.is_dir():
@@ -484,6 +474,17 @@ def _install(
             written.append(str(target))
 
     reload_system()
+    record = registry.load(service) or record
+    stale, stems_by_kind = _stale_units(
+        service, escaped_ref, record, rendered_container_names, rendered_pod_names
+    )
+    if stop is not None:
+        stop(set(stale))
+    for name in servicetree.names(user_directory):
+        if name.endswith((".path", ".service")) and Path(name) not in rendered_user_units:
+            servicetree.remove(user_directory / name)
+    if stale:
+        _sweep_stale_units(service, escaped_ref, record, stale, stems_by_kind, written)
     if digest:
         _record_source_hash(service, escaped_ref, digest, ingest)
     return written
@@ -600,17 +601,16 @@ def _remove_labelled(service: str, unit: str, pod: bool) -> None:
         )
 
 
-def _sweep_stale_units(
+def _stale_units(
     service: str,
     escaped_ref: str | None,
     record,
     rendered_container_names: set[str],
     rendered_pod_names: set[str],
-    written: list[str],
-) -> None:
+) -> tuple[dict[Path, str], dict[str, list[str]]]:
+    """The unit files this render dropped, each with its unit, and their stems by kind."""
     if not rendered_container_names and not rendered_pod_names:
-        return
-    record = registry.load(service) or record
+        return {}, {}
     kinds = (
         (".container", rendered_container_names, ".service"),
         (".pod", rendered_pod_names, "-pod.service"),
@@ -663,24 +663,33 @@ def _sweep_stale_units(
                 found[stem] = None
                 stale[quadlet / f"{local}{suffix}"] = f"{stem}{unit_suffix}"
         stems_by_kind[suffix] = list(found)
+    return stale, stems_by_kind
 
-    if not stale:
-        return
+
+def _sweep_stale_units(
+    service: str,
+    escaped_ref: str | None,
+    record,
+    stale: dict[Path, str],
+    stems_by_kind: dict[str, list[str]],
+    written: list[str],
+) -> None:
+    target_dir = unit_dir(service, escaped_ref)
+    service_dir = unit_dir(service)
     container_stems = stems_by_kind[".container"]
     pod_stems = stems_by_kind[".pod"]
 
     for stem in container_stems:
         _stop_stale_unit(service, f"{stem}.service")
-    for stem in pod_stems:
-        _stop_stale_unit(service, f"{stem}-pod.service")
-    if pod_stems:
+    ran = [stem for stem in pod_stems if _stop_stale_unit(service, f"{stem}-pod.service")]
+    if ran:
         target = service
         if escaped_ref and escaped_ref in record.instances:
             target = f"{service}/{record.instances[escaped_ref].ref}"
         sys.stderr.write(
             errors.warn(
                 f"{service}: stopping the stale pod unit(s) "
-                f"{', '.join(f'{stem}-pod.service' for stem in pod_stems)} also stopped "
+                f"{', '.join(f'{stem}-pod.service' for stem in ran)} also stopped "
                 f"their containers; start them with `weedr service start {target}`"
             )
             + "\n"
@@ -825,10 +834,28 @@ def _install_admin_dropins(
 
 
 def write_admin_dropin(target: Path, text: str) -> None:
-    for parent in [*paths.admin_parents(), target.parent]:
-        parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(parent, ADMIN_DIR_MODE)
-    conf.write_file(target, text, ADMIN_DROPIN_MODE)
+    with _changing(target):
+        for parent in [*paths.admin_parents(), target.parent]:
+            parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(parent, ADMIN_DIR_MODE)
+        conf.write_file(target, text, ADMIN_DROPIN_MODE)
+
+
+def remove_admin_dropin(target: Path) -> None:
+    with _changing(target):
+        target.unlink(missing_ok=True)
+
+
+@contextmanager
+def _changing(target: Path) -> Iterator[None]:
+    try:
+        yield
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the unit drop-in {target} could not be changed: "
+            f"{errors.oneline(str(exc.strerror or exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
 
 
 def _drop_stale_admin_dropins(
@@ -867,9 +894,7 @@ def _drop_stale_admin_dropins(
             if kind == ".pod"
             else paths.admin_dropin_dir(uid, unit)
         )
-        stale = directory / paths.KEEPID_DROPIN
-        if stale.is_file():
-            stale.unlink()
+        remove_admin_dropin(directory / paths.KEEPID_DROPIN)
 
 
 def entry_stem(unit: str, escaped_ref: str | None) -> str:

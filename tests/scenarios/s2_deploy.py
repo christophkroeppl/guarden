@@ -170,8 +170,22 @@ def concurrent(c):
             f"rcs={rcs} winner={winner} sha={match.group(1) if match else 'none'} {ev(text)}")
 
 
+def settled(c, *want):
+    state = user_systemctl(c, "shop-staging", "is-active", "web.service")
+    jobs = user_systemctl(c, "shop-staging", "list-jobs")
+    c.check(f"the deploy returned when its unit was {' or '.join(want)}, with no job left (#44)",
+            state in want and "web.service" not in jobs, f"state={state} jobs={ev(jobs)}")
+
+
 def code_change(c):
+    files = make_tree("shop-staging", "v2")
+    files[".guarden/quadlet/web.container"] += "Exec=/no-such-program\n"
+    rc, out, err, _ = next_sha(c, "main", files)
+    settled(c, "failed", "inactive")
+    c.check("a container that cannot start fails the deploy, which names it",
+            rc == 1 and "web" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2"))
+    settled(c, "active")
     c.check("code change poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"])
     c.check("serves v2, data marker survives",
@@ -465,6 +479,10 @@ def rotate(c):
     c.check("gated redeploy live, exact secret and marker kept",
             "version=vprod2" in text and "marker=vprod" in text
             and fp_line(text, "dbfp") == fingerprint("prod-secret-2"), ev(text))
+    asks_more = make_tree("shop-production", "vprod3", db=True, template_root=True)
+    asks_more[".guarden/.env.schema"] += kit.SCHEMA_TOKEN.removeprefix(kit.SCHEMA_HEAD)
+    refused_deploy(c, "shop-production", "release", asks_more, "version=vprod2",
+                   "weedr secret set shop-production API_TOKEN")
     R(c, f"cp -a {PROD_CREDS} {KEPT_CREDS}/new && rm {PROD_CREDS}/DB_PASSWORD.cred",
       "remove prod db blob so the gate blocks again", timeout=60)
     rc, out, err, _ = next_sha(c, "release", make_tree("shop-production", "vprod3", db=True,
@@ -564,6 +582,15 @@ def broken(c):
         "shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, broken_manifest=True))
     c.check("broken manifest poke refused rc=2 naming boguskey",
             rc == 2 and "boguskey" in out + err, f"rc={rc} {ev(out, err)}")
+    unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
+    for path, version in (("/usr/lib/guarden/modules/gate-traefik/module.toml", "vmodule"),
+                          (unit, "v2")):
+        R(c, f"cp -p {path} /root/s2-kept && sed -i '1i broken' {path}", f"break {path}",
+          timeout=30)
+        rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": f"{version}\n"})
+        R(c, f"cp -p /root/s2-kept {path}", f"repair {path}", timeout=30)
+        c.check(f"a deploy names the broken {path} (#38)",
+                rc != 0 and path in out + err, f"rc={rc} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=90)
     c.check("old version serving, data intact",
             "version=v2" in text and "marker=v1" in text, ev(text))
@@ -601,29 +628,59 @@ def named_volume(c):
     podman_as(c, "shop-staging", "volume", "rm", "legacy")
 
 
+def refused_deploy(c, svc, ref, files, serves, says):
+    """A deploy the host refuses after the build: what ran is not touched, whatever failed."""
+    _, before = info(c, svc)
+    sha = re.search(r"deployed_sha = .*", reg(c, svc)).group(0)
+    rc, out, err, _ = next_sha(c, ref, files)
+    text = wait_body(c, svc, [serves], timeout=60)
+    ok, after = info(c, svc)
+    record = reg(c, svc)
+    c.check(f"a refused deploy of {svc} leaves the old container answering ({says}) (#78)",
+            rc == 1 and ok and after == before and serves in text,
+            f"rc={rc} {before} -> {after} {ev(out, err, text)}")
+    c.check(f"it names the cause and the way out ({says}) (#78)",
+            says in out + err and "what ran still runs" in out + err
+            and "deploy again" in out + err, ev(out, err))
+    c.check(f"the record keeps the commit that runs, and says it is not done ({says}) (#78)",
+            sha in record and "source_hash" not in record, ev(sha, record))
+
+
 def half_installed(c):
     c.check("a finished deploy records its source hash",
             "source_hash = " in reg(c, "shop-staging"), reg(c, "shop-staging"))
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
     R(c, f"cp -p {blob} /root/s2-token && echo 'not a credential' > {blob}", "break a credential",
       timeout=30)
+    installed = re.compile(r"^(?:source_hash|deployed_sha|ingest) = .*$", re.M)
+    before = installed.findall(reg(c, "shop-staging"))
     rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vblob\n"})
-    record = reg(c, "shop-staging")
-    c.check("a credential that does not decrypt stops the deploy, named and not recorded as done",
-            rc == 1 and "API_TOKEN" in out + err and "source_hash" not in record,
-            f"rc={rc} {ev(out, err, record)}")
+    text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=60)
+    after = installed.findall(reg(c, "shop-staging"))
+    c.check("a credential that does not decrypt stops the deploy, named, before the install",
+            rc == 1 and "API_TOKEN" in out + err and "deploy again" in out + err
+            and after == before and "version=v2" in text,
+            f"{before} -> {after} rc={rc} {ev(out, err, text)}")
     R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
     dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
     R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)
-    rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vhalf\n"})
-    R(c, ["chattr", "-i", dropins], "let the install succeed again", timeout=30)
+    half = {**staging_tree(), "src/version.txt": "vhalf\n"}
+    refused_deploy(c, "shop-staging", "main", half, "version=v2", "did not install")
     copied = cat(c, HOME + "shop-staging/home/src/version.txt").strip()
-    record = reg(c, "shop-staging")
-    c.check("an install that fails half way is recorded as not deployed",
-            rc == 1 and "did not install" in out + err and copied == "vhalf"
-            and 'service = "shop-staging"' in record and "source_hash" not in record,
-            f"rc={rc} copied={copied} {ev(out, err, record)}")
+    c.check("the install failed half way, after the tree was copied", copied == "vhalf", copied)
+    R(c, ["weedr", "service", "stop", "shop-staging"], "stop the service", timeout=300)
+    rc, out, err, _ = next_sha(c, "main", half)
+    state = user_systemctl(c, "shop-staging", "is-active", "web.service")
+    c.check("a refused deploy of a stopped service leaves it stopped (#78)",
+            rc == 1 and state != "active", f"rc={rc} web.service={state} {ev(out, err)}")
+    R(c, ["chattr", "-i", dropins], "let the install succeed again", timeout=30)
+    odd = HOME + "shop-staging/home/.guarden/quadlet/-odd.container"
+    R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/null", odd],
+      "a unit file the install warns about", timeout=30)
     rc, out, err, _ = next_sha(c, "main", staging_tree())
+    R(c, ["rm", odd], "take the odd unit file away", timeout=30)
+    c.check("a deploy that succeeds shows what its install warned about (#79)",
+            rc == 0 and "warning: shop-staging: skipping the unit entry" in err, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=120)
     c.check("the last good tree is deployed again, not called unchanged",
             rc == 0 and "deployed shop-staging" in out and "version=v2" in text
