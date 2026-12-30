@@ -79,7 +79,7 @@ def ready(resolved: names.Resolved, now: str, rendered: dict[str, unitsource.Uni
 
 def _verdict(resolved, record, now: str, requests: list[str] | None = None) -> gate.Verdict:
     return gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
+        resolved.name, gate.schema_for(record), resolved.track.gated,
         now, edges.url_keys(record), requests,
     )
 

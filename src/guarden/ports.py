@@ -45,7 +45,7 @@ def open_port(service: str, argument: str) -> int:
             errors.REJECTED_INPUT,
         )
     _requested(record, number)
-    manifest = manifest_mod.installed(record.service, record.app)
+    manifest = manifest_mod.installed(record)
     if manifest is None:
         raise errors.GuardenError(
             f"{record.service} has no manifest in its home, so the container behind a "

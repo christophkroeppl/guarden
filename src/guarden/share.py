@@ -237,7 +237,7 @@ def _tcp_labels(record) -> set[str]:
     `cloudflared access tcp` and its Access application is outside guarden, so
     it is never part of an issuance.
     """
-    document = manifest_mod.installed(record.service, record.app)
+    document = manifest_mod.installed(record)
     if document is None:
         raise errors.GuardenError(
             f"{record.service} has no manifest in its home, so whether a route is TCP is "

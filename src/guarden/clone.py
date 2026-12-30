@@ -729,7 +729,7 @@ def transform(name_argument: str, source_name: str, out: str, tracks) -> list[st
 
 
 def _scrub_rule(service: Service) -> manifest_mod.Scrub:
-    document = manifest_mod.installed(service.name, service.record.app)
+    document = manifest_mod.installed(service.record)
     if document is None:
         raise errors.GuardenError(
             f"{service.name} has no manifest in its home, so it declares no `scrub:` rule",

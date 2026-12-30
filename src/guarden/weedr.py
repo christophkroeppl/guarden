@@ -989,7 +989,7 @@ def _secret_list(args) -> int:
     """Names and booleans, and never a value (spec 1.2, 6.2)."""
     names.validate(args.name)
     record = registry.require(args.name)
-    schema = gate.schema_for(args.name, record.app)
+    schema = gate.schema_for(record)
     declared = {key.name: key for key in schema.keys}
     derived = edges.url_keys(record)
     wanted = list(dict.fromkeys([*declared, *credentials.keys(args.name)]))
@@ -1760,7 +1760,7 @@ def _exposure_record(config, name: str):
 
 
 def _tcp_route_labels(record) -> set[str]:
-    document = manifest_mod.installed(record.service, record.app)
+    document = manifest_mod.installed(record)
     if document is None:
         return set()
     return {route.host for route in document.routes if route.protocol == "tcp"}
