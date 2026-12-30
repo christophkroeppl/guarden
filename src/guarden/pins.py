@@ -3,7 +3,7 @@
 spec 6.8, 8.5. Two things live here and they are kept apart:
 
 - **A pin file**, `/var/lib/guarden/stakes/<service>:<volume>@<number>`, owned by
-  `stakes` and written by it. One file per snapshot, created and removed by
+  `guarden`, whoever pinned. One file per snapshot, created and removed by
   name, never aggregated — which is why it takes no lock and needs none: there is
   no read-modify-write to lose, and a program that maintained a shared index
   would be a program whose index could disagree with the files it indexes.
@@ -23,11 +23,12 @@ from __future__ import annotations
 import errno
 import json
 import os
+import shutil
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import errors, paths, registry, snapper, tool
+from guarden import errors, paths, registry, snapper, sudoers, tool
 from guarden import snapshotid as ids
 
 PIN_MODE = 0o660
@@ -115,13 +116,17 @@ def _put(target: Path, note: str, flag: int) -> None:
     """Root pins too, and `guarden` can write this directory: follow no link in it."""
     paths.STAKES.mkdir(parents=True, exist_ok=True)
     try:
-        handle = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | flag, PIN_MODE)
+        handle = os.open(
+            target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | flag, PIN_MODE
+        )
     except OSError as exc:
-        if exc.errno != errno.ELOOP:
+        if exc.errno not in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
             raise
         raise _not_a_pin(target) from None
     with os.fdopen(handle, "w") as stream:
         stream.write(note)
+        if os.geteuid() == 0:
+            shutil.chown(stream.fileno(), sudoers.GUARDEN_USER, sudoers.GUARDEN_USER)
         os.fchmod(stream.fileno(), PIN_MODE)
 
 

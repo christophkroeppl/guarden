@@ -510,17 +510,15 @@ class PinsTest(unittest.TestCase):
             path = stakes / str(snapshot)
             path.write_text("operator keep")
             with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins.os, "geteuid", return_value=0), \
-                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]):
+                 mock.patch.object(pins, "_numbers", return_value=[3, 4]):
                 self.assertFalse(pins.write_new(snapshot, "held for a fork of app-preview"))
                 self.assertEqual(path.read_text(), "operator keep")
                 other = ids.SnapshotId("app-staging", "data", 4)
-                with mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 4}]):
-                    self.assertTrue(pins.write_new(other, "held for a fork"))
-                    self.assertFalse(pins.write_new(other, "overwritten"))
+                self.assertTrue(pins.write_new(other, "held for a fork"))
+                self.assertFalse(pins.write_new(other, "overwritten"))
                 self.assertEqual((stakes / str(other)).read_text(), "held for a fork")
 
-    def test_a_link_in_the_pin_directory_is_not_followed(self):
+    def test_a_link_or_directory_in_a_pins_place_is_refused(self):
         snapshot = ids.SnapshotId("app-staging", "data", 3)
         with tempfile.TemporaryDirectory() as directory:
             stakes = pathlib.Path(directory) / "stakes"
@@ -530,14 +528,16 @@ class PinsTest(unittest.TestCase):
             other.chmod(0o600)
             (stakes / str(snapshot)).symlink_to(other)
             with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins.os, "geteuid", return_value=0), \
-                 mock.patch.object(pins.snapper, "entries_of", return_value=[{"number": 3}]):
+                 mock.patch.object(pins, "_numbers", return_value=[3, 4]):
                 with self.assertRaises(errors.GuardenError) as caught:
                     pins.write(snapshot, "note")
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
                 with self.assertRaises(errors.GuardenError):
                     pins.write_new(snapshot, "note")
-                (stakes / "app-staging:data@4").mkdir()
+                in_the_way = ids.SnapshotId("app-staging", "data", 4)
+                (stakes / str(in_the_way)).mkdir()
+                with self.assertRaises(errors.GuardenError):
+                    pins.write(in_the_way, "note")
                 self.assertEqual(pins.stored(), ({}, [str(snapshot), "app-staging:data@4"]))
                 self.assertIsNone(pins.note_of(snapshot))
             self.assertEqual(other.read_text(), "kept")
