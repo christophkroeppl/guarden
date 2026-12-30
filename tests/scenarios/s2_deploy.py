@@ -170,8 +170,22 @@ def concurrent(c):
             f"rcs={rcs} winner={winner} sha={match.group(1) if match else 'none'} {ev(text)}")
 
 
+def settled(c, *want):
+    state = user_systemctl(c, "shop-staging", "is-active", "web.service")
+    jobs = user_systemctl(c, "shop-staging", "list-jobs")
+    c.check(f"the deploy returned when its unit was {' or '.join(want)}, with no job left (#44)",
+            state in want and "web.service" not in jobs, f"state={state} jobs={ev(jobs)}")
+
+
 def code_change(c):
+    files = make_tree("shop-staging", "v2")
+    files[".guarden/quadlet/web.container"] += "Exec=/no-such-program\n"
+    rc, out, err, _ = next_sha(c, "main", files)
+    settled(c, "failed", "inactive")
+    c.check("a container that cannot start fails the deploy, which names it",
+            rc == 1 and "web" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2"))
+    settled(c, "active")
     c.check("code change poke rc", rc == 0, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"])
     c.check("serves v2, data marker survives",
@@ -568,6 +582,15 @@ def broken(c):
         "shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, broken_manifest=True))
     c.check("broken manifest poke refused rc=2 naming boguskey",
             rc == 2 and "boguskey" in out + err, f"rc={rc} {ev(out, err)}")
+    unit = HOME + "shop-staging/home/.config/containers/systemd/web.container"
+    for path, version in (("/usr/lib/guarden/modules/gate-traefik/module.toml", "vmodule"),
+                          (unit, "v2")):
+        R(c, f"cp -p {path} /root/s2-kept && sed -i '1i broken' {path}", f"break {path}",
+          timeout=30)
+        rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": f"{version}\n"})
+        R(c, f"cp -p /root/s2-kept {path}", f"repair {path}", timeout=30)
+        c.check(f"a deploy names the broken {path} (#38)",
+                rc != 0 and path in out + err, f"rc={rc} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=90)
     c.check("old version serving, data intact",
             "version=v2" in text and "marker=v1" in text, ev(text))
@@ -629,8 +652,15 @@ def half_installed(c):
     blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
     R(c, f"cp -p {blob} /root/s2-token && echo 'not a credential' > {blob}", "break a credential",
       timeout=30)
-    refused_deploy(c, "shop-staging", "main",
-                   {**staging_tree(), "src/version.txt": "vblob\n"}, "version=v2", "API_TOKEN")
+    installed = re.compile(r"^(?:source_hash|deployed_sha|ingest) = .*$", re.M)
+    before = installed.findall(reg(c, "shop-staging"))
+    rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vblob\n"})
+    text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=60)
+    after = installed.findall(reg(c, "shop-staging"))
+    c.check("a credential that does not decrypt stops the deploy, named, before the install",
+            rc == 1 and "API_TOKEN" in out + err and "deploy again" in out + err
+            and after == before and "version=v2" in text,
+            f"{before} -> {after} rc={rc} {ev(out, err, text)}")
     R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
     dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
     R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)

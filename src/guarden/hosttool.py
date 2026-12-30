@@ -27,7 +27,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +43,9 @@ MODE_CONFIG = 0o640
 MODE_SUDOERS = 0o440
 
 LOCK_GROUP = "guarden"
+PROGRAM_GROUP = "guarden"
+
+SYSTEMD_DIR = ("etc", "systemd", "system")
 
 LOCKED_WAIT = 600
 LOCKED_RETRY = 5
@@ -153,6 +156,14 @@ def run_or_die(*argv: str, **how: Any) -> Result:
     return result
 
 
+
+
+def none_enabled(units: Iterable[str]) -> bool:
+    """`static` and `masked` count as not enabled: systemctl cannot disable a static unit."""
+    return all(
+        run("systemctl", "is-enabled", unit).line not in ("enabled", "enabled-runtime")
+        for unit in units
+    )
 
 
 @dataclass(frozen=True)

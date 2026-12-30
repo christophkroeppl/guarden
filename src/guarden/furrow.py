@@ -33,6 +33,7 @@ from guarden import (
     paths,
     projects,
     registry,
+    servicetree,
     sudoers,
     tool,
 )
@@ -382,7 +383,7 @@ def _poke(values: list[str] | None, sha_argument: str | None, known: bool, name:
     return project, sha
 
 
-def _wants_build(source: Path, domain: str = "") -> bool:
+def _wants_build(source: Path, environment: str, domain: str = "") -> bool:
     """Whether the staged tree asks for an image to be built.
 
     Read from the repository's own declaration rather than from a render,
@@ -391,17 +392,11 @@ def _wants_build(source: Path, domain: str = "") -> bool:
     carrying a `build:` key is the second spelling; a quadlet unit has none —
     its build is the manifest's `build:` entry, read above.
     """
-    guarden_dir = source / manifest_mod.MANIFEST_REL.parent
-    candidates = sorted(guarden_dir.glob("service*.yml")) + sorted(
-        guarden_dir.glob("*.service.yml")
-    )
-    for path in candidates:
-        try:
-            declared = manifest_mod.read(path, domain=domain)
-        except errors.GuardenError:
-            continue
-        if declared.build:
-            return True
+    from guarden import service as service_mod
+
+    path = service_mod._manifest_in(source, environment)
+    if manifest_mod.read(path, domain=domain).build:
+        return True
     compose_file = source / compose.COMPOSE_REL
     if compose_file.is_file():
         document = compose.document(compose_file)
@@ -449,7 +444,7 @@ def _enqueue(args) -> list[dict]:
                 project,
                 sha,
                 position,
-                _wants_build(app.root, config.domain),
+                _wants_build(app.root, resolved.track.name, config.domain),
                 bool(args.now),
             )
         )
@@ -697,10 +692,7 @@ def _images_missing(resolved: names.Resolved, app: str) -> bool:
     path = service_mod._manifest_in(base, resolved.track.name)
     if not path.is_file():
         return False
-    try:
-        document = manifest_mod.read(path)
-    except errors.GuardenError:
-        return False
+    document = manifest_mod.loads(servicetree.read(path) or b"", path)
     for entry in document.build:
         result = tool.call(
             tool.runuser_as(resolved.name, "podman", "image", "exists", entry.image),
@@ -818,6 +810,13 @@ def _gate(resolved: names.Resolved) -> tuple[str, str]:
         raise errors.GuardenError(
             f"weedr service gate recorded no verdict for {resolved.name}, so the deploy "
             f"cannot tell whether to start it",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    if (result.returncode == 1) != (state == "blocked"):
+        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
+        raise errors.GuardenError(
+            f"the credential gate of {resolved.name} was not evaluated: {detail}; "
+            f"nothing was stopped, so repair this and deploy again",
             errors.HOST_NOT_AS_ASSUMED,
         )
     return state, str(verdict.get("reason") or "the gate recorded no reason")

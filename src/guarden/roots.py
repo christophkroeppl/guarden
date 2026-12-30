@@ -957,18 +957,9 @@ def sync() -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     tcp_slots = {slot.entrypoint: slot for slot in modules_mod.tcp_slots(config)}
-    tunnel_ep = ""
-    legacy_tunnel_ep = ""
-    for module in config.modules:
-        try:
-            entry = modules_mod.read(module).edge()
-        except errors.GuardenError:
-            continue
-        if entry is None:
-            continue
-        tunnel_ep = entry.tunnel_tls_entrypoint or ""
-        legacy_tunnel_ep = entry.tunnel_entrypoint or ""
-        break
+    _, edge = modules_mod.edge_services(config.modules)[0]
+    tunnel_ep = edge.tunnel_tls_entrypoint or ""
+    legacy_tunnel_ep = edge.tunnel_entrypoint or ""
     tunnel_entrypoints = [tunnel_ep] if tunnel_ep and tunnel_ep in entrypoints else []
     edge_entrypoints = [
         e
@@ -1078,14 +1069,8 @@ def _entrypoints(config) -> list[str]:
     redirect, so a router on it would answer a 301 for a host it was meant to
     proxy.
     """
-    for module in config.modules:
-        try:
-            entry = modules_mod.read(module).edge()
-        except errors.GuardenError:
-            continue
-        if entry is None:
-            continue
-        found = edgeconf.of_source(modules_mod.source_of(module, entry.name), entry.name)
+    for module, entry in modules_mod.edge_services(config.modules):
+        found = edgeconf.of_source(modules_mod.source_of(module.name, entry.name), entry.name)
         tcp_slots = {slot.entrypoint for slot in modules_mod.tcp_slots(config)}
         serving = [
             name for name in edgeconf.routing_entrypoints(found) if name not in tcp_slots

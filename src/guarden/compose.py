@@ -226,7 +226,7 @@ def _refuse_duplicates(node: Any, path: Path, where: tuple, seen_nodes: set[int]
                         str(part) for part in where + (key_node.value,)
                     )
                     raise errors.GuardenError(
-                        f"the unit source {path}: {named} is declared twice, and "
+                        f"the unit source {path}: {named!r} is declared twice, and "
                         f"a duplicate key is read differently by different parsers"
                     )
                 declared.add(identity)
@@ -278,9 +278,9 @@ def _check_control(value: str, path: Path, where: tuple, allow_newline: bool) ->
         if char == "\n" and allow_newline:
             continue
         if ord(char) < 32 or ord(char) in (127, 133, 8232, 8233):
-            named = ".".join(str(part) for part in where) or "the document"
+            named = ".".join(str(part) for part in where)
             raise errors.GuardenError(
-                f"the unit source {path}: {named} carries a control character "
+                f"the unit source {path}: {named!r} carries a control character "
                 f"in {value!r}, and a string emitted unescaped would start "
                 f"a new line in the unit"
             )

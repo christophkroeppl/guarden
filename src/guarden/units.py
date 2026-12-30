@@ -104,18 +104,7 @@ def render_units(
     cannot create it either — a directory root owns is a directory `guarden`
     cannot render into. `unsaved` is the record to render with in place of the
     registry's: what an ingest would save, for a check that saves nothing.
-
-    A module's shipped source is root-owned in `/usr/lib/guarden/modules`, so
-    the root-side render/install path converges the host paths that source
-    names into the service's `[mounts] allow` before `loom` runs. This runs for
-    every caller installing module units, not only `weedr module add`, so an
-    upgraded module's new mount heals on the next render of an existing
-    service. Repository-owned sources never take this path and remain subject
-    to `check_mount_paths`.
     """
-    if _module_source(source, service):
-        for allowed in allow_mounts(source, service):
-            sys.stdout.write(f"{service} may bind {allowed}\n")
     out = render_dir(service, escaped_ref)
     gid = users.group_id(GUARDEN_USER)
     uid = users.passwd_entries()[GUARDEN_USER][0]
@@ -402,6 +391,11 @@ def _install(
     ingest: str | None,
     stop: Callable[[Collection[Path]], None] | None,
 ) -> list[str]:
+    """Render and install. What a module's own unit binds is granted first, at every
+    install, so the mount an upgraded module gained heals with the next one."""
+    if _module_source(source, service):
+        for allowed in allow_mounts(source, service):
+            sys.stdout.write(f"{service} may bind {allowed}\n")
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
     if record is None:
