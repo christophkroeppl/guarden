@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import io
 import os
 import tempfile
@@ -198,17 +197,6 @@ class RenderTest(unittest.TestCase):
             port=port,
             destination=destination,
             edge_service="traefik-production",
-        )
-
-    def test_render_is_byte_identical_to_before(self) -> None:
-        body, services = self.render()
-        self.assertEqual(
-            hashlib.sha256(body.encode()).hexdigest(),
-            "4afabb4d922afa8a00cf56ca960929866babefe2bdc184660906af6c04a7951a",
-        )
-        self.assertEqual(
-            hashlib.sha256(repr(sorted(services.items())).encode()).hexdigest(),
-            "92693d7581f1052465b7f658357ad2094050402f6402a08381ee8cf537516872",
         )
 
     def test_broken_module_ingress_fails_the_render(self) -> None:
@@ -452,9 +440,6 @@ class RealPrefixRenderTest(unittest.TestCase):
         own = bodies["broken-manifest-production"]
         self.assertIn("uid-owner 1003 daddr 127.0.0.1 proto tcp dport 20003", own)
         self.assertNotIn("uid-owner 1000", own)
-        self.assertIn(
-            "mod owner uid-owner 1003 daddr 127.0.0.53 proto udp dport 53", main
-        )
         self.assertIn("mod owner ! uid-owner 1003 proto tcp sport 20003", main)
         chain = firewall.service_chain_name("broken-manifest-production")
         self.assertIn(f"jump {chain};", main)

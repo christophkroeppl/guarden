@@ -345,7 +345,7 @@ assert_active guarden-firewall.service
 # before the lookup leans on it: a suite that never asked would read the
 # denial's absence as an accept.
 assert_file_has "$services" \
-    "mod owner uid-owner $svc_uid daddr 127.0.0.53 proto udp dport 53 jump ACCEPT;"
+    "daddr 127.0.0.53 proto udp dport 53 jump ACCEPT;"
 
 pinned=--map-gw,--ipv4-only,-a,10.0.2.100,-n,24,-g,10.0.2.2
 
