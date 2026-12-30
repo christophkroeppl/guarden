@@ -716,8 +716,8 @@ def half_installed(c):
             and after == before and "version=v2" in text,
             f"{before} -> {after} rc={rc} {ev(out, err, text)}")
     R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
-    dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
-    R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)
+    configs = HOME + "shop-staging/home/etc/app"
+    R(c, ["chattr", "+i", configs], "make the install fail after it wrote the units", timeout=30)
     half = make_tree("shop-staging", "vhalf", plain="half", cfg="half", token=True)
     old = ["version=v2", "plain=hello-1", "config=mode=cfg2"]
     refused_deploy(c, "shop-staging", "main", half, old, "did not install")
@@ -728,7 +728,7 @@ def half_installed(c):
     state = user_systemctl(c, "shop-staging", "is-active", "web.service")
     c.check("a refused deploy of a stopped service leaves it stopped (#78)",
             rc == 1 and state != "active", f"rc={rc} web.service={state} {ev(out, err)}")
-    R(c, ["chattr", "-i", dropins], "let the install succeed again", timeout=30)
+    R(c, ["chattr", "-i", configs], "let the install succeed again", timeout=30)
     for how, again in (
         ("start", lambda: R(c, ["weedr", "service", "start", "shop-staging"], "start it",
                             timeout=300)),
