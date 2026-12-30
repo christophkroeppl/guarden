@@ -35,12 +35,12 @@ RESOLVER_PROTOCOLS = ("udp", "tcp")
 
 GRANTABLE_CHAINS = (DEFAULT_CHAIN, "guarden-in")
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 
-TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]+$")
-ADDRESS_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?$")
-INTERFACE_RE = re.compile(r"^[A-Za-z0-9_.:@-]+$")
-PORT_RE = re.compile(r"^([0-9]+([:-][0-9]+)*|[a-z][a-z0-9-]*)$")
+TOKEN_RE = re.compile(r"^[A-Za-z0-9_.:-]+\Z")
+ADDRESS_RE = re.compile(r"^[0-9A-Fa-f:.]+(/[0-9]{1,3})?\Z")
+INTERFACE_RE = re.compile(r"^[A-Za-z0-9_.:@-]+\Z")
+PORT_RE = re.compile(r"^([0-9]+([:-][0-9]+)*|[a-z][a-z0-9-]*)\Z")
 
 JUMP = "jump"
 GOTO = "goto"
@@ -69,7 +69,7 @@ VALUES = {
 }
 
 MODULED = {
-    "--tcp-flags": ("mod tcp tcp-flags", r"^[A-Za-z0-9_,!]+$"),
+    "--tcp-flags": ("mod tcp tcp-flags", r"^[A-Za-z0-9_,!]+\Z"),
     "--icmp-type": ("mod icmp icmp-type", TOKEN_RE),
     "--uid-owner": ("mod owner uid-owner", TOKEN_RE),
     "--gid-owner": ("mod owner gid-owner", TOKEN_RE),

@@ -2202,18 +2202,16 @@ def units_dir(name: str, escaped_ref: str | None = None) -> Path:
 
 
 def units_of(name: str, escaped_ref: str | None = None) -> list[str]:
-    directory = units_dir(name, escaped_ref)
-    if not directory.is_dir():
-        return []
-    return sorted(path.stem for path in directory.glob("*.container"))
+    return _stems(units_dir(name, escaped_ref), ".container")
 
 
 def pods_of(name: str, escaped_ref: str | None = None) -> list[str]:
     """The pod units this service's own directory declares."""
-    directory = units_dir(name, escaped_ref)
-    if not directory.is_dir():
-        return []
-    return sorted(path.stem for path in directory.glob("*.pod"))
+    return _stems(units_dir(name, escaped_ref), ".pod")
+
+
+def _stems(directory: Path, suffix: str) -> list[str]:
+    return sorted(name.removesuffix(suffix) for name in unitsource.installed(directory, suffix))
 
 
 def refuse_legacy_volumes(name: str, escaped_ref: str | None = None) -> None:
@@ -2255,17 +2253,7 @@ def ensure_volumes(
     They belong to the service user, and retention comes from the track's
     defaults.
     """
-    homes = [paths.service_home(name)]
-    if escaped_ref:
-        homes.insert(0, paths.instance_home(name, escaped_ref))
-    manifest = None
-    for home in homes:
-        root = paths.app_root(home, record.app)
-        mp = _manifest_in(root)
-        if mp.is_file():
-            with _render_source(root, record.environment) as staged:
-                manifest = manifest_mod.read(staged / mp.relative_to(root))
-            break
+    manifest = manifest_mod.installed(name, record.app)
     if manifest is None:
         return
 
@@ -2339,9 +2327,8 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
         ]
     )
     if pin is not None:
-        for path in sorted(units_dir(name, escaped_ref).glob("*.container")):
-            unit = unitsource.parse(path)
-            render.refuse_pinned_user(unit, pin, f"{name}: the unit {path.name}")
+        for stem, unit in _installed_units(name, escaped_ref).items():
+            render.refuse_pinned_user(unit, pin, f"{name}: the unit {stem}.container")
     _pin_pods(record, escaped_ref, pin)
 
 
@@ -2381,13 +2368,7 @@ def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
     quadlet = shipped / ".guarden" / "quadlet"
     if quadlet.is_dir():
         wanted = sorted(path.stem for path in quadlet.glob("*.container"))
-        directory = units_dir(name, escaped_ref)
-        installed = (
-            sorted(path.stem for path in directory.glob("*.container"))
-            if directory.is_dir()
-            else []
-        )
-        if wanted != installed:
+        if wanted != units_of(name, escaped_ref):
             return True
     granted = overrides_mod.load(name).mounts
     if any(mount not in granted for mount in units.host_mounts(shipped)):
@@ -2403,6 +2384,14 @@ ROOT_DECLARATIONS = frozenset({"", "0", "root"})
 def _units_in(directory: Path) -> dict[str, unitsource.Unit]:
     return {
         path.stem: unitsource.parse(path) for path in sorted(directory.glob("*.container"))
+    }
+
+
+def _installed_units(name: str, escaped_ref: str | None) -> dict[str, unitsource.Unit]:
+    directory = units_dir(name, escaped_ref)
+    return {
+        stem: unitsource.parse(directory / f"{stem}.container")
+        for stem in units_of(name, escaped_ref)
     }
 
 
@@ -2471,7 +2460,7 @@ def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
     record's answer may be from the image a reference named before."""
     named = _installed_images(name, escaped_ref)
     pin = refuse_image_users(
-        name, record, _units_in(units_dir(name, escaped_ref)), named,
+        name, record, _installed_units(name, escaped_ref), named,
         {image: image for image in named.values()},
     )
     _refuse_no_pod(name, pods_of(name, escaped_ref), pin)
@@ -2492,7 +2481,7 @@ def _installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
     its own build tags (images.reference_for), which is the fallback the
     single-image probe gave the whole directory.
     """
-    return _images_of(name, _units_in(units_dir(name, escaped_ref)))
+    return _images_of(name, _installed_units(name, escaped_ref))
 
 
 def _owner_plan(name: str, record, escaped_ref: str | None) -> list[str]:
@@ -3005,13 +2994,11 @@ def _user_units(
     name: str, suffix: str, escaped_ref: str | None = None
 ) -> list[str]:
     directory = units.user_unit_dir(name, escaped_ref)
-    if not directory.is_dir():
-        return []
-    return sorted(
-        path.name
-        for path in directory.iterdir()
-        if path.is_file() and path.name.endswith(suffix)
-    )
+    return [
+        unit
+        for unit in unitsource.installed(directory, suffix)
+        if servicetree.is_regular(directory / unit)
+    ]
 
 
 def stop_units(name: str, escaped_ref: str | None = None) -> None:
@@ -3087,12 +3074,7 @@ def _identity_stems(name: str, escaped_ref: str | None, record) -> set[str]:
     make a link this identity's.
     """
     def stems(directory: Path) -> set[str]:
-        found: set[str] = set()
-        for entry in servicetree.names(directory):
-            for suffix in (".container", ".pod"):
-                if entry.endswith(suffix):
-                    found.add(entry[: -len(suffix)])
-        return found
+        return {*_stems(directory, ".container"), *_stems(directory, ".pod")}
 
     if escaped_ref:
         return {
@@ -3112,11 +3094,7 @@ def _identity_link_names(name: str, escaped_ref: str | None, record) -> set[str]
     names: set[str] = set()
     for stem in _identity_stems(name, escaped_ref, record):
         names |= {stem, f"{stem}.service", f"{stem}-pod.service"}
-    names.update(
-        entry
-        for entry in servicetree.names(units.user_unit_dir(name, escaped_ref))
-        if entry.endswith(".path")
-    )
+    names.update(unitsource.installed(units.user_unit_dir(name, escaped_ref), ".path"))
     return names
 
 
@@ -3356,7 +3334,7 @@ def _unit(name: str, verb: str, unit: str) -> None:
     manager first, so this case does not occur there.
     """
     result = tool.call(
-        ["systemctl", "--user", "--machine", f"{name}@", verb, unit], limit=tool.LONG_LIMIT
+        ["systemctl", "--user", "--machine", f"{name}@", verb, "--", unit], limit=tool.LONG_LIMIT
     )
     if result.returncode == 0:
         return

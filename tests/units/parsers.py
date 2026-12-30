@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import tomllib
 import unittest
@@ -8,9 +9,16 @@ from unittest import mock
 
 from guarden import (
     apps,
+    clone,
     compose,
+    creator,
+    credentials,
+    durations,
+    edgeconf,
     edges,
     errors,
+    hostfence,
+    images,
     manifest,
     names,
     overrides,
@@ -18,8 +26,10 @@ from guarden import (
     registry,
     render,
     roots,
+    rules,
     secretschema,
     service,
+    snapshotid,
     unitsource,
     weedr,
 )
@@ -124,6 +134,26 @@ class ParsersTest(unittest.TestCase):
             with self.subTest(protects=protects):
                 refused(self, lambda o=options, b=backend: load(o, b),
                         "pasta_options" if backend == "pasta" else "[network] backend", word)
+
+    def test_a_name_ends_where_its_last_character_does(self):
+        for pattern, value in (
+            (names.NAME_RE, "web"), (names._PATH_SLUG_RE, "web"), (credentials.KEY_RE, "TOKEN"),
+            (manifest.VOLUME_RE, "data"), (manifest.DB_NAME_RE, "shop"),
+            (manifest.LOCAL_IMAGE_RE, "localhost/web:1"),
+            (manifest.CONFIG_TARGET_RE, "/etc/app.conf"),
+            (render.CONTAINER_NAME_RE, "web"), (clone.CONTAINER_NAME, "web"),
+            (images.REFERENCE, "localhost/web:1"), (overrides.TCP_ENTRYPOINT_RE, "tcp1"),
+            (snapshotid._NUMBER, "7"), (durations._WHOLE, "1h"), (hostfence._DNS_HOST_RE, "a.b"),
+            (edgeconf.ADDRESS, ":80"), (weedr.CANDIDATE_TAG, ":candidate-1"),
+            (creator.CONTAINER_RE, "web"), (creator.IMAGE_RE, "web:1"), (creator.TAG_RE, "1"),
+            (creator._PLAIN_SCALAR_RE, "web"),
+            (rules.NAME_RE, "allow"), (rules.TOKEN_RE, "tcp"), (rules.ADDRESS_RE, "10.0.0.1/8"),
+            (rules.INTERFACE_RE, "eth0"), (rules.PORT_RE, "80"),
+            (rules.MODULED["--tcp-flags"][1], "SYN"),
+        ):
+            with self.subTest(pattern=pattern):
+                self.assertTrue(re.search(pattern, value))
+                self.assertFalse(re.search(pattern, value + "\n"))
 
     def test_route_hosts(self):
         self.assertEqual(read_manifest(route_text("example.com")).routes[0].host, "example.com")

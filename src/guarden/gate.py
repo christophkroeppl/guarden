@@ -89,9 +89,9 @@ def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
     """
     wanted: list[str] = []
     directory = paths.unit_dir(service)
-    for name in servicetree.names(directory):
+    for name in unitsource.installed(directory, ".container"):
         path = directory / name
-        if path.suffix != ".container" or path in leaving:
+        if path in leaving:
             continue
         body = servicetree.read(path)
         if body is None:
@@ -209,11 +209,8 @@ def schema_for(service: str, app: str = "") -> secretschema.Schema:
     manifest per app, so the home's root holds no manifest at all for one of
     them.
     """
-    manifest_path = paths.manifest_in_home(service, app)
-    if not manifest_path.is_file():
-        return secretschema.Schema(path=ABSENT)
-    manifest = manifest_mod.read(manifest_path)
-    if not manifest.schema:
+    manifest = manifest_mod.installed(service, app)
+    if manifest is None or not manifest.schema:
         return secretschema.Schema(path=ABSENT)
     return secretschema.read(
         paths.app_home(service, app) / manifest.schema, root=paths.service_home(service)

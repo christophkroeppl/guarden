@@ -31,7 +31,7 @@ from guarden import errors
 if TYPE_CHECKING:
     from guarden.config import Track
 
-NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 NAME_LIMIT = 31
 
 _REF_MATCHER_CHARACTERS = {
@@ -65,7 +65,7 @@ def validate_ref_for_matcher(ref: str) -> None:
         )
 
 
-_PATH_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_PATH_SLUG_RE = re.compile(r"^[A-Za-z0-9._-]+\Z")
 
 
 def path_slug(ref: str) -> str:

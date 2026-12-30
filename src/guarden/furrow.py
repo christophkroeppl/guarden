@@ -33,7 +33,6 @@ from guarden import (
     paths,
     projects,
     registry,
-    servicetree,
     sudoers,
     tool,
 )
@@ -692,7 +691,7 @@ def _images_missing(resolved: names.Resolved, app: str) -> bool:
     path = service_mod._manifest_in(base, resolved.track.name)
     if not path.is_file():
         return False
-    document = manifest_mod.loads(servicetree.read(path) or b"", path)
+    document = manifest_mod.read(path)
     for entry in document.build:
         result = tool.call(
             tool.runuser_as(resolved.name, "podman", "image", "exists", entry.image),

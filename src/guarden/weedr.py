@@ -1692,7 +1692,7 @@ def _build(args) -> int:
     return 0
 
 
-CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+))?$")
+CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+))?\Z")
 
 
 def _candidate(reference: str) -> str:
@@ -3121,12 +3121,8 @@ def _exposure_record(config, name: str):
 
 
 def _tcp_route_labels(record) -> set[str]:
-    path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
-    if not path.is_file():
-        return set()
-    try:
-        document = manifest_mod.read(path)
-    except errors.GuardenError:
+    document = manifest_mod.installed(record.service, record.app)
+    if document is None:
         return set()
     return {route.host for route in document.routes if route.protocol == "tcp"}
 
@@ -3159,14 +3155,13 @@ def _save_exposure(config, record, track, value: str | None) -> None:
         list(record.route_hosts),
     )
     service.claim_route_hosts(record, track, destinations, config=config)
-    tcp_labels = _tcp_route_labels(record)
     for label, destination in record.route_destinations.items():
-        if label in tcp_labels:
-            continue
         host = record.route_hosts.get(label, "")
         if destination != exposure.EDGE:
             continue
         if not publications.host_under_tunnel_domain(config, host):
+            continue
+        if label in _tcp_route_labels(record):
             continue
         raise errors.GuardenError(
             f"{record.service}: route host {host!r} is under tunnel_domain "

@@ -50,7 +50,18 @@ import hashlib
 import os
 from pathlib import Path
 
-from guarden import conf, credentials, errors, overrides, paths, registry, servicetree, tool, users
+from guarden import (
+    conf,
+    credentials,
+    errors,
+    overrides,
+    paths,
+    registry,
+    servicetree,
+    tool,
+    unitsource,
+    users,
+)
 
 KEY = "GUARDEN_BASICAUTH"
 
@@ -278,8 +289,8 @@ def _edge_running(edge: str, units: list[str]) -> bool:
     running = False
     for unit in units:
         state = tool.call(
-            ["systemctl", "--user", "--machine", f"{edge}@", "show", unit,
-             "--property=ActiveState", "--value"]
+            ["systemctl", "--user", "--machine", f"{edge}@", "show",
+             "--property=ActiveState", "--value", "--", unit]
         )
         if not state.ok:
             detail = errors.oneline(state.stderr.strip() or state.stdout.strip())
@@ -376,12 +387,10 @@ def _edge_units() -> tuple[str, list[str]]:
                 f"the edge {name} has no readable unit directory {quadlet}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        stems = [
-            entry[: -len(".container")]
-            for entry in servicetree.names(quadlet)
-            if entry.endswith(".container")
+        return name, [
+            f"{entry.removesuffix('.container')}.service"
+            for entry in unitsource.installed(quadlet, ".container")
         ]
-        return name, [f"{stem}.service" for stem in stems]
     if unreadable is not None:
         raise unreadable
     return "", []

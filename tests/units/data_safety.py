@@ -480,7 +480,7 @@ class StartAgainTest(unittest.TestCase):
 
         def call(command, **how):
             unit = command[-1]
-            if command[-2] == "start":
+            if "start" in command:
                 started.append(unit)
             return SimpleNamespace(
                 returncode=int(unit in broken), ok=True, stdout="", stderr=f"{unit} timed out")

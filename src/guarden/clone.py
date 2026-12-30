@@ -78,7 +78,7 @@ PSQL_USER = "postgres"
 
 DB_KIND = "db"
 
-CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}\Z")
 
 READY_ATTEMPTS = 120
 READY_INTERVAL = 1.0
@@ -209,9 +209,7 @@ def _bulk_volume(service: Service) -> registry.Volume:
 
 def _unit_files(service: Service) -> list[Path]:
     directory = service_mod.units_dir(service.name)
-    return [
-        directory / name for name in servicetree.names(directory) if name.endswith(".container")
-    ]
+    return [directory / name for name in unitsource.installed(directory, ".container")]
 
 
 def _parsed(unit: Path) -> unitsource.Unit:
@@ -731,13 +729,13 @@ def transform(name_argument: str, source_name: str, out: str, tracks) -> list[st
 
 
 def _scrub_rule(service: Service) -> manifest_mod.Scrub:
-    path = paths.manifest_in_home(service.name, service.record.app)
-    content = servicetree.read(path)
-    if content is None:
+    document = manifest_mod.installed(service.name, service.record.app)
+    if document is None:
         raise errors.GuardenError(
-            f"the manifest {path} does not exist", errors.HOST_NOT_AS_ASSUMED
+            f"{service.name} has no manifest in its home, so it declares no `scrub:` rule",
+            errors.HOST_NOT_AS_ASSUMED,
         )
-    rule = manifest_mod.loads(content, path).scrub
+    rule = document.scrub
     if rule.empty():
         raise errors.GuardenError(
             f"{service.name} declares no `scrub:` rule, so there is nothing to remove; the rule "
