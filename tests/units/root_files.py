@@ -834,6 +834,19 @@ class UnitTest(TempHost):
         units._put_in_place(files)
         self.assertEqual([path.read_text() for path in (*old[:2], *fresh)], ["new"] * 5)
         self.assertFalse(old[2].exists())
+        self.put(old[1], b"x" * (servicetree.MAX_READ + 1))
+        units._put_in_place(files)
+        self.assertEqual(old[1].read_text(), "new")
+        (out / f"admin/shop.pod.d/{paths.KEEPID_DROPIN}").unlink()
+        units._put_in_place(units._rendered_files(out, SHOP, None, registry.load(SHOP)))
+        self.assertEqual(fresh[2].read_text(), "new")
+
+    def test_a_preview_does_not_ask_for_what_another_one_lacks(self) -> None:
+        self.unit("web", "alpha").write_text("[Container]\nSecret=MINE\n")
+        self.unit("web-alpha").write_text("[Container]\nSecret=MINE\n")
+        self.unit("web-x-alpha").write_text("[Container]\nSecret=MISSING\n")
+        self.assertEqual(gate.unit_requests(SHOP, "alpha"), ["MINE"])
+        self.assertEqual(gate.unit_requests(SHOP), ["MINE", "MISSING"])
 
     def test_a_build_takes_away_the_names_nothing_needs(self) -> None:
         web = "localhost/shop:latest"

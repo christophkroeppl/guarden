@@ -440,12 +440,12 @@ def _install(
 
     user_units = _files(out / "systemd")
     files = _rendered_files(out, service, escaped_ref, record)
+    drop_legacy_order(service, sorted(record.instances))
+    reload_system()
     _put_in_place(files)
     written = [str(file.path) for file in files if file.text is not None]
     if deploy is not None:
         deploy.stop()
-    drop_legacy_order(service, sorted(record.instances))
-    reload_system()
     user_directory = user_unit_dir(service, escaped_ref)
     kept = {path.name for path in user_units}
     for name in servicetree.names(user_directory):
@@ -518,15 +518,20 @@ def _put_shared(path: Path, text: str | bytes | None) -> None:
 def _put_in_place(files: list[_File]) -> None:
     """Write every file, or put back what was there: a restart must not find half of a
     version."""
-    before: list[tuple[_File, bytes | None]] = []
+    before: list[tuple[_File, bytes | None | servicetree.Refused]] = []
     try:
         for file in files:
-            content = _content(file.path)
+            try:
+                content = _content(file.path)
+            except servicetree.Refused as exc:
+                content = exc
             file.put(file.path, file.text)
             before.append((file, content))
     except BaseException:
         for file, content in reversed(before):
             try:
+                if isinstance(content, servicetree.Refused):
+                    raise content
                 file.put(file.path, content)
             except (errors.GuardenError, OSError) as exc:
                 sys.stderr.write(errors.warn(
@@ -805,8 +810,9 @@ def _admin_dropins(out: Path, record, escaped_ref: str | None) -> list[_File]:
     deleted.** It is the human's file, and the alphabetical order is what makes it win:
     `50-` merges before `90-`, and the last value of a scalar key is the effective one.
 
-    **A stale pin is worse than a missing one.** A unit the render gives no pin loses the
-    file: it would still carry a `UserNS=` line the record no longer claims.
+    A pod the render gives no pin keeps the file it has: the record cannot answer for an
+    image it has not seen, and the start reads that image and writes or removes the pin
+    (`service._pin_pods`). A container's own file is an older guarden's, and goes.
 
     An instance's drop-in is named for its entry in the service's own quadlet directory
     (`entry_stem`), the name the generator reads. The mode is `0644` and the owner root,
@@ -832,7 +838,8 @@ def _admin_dropins(out: Path, record, escaped_ref: str | None) -> list[_File]:
             stem = unit.name.removesuffix(suffix)
             text = _content(out / "admin" / f"{unit.name}.d" / paths.KEEPID_DROPIN)
             target = directory_for(record.uid, entry_stem(stem, escaped_ref)) / paths.KEEPID_DROPIN
-            files.append(_File(target, text.decode() if text is not None else None, put))
+            if text is not None or suffix == ".container":
+                files.append(_File(target, text.decode() if text is not None else None, put))
     return files
 
 
@@ -991,8 +998,7 @@ def reload_system() -> None:
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         raise errors.GuardenError(
-            f"systemctl daemon-reload did not succeed after writing units, so they are on disk "
-            f"and unknown to systemd: {detail}",
+            f"systemctl daemon-reload did not succeed: {detail}",
             errors.HOST_NOT_AS_ASSUMED,
         )
 

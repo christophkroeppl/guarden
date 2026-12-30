@@ -340,7 +340,7 @@ def before_own_names(c, files, sha):
     """Preview y as a guarden before #83 left it: its unit names the declared reference."""
     home = "/var/lib/guarden/services/shop-preview"
     units = [f"{home}/home/.config/containers/systemd/web-feature\\x2fy.container",
-             f"{INSTANCES}/feature\\x2fy/home/.config/containers/systemd/web.container"]
+             f"{home}/home/feature\\x2fy/.config/containers/systemd/web.container"]
     own = image_ref(c, "shop-preview", "web-feature\\x2fy")
     rc, out, err = podman_as(c, "shop-preview", "tag", own, IMAGE)
     c.must(rc == 0, f"tag {IMAGE} rc={rc}: {ev(out, err)}")
@@ -707,6 +707,14 @@ def ingest_over_deploy(c):
     text = wait_body(c, "shop-staging", ["version=vfirst"], timeout=60)
     c.check("a deploy that is killed right before its stop leaves the old version running (#84)",
             rc == 137 and "version=vfirst" in text, f"rc={rc} {ev(out, err, text)}")
+    uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
+    pin = f"/etc/containers/systemd/users/{uid}/shop.pod.d/50-guarden-keepid.conf"
+    R(c, f"test -s {pin} && systemctl --user --machine shop-staging@ daemon-reload && "
+         "systemctl --user --machine shop-staging@ restart shop-pod.service web.service",
+      "systemd restarts what the killed deploy left, with its pin", timeout=300)
+    text = wait_body(c, "shop-staging", ["version=vsecond"], timeout=60)
+    c.check("what it had written is the whole new version (#84)",
+            "version=vsecond" in text and "uid=10001" in text, ev(text))
     rc, out, err = c.vm.run(["furrow", "deploy", "shop-staging", "--from", "poke", second],
                             timeout=900)
     text = wait_body(c, "shop-staging", ["version=vsecond"], timeout=60)

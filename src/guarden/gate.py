@@ -61,7 +61,7 @@ class Verdict:
     uncomposed: tuple[str, ...] = ()
 
 
-def unit_requests(service: str) -> list[str]:
+def unit_requests(service: str, escaped_ref: str | None = None) -> list[str]:
     """Every credential the service's own units ask podman for.
 
     **The unit is the request, and the schema is not the only thing that can
@@ -80,14 +80,19 @@ def unit_requests(service: str) -> list[str]:
 
     The units are read from the service's own quadlet directory, which is
     where the install put them and where the start reads them from, so the
-    gate and the start are asking the same question of the same files.
+    gate and the start are asking the same question of the same files. A start of one
+    preview asks for the units of that preview alone, its `escaped_ref`: what another
+    one lacks does not keep it down.
 
     A unit that cannot be read is an error that names it: which credentials it
     asks for is unknown, and unknown is not none. A unit that another preview's
     drop took away meanwhile asks for nothing.
     """
     found: list[unitsource.Unit] = []
-    directory = paths.unit_dir(service)
+    home = (
+        paths.instance_home(service, escaped_ref) if escaped_ref else paths.service_home(service)
+    )
+    directory = home / paths.QUADLET
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
         body = servicetree.read(path)

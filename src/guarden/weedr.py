@@ -1400,7 +1400,7 @@ def _start_verdict(
     blob got there. A blob no unit asks for cannot stop the start.
     """
     if requests is None:
-        requests = gate.unit_requests(resolved.name)
+        requests = gate.unit_requests(resolved.name, resolved.escaped_ref)
     for key in requests:
         with conf.lock("creds"):
             credentials.store(resolved.name, key)
@@ -1693,7 +1693,7 @@ def _build(args) -> int:
         entries = [
             manifest_mod.Build(container=container, dockerfile=recipe, context=".", image=image)
             for container, image in named.items()
-            if not asked or images_mod.full(image) in asked
+            if images_mod.full(image) in asked or not (asked or from_arg)
         ] if recipe else []
     built = []
     if entries:
@@ -1816,7 +1816,11 @@ def _build_declared(
         with suppress(errors.GuardenError):
             servicetree.remove(scratch)
 
-    _drop_leftover_tags(service, escaped_ref)
+    try:
+        _drop_leftover_tags(service, escaped_ref)
+    except (errors.GuardenError, OSError) as exc:
+        sys.stderr.write(errors.warn(
+            f"{service}: old image names stay: {errors.oneline(str(exc))}") + "\n")
     servicetree.remove(scratch)
     try:
         servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
