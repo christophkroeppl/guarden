@@ -52,18 +52,17 @@ from guarden import (
     snapper,
     snapshotid,
     ssh,
+    startgate,
     sudoers,
     tcproute,
     tool,
     units,
-    unitsource,
     users,
     volumes,
     weedrparser,
 )
 from guarden import config as config_mod
 from guarden import hosttool as h
-from guarden import images as images_mod
 from guarden import (
     manifest as manifest_mod,
 )
@@ -141,7 +140,9 @@ def _create(args, allow_default: bool, verb: str) -> int:
     if not getattr(args, "stop", False):
         return _follow(service.create(resolved, source, config, now), verb, now)
     outcome = service.create(
-        resolved, source, config, now, ready=lambda *ending: _ready(resolved, *ending))
+        resolved, source, config, now,
+        ready=lambda *ending: startgate.ready(resolved, _now(), *ending),
+    )
     code = 1
     try:
         code = _follow(outcome, verb, now, stopped=True)
@@ -149,22 +150,6 @@ def _create(args, allow_default: bool, verb: str) -> int:
         if code:
             _start_installed(args)
     return code
-
-
-def _ready(resolved, rendered: dict[str, unitsource.Unit] | None, outcome: service.Outcome) -> None:
-    """Refuse, before a deploy changes anything, what the start would refuse after it."""
-    unbuilt = outcome.builds - set(images_mod.held(resolved.name)) if outcome.builds else ()
-    if unbuilt:
-        raise errors.GuardenError(
-            f"{resolved.name}: {', '.join(sorted(map(images_mod.declared, unbuilt)))} was not "
-            f"built from this tree",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _refuse_unstartable(
-        resolved, registry.require(resolved.name),
-        None if rendered is None else gate.requests_of(rendered.values()),
-    )
-    service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
 
 
 def _start_installed(args) -> None:
@@ -793,40 +778,6 @@ def _list(args) -> int:
     return 0
 
 
-def _plant_tail(name: str, verdict: gate.Verdict) -> str:
-    """The sentence that tells an operator what to plant, or nothing to plant.
-
-    One command per key, because `weedr secret set` takes one key and a comma-joined
-    list would be a command that does not parse. A composed credential is guarden's
-    to write, so it is the start that restores it.
-    """
-    tail = ""
-    if verdict.unsatisfied:
-        commands = " then ".join(
-            f"`weedr secret set {name} {key}`" for key in verdict.unsatisfied)
-        tail = f"; {commands} plants it, and this verb re-checks"
-    if verdict.uncomposed:
-        tail += f"; `weedr service start {name}` composes {', '.join(verdict.uncomposed)} again"
-    return tail
-
-
-def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
-    """Refuse a start whose units ask for a credential nothing planted, on either track.
-
-    The podman secret does not exist, so the container cannot be created: the host is
-    not in the state the request assumed and the answer is exit `1` (spec 1.2, §6.6).
-    One line, and it names every key and the command that plants each.
-    """
-    if not verdict.unsatisfied and not verdict.uncomposed:
-        return
-    keys = ", ".join([*verdict.unsatisfied, *verdict.uncomposed])
-    raise errors.GuardenError(
-        f"{name} cannot start: the unit asks for {keys} and no value is planted for it"
-        f"{_plant_tail(name, verdict)}",
-        errors.HOST_NOT_AS_ASSUMED,
-    )
-
-
 def _gate(args) -> int:
     """Evaluate and record, and change nothing else (spec 6.6 step 3).
 
@@ -843,79 +794,9 @@ def _gate(args) -> int:
             f"the service's one secret store; weedr service gate takes no /<ref>"
         )
     record = registry.require(resolved.name)
-    now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
-        edges.url_keys(record),
-    )
-    gate.write(record, verdict, now)
-    for warning in verdict.warnings:
-        sys.stderr.write(f"{warning}\n")
-    if verdict.state == gate.BLOCKED:
-        raise errors.GuardenError(
-            f"{resolved.name} is on the gated track {resolved.track.name!r} and cannot start: "
-            f"{verdict.reason}{_plant_tail(resolved.name, verdict)}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    sys.stdout.write(f"{resolved.name} gate {verdict.state}\n")
+    state = startgate.check(resolved, record, _now())
+    sys.stdout.write(f"{resolved.name} gate {state}\n")
     return 0
-
-
-def _start_verdict(
-    resolved, record, now: str, requests: list[str] | None = None
-) -> gate.Verdict:
-    """The gate's answer for a start, asked again once a missing URL is composed: the
-    record and the planted password are all that takes.
-
-    Every blob the units ask for goes into the service's podman store first, so the
-    containers of this start are created with the values the gate has judged, however a
-    blob got there. A blob no unit asks for cannot stop the start.
-    """
-    if requests is None:
-        requests = gate.unit_requests(resolved.name, resolved.escaped_ref)
-    for key in requests:
-        with conf.lock("creds"):
-            credentials.store(resolved.name, key)
-
-    def ask() -> gate.Verdict:
-        return gate.evaluate(
-            resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
-            now, edges.url_keys(record), requests,
-        )
-
-    verdict = ask()
-    if not verdict.uncomposed:
-        return verdict
-    with conf.lock(f"record-{resolved.name}"):
-        edges.compose_urls(registry.require(resolved.name))
-    return ask()
-
-
-def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> None:
-    """Record the gate's answer for a start, and refuse one whose credentials are not there.
-    `requests` are those of units a deploy has not installed. While a deploy is not finished,
-    the schema in the home is not that of what is installed, which still boots unless its own
-    units ask for what is missing."""
-    now = _now()
-    verdict = _start_verdict(resolved, record, now, requests)
-    gate.write(record, verdict, now)
-    for warning in verdict.warnings:
-        sys.stderr.write(f"{warning}\n")
-    if verdict.state == gate.BLOCKED:
-        held = record.deployment(resolved.escaped_ref)
-        unfinished = held is not None and held.ingest and not held.source_hash
-        refused = {*verdict.unsatisfied, *verdict.uncomposed}
-        if not unfinished or any(
-            key in refused or not credentials.planted(resolved.name, key)
-            for key in gate.unit_requests(resolved.name, resolved.escaped_ref)
-        ):
-            service.autostart(resolved.name, resolved.escaped_ref, [])
-        raise errors.GuardenError(
-            f"{resolved.name} cannot start: {verdict.reason}"
-            f"{_plant_tail(resolved.name, verdict)}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _refuse_unplanted(resolved.name, verdict)
 
 
 def _start(args) -> int:
@@ -927,7 +808,7 @@ def _start(args) -> int:
     record = registry.require(resolved.name)
     service.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
-    _refuse_unstartable(resolved, record)
+    startgate.refuse_unstartable(resolved, record, _now())
     if not service.units_of(resolved.name, resolved.escaped_ref):
         directory = service.units_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
@@ -1023,7 +904,7 @@ def _restart(args) -> int:
     record = registry.require(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     service.refuse_unseeded(record, resolved.escaped_ref)
-    _refuse_unstartable(resolved, record)
+    startgate.refuse_unstartable(resolved, record, _now())
     service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):

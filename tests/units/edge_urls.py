@@ -25,6 +25,7 @@ from guarden import (
     registry,
     render,
     service,
+    startgate,
     users,
     volumes,
     weedr,
@@ -523,7 +524,7 @@ class RecordLockTest(UrlHost):
         directory = service.units_dir(PREVIEW if ref else SLOT, ref)
         self.put(directory / "web.container", "[Container]\nImage=x\n")
         verdict = gate.Verdict(state=gate.NOT_REQUIRED, reason=None)
-        with mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+        with mock.patch.object(startgate, "_start_verdict", return_value=verdict), \
              mock.patch.object(weedr, "_refuse_slot_start"), \
              mock.patch.object(service, "refuse_legacy_volumes"), \
              mock.patch.object(service, "ensure_volumes", side_effect=make_volumes):
@@ -536,7 +537,7 @@ class RecordLockTest(UrlHost):
         url = self.value(SLOT, "DB_URL")
         paths.cred_blob(SLOT, "DB_URL").unlink()
         gated = SimpleNamespace(name=SLOT, escaped_ref=None, track=SimpleNamespace(gated=True))
-        verdict = weedr._start_verdict(gated, registry.load(SLOT), NOW)
+        verdict = startgate._start_verdict(gated, registry.load(SLOT), NOW)
         self.assertNotEqual(verdict.state, gate.BLOCKED, verdict.reason)
         self.assertEqual(self.value(SLOT, "DB_URL"), url)
 

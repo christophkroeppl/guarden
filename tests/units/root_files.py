@@ -43,6 +43,7 @@ from guarden import (
     servicetree,
     share,
     ssh,
+    startgate,
     tcproute,
     units,
     unitsource,
@@ -899,11 +900,11 @@ class UnitTest(TempHost):
             verdict = gate.Verdict(state=gate.BLOCKED, reason="no", unsatisfied=(missing,))
             record = SimpleNamespace(deployment=lambda _ref, held=held: held)
             with self.subTest(held=held, missing=missing), \
-                 mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+                 mock.patch.object(startgate, "_start_verdict", return_value=verdict), \
                  mock.patch.object(gate, "write"), \
                  mock.patch.object(service, "autostart") as autostart:
                 with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
-                    weedr._refuse_unstartable(resolved, record)
+                    startgate.refuse_unstartable(resolved, record, NOW)
                 self.assertEqual(autostart.called, unlinks)
 
     def test_a_url_nobody_can_compose_unlinks_the_unit_that_asks_for_it(self) -> None:
@@ -920,7 +921,7 @@ class UnitTest(TempHost):
                  mock.patch.object(type(held), "deployment", return_value=cut_off), \
                  mock.patch.object(service, "autostart") as autostart, \
                  self.refused(errors.HOST_NOT_AS_ASSUMED, "DB_PASSWORD"):
-                weedr._refuse_unstartable(resolved, held, ["DB_PASSWORD", "DB_URL"])
+                startgate.refuse_unstartable(resolved, held, NOW, ["DB_PASSWORD", "DB_URL"])
             self.assertEqual(autostart.called, unlinks)
 
     def test_a_deploy_is_refused_for_what_only_its_new_units_ask_for(self) -> None:
@@ -931,9 +932,9 @@ class UnitTest(TempHost):
             resolved = SimpleNamespace(
                 name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=gated))
             with self.subTest(gated=gated), contextlib.redirect_stderr(io.StringIO()):
-                weedr._ready(resolved, None, outcome)
+                startgate.ready(resolved, NOW, None, outcome)
                 with self.refused(errors.HOST_NOT_AS_ASSUMED, f"weedr secret set {SHOP} NEW"):
-                    weedr._ready(resolved, {"web.container": new}, outcome)
+                    startgate.ready(resolved, NOW, {"web.container": new}, outcome)
 
     def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
         web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
