@@ -693,14 +693,15 @@ def killed_before_volumes(c):
     rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE, "volumes.create_state", "service",
                              "add", name, "--from", STG], timeout=600)
     record = reg(c, "dataapp-preview")
-    c.must(rc == 137 and "unseeded" in record and "[volumes" not in record,
+    c.must(rc == 137 and "unseeded" in record and "[state" not in record,
            f"the creation was not killed before its volumes: rc={rc} {ev(out, err, record)}")
     rc, out, err, _ = next_poke(c, "feature/w", data_tree("vprev"))
     record, root = reg(c, "dataapp-preview"), HOME + "dataapp-preview/instances"
     data = c.vm.run(f"cat {root}/*/state/data/data/marker", timeout=30)[1].strip()
     c.check("the next deploy gives a creation killed before its volumes all of them, seeded (#81)",
             rc == 0 and data == "v1" and "unseeded" not in record
-            and all(f"[volumes.{vol}]" in record for vol in ("data", "app-cache", "chainstate")),
+            and all(f"[{vol}]" in record
+                    for vol in ("state.data", "state.app-cache", "bulk.chainstate")),
             f"rc={rc} data={data} {ev(out, err, record)}")
     R(c, ["weedr", "service", "remove", name], "remove that preview", timeout=300)
 

@@ -550,13 +550,13 @@ class ParsersTest(unittest.TestCase):
                 refused(self, lambda: compose.document(two), "not valid YAML")
 
     def test_a_build_reads_a_compose_source_without_the_converter(self):
-        def build(user="", tag="localhost/app:1"):
+        def build(user="", tag="localhost/app:1", entries=True):
             with tempfile.TemporaryDirectory() as directory:
                 home = Path(directory)
                 (home / ".guarden").mkdir()
                 (home / ".guarden/service.yml").write_text(
-                    "project: app\nunits: compose.yaml\nbuild:\n"
-                    f"  - container: web\n    image: {tag}\n")
+                    "project: app\nunits: compose.yaml\n"
+                    + (f"build:\n  - container: web\n    image: {tag}\n" if entries else ""))
                 (home / "compose.yaml").write_text(
                     f"services:\n  web:\n    image: localhost/app:1\n{user}")
 
@@ -571,15 +571,24 @@ class ParsersTest(unittest.TestCase):
                      mock.patch.object(paths, "service_home", return_value=home), \
                      mock.patch.object(service, "probe_image", return_value=(10001, 10001)), \
                      mock.patch.object(weedr, "_build_declared", side_effect=built), \
+                     mock.patch.object(weedr, "_build_container",
+                                       return_value=["localhost/app:1"]), \
+                     mock.patch.object(weedr, "_took_effect") as took_effect, \
                      mock.patch.object(weedr, "_adopt") as adopted, \
                      mock.patch.object(compose, "convert",
                                        side_effect=AssertionError("the converter ran")):
                     weedr._build(SimpleNamespace(name="app-staging", from_=None))
+                    if not entries:
+                        took_effect.assert_called_once_with(
+                            "app-staging", None, ["localhost/app:1"])
+                        return
                     adopted.assert_called_once_with(
                         "app-staging", None, {"localhost/app:1": "localhost/app:1-candidate"})
 
         with self.subTest(protects="a build needs the declared names, image and user only"):
             build()
+        with self.subTest(protects="a build without entries ends what waited for a start"):
+            build(entries=False)
         with self.subTest(protects="a user of its own under a pinned image user is refused"):
             refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
         with self.subTest(protects="a build entry that tags another image is refused"):

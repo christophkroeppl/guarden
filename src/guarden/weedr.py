@@ -1720,7 +1720,7 @@ def _build(args) -> int:
         app_dir = paths.app_home(resolved.name, record.app)
         for container in source.containers():
             built.extend(_build_container(home, app_dir, resolved.name, container))
-        _invalidate_owner(resolved.name, built)
+        _took_effect(resolved.name, ref, built)
 
     if not built:
         raise errors.GuardenError(
@@ -1911,13 +1911,18 @@ def _retag(service: str, images: dict[str, str]) -> None:
 
 
 def _adopt(service: str, escaped_ref: str | None, images: dict[str, str]) -> None:
-    """Let new images take effect: the references name them from here on. What else waits
-    for this deployment is older, and goes."""
+    """Let new images take effect: the references name them from here on."""
     if not images:
         return
     with conf.lock(f"record-{service}"):
         _retag(service, images)
-    _invalidate_owner(service, list(images))
+    _took_effect(service, escaped_ref, list(images))
+
+
+def _took_effect(service: str, escaped_ref: str | None, references: list[str]) -> None:
+    """The references name new images: what was read from the old ones goes, and so does
+    what still waits for this deployment, which is older."""
+    _invalidate_owner(service, references)
     own = images_mod.deployment_key(escaped_ref)
     _drop_candidates(service, [
         tag for tag in images_mod.held(service)
