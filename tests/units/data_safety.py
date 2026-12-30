@@ -516,7 +516,7 @@ class PinsTest(unittest.TestCase):
             path = stakes / str(snapshot)
             path.write_text("operator keep")
             with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins, "_numbers", return_value=[3, 4]):
+                 mock.patch.object(pins, "_numbers", return_value=[3, 4, 5]):
                 self.assertFalse(pins.write_new(snapshot, "held for a fork of app-preview"))
                 self.assertEqual(path.read_text(), "operator keep")
                 other = ids.SnapshotId("app-staging", "data", 4)
@@ -534,7 +534,7 @@ class PinsTest(unittest.TestCase):
             other.chmod(0o600)
             (stakes / str(snapshot)).symlink_to(other)
             with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins, "_numbers", return_value=[3, 4]):
+                 mock.patch.object(pins, "_numbers", return_value=[3, 4, 5]):
                 with self.assertRaises(errors.GuardenError) as caught:
                     pins.write(snapshot, "note")
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
@@ -544,6 +544,13 @@ class PinsTest(unittest.TestCase):
                 (stakes / str(in_the_way)).mkdir()
                 with self.assertRaises(errors.GuardenError):
                     pins.write(in_the_way, "note")
+                pipe = ids.SnapshotId("app-staging", "data", 5)
+                os.mkfifo(stakes / str(pipe))
+                reader = os.open(stakes / str(pipe), os.O_RDONLY | os.O_NONBLOCK)
+                self.addCleanup(os.close, reader)
+                with self.assertRaises(errors.GuardenError):
+                    pins.write(pipe, "note")
+                (stakes / str(pipe)).unlink()
                 self.assertEqual(pins.stored(), ({}, [str(snapshot), "app-staging:data@4"]))
                 self.assertIsNone(pins.note_of(snapshot))
             self.assertEqual(other.read_text(), "kept")

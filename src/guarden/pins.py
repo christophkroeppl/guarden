@@ -123,6 +123,9 @@ def _put(target: Path, note: str, flag: int) -> None:
         if exc.errno not in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
             raise
         raise _not_a_pin(target) from None
+    if not stat.S_ISREG(os.fstat(handle).st_mode):
+        os.close(handle)
+        raise _not_a_pin(target)
     with os.fdopen(handle, "w") as stream:
         stream.write(note)
         if os.geteuid() == 0:
