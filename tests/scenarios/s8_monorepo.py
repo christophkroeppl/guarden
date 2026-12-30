@@ -484,6 +484,12 @@ def previews_share_url(c):
       timeout=300)
     c.check("shared URL outlives one of its previews",
             decrypt_cred(c, "shop-preview", "DB_URL") == edge_url(c, pw, "shop-preview"))
+    container, staging = preview_container("feature/x"), pubs(c, "postgres-staging")["db"]
+    c.check("shared edge outlives one of its previews",
+            staging in accepted_ports(c, "shop-preview"), accepted_ports(c, "shop-preview"))
+    address = podman_as(c, "shop-preview", "exec", container, "getent", "ahostsv4",
+                        "postgres-staging")[1].split(" ")[0]
+    c.must(reaches(c, container, address, staging), f"no provider at {address}:{staging}")
 
     rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-production"))
     c.check("only preview left deploys with another provider rc=0", rc == 0,
@@ -491,15 +497,59 @@ def previews_share_url(c):
     ok, seen = dials(c, "shop-preview", preview_container("feature/x"),
                      edge_url(c, pw, "shop-preview", "postgres-production"))
     c.check("only preview left may change its provider", ok, seen)
-    before = podman_as(c, "shop-preview", "secret", "ls", "--format", "{{.Name}}")[1]
+    dialled = accepted_ports(c, "shop-preview")
+    c.check("the provider the preview left no longer accepts it",
+            pubs(c, "postgres-production")["db"] in dialled and staging not in dialled,
+            f"accepted={dialled} left={staging}")
+
+    production = pubs(c, "postgres-production")["db"]
+    c.must(reaches(c, container, address, production), "the preview's provider does not answer")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree())
+    c.check("only preview left deploys without the edge rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}")
+    dialled, blobs, secrets = held_access(c)
+    c.check("a needs entry that leaves the manifest takes its accepts with it",
+            production not in dialled and staging not in dialled
+            and not reaches(c, container, address, production)
+            and not reaches(c, container, address, staging), f"accepted={dialled}")
+    c.check("a needs entry that leaves the manifest takes its credentials with it",
+            "DB_" not in blobs + secrets, ev(blobs, secrets))
+    shop_pw = decrypt_cred(c, "shop-staging", "DB_PASSWORD")
+    ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, shop_pw))
+    c.check("the provider still serves its other consumer", ok, seen)
+
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-production"))
+    c.check("preview takes the edge back rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
+    fresh = decrypt_cred(c, "shop-preview", "DB_PASSWORD")
+    ok, seen = dials(c, "shop-preview", container,
+                     edge_url(c, fresh, "shop-preview", "postgres-production"))
+    c.check("the edge comes back with a new password the provider knows", ok and fresh != pw, seen)
     R(c, ["weedr", "service", "remove", "shop-preview/feature/x"], "remove last preview",
       timeout=300)
-    rc, after, err = podman_as(c, "shop-preview", "secret", "ls", "--format", "{{.Name}}")
-    blobs = c.vm.run(["ls", "-1", "/etc/guarden/creds/shop-preview"], timeout=30)[1]
-    c.check("last preview takes the URL along, blob and podman secret",
-            "DB_URL" in before and rc == 0 and "DB_URL" not in after
-            and "DB_PASSWORD.cred" in blobs and "DB_URL" not in blobs,
-            f"rc={rc} {ev(before, after, err, blobs)}")
+    dialled, blobs, secrets = held_access(c)
+    c.check("last preview takes its accepts and credentials along",
+            production not in dialled and "DB_" not in blobs + secrets,
+            f"accepted={dialled} {ev(blobs, secrets)}")
+
+
+def accepted_ports(c, svc):
+    uid = c.vm.run(["id", "-u", svc], timeout=30)[1].strip()
+    rc, rules, err = c.vm.run(["iptables-legacy", "-S"], timeout=60)
+    c.must(rc == 0 and uid.isdigit(), f"rules of {svc} uid={uid} rc={rc} {ev(err)}")
+    return [port for line in rules.splitlines() if re.search(rf"--uid-owner {uid}\b", line)
+            for port in re.findall(r"--dport (\d+) .*-j ACCEPT", line)]
+
+
+def reaches(c, container, address, port):
+    return podman_as(c, "shop-preview", "exec", container, "pg_isready", "-q", "-t", "5",
+                     "-h", address, "-p", port)[0] == 0
+
+
+def held_access(c):
+    rc, secrets, err = podman_as(c, "shop-preview", "secret", "ls", "--format", "{{.Name}}")
+    c.must(rc == 0, f"secrets of shop-preview rc={rc} {ev(err)}")
+    blobs = c.vm.run("ls -1 /etc/guarden/creds/shop-preview 2>/dev/null", timeout=30)[1]
+    return accepted_ports(c, "shop-preview"), blobs, secrets
 
 
 def production(c):
