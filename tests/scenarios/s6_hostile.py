@@ -195,7 +195,8 @@ def ssh_disabled(c, ssh_argv):
     exposed = (f"test -f {helper} && test -f {rule} && test -s {keys} && "
                f"grep -q 'Match User shop-exec' {config}")
     c.must(c.vm.run(exposed, timeout=30)[0] == 0, f"not exposed as assumed: {helper} {rule}")
-    R(c, ["weedr", "ssh", "disable", "--name", "shop-staging"], "ssh disable", timeout=120)
+    R(c, ["weedr", "ssh", "disable", "--name", "shop-staging", "--scope", "exec"],
+      "ssh disable", timeout=120)
     rc, out, err = c.vm.run(
         f"test ! -e {helper} && test ! -e {rule} && ! grep -q . {keys} && "
         f"! grep -q shop-exec {config}", timeout=30)
