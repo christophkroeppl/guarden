@@ -15,9 +15,11 @@ from guarden import (
     reconcile,
     registry,
     routesync,
+    runner,
     service,
     servicetree,
     snapper,
+    units,
     users,
     volumes,
     weedr,
@@ -353,7 +355,7 @@ class SeedNewTest(unittest.TestCase):
                  mock.patch.object(service.registry, "load", return_value=read), \
                  mock.patch.object(service.tool, "call") as call, \
                  self.assertRaises(errors.GuardenError) as caught:
-                service.start_units(NAME, ref)
+                runner.start_units(NAME, ref)
             call.assert_not_called()
             self.assertTrue(caught.exception.message.startswith(f"{label} was not seeded"))
 
@@ -470,7 +472,7 @@ class TakeBackTest(unittest.TestCase):
         with mock.patch.object(service.registry, "load", return_value=read), \
              mock.patch.object(service.tool, "call") as call, \
              self.assertRaises(errors.GuardenError) as caught:
-            service.start_units(NAME, "x")
+            runner.start_units(NAME, "x")
         call.assert_not_called()
         self.assertIn("cut off", caught.exception.message)
 
@@ -489,9 +491,9 @@ class StartAgainTest(unittest.TestCase):
         held = lineage._Units(SimpleNamespace(name=NAME, ref=None, escaped_ref=None))
         held._was_running, held._linked = was_running, linked
         with mock.patch.object(service.registry, "load", return_value=None), \
-             mock.patch.object(service, "_user_units", return_value=[]), \
-             mock.patch.object(service, "autostart"), \
-             mock.patch.object(service, "units_of",
+             mock.patch.object(runner, "_user_units", return_value=[]), \
+             mock.patch.object(runner, "autostart"), \
+             mock.patch.object(units, "units_of",
                                return_value=["db", "node", "web"]), \
              mock.patch.object(service.tool, "call", side_effect=call):
             try:

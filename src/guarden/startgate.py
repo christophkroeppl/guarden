@@ -14,6 +14,7 @@ from guarden import (
     images,
     names,
     registry,
+    runner,
     service,
     unitsource,
 )
@@ -50,7 +51,7 @@ def refuse_unstartable(
             key in refused or not credentials.planted(resolved.name, key)
             for key in gate.unit_requests(resolved.name, resolved.escaped_ref)
         ):
-            service.autostart(resolved.name, resolved.escaped_ref, [])
+            runner.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",

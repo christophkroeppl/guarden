@@ -18,18 +18,19 @@ from guarden import (
     conf,
     errors,
     images,
+    imageusers,
     names,
     paths,
     registry,
     render,
     servicetree,
+    sourcetree,
     tool,
     units,
     users,
 )
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
-from guarden import service as service_mod
 
 
 def build(resolved: names.Resolved, config: config_mod.Config,
@@ -69,7 +70,7 @@ def build(resolved: names.Resolved, config: config_mod.Config,
 
     tree = _staged_tree(record, from_arg) if from_arg else home
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
-    manifest_path = service_mod._manifest_in(base, record.environment)
+    manifest_path = manifest_mod.in_tree(base, record.environment)
     manifest = manifest_mod.read(manifest_path, domain=config.domain)
     source = render.declared_source(base, manifest)
     render.check_containers(manifest, source)
@@ -81,15 +82,15 @@ def build(resolved: names.Resolved, config: config_mod.Config,
     }
 
     def accept(candidates: dict[str, str]) -> None:
-        service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
+        imageusers.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
     def take(candidates: dict[str, str]) -> None:
         if from_arg:
-            built_from = service_mod._source_hash(tree, tuple(manifest.config_files))
+            built_from = sourcetree.source_hash(tree)
             names_of = {images.full(image): images.deploy_tag(image, ref, built_from)
                         for image in candidates}
         else:
-            installed = service_mod.installed_images(resolved.name, ref)
+            installed = imageusers.installed_images(resolved.name, ref)
             names_of = {images.declared(name): name for name in installed.values()}
         tags = {names_of.get(images.full(image), image): tag
                 for image, tag in candidates.items()}
@@ -188,7 +189,7 @@ def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
     refs = [None, *registry.require(service_name).instances]
     installed = {
         images.full(image)
-        for ref in refs for image in service_mod.installed_images(service_name, ref).values()
+        for ref in refs for image in imageusers.installed_images(service_name, ref).values()
     }
     used = installed | set(images.in_containers(service_name))
     replaced = {images.declared(image) for image in installed}
@@ -307,7 +308,7 @@ def _build_declared(
                     f"{entry.context!r}",
                     errors.HOST_NOT_AS_ASSUMED,
                 )
-            service_mod.write_build_exclusions(context, (0, 0))
+            sourcetree.write_build_exclusions(context, (0, 0))
             candidate = _candidate(entry.image)
             argv = ["build", "--tag", candidate, "-f", str(dockerfile)]
             for key, value in sorted(entry.args.items()):

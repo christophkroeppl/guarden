@@ -51,7 +51,7 @@ import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from guarden import credentials, errors, names, paths, service, tool
+from guarden import credentials, errors, images, names, paths, tool
 from guarden import manifest as manifest_mod
 
 NAME_RE = names.NAME_RE
@@ -591,7 +591,7 @@ def pull_background(
     """Start the pull in the background and hand back the handle.
 
     **The pull runs as the SERVICE user when a service is named**, through the
-    same shape the probe uses (`service.py:_podman`): the image lands in the
+    same shape the probe uses (`images.podman`): the image lands in the
     service's own store, and a pull as root would land in root's store where
     the service could not use it.
 
@@ -793,7 +793,7 @@ def container_running(name: str, container: str, record=None) -> Check:
     container is not running" for a perfectly healthy service. That is how an
     operator learns to ignore a verification.
 
-    The pattern is the one the mutator uses (`service._podman`): `runuser -u
+    The pattern is the one the mutator uses (`images.podman`): `runuser -u
     <service>` with the service's own `HOME`, `USER`, `LOGNAME`,
     `XDG_DATA_HOME` and `XDG_RUNTIME_DIR`.
 
@@ -821,7 +821,7 @@ def container_running(name: str, container: str, record=None) -> Check:
     """
     argv = ["ps", "--filter", f"name={container}", "--format", "{{.Names}}"]
     if record is not None:
-        result = service._podman(name, record, *argv)
+        result = images.podman(name, *argv)
     else:
         return Check(
             what=f"the container {container} is running",

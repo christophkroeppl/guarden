@@ -19,13 +19,16 @@ from guarden import (
     edges,
     errors,
     gate,
+    imageusers,
     lineage,
     names,
     paths,
     registry,
     render,
     service,
+    sourcetree,
     startgate,
+    units,
     users,
     volumes,
     weedr,
@@ -220,7 +223,7 @@ class ClaimTest(UrlHost):
         tree = self.root / "tree"
         self.put(tree / ".guarden/service.yml", text(needs()))
         self.put(tree / ".guarden/quadlet/web.container", "[Container]\nImage=x\n")
-        self.put(service.units_dir(SLOT) / render.ENV_FILE, "DB_HOST=pg-staging\nDB_PORT=20001\n")
+        self.put(units.unit_dir(SLOT) / render.ENV_FILE, "DB_HOST=pg-staging\nDB_PORT=20001\n")
         minted = self.value(SLOT, "DB_PASSWORD")
         slot = names.resolve(SLOT, list(self.settings.tracks), allow_default=False)
         before = paths.registry(SLOT).read_text()
@@ -403,7 +406,7 @@ class StartTest(UrlHost):
     def setUp(self) -> None:
         super().setUp()
         self.ingest(SLOT, needs())
-        self.environment = service.units_dir(SLOT) / render.ENV_FILE
+        self.environment = units.unit_dir(SLOT) / render.ENV_FILE
         self.put(self.environment, "A=1\nDB_HOST=pg-staging\nDB_PORT=20001\nOTHER_DB_PORT=20001\n")
 
     def converge(self) -> None:
@@ -500,9 +503,9 @@ class RecordLockTest(UrlHost):
                 (users, "ensure", SimpleNamespace(uid=ME[0])),
                 (users, "tree_owner", ME),
                 (users, "reconcile_groups", []),
-                (service, "_make_tree", None),
-                (service, "_copy_source", None),
-                (service, "_resolve_home_manifests", None),
+                (sourcetree, "make_tree", None),
+                (sourcetree, "_copy_source", None),
+                (sourcetree, "_resolve_home_manifests", None),
                 (service, "_ensure_admin_units", None),
                 (service.volumes, "retention_from", None),
                 (service.units, "install", []),
@@ -521,7 +524,7 @@ class RecordLockTest(UrlHost):
         self.assertEqual(held.urls["DB_URL"]["refs"], ["one", "two"])
 
     def start(self, ref: str | None, make_volumes) -> None:
-        directory = service.units_dir(PREVIEW if ref else SLOT, ref)
+        directory = units.unit_dir(PREVIEW if ref else SLOT, ref)
         self.put(directory / "web.container", "[Container]\nImage=x\n")
         verdict = gate.Verdict(state=gate.NOT_REQUIRED, reason=None)
         with mock.patch.object(startgate, "_start_verdict", return_value=verdict), \
@@ -532,7 +535,7 @@ class RecordLockTest(UrlHost):
 
     def test_a_missing_url_is_composed_before_the_gate_answers(self) -> None:
         self.ingest(SLOT, needs())
-        self.put(service.units_dir(SLOT) / "web.container",
+        self.put(units.unit_dir(SLOT) / "web.container",
                  "[Container]\nImage=x\nSecret=DB_PASSWORD,type=env\nSecret=DB_URL,type=env\n")
         url = self.value(SLOT, "DB_URL")
         paths.cred_blob(SLOT, "DB_URL").unlink()
@@ -560,7 +563,7 @@ class RecordLockTest(UrlHost):
             return self.root
 
         with mock.patch.object(service, "require_template", created_meanwhile), \
-             mock.patch.object(service, "_template_nonroot_uid", return_value=None), \
+             mock.patch.object(imageusers, "template_nonroot_uid", return_value=None), \
              mock.patch.object(users, "ensure", side_effect=AssertionError("created")), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "already has a registry entry"):
             service.create_service(self.resolved(), None, NOW, "postgres")

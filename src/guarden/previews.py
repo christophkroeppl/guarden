@@ -41,6 +41,7 @@ from guarden import (
     names,
     paths,
     registry,
+    runner,
     servicetree,
     units,
     users,
@@ -227,10 +228,8 @@ def forget(resolved, record) -> list[str]:
     volumes.refuse_planted(resolved.name, record, key)
     asides = volumes.replaced(resolved.name, record, key)
     owner = units.owner_of(record)
-    _stop(resolved.name, key)
-    from guarden import service
-
-    service.autostart(resolved.name, key, [])
+    runner.stop_units(resolved.name, key)
+    runner.autostart(resolved.name, key, [])
     for vol, volume in sorted(record.volumes.items()):
         if volume.kind == volumes.SUBVOLUME:
             volumes.delete_config(resolved.name, vol, owner, key)
@@ -268,12 +267,6 @@ def instance_of(resolved, record):
             f"{resolved.name} has no instance {resolved.ref!r}", errors.HOST_NOT_AS_ASSUMED
         )
     return instance
-
-
-def _stop(name: str, key: str) -> None:
-    from guarden import service
-
-    service.stop_units(name, key)
 
 
 def _drop(path) -> None:

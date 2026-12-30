@@ -34,6 +34,7 @@ from guarden import (
     firewallrules,
     gate,
     hostfence,
+    imageusers,
     lineage,
     modules,
     names,
@@ -47,6 +48,7 @@ from guarden import (
     registry,
     report,
     routesync,
+    runner,
     service,
     servicetree,
     snapper,
@@ -613,15 +615,15 @@ def _start_guided(name: str) -> None:
             f"there is no registry entry for {name}, so there is nothing to start",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    units_of = service.units_of(name)
+    units_of = units.units_of(name)
     if not units_of:
         raise errors.GuardenError(
             f"{name} has no unit to start: its quadlet directory declares no container",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    service.ensure_owner_line(name)
+    imageusers.ensure_owner_line(name)
     service.ensure_firewall_convergence(name)
-    service.start_units(name)
+    runner.start_units(name)
     sys.stdout.write(f"started {name}\n")
     unit = units_of[0]
     container = f"{name}-{units_of[0]}"
@@ -806,11 +808,11 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
     record = registry.require(resolved.name)
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
     startgate.refuse_unstartable(resolved, record, _now())
-    if not service.units_of(resolved.name, resolved.escaped_ref):
-        directory = service.units_dir(resolved.name, resolved.escaped_ref)
+    if not units.units_of(resolved.name, resolved.escaped_ref):
+        directory = units.unit_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
             f"{resolved.name} has no unit to start: {directory} declares no container, so "
             "nothing was installed for it and there is nothing that could be running",
@@ -824,11 +826,11 @@ def _start(args) -> int:
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     builds.prune(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
@@ -903,16 +905,16 @@ def _restart(args) -> int:
     lineage.take_back(resolved)
     record = registry.require(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     startgate.refuse_unstartable(resolved, record, _now())
-    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
-    service.stop_units(resolved.name, resolved.escaped_ref)
+    imageusers.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
+    runner.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"restarted {resolved.name}\n")
     return 0
 
@@ -934,8 +936,8 @@ def _stop(args) -> int:
     record = registry.load(resolved.name)
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
-    service.stop_units(resolved.name, resolved.escaped_ref)
-    service.autostart(resolved.name, resolved.escaped_ref, [])
+    runner.stop_units(resolved.name, resolved.escaped_ref)
+    runner.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 
@@ -2085,9 +2087,9 @@ def _reprobe(args) -> int:
             f"{resolved.name} has no registry entry, so there is nothing to reprobe",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    images = list(service.installed_images(resolved.name, resolved.escaped_ref).values())
+    images = list(imageusers.installed_images(resolved.name, resolved.escaped_ref).values())
     builds.invalidate_owner(resolved.name, list(dict.fromkeys(images)))
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")
     return 0
 
