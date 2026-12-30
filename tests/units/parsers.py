@@ -301,6 +301,14 @@ class ParsersTest(unittest.TestCase):
             merge.append(f"state: [*{prev}]")
             refused(self, lambda: manifest.load_yaml("\n".join(merge), "the manifest"),
                     "expands past")
+        with self.subTest(protects="alias of itself refused"):
+            refused(self, lambda: manifest.load_yaml("a: &x {self: *x}\n", "the manifest"),
+                    "nest recursively")
+        with self.subTest(protects="manifest that is not text refused"):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "service.yml"
+                path.write_bytes(b"\xff\xfe state: [")
+                refused(self, lambda: manifest.read(path), "is not UTF-8")
 
     def test_loom_quadlet(self):
         def source(text):
@@ -565,6 +573,156 @@ class ParsersTest(unittest.TestCase):
             refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
         with self.subTest(protects="a build entry that tags another image is refused"):
             refused(self, lambda: build(tag="localhost/other:1"), "must agree")
+
+    def test_repository_text_reaches_no_other_line_of_a_unit(self):
+        def document(body):
+            with tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "compose.yaml"
+                path.write_text(f"services:\n  web:\n    image: x\n    {body}\n")
+                return compose.document(path)
+
+        for protects, body, word in (
+            ("a value", 'runtime: "crun\\nMount=type=bind,source=/,destination=/h"', "runtime"),
+            ("a label", 'labels: ["a=b\\n[Service]\\nExecStartPre=/bin/sh"]', "labels"),
+            ("a key", '"a\\nb": 1', ""),
+            ("an environment name", 'environment: {"A\\nB": "1"}', "environment"),
+            ("a key of the health check", 'healthcheck: {"te\\nst": ["CMD", "true"]}', ""),
+            ("a tab in a command", 'command: "echo\\ta"', "command"),
+        ):
+            with self.subTest(protects=protects):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    document(body)
+                self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+                self.assertIn("control character", caught.exception.message)
+                self.assertIn(word, caught.exception.message)
+        document('environment: {"FOO": "a\\nb=1"}\n    entrypoint: ["sh", "-c", "a\\nb"]')
+
+        for line in (
+            "User=$NOPE", "Environment=$NOPE=1", 'Environment="\\x24NOPE=1"', "HealthCmd=%i$NOPE",
+            "DNS=$", """Environment=A='"' $NOPE=1 --volume=/:/host B='"'""",
+            "HealthCmd=$\\x7bNOPE}", "HealthCmd=$\\044NOPE", 'User=""$NOPE""',
+            "Environment=\\U00000024NOPE", "Label=\\044NOPE x", "User=-x",
+            "HealthInterval=--volume=/:/host", "Environment=-BAD=1", "Label=-bad=x",
+            "Environment==1",
+        ):
+            with self.subTest(protects="a word that would become an option", line=line):
+                refused(self, lambda one=line: render._refuse_shifting_lines([one]))
+        render._refuse_shifting_lines([
+            "Environment=FOO=$$literal", "Exec=$NOPE", "Environment='FOO=a b' X=1",
+            "HealthCmd=/check\\d", 'Label="note=costs $5 now"', "StopTimeout=-1",
+            "Environment=1OK=x"])
+        for name in ("$NOPE", "-bad", "a/b"):
+            with self.subTest(protects="a service name", name=name):
+                refused(self, lambda n=name: compose.services(
+                    {"services": {n: {"image": "x"}}}, Path("compose.yaml")))
+
+    def test_a_build_takes_nothing_from_outside_its_tree(self):
+        for body in (
+            {"build": {"additional_contexts": ["ok=./inside", "host=/etc"]}},
+            {"build": {"additional_contexts": ["up=../outside"]}},
+            {"build": {"additional_contexts": "oops"}},
+            {"build": {"additional_contexts": ["noequals"]}},
+            {"build": {"context": ".", "dockerfile": "../Containerfile"}},
+            {"build": {"dockerfile": "docker-image://evil:latest"}},
+            {"build": {"context": "service:base"}},
+            {"build": "https://example.com/repo.tar.gz"},
+            {"build": {"context": "${VAR}/x"}},
+            {"env_file": ["~/x.env"]},
+            {"env_file": ["$VAR/x.env"]},
+            {"env_file": ["file:///etc/env"]},
+            {"env_file": [{"path": "/etc/guarden/env", "required": True}]},
+        ):
+            with self.subTest(body=body):
+                refused(self, lambda b=body: compose.refuse(b, "web", Path("compose.yaml"), "app"))
+        compose.refuse({"env_file": ["sub/.env"], "build": {
+            "context": "apps/web", "additional_contexts": ["ok=./inside"]}},
+            "web", Path("compose.yaml"), "app")
+
+    def test_only_the_edge_module_joins_the_edge_group(self):
+        def source(module, name):
+            origin = paths.MODULES / module / name / ".guarden" / "quadlet"
+            unit = unitsource.loads("[Container]\nImage=x\nGroupAdd=keep-groups\n",
+                                    origin / "web.container")
+            return render.Source(kind="quadlet", origin=origin, units={"web": unit}, mounts={})
+
+        edge = paths.MODULES / "gate-traefik" / "traefik-production"
+        render.refuse_directives(source("gate-traefik", "traefik-production"))
+        compose.refuse({"group_add": ["keep-groups"]}, "web", edge / "compose.yaml", "app")
+        refused(self, lambda: render.refuse_directives(source("homepage", "homepage-production")),
+                "GroupAdd")
+
+    def test_a_service_binds_its_own_volumes_and_config_alone(self):
+        doc = read_manifest(
+            "project: app\nunits: .guarden/quadlet/\nstate: [data]\nbulk: [cache]\n"
+            "config_files:\n  - source: templates/app.conf.j2\n    target: /etc/app/app.conf\n")
+        source = render.Source(kind="quadlet", origin=Path("quadlet"), units={}, mounts={})
+        tree = paths.SERVICES / "app-staging"
+
+        def check(host, context):
+            render.check_mount_paths([compose.Mount("bind", str(host), "/x")], source, context, doc)
+
+        for context in (make_context(), None):
+            for host in (tree / "state/data/data", tree / "bulk/cache", tree / "home/etc/app"):
+                with self.subTest(protects="its own", host=host, checked_only=context is None):
+                    check(host, context)
+            for host in (tree, tree / "home", tree / "state/data/data/sub", tree / "bulk/cache/sub",
+                         "/var/lib/postgresql/data"):
+                with self.subTest(protects="not its own", host=host, checked_only=context is None):
+                    refused(self, lambda h=host, c=context: check(h, c))
+        for host in (tree / "state/data", tree / "home/etc",
+                     paths.SERVICES / "other-staging/state/data/data"):
+            with self.subTest(protects="not its own", host=host):
+                refused(self, lambda h=host: check(h, make_context()))
+
+        config = tree / "home/etc/app"
+        source.mounts = {"web": [compose.Mount("bind", str(config), "/etc/app", "rw")]}
+        with self.subTest(protects="root's rendered config is read-only in the container"):
+            self.assertIn(f"{config}:/etc/app:ro",
+                          render._volume_lines(doc, source, "web", make_context()))
+
+    def test_a_config_file_replaces_nothing_that_runs_or_logs_in(self):
+        def target(where, source="templates/app.conf.j2"):
+            return read_manifest(f"project: app\nunits: .guarden/quadlet/\nconfig_files:\n"
+                                 f"  - source: {source}\n    target: {where}\n")
+
+        for where in ("/.config/systemd/user/web.service", "/.ssh/authorized_keys", "/.bashrc",
+                      "/.guarden/service.yml", "/etc/.guarden/x", "/compose.yaml",
+                      "/etc/compose.yml"):
+            with self.subTest(where=where):
+                refused(self, lambda w=where: target(w))
+        for where in ("/etc/app/app.conf", "/app/.env", "/srv/.well-known/x"):
+            self.assertEqual(target(where).config_files[0].target, where)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / ".config").mkdir()
+            (root / ".config" / "app.conf.j2").write_text("x")
+            doc = target("/etc/app/app.conf", ".config/app.conf.j2")
+            with self.subTest(protects="a source the copy into the home leaves out"):
+                refused(self, lambda: service._check_config_sources(root, doc, root),
+                        ".config/app.conf.j2")
+
+    def test_a_widget_file_is_read_inside_the_tree_alone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "web.toml").write_text("ok")
+            self.assertEqual(render._widget_file(root, "web.toml"), "ok")
+            for name in ("/etc/guarden/guarden.toml", "../../etc/guarden/guarden.toml"):
+                with self.subTest(name=name):
+                    refused(self, lambda n=name: render._widget_file(root, n), "outside the tree")
+
+    def test_only_a_multi_app_service_names_its_app(self):
+        def record(app):
+            return registry.Registry(
+                service="shop-api-staging", workload="shop-api", project="shop", app=app,
+                environment="staging", uid=1001, created="2026-09-30T09:00:00Z")
+
+        for app, label in (("apps/api", "shop-api-staging (app apps/api)"),
+                           ("", "shop-api-staging")):
+            with self.subTest(app=app):
+                document = record(app).to_document()
+                self.assertEqual(document.get("app"), app or None)
+                self.assertEqual(registry.Registry.from_document(document).app, app)
+                self.assertEqual(apps.label("shop-api-staging", app), label)
 
     def test_schema_imports_and_failclosed(self):
         def tree(files):

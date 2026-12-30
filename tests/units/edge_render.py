@@ -14,6 +14,7 @@ from guarden import (
     manifest,
     modules,
     overrides,
+    previews,
     publications,
     registry,
     roots,
@@ -102,6 +103,20 @@ class EdgeRenderTest(unittest.TestCase):
                 out, err = labels(requested, routes_)
                 self.assertEqual(out, wanted)
                 self.assertIn(word, err)
+
+    def test_two_branches_never_share_one_preview_path(self):
+        first, second = "feat/a-b", "feat-a/b"
+        pair = [route("api", ["tunnel"], ref=first), route("api", ["tunnel"], ref=second)]
+        there = SimpleNamespace(instances={"other": registry.Instance(
+            ref=first, escaped_ref="other", created="")})
+        asked = SimpleNamespace(name="shop-preview", ref=second, defaulted=False)
+        for refuses in (lambda: self.render(pair),
+                        lambda: previews.admit(asked, there, "2026-01-01T00:00:00Z")):
+            with self.assertRaises(errors.GuardenError) as caught:
+                refuses()
+            self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
+            for word in (first, second, "/feat-a-b"):
+                self.assertIn(word, caught.exception.message)
 
     def test_instance_and_forward_auth(self):
         with self.subTest(protects="instance strips ref slug prefix"):
