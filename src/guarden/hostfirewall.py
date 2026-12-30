@@ -598,4 +598,13 @@ def firewall_items(family: str | None = None) -> list[Item]:
                 and None,
             )
         )
+    if registry.names():
+        items.append(
+            Item(
+                "50-services.conf and services/*.conf are what this version renders "
+                "for the registered services",
+                firewall_mod.matches_registry,
+                firewall_mod.sync,
+            )
+        )
     return items

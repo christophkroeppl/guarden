@@ -815,7 +815,18 @@ def firewall(c):
         rc, out, err = c.vm.run(argv, timeout=300)
         c.check(f"firewall open refused rc={want} ({' '.join(argv[2:])})",
                 rc == want and needle in out + err, f"rc={rc} {ev(out, err)}")
-    R(c, ["weedr", "firewall", "open", SHOP, "wg-peer"], "open wg-peer shop", timeout=300)
+    unloadable = "/etc/guarden/firewall/40-s4.conf"
+    c.vm.run(["cp", "/dev/stdin", unloadable], input="no ferm rule;\n", timeout=30)
+    rules = cat(c, conf_path)
+    rc, out, err = c.vm.run(["weedr", "firewall", "open", SHOP, "wg-peer"], timeout=300)
+    c.check("rules that do not load are taken back",
+            rc == 1 and "did not load" in err and cat(c, conf_path) == rules,
+            f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["soil", "firewall", "--check"], timeout=300)
+    c.check("soil reports the rules that are not in force",
+            rc == 1 and "50-services.conf" in out + err, f"rc={rc} {ev(out, err)}")
+    R(c, ["rm", unloadable], "remove the file ferm cannot read", timeout=30)
+    R(c, ["soil", "firewall", "--apply"], "soil firewall --apply repairs the rules", timeout=300)
     R(c, ["weedr", "firewall", "open", TUN, "wg-peer2"], "open wg-peer2 tunapp", timeout=300)
     conf = cat(c, conf_path)
     lines = [ln for ln in conf.splitlines() if "51820" in ln and not ln.strip().startswith("#")]
@@ -840,6 +851,18 @@ def firewall(c):
     c.check("last close removes rule; deny still last jump line",
             not got and "51820" not in conf and "DROP" in last_jump,
             f"delivered={got} last={last_jump.strip()} conf_tail={ev(conf)}")
+    posture = ("sed -i 's/^origin_allowlist = .*/origin_allowlist = \"%s\"/' "
+               "/etc/guarden/guarden.toml")
+    R(c, "rm -f /etc/guarden/cloudflare-ips.conf; " + posture % "cloudflare",
+      "ask for the Cloudflare allowlist", timeout=30)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=600)
+    c.check("the allowlist comes into force without a list of addresses before",
+            rc == 0 and "ctorigdstport 443 jump DROP" in cat(c, conf_path),
+            f"rc={rc} {ev(out, err)}")
+    R(c, posture % "off", "take the allowlist back", timeout=30)
+    rc, out, err = c.vm.run(["soil", "firewall", "--apply"], timeout=600)
+    c.check("the allowlist taken back is out of force",
+            rc == 0 and "ctorigdstport 443" not in cat(c, conf_path), f"rc={rc} {ev(out, err)}")
 
 
 def isolation(c):
@@ -862,11 +885,11 @@ def isolation(c):
     rc, out, err = exec_sh(["-u", "0"], "wget -qO- http://example.com/ | head -c 200")
     c.check("uid 0 in container resolves (stub accept)",
             rc == 0 and "Example Domain" in out, f"rc={rc} {ev(out, err)}")
-    uid = c.vm.run(["id", "-u", SHOP], timeout=30)[1].strip()
-    conf = cat(c, "/etc/guarden/firewall/50-services.conf")
-    c.check("stub resolver accepts udp+tcp rendered for shop uid above deny",
-            f"uid-owner {uid}" in conf and "127.0.0.53" in conf and "proto udp" in conf
-            and "proto tcp" in conf, f"uid={uid}")
+    for user in ("root", "_apt", "ubuntu", SHOP):
+        rc, out, err = c.vm.run(["runuser", "-u", user, "--", "getent", "ahostsv4",
+                                 "example.com"], timeout=60)
+        c.check(f"{user} resolves a name on the host", rc == 0 and out.strip(),
+                f"rc={rc} {ev(out, err)}")
     rc2, out2, err2 = c.vm.run(["runuser", "-u", SHOP, "--", "cat",
                                 f"{HOME}{TUN}/state/data/data/marker"], timeout=30)
     rc3, out3, err3 = c.vm.run(["runuser", "-u", SHOP, "--", "cat",
