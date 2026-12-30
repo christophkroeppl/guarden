@@ -37,6 +37,7 @@ import tarfile
 import time
 import zipfile
 from collections.abc import Callable, Iterable
+from contextlib import suppress
 from pathlib import Path, PurePosixPath
 
 from guarden import (
@@ -178,8 +179,24 @@ UNITS = (
     "guarden-share-reconcile.timer",
 )
 
-SHARE_MODULE = "cloudflared"
+RECURRING_JOBS = (
+    "guarden-snapshot.timer",
+    "guarden-pin-sync.timer",
+    "guarden-snapper-cleanup.timer",
+    "guarden-share-reconcile.timer",
+)
 
+# What a boot starts and an item reads: the units, and every swap device.
+BOOT_UNITS = (
+    "systemd-tmpfiles-setup.service",
+    "systemd-logind.service",
+    "guarden-sysctl.service",
+    "guarden-firewall.service",
+    "guarden-creds.path",
+    "guarden-hosts.path",
+)
+BOOT_WAIT = 300
+BOOT_ANSWER = 10
 
 
 
@@ -604,7 +621,8 @@ def _install_packages(packages: Iterable[str], row: dict | None = None) -> None:
     """
     _ensure_index(row)
     for package in packages:
-        h.run_or_die(*packagelist.install_argv([package], row), limit=tool.LONG_LIMIT)
+        h.run_or_die(*packagelist.install_argv([package], row), limit=tool.LONG_LIMIT,
+                     locked=packagelist.locked(row))
 
 
 def _remove_packages(packages: Iterable[str], row: dict) -> None:
@@ -616,7 +634,8 @@ def _remove_packages(packages: Iterable[str], row: dict) -> None:
     """
     for package in packages:
         if _installed(package, row):
-            h.run_or_die(*packagelist.remove_argv([package], row), limit=tool.LONG_LIMIT)
+            h.run_or_die(*packagelist.remove_argv([package], row), limit=tool.LONG_LIMIT,
+                         locked=packagelist.locked(row))
 
 
 def prepare_for(phase: str, family: str | None = None) -> Callable[[], None] | None:
@@ -746,7 +765,7 @@ def _ensure_index(row: dict | None) -> None:
             f"mirror has moved past",
             errors.REJECTED_INPUT,
         )
-    result = h.run(*argv, limit=tool.LONG_LIMIT)
+    result = h.run(*argv, limit=tool.LONG_LIMIT, locked=packagelist.locked(row))
     if result.ok:
         _INDEX_REFRESHED = True
         return
@@ -3016,33 +3035,44 @@ def units_items() -> list[Item]:
             lambda: h.run("systemctl", "enable", "guarden-pins.path"),
         )
     )
-    items.append(
+    items += [
         Item(
-            "the recurring jobs are enabled, so a converged host keeps its ladder",
-            lambda: h.run("systemctl", "is-enabled", "guarden-snapshot.timer").line == "enabled",
-            lambda: [
-                h.run_or_die("systemctl", "enable", "--now", timer)
-                for timer in ("guarden-snapshot.timer", "guarden-pin-sync.timer",
-                              "guarden-snapper-cleanup.timer")
-            ],
+            f"the recurring job {timer} is enabled",
+            lambda timer=timer: h.run("systemctl", "is-enabled", timer).line == "enabled",
+            lambda timer=timer: h.run_or_die("systemctl", "enable", "--now", timer),
         )
-    )
-    if SHARE_MODULE in _enabled_modules():
-        items.append(
-            Item(
-                "the share reconciler is enabled, or an expiry waits for a reboot",
-                lambda: h.run(
-                    "systemctl", "is-enabled", "guarden-share-reconcile.timer"
-                ).line == "enabled",
-                _enable_share_reconciler,
-            )
-        )
+        for timer in RECURRING_JOBS
+    ]
     return items
 
 
-def _enable_share_reconciler() -> None:
-    h.run_or_die("systemctl", "enable", "--now", "guarden-share-reconcile.timer")
+def wait_for_boot() -> None:
+    """Wait while the system manager is still starting something an item reads.
 
+    A unit that failed or that nothing starts has no job, so its item reports it at once.
+    """
+    deadline = time.monotonic() + BOOT_WAIT
+    while starting := _still_starting():
+        if time.monotonic() > deadline:
+            h.warn(f"not started after {BOOT_WAIT} s of waiting: {', '.join(starting)}")
+            return
+        time.sleep(1)
+
+
+def _still_starting() -> list[str]:
+    managers = []
+    for user in PROGRAM_USERS:
+        with suppress(KeyError):
+            managers.append(f"user@{pwd.getpwnam(user).pw_uid}.service")
+    try:
+        listed = h.run("systemctl", "list-jobs", "--no-legend", "--plain", limit=BOOT_ANSWER)
+    except errors.GuardenError:
+        return ["the system manager"]
+    if not listed.ok:
+        return ["the system manager"]
+    jobs = [job.split() for job in listed.out.splitlines()]
+    return [job[1] for job in jobs if job[2:3] in (["start"], ["restart"])
+            and (job[1] in BOOT_UNITS or job[1] in managers or job[1].endswith(".swap"))]
 
 
 PHASES = ("packages", "storage", "sysctl", "install", "firewall", "units")

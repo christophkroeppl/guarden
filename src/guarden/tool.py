@@ -184,6 +184,17 @@ def run(argv: list[str] | tuple[str, ...], stdin: str | None = None,
     return result
 
 
+def began(pid: int) -> int | None:
+    """When the process `pid` began, in clock ticks since boot, or None when none runs.
+    A pid is given out again; the pid and this name one process."""
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8", errors="replace")
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    state, *fields = stat.rpartition(")")[2].split()
+    return None if state == "Z" else int(fields[18])
+
+
 def check(argv: list[str] | tuple[str, ...]) -> bool:
     """Run a tool and report whether it worked, for the feature-probe paths.
 

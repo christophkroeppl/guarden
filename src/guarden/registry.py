@@ -131,6 +131,7 @@ class Instance:
     publication: dict[str, int] = field(default_factory=dict)
     seed: dict[str, Seed] = field(default_factory=dict)
     source_hash: str | None = None
+    ingest: str | None = None
     swap: dict[str, str] = field(default_factory=dict)
 
     def to_document(self) -> dict[str, Any]:
@@ -141,6 +142,8 @@ class Instance:
             document["seed"] = {name: seed.to_document() for name, seed in self.seed.items()}
         if self.source_hash:
             document["source_hash"] = self.source_hash
+        if self.ingest:
+            document["ingest"] = self.ingest
         if self.swap:
             document["swap"] = dict(self.swap)
         return document
@@ -164,6 +167,7 @@ class Instance:
             publication=dict(publication),
             seed=_seeds(document.get("seed")),
             source_hash=document.get("source_hash"),
+            ingest=document.get("ingest"),
             swap=_swap(document),
         )
 
@@ -375,6 +379,7 @@ class Registry:
     grouping: str = manifest_mod.GROUPING_DEFAULT
     deployed_sha: str | None = None
     source_hash: str | None = None
+    ingest: str | None = None
     publication: dict[str, int] = field(default_factory=dict)
     edges: dict[str, dict] = field(default_factory=dict)
     urls: dict[str, dict] = field(default_factory=dict)
@@ -400,6 +405,11 @@ class Registry:
         and its volumes may be of two different times."""
         holder = self.instances.get(escaped_ref) if escaped_ref else self
         return bool(holder and holder.swap)
+
+    def deployment(self, escaped_ref: str | None) -> Registry | Instance | None:
+        """What an ingest of this ref records about itself: `ingest` names the last one
+        that began, and `source_hash` the tree of the last one that finished."""
+        return self.instances.get(escaped_ref) if escaped_ref else self
 
     def volume_list(self) -> list[Volume]:
         """`state` before `bulk`, then by name: a fixed order, so a regenerated
@@ -455,6 +465,8 @@ class Registry:
             document["deployed_sha"] = self.deployed_sha
         if self.source_hash:
             document["source_hash"] = self.source_hash
+        if self.ingest:
+            document["ingest"] = self.ingest
         if self.owner_uid is not None:
             document["owner_uid"] = self.owner_uid
         if self.owner_gid is not None:
@@ -560,6 +572,7 @@ class Registry:
             app=_app_of_document(document),
             deployed_sha=document.get("deployed_sha"),
             source_hash=document.get("source_hash"),
+            ingest=document.get("ingest"),
             owner_uid=_owner_id(document, "owner_uid"),
             owner_gid=_owner_id(document, "owner_gid"),
             owner_image=document.get("owner_image"),

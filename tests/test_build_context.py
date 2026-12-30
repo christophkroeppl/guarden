@@ -53,7 +53,7 @@ class BuildContextTest(unittest.TestCase):
             with self.assertRaises(servicetree.Refused):
                 self.build()
         self.assertEqual(os.listdir(self.outside / "app"), ["Containerfile"])
-        self.podman.assert_not_called()
+        self.assertFalse([call for call in self.podman.call_args_list if "build" in call.args[0]])
 
     def test_an_ordinary_context_is_built(self) -> None:
         with mock.patch.object(servicetree, "_give"):

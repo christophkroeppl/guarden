@@ -174,7 +174,7 @@ assert_stdout_has "$svc-web"
 stage_life cccc999 0
 printf '%s\n' '{% if %}' >/var/lib/guarden/staging/life/cccc999/templates/app.conf.j2
 run weedr service ingest $svc --from poke life@cccc999
-assert_exit 1
+assert_exit 2
 assert_stderr_has "is not a template"
 assert_file_exists "/var/lib/guarden/registry/$svc.toml"
 assert_file_lacks "/var/lib/guarden/registry/$svc.toml" "source_hash"
