@@ -266,7 +266,7 @@ def _build_declared(
         _drop_leftover_tags(service, deploying)
     except (errors.GuardenError, OSError) as exc:
         sys.stderr.write(errors.warn(
-            f"{service}: old image names stay: {errors.oneline(str(exc))}") + "\n")
+            f"old image names stay: {errors.oneline(str(exc))}") + "\n")
     servicetree.remove(scratch)
     try:
         servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
