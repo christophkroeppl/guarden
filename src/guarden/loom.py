@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tomllib
 from pathlib import Path
 
 from guarden import cli, errors, names, registry
@@ -62,6 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar=cli.NAME_REF,
         help="the escaped ref, on an instance track",
     )
+    render.add_argument(
+        "--record-from-stdin",
+        action="store_true",
+        help="read the service's registry record from standard input, not from the registry",
+    )
 
     top["check"]["parser"].add_argument(
         "source_dir", metavar="SOURCE-DIR", help="the repository root holding the manifest"
@@ -80,13 +86,16 @@ def do_render(args: argparse.Namespace) -> int:
     source = Path(args.source_dir)
     out = Path(args.out)
     names.validate(args.service)
-    record = registry.load(args.service)
+    if args.record_from_stdin:
+        record = registry.Registry.from_document(tomllib.loads(sys.stdin.read()))
+    else:
+        record = registry.load(args.service)
     domain = config_mod.load().domain
     document = render_mod.load_manifest(
         source, record.environment if record is not None else None, domain=domain
     )
     unit_source = render_mod.resolve_unit_source(source, document)
-    context = render_mod.resolve_context(args.service, args.instance)
+    context = render_mod.resolve_context(args.service, args.instance, record)
     plan = render_mod.build(source, document, unit_source, context)
     render_mod.write(plan, out)
     _report(plan)

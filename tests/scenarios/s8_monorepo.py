@@ -367,37 +367,10 @@ def edge_address(c, svc, container):
     return out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"
 
 
-def starts(c, name, target, act):
-    since = c.vm.run(["date", "+%s"], timeout=30)[1].strip()
-    rc, out, err = act()[:3]
-    uid = c.vm.run(["id", "-u", target.split("/")[0]], timeout=30)[1].strip()
-    raced = rc != 0 and "no secret with name or id" in c.vm.run(
-        ["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}", f"_UID={uid}"],
-        timeout=120)[1]
-    c.check(name, rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#70: a start that plants a new URL wakes guarden-creds.path, which removes "
-                   "and creates each podman secret again while the containers are being created"
-            if raced else None)
-    if raced:
-        R(c, ["weedr", "service", "start", target], f"start {target} again", timeout=600)
-
-
 def rename_engine(c, files, engine):
-    rc, out, err, sha = poke_key(c, PG_KEY, "main", files)
+    rc, out, err, _ = poke_key(c, PG_KEY, "main", files)
     c.check(f"poke that publishes the new container {engine} of an installed service rc=0",
-            rc == 0, f"rc={rc} {ev(out, err)}",
-            defect="#71: a poke renders before the ingest allocates, so a container that is new "
-                   "in `ports:` has no publication yet and the poke of an installed service is "
-                   "refused" if "allocates no publication" in out + err else None)
-    if rc != 0:
-        staged = f"/var/lib/guarden/staging/postgres/{sha}"
-        c.vm.run(["mkdir", "-p", staged], timeout=30)
-        rc, out, err = c.vm.run(["tar", "-xf", "-", "-C", staged], input=tree(files), timeout=60)
-        c.must(rc == 0, f"stage the renamed provider rc={rc}: {ev(out, err)}")
-        for verb, more in (("stop", []), ("ingest", ["--from", "poke", f"postgres@{sha}"]),
-                           ("start", [])):
-            R(c, ["weedr", "service", verb, "postgres-staging", *more],
-              f"{verb} provider by hand", timeout=600)
+            rc == 0, f"rc={rc} {ev(out, err)}")
     c.must(pg_ready(c, "postgres-staging", engine), f"provider engine {engine} never ready")
 
 
@@ -405,8 +378,9 @@ def provider_moves(c):
     first = pubs(c, "postgres-staging")["db"]
     preview, container = "shop-preview/feature/x", preview_container("feature/x")
     R(c, ["weedr", "service", "stop", "postgres-staging"], "stop provider", timeout=300)
-    starts(c, "preview with a slash in its ref deploys while its provider is down", preview,
-           lambda: poke_key(c, "poke_key", "feature/x", preview_tree("postgres-staging")))
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-staging"))
+    c.check("preview with a slash in its ref deploys while its provider is down", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     seen = c.wait_for(lambda: edge_address(c, "shop-preview", container)
                       == f"postgres-staging:{first}", timeout=60)
     c.check("preview container reads the edge's environment file", seen,
@@ -419,12 +393,13 @@ def provider_moves(c):
                      "SELECT count(*) FROM pg_roles WHERE rolname = 'shop-preview'", "pg")
     c.check("no role for the preview before its next start", roles == "0", roles)
 
-    starts(c, "poke of an unchanged tree after the move rc=0", "shop-staging",
-           lambda: poke_key(c, "poke_key", "main", shop_tree("v2s8")))
+    rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v2s8"))
+    c.check("poke of an unchanged tree after the move rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, ROTATED, engine="pg"))
     c.check("poke of an unchanged tree follows the moved provider", ok, seen)
-    starts(c, "restart preview after the move", preview,
-           lambda: R(c, ["weedr", "service", "restart", preview], timeout=300))
+    R(c, ["weedr", "service", "restart", preview],
+      "restart preview after the move", timeout=300)
     pw = decrypt_cred(c, "shop-preview", "DB_PASSWORD")
     ok, seen = dials(c, "shop-preview", container, edge_url(c, pw, "shop-preview", engine="pg"))
     c.check("restart alone makes the preview's role and follows the moved provider", ok, seen)
@@ -433,8 +408,8 @@ def provider_moves(c):
     rename_engine(c, pg_tree(), "db")
     third = pubs(c, "postgres-staging")["db"]
     c.must(third != second, f"the publication did not move from {second}")
-    starts(c, "restart after the return", "shop-staging",
-           lambda: R(c, ["weedr", "service", "restart", "shop-staging"], timeout=600))
+    R(c, ["weedr", "service", "restart", "shop-staging"],
+      "restart after the return", timeout=600)
     ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, ROTATED))
     address = edge_address(c, "shop-staging", "shop-staging-api")
     c.check("restart alone follows the provider back, URL and DB_PORT",
@@ -463,8 +438,9 @@ def credential_in_no_file(c):
 def password_restored(c, blob):
     rc, out, err = c.vm.run(["mv", HELD_BLOB, blob], timeout=30)
     c.must(rc == 0, f"put the minted password blob back rc={rc}: {ev(out, err)}")
-    starts(c, "poke of an unchanged tree after the blob came back rc=0", "shop-staging",
-           lambda: poke_key(c, "poke_key", "main", shop_tree("v2s8")))
+    rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v2s8"))
+    c.check("poke of an unchanged tree after the blob came back rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, S["mint_db_pw"]))
     c.check("poke of an unchanged tree follows a password blob put back by hand", ok, seen)
 
@@ -483,8 +459,9 @@ def previews_share_url(c):
             and decrypt_cred(c, "shop-preview", "DB_URL") == url,
             ev(made, reg(c, "shop-preview")))
 
-    starts(c, "second preview with the same provider rc=0", "shop-preview/feature/y",
-           lambda: poke_key(c, "poke_key", "feature/y", preview_tree("postgres-staging")))
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree("postgres-staging"))
+    c.check("second preview with the same provider rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     pw = decrypt_cred(c, "shop-preview", "DB_PASSWORD")
     ok, seen = dials(c, "shop-preview", preview_container("feature/y"),
                      edge_url(c, pw, "shop-preview"))
@@ -494,8 +471,9 @@ def previews_share_url(c):
     c.check("shared URL outlives one of its previews",
             decrypt_cred(c, "shop-preview", "DB_URL") == edge_url(c, pw, "shop-preview"))
 
-    starts(c, "only preview left deploys with another provider rc=0", "shop-preview/feature/x",
-           lambda: poke_key(c, "poke_key", "feature/x", preview_tree("postgres-production")))
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-production"))
+    c.check("only preview left deploys with another provider rc=0", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     ok, seen = dials(c, "shop-preview", preview_container("feature/x"),
                      edge_url(c, pw, "shop-preview", "postgres-production"))
     c.check("only preview left may change its provider", ok, seen)
