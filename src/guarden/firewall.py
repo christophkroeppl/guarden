@@ -1019,7 +1019,11 @@ def matches_registry() -> bool:
     """Whether the installed files are what `sync` would write. An upgrade changes the
     render, and nothing else on a quiet host asks for one."""
     with conf.lock("firewall"):
-        return _wanted(config_mod.load()) == _installed_files()
+        try:
+            return _wanted(config_mod.load()) == _installed_files()
+        except errors.GuardenError as failure:
+            warn(f"the firewall rules cannot be rendered: {failure}")
+            return False
 
 
 def install(config) -> str:
