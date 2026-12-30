@@ -700,7 +700,9 @@ def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
         held = record.deployment(ref) if record is not None else None
         if held is None or held.ingest != ingest:
             return []
-        if edges.release(record, ref or "", manifest, config):
+        edges_gone = edges.release(record, ref or "", manifest, config)
+        routes_gone = record.release_routes(ref or "", [route.host for route in manifest.routes])
+        if edges_gone or routes_gone:
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
         return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
@@ -992,12 +994,12 @@ def _allocate(resolved, record, manifest, config, source: Source,
     record.publication = publications.allocate(
         wanted, record.publication, taken, config.publication_range, record.service,
     )
+    record.hold_routes(resolved.escaped_ref or "", destinations)
     claim_route_hosts(
         record, resolved.track, destinations,
         holders=publications.host_holders(records, config),
         config=config,
     )
-    record.route_destinations = dict(destinations)
 
     if resolved.escaped_ref:
         instance = record.instances.get(resolved.escaped_ref)
@@ -1124,7 +1126,7 @@ def claim_route_hosts(
     record, track, destinations: dict[str, str], holders: dict[str, str] | None = None,
     *, config,
 ) -> None:
-    """Allocate every route host the record's routes imply, in place.
+    """Allocate the route host of every label in `destinations`, in place.
 
     **One writer for the name.** The record is the authority (spec 3.4): it is
     what `roots` renders, what `weedr share issue` grants, what `weedr service
@@ -1132,18 +1134,16 @@ def claim_route_hosts(
     be a second answer, and a grant could name a hostname the tunnel does not
     serve.
 
-    The table is REPLACED rather than merged, because `destinations` is keyed to
-    the manifest's routes: a base host the manifest dropped stops being claimed
-    and stops being carried, so the record, the expose verbs and the drift item
-    compute over one host set rather than an accumulating one (tickets
-    293/294).
+    What the record holds beside them stays: another preview may serve it, and the
+    version that is running uses it until the new one is installed. The ref that no
+    longer declares a host gives it back then (`_withdraw`).
 
     `weedr expose set` calls this too, so a destination change and any host
     recalculation stay in one act.
     """
     if holders is None:
         holders = publications.host_holders(_others(record.service), config)
-    record.route_hosts = {
+    record.route_hosts |= {
         label: publications.claim_host(
             label,
             track.host_prefix,
@@ -1152,6 +1152,7 @@ def claim_route_hosts(
         )
         for label in destinations
     }
+    record.route_destinations |= destinations
 
 
 def _project_from(source: Source) -> str:
@@ -1281,7 +1282,7 @@ def _converged(
         return False
     if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
         return False
-    if hosts is not None and dict(record.route_hosts) != hosts:
+    if hosts is not None and record.hosts_of(resolved.escaped_ref or "") != hosts:
         return False
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))

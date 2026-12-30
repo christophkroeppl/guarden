@@ -3145,16 +3145,14 @@ def _write_exposure(config, record, track, value: str | None) -> str:
 def _save_exposure(config, record, track, value: str | None) -> None:
     record.exposure = value
     granted = overrides.load(record.service)
-    record.route_destinations = exposure.destinations(
+    destinations = exposure.destinations(
         record,
         track,
         config.modules,
         set(granted.expose_tunnel) if granted else set(),
         list(record.route_hosts),
     )
-    service.claim_route_hosts(
-        record, track, record.route_destinations, config=config
-    )
+    service.claim_route_hosts(record, track, destinations, config=config)
     tcp_labels = _tcp_route_labels(record)
     for label, destination in record.route_destinations.items():
         if label in tcp_labels:

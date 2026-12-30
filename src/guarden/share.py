@@ -220,9 +220,10 @@ def new_id() -> str:
     return secrets.token_hex(8)
 
 
-def destinations(record) -> list[tuple[str, str]]:
-    """`(label, destination)` per route the service declares, in manifest order."""
-    return [(label, record.route_destinations.get(label, "")) for label in record.route_hosts]
+def destinations(record, ref: str | None = None) -> list[tuple[str, str]]:
+    """`(label, destination)` per route the service, or one instance of it, declares."""
+    hosts = record.hosts_of(ref) if ref else record.route_hosts
+    return [(label, record.route_destinations.get(label, "")) for label in hosts]
 
 
 def route_hosts(record) -> list[str]:
@@ -273,7 +274,7 @@ def issue(service_argument: str, email: str, until: str, config, now: int) -> Is
             f"{resolved.name} has no registry entry, so it has no route to share",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    declared = destinations(record)
+    declared = destinations(record, resolved.escaped_ref)
     if not declared:
         raise errors.GuardenError(
             f"{resolved.name} declares no route, and a grant is a grant to reach a route; "

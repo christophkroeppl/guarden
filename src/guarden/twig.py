@@ -190,14 +190,15 @@ def _addresses(record) -> list[str]:
     if not instances:
         return hosts
     addresses: set[str] = set()
-    for instance in instances.values():
+    for key, instance in instances.items():
+        hosts = record.hosts_of(key).values()
         try:
             slug = names.path_slug(instance.ref)
         except errors.GuardenError:
             addresses.update(hosts)
             continue
         addresses.update(f"{host}/{slug}" for host in hosts)
-    return sorted(addresses) or hosts
+    return sorted(addresses)
 
 
 def projects() -> list[dict]:

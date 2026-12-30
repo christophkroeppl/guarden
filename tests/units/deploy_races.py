@@ -11,7 +11,19 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, furrow, names, paths, registry, service, units
+from guarden import (
+    errors,
+    furrow,
+    manifest,
+    names,
+    paths,
+    publications,
+    registry,
+    service,
+    share,
+    twig,
+    units,
+)
 
 NAME = "shop-preview"
 
@@ -62,6 +74,71 @@ class HashTest(Host):
 
     def test_a_record_from_before_the_field_loads_and_a_module_records_its_hash(self) -> None:
         self.assertEqual(self.finish(record(source_hash="old"), None), "tree")
+
+
+class RouteClaimTest(Host):
+    """The refs of a service share its record, and each keeps the route hosts it declares."""
+
+    TRACK = SimpleNamespace(name="preview", kind="instance", host_prefix="preview.")
+    CONFIG = SimpleNamespace(tunnel_domain="", publication_range=(20000, 20100),
+                             edge=SimpleNamespace(dashboard="off"))
+
+    def previews(self, **fields) -> registry.Registry:
+        return record(instances={
+            ref: registry.Instance(ref=ref, escaped_ref=ref, created="") for ref in ("one", "two")
+        }, **fields)
+
+    def ingest(self, ref: str, *hosts: str, fails: bool = False) -> registry.Registry:
+        document = manifest.Manifest(Path("s.yml"), "shop", None, routes=[
+            manifest.Route(container="web", port=80, auth=False, host=host) for host in hosts])
+        asked = SimpleNamespace(name=NAME, ref=ref, escaped_ref=ref, track=self.TRACK)
+        held = registry.load(NAME)
+        service._allocate(asked, held, document, self.CONFIG, service.Source(kind="poke"),
+                          dict.fromkeys(hosts, "tunnel"))
+        registry.save(held, (0, 0))
+        if not fails:
+            service._withdraw(asked, document, self.CONFIG, None)
+        return registry.load(NAME)
+
+    def test_a_renamed_host_leaves_the_other_previews_theirs(self) -> None:
+        registry.save(self.previews(), (0, 0))
+        for ref in ("one", "two"):
+            self.ingest(ref, "shop")
+        held = self.ingest("one", "next", fails=True)
+        self.assertEqual(held.hosts_of("one"), {"shop": "preview.shop", "next": "preview.next"})
+        held = self.ingest("one", "next")
+        self.assertEqual(held.hosts_of("one"), {"next": "preview.next"})
+        self.assertEqual(held.hosts_of("two"), {"shop": "preview.shop"})
+        self.assertEqual(held.route_destinations, {"shop": "tunnel", "next": "tunnel"})
+        self.assertEqual(twig._addresses(held), ["preview.next/one", "preview.shop/two"])
+        self.assertEqual(share.destinations(held, "one"), [("next", "tunnel")])
+
+    def test_a_host_is_free_once_no_preview_holds_it(self) -> None:
+        registry.save(self.previews(), (0, 0))
+        self.ingest("one", "shop")
+        self.ingest("two", "shop", "next")
+        held = registry.load(NAME)
+        self.assertTrue(held.release_routes("two"))
+        self.assertEqual(held.route_hosts, {"shop": "preview.shop"})
+        self.assertTrue(held.release_routes("one"))
+        self.assertFalse(held.release_routes("one"))
+        self.assertEqual(
+            (held.route_hosts, held.route_destinations, held.route_refs), ({}, {}, {}))
+        self.assertEqual(publications.host_holders([held], self.CONFIG), {})
+
+    def test_a_record_of_an_older_version_is_every_previews_until_each_deploys(self) -> None:
+        old = {"route_hosts": {"shop": "preview.shop"}, "route_destinations": {"shop": "tunnel"}}
+        registry.save(self.previews(**old), (0, 0))
+        self.assertNotIn("route_refs", registry.load(NAME).to_document())
+        for ref in ("one", "two"):
+            self.assertEqual(registry.load(NAME).hosts_of(ref), old["route_hosts"])
+        self.assertEqual(self.ingest("one", "next").hosts_of("two"), old["route_hosts"])
+        held = self.ingest("two", "next")
+        self.assertEqual(held.route_hosts, {"next": "preview.next"})
+        slot = record(**old)
+        self.assertEqual(slot.hosts_of(""), old["route_hosts"])
+        slot.release_routes("", ["next"])
+        self.assertEqual(slot.route_hosts, {})
 
 
 class PinTest(Host):

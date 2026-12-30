@@ -76,10 +76,10 @@ def wait_inst(c, ref, needles, timeout=180):
     return c.wait_for(probe, timeout=timeout) or inst_body(c, ref)
 
 
-def routed(files):
+def routed(files, host="shop.example.com"):
     files = dict(files)
     files[".guarden/service.yml"] += ("routes:\n  - container: web\n    port: 8080\n"
-                                      "    host: shop.example.com\n")
+                                      f"    host: {host}\n")
     return files
 
 
@@ -173,10 +173,9 @@ def preview_x(c):
 
     seen_edge = {}
 
-    def edge(path, auth=False):
+    def edge(path, auth=False, host="preview.shop.example.com"):
         argv = ["curl", "-sk", "-o", "-", "-w", "\n%{http_code}", "-m", "12",
-                "--resolve", f"preview.shop.example.com:443:{c.vm.addr}",
-                f"https://preview.shop.example.com{path}"]
+                "--resolve", f"{host}:443:{c.vm.addr}", f"https://{host}{path}"]
         if auth:
             argv.insert(2, f"shop-preview:{pw}")
             argv.insert(2, "-u")
@@ -231,9 +230,29 @@ def preview_x(c):
       "roots sync after the refused ref", timeout=300)
     c.check("the other previews keep answering", bool(vx_via_edge()) and dot_via_edge(),
             f"last={seen_edge}")
+    rc, out, err, _ = next_sha(c, "dot.x", routed(
+        echo_tree("shop-preview", "vnext", config=False), host="next.example.com"))
+    c.check("preview dot.x with a renamed route host: poke rc", rc == 0, ev(out, err))
+
+    def renamed_via_edge():
+        code, body, _rc = edge("/dot.x/", auth=True, host="preview.next.example.com")
+        return code == "200" and "version=vnext" in body
+
+    c.check("the renamed preview answers on its new host",
+            bool(c.wait_for(renamed_via_edge, timeout=120)), f"last={seen_edge}")
+    R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
+      "roots sync after the rename", timeout=300)
+    c.check("the preview that kept its host still answers after roots sync",
+            bool(c.wait_for(vx_via_edge, timeout=30)),
+            f"last={seen_edge} {ev(cat(c, '/var/lib/guarden/edge/dynamic/shop-preview.yml'))}")
+    code, body, _rc = edge("/dot.x/", auth=True)
+    c.check("the renamed preview is gone from its old host", code == "404",
+            f"code={code} {ev(body)}")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop dot.x"), timeout=300)
-    c.check("drop dot.x", rc == 0 and inst_refs(c) == [ref],
-            f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
+    c.check("drop dot.x takes its own route host along and no other",
+            rc == 0 and inst_refs(c) == [ref] and "next.example.com" not in reg(c, "shop-preview")
+            and bool(vx_via_edge()),
+            f"rc={rc} refs={inst_refs(c)} last={seen_edge} {ev(out, err, reg(c, 'shop-preview'))}")
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/twig", "sync"],
       "twig sync for dashboard links", timeout=300)
     links = cat(c, "/var/lib/guarden/shared/dashboard/links.yml")
