@@ -379,7 +379,7 @@ def _installable(consumer: str, edge, environment: str, config: config_mod.Confi
     publication the consumer dials — or the refusal that says why it cannot.
 
     One answer for the two callers that need it: `check` asks before anything is
-    created and discards it, `install` asks again because the answer is what the
+    created and discards it, `record` asks again because the answer is what the
     edge's record has to carry. They are the same question, and a second copy of it
     would be a second answer about which port an edge dials. The provider's own
     manifest is readable here and nowhere else: its tree is `0700` to the provider
@@ -451,25 +451,39 @@ def check_claims(record: registry.Registry, document: manifest_mod.Manifest,
 
 def install(entry: registry.Registry, document: manifest_mod.Manifest,
             config: config_mod.Config, ref: str = "") -> list[str]:
-    """Every `needs:` entry: the publication it dials, its registry record and its
-    credential. Mutates `entry.edges` in memory; returns the warnings.
+    """Every `needs:` entry: its registry record and its credential. Returns the warnings.
 
     A `url:` is only claimed here. The caller saves the record before it composes
     one and after it releases one, so a run that dies leaves a claim without a
     credential, which the next ingest or removal completes, and never the reverse.
 
+    The warning is `_credential`'s: a provider whose container is not running gets a
+    credential planted and its role deferred.
+    """
+    record(entry, document, config, ref)
+    warnings: list[str] = []
+    for edge in document.needs:
+        provider = container = None
+        if not edge.tunnelled:
+            _, provider, container, _ = _installable(
+                entry.service, edge, entry.environment, config, entry.project)
+        warnings += _credential(entry, edge, provider, container)
+    return warnings
+
+
+def record(entry: registry.Registry, document: manifest_mod.Manifest,
+           config: config_mod.Config, ref: str = "") -> None:
+    """The publication each `needs:` entry dials and the URLs this ref claims, in memory
+    alone: `ingest --check` renders with them and saves nothing.
+
     `check` has already refused every edge that cannot be installed, and this asks
     the same question again because its answer is what the record carries: the
     provider's own allocation, which its registry entry holds and no manifest does.
-    The warning that survives is `_credential`'s — a provider whose container is not
-    running gets a credential planted and its role deferred.
     """
-    warnings: list[str] = []
     wanted: dict[str, dict[str, str]] = {}
     for edge in document.needs:
         if edge.tunnelled:
             name = _tunnelled(entry.service, edge, entry.environment, config)
-            warnings += _credential(entry, edge, None, None, None)
             entry.edges[edge_key(name, TUNNEL_PORT, edge.prefix)] = {
                 "port": TUNNEL_PORT,
                 "as": edge.prefix,
@@ -479,9 +493,8 @@ def install(entry: registry.Registry, document: manifest_mod.Manifest,
                 "hostname": edge.hostname,
             }
             continue
-        name, provider, container, publication = _installable(
+        name, _, _, publication = _installable(
             entry.service, edge, entry.environment, config, entry.project)
-        warnings += _credential(entry, edge, provider, container, publication)
         entry.edges[edge_key(name, edge.port, edge.prefix)] = {
             "port": edge.port,
             "as": edge.prefix,
@@ -494,7 +507,6 @@ def install(entry: registry.Registry, document: manifest_mod.Manifest,
     for key, claim in wanted.items():
         refs = entry.urls.get(key, {}).get("refs", [])
         entry.urls[key] = {**claim, "refs": sorted({*refs, ref})}
-    return warnings
 
 
 def release_urls(record: registry.Registry, ref: str, kept: Iterable[str] = ()) -> bool:
@@ -616,7 +628,7 @@ def _serving(provider: registry.Registry, port: int) -> str | None:
     return None
 
 
-def _credential(entry: registry.Registry, edge, provider, container, publication) -> list[str]:
+def _credential(entry: registry.Registry, edge, provider, container) -> list[str]:
     """One minted value per LOCAL edge; `auth: none` and a tunnel edge plant nothing.
 
     A `secret` edge is planted in both stores because the provider has to be able to

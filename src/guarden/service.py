@@ -506,7 +506,9 @@ def _create(
             converged = False
     if check:
         if not converged and existing is not None:
+            existing.project = project
             _allocate(resolved, existing, manifest, config, source, destinations)
+            edges.record(existing, manifest, config, resolved.escaped_ref or "")
             with conf.lock(f"render-{resolved.name}"), _render_source(
                 directory,
                 resolved.track.name,

@@ -51,6 +51,12 @@ class PurgeTest(unittest.TestCase):
             yield
             held.remove(name)
 
+        self.locks_at_the_deletion = []
+
+        def purge(*_args, **_options):
+            self.locks_at_the_deletion.append(list(held))
+            return [f"destroyed every volume of {NAME}"]
+
         records = list(held_records or [record_with("data")])
         at_prompt = []
 
@@ -72,8 +78,7 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(weedr.volumes, "refuse_planted"), \
              mock.patch.object(weedr.volumes, "replaced", return_value=[]), \
              mock.patch.object(
-                 weedr.service, "purge",
-                 return_value=[f"destroyed every volume of {NAME}"]) as deleted, \
+                 weedr.service, "purge", side_effect=purge) as deleted, \
              mock.patch.object(weedr.firewall, "install", return_value=[]), \
              mock.patch.object(weedr, "_sync_routes", return_value=""), \
              mock.patch.object(weedr, "_sync_dashboard"), \
@@ -111,6 +116,7 @@ class PurgeTest(unittest.TestCase):
         rc, error, deleted, at_prompt, out, _gate = self.run_purge(NAME)
         self.assertEqual((rc, error), (0, None))
         deleted.assert_called_once()
+        self.assertEqual(self.locks_at_the_deletion, [[f"record-{NAME}"]])
         self.assertEqual(at_prompt, [[]])
         self.assertIn("destroyed every volume", out)
 

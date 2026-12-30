@@ -289,6 +289,13 @@ class PlantTest(unittest.TestCase):
         self.assertEqual(self.stored, ["DB_URL"])
         self.assertNotIn(self.store["DB_PASSWORD"], repr(held.to_document()))
 
+    def test_a_check_records_the_edge_an_install_would_and_plants_nothing(self):
+        checked = record()
+        edges.record(checked, parse(entry()), SimpleNamespace())
+        self.assertEqual(self.store, {})
+        installed = self.install(record(), entry())
+        self.assertEqual((checked.edges, checked.urls), (installed.edges, installed.urls))
+
     def test_install_composes_from_an_operators_password(self):
         self.store["DB_PASSWORD"] = "p@ss/word"
         self.install(record(), entry())

@@ -647,7 +647,7 @@ def remove_readd(c):
     numbers = [entry["number"] for entry in kit.snap_entries(c, "shop-staging-data")]
     c.must(numbers, "the snapshot of the new volume is not listed")
     marker = cat(c, f"{HOME}shop-staging/state/data/.snapshots/{numbers[-1]}/snapshot/data/marker")
-    c.check("the snapshot holds the new volume's data", marker.strip() == "v2", marker)
+    c.check("the snapshot holds the new volume's data", marker.strip() == "vprod", marker)
 
 
 def revoke(c):

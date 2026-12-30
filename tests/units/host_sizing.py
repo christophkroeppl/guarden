@@ -1,11 +1,12 @@
 import io
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-from guarden import cfranges, errors, hostprep, swap, zram
+from guarden import cfranges, errors, hostprep, soil, swap, zram
 from guarden import config as config_mod
 from guarden import hosttool as h
 
@@ -95,6 +96,18 @@ class HostSizingTest(unittest.TestCase):
                         swap.provision_swapfile(target, 1, sub_dir, fstab)
                 self.assertIn("compression-disabled", str(caught.exception))
 
+            with self.subTest(protects="a step that failed is not followed by the next"):
+                asked = []
+
+                def refuse(*argv):
+                    asked.append(argv[0])
+                    return result("", int(argv[0] == "fallocate"))
+
+                with mock.patch.object(swap.h, "run", side_effect=refuse):
+                    with self.assertRaisesRegex(swap.SwapError, "fallocate"):
+                        swap.create_swapfile(target, 1)
+                self.assertNotIn("mkswap", asked)
+
     def test_zram_knob(self):
         with self.subTest(protects="absent zram installs nothing"):
             self.assertIsNone(zram.knob({}))
@@ -139,6 +152,59 @@ class HostSizingTest(unittest.TestCase):
                 result = h.Result(("snapper",), 0, listing, "")
                 with mock.patch.object(hostprep.h, "run", return_value=result):
                     self.assertEqual(hostprep._tmp_configuration(), wanted)
+
+    def test_the_cleanup_unit_waits_and_names_what_it_could_not_clean(self):
+        unit = hostprep._cleanup_unit()
+        self.assertIn("TimeoutStartSec=2h", unit)
+        line, = [one for one in unit.splitlines() if one.startswith("ExecStart=")]
+        script = line.removeprefix("ExecStart=/bin/sh -c '").removesuffix("'").replace("$$", "$")
+        self.assertIn("flock -w 900 -E 75 /run/guarden/locks/snapshots.lock", script)
+        with tempfile.TemporaryDirectory() as directory:
+            configs = Path(directory) / "configs"
+            configs.mkdir()
+            for name in ("one", "two"):
+                (configs / name).write_text("")
+            script = script.replace("/etc/snapper/configs", str(configs)).replace(
+                "/run/guarden/locks/snapshots.lock /usr/bin/snapper",
+                f"{directory}/lock /bin/false")
+            done = subprocess.run(["/bin/sh", "-c", script], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertEqual(sorted(done.stderr.splitlines()), sorted(
+            f"error: guarden-snapper-cleanup: {name} {algorithm}: "
+            "exited 1 (75: no lock within 900s)"
+            for name in ("one", "two") for algorithm in ("number", "timeline")))
+
+    def test_fstab_keeps_its_mode_and_its_other_lines(self):
+        with tempfile.TemporaryDirectory() as directory:
+            fstab, swapfile = Path(directory) / "fstab", Path("/swap/swapfile")
+            with mock.patch.object(h, "hostpath", lambda *parts: Path(directory, *parts)):
+                swap._persist_fstab(swapfile, fstab)
+                self.assertEqual(fstab.stat().st_mode & 0o777, 0o644)
+                fstab.write_text("/dev/sda1 / ext4 defaults 0 1")
+                fstab.chmod(0o640)
+                inode = fstab.stat().st_ino
+                swap._persist_fstab(swapfile, fstab)
+            self.assertEqual(fstab.stat().st_mode & 0o777, 0o640)
+            self.assertNotEqual(fstab.stat().st_ino, inode)
+            self.assertEqual(
+                fstab.read_text(),
+                "/dev/sda1 / ext4 defaults 0 1\n" + swap._fstab_line(swapfile))
+
+    def test_a_host_that_refuses_a_step_is_one_error_line(self):
+        def refuse():
+            raise swap.SwapError("refusing to overwrite")
+
+        def deny():
+            raise OSError(13, "Permission denied", "/staging/solo")
+
+        for converge, word in ((refuse, "refusing to overwrite"), (deny, "/staging/solo")):
+            with self.subTest(word=word), \
+                 mock.patch.object(hostprep, "prepare_for", return_value=None), \
+                 mock.patch.object(hostprep, "items_for",
+                                   return_value=[h.Item("step", lambda: False, converge)]), \
+                 redirect_stderr(io.StringIO()) as said:
+                self.assertEqual(soil._apply(["storage"]), soil.EXIT_NOT_CONVERGED)
+                self.assertRegex(said.getvalue(), rf"\Aerror: [^\n]*{word}[^\n]*\n\Z")
 
     def test_track_table(self):
         def load(body):

@@ -1312,7 +1312,7 @@ def edge_publications(
 
     **And a pin written after the install does not orphan the allocation.** The
     record's key names the provider **the mutator resolved when it wrote it**
-    (`edges.install` keys it by `resolve_name`), while this lookup resolves
+    (`edges.record` keys it by `resolve_name`), while this lookup resolves
     again — so `[edge_overrides]` moving the resolution leaves the only
     allocation the box has under the old name, and reading only today's key
     would answer "never installed" for an edge that was. `_recorded` reads the
