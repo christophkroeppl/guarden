@@ -17,14 +17,19 @@ from temphost import ME, NOW, TempHost, answer, instance, record
 from guarden import (
     conf,
     errors,
+    furrow,
+    gate,
     lineage,
     manifest,
+    modules,
     names,
     overrides,
     paths,
     projects,
     reconcile,
     registry,
+    render,
+    roots,
     secretschema,
     service,
     servicetree,
@@ -636,6 +641,55 @@ class UnitTest(TempHost):
              contextlib.redirect_stdout(io.StringIO()):
             units.install(source.directory(), name)
         self.assertEqual(overrides.load(name).mounts, ["/opt/keep", "/srv/new", "/srv/old"])
+
+
+class BrokenFileTest(TempHost):
+    """What cannot be read is named, and is never taken for a file that asks for nothing."""
+
+    def requests(self, unit: str | bytes) -> list[str]:
+        self.put(paths.unit_dir(SHOP) / "web.container", unit)
+        return gate.unit_requests(SHOP)
+
+    def test_a_unit_the_gate_cannot_read_is_no_unit_without_credentials(self) -> None:
+        self.assertEqual(gate.unit_requests(SHOP), [])
+        self.assertEqual(self.requests("[Container]\nSecret=TOKEN,type=mount\n"), ["TOKEN"])
+        for unit in ("Secret=TOKEN,type=mount\n", b"[Container]\nSecret=TOKEN\xff\n"):
+            with self.subTest(unit=unit), self.refused(errors.REJECTED_INPUT, "web.container"):
+                self.requests(unit)
+        linked = paths.unit_dir(SHOP) / "web.container"
+        linked.unlink()
+        linked.symlink_to(self.put(self.root / "shadow", "root:hash\n"))
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container") as caught:
+            gate.unit_requests(SHOP)
+        self.assertNotIn("hash", caught.message)
+        linked.unlink()
+        self.assertEqual(gate.unit_requests(SHOP), [])
+
+    def test_a_deploy_does_not_take_an_older_verdict_for_a_gate_that_failed(self) -> None:
+        self.answers = lambda _argv, _stdin: answer(code=1, stderr="error: web.container is a link")
+        slot = SimpleNamespace(name=SHOP)
+        registry.save(record(SHOP, gate={"state": "ready"}), ME)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            furrow._gate(slot)
+        registry.save(record(SHOP, gate={"state": "blocked", "reason": "TOKEN"}), ME)
+        self.assertEqual(furrow._gate(slot), ("blocked", "TOKEN"))
+
+    def test_a_broken_module_file_is_named_by_every_step_of_a_deploy_that_reads_it(self) -> None:
+        settings = self.config("gate-traefik")
+        self.put(modules.manifest_path("gate-traefik"), "name = \n")
+        for step in (lambda: render.is_edge(SHOP), weedr._render_edge_units,
+                     lambda: roots._entrypoints(settings)):
+            with self.refused(errors.HOST_NOT_AS_ASSUMED, "gate-traefik/module.toml"):
+                step()
+
+    def test_a_broken_manifest_is_named_before_the_deploy_is_queued(self) -> None:
+        tree = self.root / "tree"
+        self.put(tree / ".guarden/service.yml", "units: compose.yaml\nboguskey: 1\n")
+        with self.refused(errors.REJECTED_INPUT, "service.yml", "boguskey"):
+            furrow._wants_build(tree, "staging")
+        self.put(tree / ".guarden/service.staging.yml",
+                 "units: compose.yaml\nbuild:\n  - {container: web, image: \"localhost/web:1\"}\n")
+        self.assertTrue(furrow._wants_build(tree, "staging"))
 
 
 if __name__ == "__main__":

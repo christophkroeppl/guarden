@@ -1327,7 +1327,10 @@ class SmallRefusalsTest(unittest.TestCase):
             (quadlet / "web.container").write_text(
                 "[Container]\nImage=x\nBuildContext=.\n", encoding="utf-8"
             )
-            self.assertFalse(furrow._wants_build(root))
+            (root / ".guarden" / "service.yml").write_text(
+                "project: app\nunits: .guarden/quadlet/\n", encoding="utf-8"
+            )
+            self.assertFalse(furrow._wants_build(root, "staging"))
 
 
 class ConfigSourceExclusionTest(unittest.TestCase):

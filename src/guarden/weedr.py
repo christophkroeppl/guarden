@@ -662,17 +662,10 @@ def _checked(outcome: service.Outcome) -> int:
 
 def _render_edge_units() -> None:
     """Re-render every enabled edge module's units from the current registry."""
-    config = config_mod.load()
-    for module in config.modules:
-        try:
-            entry = modules.read(module).edge()
-        except errors.GuardenError:
-            continue
-        if entry is None:
-            continue
+    for module, entry in modules.edge_services(config_mod.load().modules):
         if registry.load(entry.name) is None:
             continue
-        units.report(units.install(modules.source_of(module, entry.name), entry.name))
+        units.report(units.install(modules.source_of(module.name, entry.name), entry.name))
         return
 
 
@@ -3011,15 +3004,11 @@ def _switches(module: modules.Module, config) -> None:
     if not module.switches:
         return
     wanted: dict[str, list[str]] = {}
-    for name in config.modules:
-        if name == module.name:
-            continue
-        try:
-            other = modules.read(name)
-        except errors.GuardenError:
+    for other in modules.enabled_modules(config.modules):
+        if other.name == module.name:
             continue
         for program in other.switches:
-            wanted.setdefault(program, []).append(name)
+            wanted.setdefault(program, []).append(other.name)
     for program in module.switches:
         holders = wanted.get(program, [])
         if holders:

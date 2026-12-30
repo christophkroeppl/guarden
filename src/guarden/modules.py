@@ -484,6 +484,15 @@ def enabled_modules(enabled) -> list[Module]:
     return modules
 
 
+def edge_services(enabled) -> list[tuple[Module, Service]]:
+    """The named modules that declare an edge, each with the service that is it."""
+    return [
+        (module, entry)
+        for module in enabled_modules(enabled)
+        if (entry := module.edge()) is not None
+    ]
+
+
 def module_ingress(enabled, records) -> list[tuple[int, str, int]]:
     """The named modules' declared ingress, each with the publication it lands on.
 

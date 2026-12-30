@@ -30,7 +30,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import conf, credentials, errors, paths, registry, secretschema, unitsource, users
+from guarden import (
+    conf,
+    credentials,
+    errors,
+    paths,
+    registry,
+    secretschema,
+    servicetree,
+    unitsource,
+    users,
+)
 from guarden import manifest as manifest_mod
 
 READY = "ready"
@@ -71,16 +81,19 @@ def unit_requests(service: str) -> list[str]:
     The units are read from the service's own quadlet directory, which is
     where the install put them and where the start reads them from, so the
     gate and the start are asking the same question of the same files.
+
+    A unit that cannot be read is an error that names it: which credentials it
+    asks for is unknown, and unknown is not none. A unit that another preview's
+    drop took away meanwhile asks for nothing.
     """
     wanted: list[str] = []
     directory = paths.unit_dir(service)
-    if not directory.is_dir():
-        return wanted
-    for path in sorted(directory.glob("*.container")):
-        try:
-            unit = unitsource.parse(path)
-        except errors.GuardenError:
+    for name in servicetree.names(directory):
+        path = directory / name
+        body = servicetree.read(path) if path.suffix == ".container" else None
+        if body is None:
             continue
+        unit = unitsource.decode(body, path)
         for value in unit.get("Container", "Secret"):
             key = value.split(",", 1)[0].strip()
             if not key:

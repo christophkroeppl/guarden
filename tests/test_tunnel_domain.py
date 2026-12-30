@@ -297,7 +297,9 @@ class DashboardReservationTest(unittest.TestCase):
         routes = [{"label": "app", "host": dashboard, "destination": "tunnel"}]
         with mock.patch.object(roots.config_mod, "load", return_value=config):
             with mock.patch.object(roots, "_entrypoints", return_value=["websecure"]):
-                with mock.patch.object(roots.modules_mod, "tcp_slots", return_value=()):
+                edge = SimpleNamespace(tunnel_entrypoint="", tunnel_tls_entrypoint="")
+                with mock.patch.multiple(roots.modules_mod, tcp_slots=lambda _config: (),
+                                         edge_services=lambda _enabled: [(None, edge)]):
                     with mock.patch.object(
                         roots, "slices", return_value={"app-production": routes}
                     ):
