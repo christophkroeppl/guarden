@@ -41,6 +41,7 @@ from guarden import (
     service,
     servicetree,
     share,
+    sourcetree,
     ssh,
     tcproute,
     units,
@@ -202,44 +203,41 @@ class ServiceTreeTest(TempHost):
         for name in ("compose.yaml", "app/.bashrc", ".docker/build"):
             self.put(self.home / name, "ours")
         self.assertEqual(
-            sorted(str(path.relative_to(self.home)) for path in service._tree_paths(self.home)
+            sorted(str(path.relative_to(self.home)) for path in sourcetree._tree_paths(self.home)
                    if path.is_file()), [".docker/build", "app/.bashrc", "compose.yaml"])
-        before = service._source_hash(self.home)
+        before = sourcetree.source_hash(self.home)
         self.put(self.home / "state/.snapshots/2/file", "newer")
-        self.assertEqual(service._source_hash(self.home), before)
+        self.assertEqual(sourcetree.source_hash(self.home), before)
         self.put(self.home / "compose.yaml", "changed")
-        self.assertNotEqual(service._source_hash(self.home), before)
+        self.assertNotEqual(sourcetree.source_hash(self.home), before)
 
     def test_a_build_never_sees_the_store_whatever_the_source_ignores(self) -> None:
         self.put(self.home / ".dockerignore", "secret.txt\n")
         self.put(self.home / ".containerignore", "!.local\n")
         for _ in range(2):
-            service.write_build_exclusions(self.home, ME)
+            sourcetree.write_build_exclusions(self.home, ME)
             for name in (".dockerignore", ".containerignore"):
                 lines = (self.home / name).read_text().splitlines()
                 self.assertEqual(sorted(lines[:2]), ["!.local", "secret.txt"])
-                self.assertEqual(lines[2:], [service.BUILD_MARKER, *service.BUILD_EXCLUSIONS])
-        self.assertTrue([one for one in service.BUILD_EXCLUSIONS if ".local/share" in one])
+                self.assertEqual(lines[2:], [sourcetree.BUILD_MARKER, *sourcetree.BUILD_EXCLUSIONS])
+        self.assertTrue([one for one in sourcetree.BUILD_EXCLUSIONS if ".local/share" in one])
 
     def test_a_deploy_takes_the_ignore_file_a_build_wrote(self) -> None:
         def deploy(**files: str) -> None:
             tree = self.root / "tree"
-            for name in service.BUILD_IGNORE_NAMES:
+            for name in sourcetree.BUILD_IGNORE_NAMES:
                 (tree / name).unlink(missing_ok=True)
             for name, content in {"Containerfile": "FROM scratch\n", **files}.items():
                 self.put(tree / name, content)
-            copied = servicetree.files(tree)
-            service._drop_stale_source(SHOP, "", copied)
-            service._copy_source(tree, SHOP, ME)
-            registry.save_source(SHOP, copied)
+            sourcetree.copy_into_home(tree, SHOP, ME)
 
         def build() -> set[str]:
-            service.write_build_exclusions(self.home, ME)
-            return {line for name in service.BUILD_IGNORE_NAMES
+            sourcetree.write_build_exclusions(self.home, ME)
+            return {line for name in sourcetree.BUILD_IGNORE_NAMES
                     for line in (self.home / name).read_text().splitlines()}
 
-        always = {service.BUILD_MARKER, *service.BUILD_EXCLUSIONS}
-        for shipped in service.BUILD_IGNORE_NAMES:
+        always = {sourcetree.BUILD_MARKER, *sourcetree.BUILD_EXCLUSIONS}
+        for shipped in sourcetree.BUILD_IGNORE_NAMES:
             with self.subTest(shipped=shipped):
                 deploy(**{shipped: "old.txt\n"})
                 self.assertEqual(build(), {"old.txt", *always})
@@ -641,7 +639,7 @@ class SchemaTest(TempHost):
         self.base = self.put(self.home / ".env.base", "B=\n")
 
     def staged(self) -> list[str]:
-        with service._render_source(self.home, "staging") as staged:
+        with sourcetree.render_source(self.home, "staging") as staged:
             read = secretschema.read(staged / ".guarden" / ".env.schema")
             return [key.name for key in read.keys]
 
@@ -671,8 +669,8 @@ class SchemaTest(TempHost):
             if pid != 4242:
                 raise OverflowError if pid > 2 ** 31 else ProcessLookupError
 
-        with mock.patch.object(service.os, "kill", kill):
-            service._reap_staging(parent)
+        with mock.patch.object(sourcetree.os, "kill", kill):
+            sourcetree._reap_staging(parent)
         self.assertEqual(sorted(os.listdir(parent)), sorted([mine, alive, other]))
 
     def test_root_reads_no_import_that_is_not_a_small_file_of_the_tree(self) -> None:
@@ -716,7 +714,7 @@ class SchemaTest(TempHost):
         planted = self.home / "service.yml"
         planted.symlink_to(target)
         with self.refused(errors.REJECTED_INPUT, "symbolic link"):
-            service._resolve_manifest_domain(planted, "example.com")
+            sourcetree._resolve_manifest_domain(planted, "example.com")
         self.assertIn("${domain}", target.read_text())
 
 

@@ -27,6 +27,7 @@ from guarden import (
     secretschema,
     service,
     servicetree,
+    sourcetree,
     ssh,
     sudoers,
     tool,
@@ -865,7 +866,7 @@ class SecurityPolicyTest(unittest.TestCase):
                         path = source / rel
                         path.parent.mkdir(parents=True, exist_ok=True)
                         path.write_text("x")
-                    service._copy_source(source, "app-staging", me)
+                    sourcetree._copy_source(source, "app-staging", me)
                     copied = root / "services" / "app-staging" / "home"
                     for rel in (".config", ".ssh", ".bashrc", ".docker/config.json"):
                         self.assertFalse((copied / rel).exists(), rel)

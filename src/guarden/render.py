@@ -2839,13 +2839,7 @@ def load_manifest(
     a preview's unit source is `service.preview.yml`, and rendering the base
     file would allocate one host set and render another.
     """
-    guarden = directory / manifest_mod.MANIFEST_REL.parent
-    if environment:
-        for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
-            path = guarden / candidate
-            if path.is_file():
-                return manifest_mod.accept(path, domain=domain)
-    path = directory / manifest_mod.MANIFEST_REL
+    path = manifest_mod.in_tree(directory, environment)
     if not path.is_file():
         raise errors.GuardenError(
             f"the manifest {path} does not exist; a project's manifest is "

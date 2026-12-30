@@ -387,9 +387,7 @@ def _wants_build(source: Path, environment: str, domain: str = "") -> bool:
     carrying a `build:` key is the second spelling; a quadlet unit has none —
     its build is the manifest's `build:` entry, read above.
     """
-    from guarden import service as service_mod
-
-    path = service_mod._manifest_in(source, environment)
+    path = manifest_mod.in_tree(source, environment)
     if manifest_mod.read(path, domain=domain).build:
         return True
     compose_file = source / compose.COMPOSE_REL

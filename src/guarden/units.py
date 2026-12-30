@@ -228,7 +228,7 @@ def owner_of(record) -> tuple[int, int]:
     """The uid and gid a service's TREE carries.
 
     **The pair the tree walk uses, and not the pair the installer writes
-    files with.** `service._make_tree` owns the tree with the service user's
+    files with.** `sourcetree.make_tree` owns the tree with the service user's
     PRIMARY gid — the one in the host's own passwd database — and the repair
     is about the tree, so the repair asks the same database.
 
@@ -283,7 +283,7 @@ def repair_unit_dirs(
     directory, the levels above it, and the drop-in directory under it — and
     it made them by `conf.write_file`'s `mkdir(parents=True)`, so they carry
     the mutator's umask and root's ownership. Every other directory in the
-    tree was made by `_make_tree`'s walk, which owns it, and the walk runs on
+    tree was made by `sourcetree.make_tree`'s walk, which owns it, and the walk runs on
     every create that is not converged.
 
     **The FILES are not repaired, and that is deliberate.** A unit file's mode

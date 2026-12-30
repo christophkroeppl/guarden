@@ -30,6 +30,7 @@ from guarden import (
     secretschema,
     service,
     snapshotid,
+    sourcetree,
     unitsource,
     weedr,
 )
@@ -779,7 +780,7 @@ class ParsersTest(unittest.TestCase):
             (root / ".config" / "app.conf.j2").write_text("x")
             doc = target("/etc/app/app.conf", ".config/app.conf.j2")
             with self.subTest(protects="a source the copy into the home leaves out"):
-                refused(self, lambda: service._check_config_sources(root, doc, root),
+                refused(self, lambda: sourcetree.check_config_sources(root, doc, root),
                         ".config/app.conf.j2")
 
     def test_a_widget_file_is_read_inside_the_tree_alone(self):

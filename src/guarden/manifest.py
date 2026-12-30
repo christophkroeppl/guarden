@@ -582,6 +582,16 @@ def read(path: Path, domain: str = "") -> Manifest:
     return loads(raw, path, domain)
 
 
+def in_tree(directory: Path, environment: str | None = None) -> Path:
+    """The path of an app's manifest: the track's own file when there is one, else the base."""
+    if environment:
+        for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
+            path = directory / MANIFEST_REL.parent / candidate
+            if path.is_file():
+                return path
+    return directory / MANIFEST_REL
+
+
 def installed(service: str, app: str = "") -> Manifest | None:
     """The manifest in an installed service's home, or `None` when there is none.
 

@@ -57,6 +57,7 @@ from guarden import (
     servicetree,
     snapper,
     snapshotid,
+    sourcetree,
     ssh,
     sudoers,
     tcproute,
@@ -1660,10 +1661,8 @@ def _build(args) -> int:
         # The path as root names it, so that every level under STAGING is opened as itself.
         tree = paths.STAGING / tree.relative_to(root)
 
-    from guarden import service as _service_mod
-
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
-    manifest_path = _service_mod._manifest_in(base, record.environment)
+    manifest_path = manifest_mod.in_tree(base, record.environment)
     manifest = manifest_mod.read(manifest_path, domain=config.domain)
     source = render.declared_source(base, manifest)
     render.check_containers(manifest, source)
@@ -1675,15 +1674,15 @@ def _build(args) -> int:
     }
 
     def accept(candidates: dict[str, str]) -> None:
-        _service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
+        service.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
     def take(candidates: dict[str, str]) -> None:
         if from_arg:
-            built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
+            built_from = sourcetree.source_hash(tree)
             names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
                         for image in candidates}
         else:
-            installed = _service_mod.installed_images(resolved.name, ref)
+            installed = service.installed_images(resolved.name, ref)
             names_of = {images_mod.declared(name): name for name in installed.values()}
         tags = {names_of.get(images_mod.full(image), image): tag
                 for image, tag in candidates.items()}
@@ -1814,8 +1813,6 @@ def _build_declared(
     `accept` is given each image and its candidate, and raises to keep the old images.
     `take` is given the same next: the candidate tags go when it returns.
     """
-    from guarden import service as _service_mod
-
     scratch = home / f".build-context-{os.getpid()}"
 
     def host_owned(relative: Path) -> bool:
@@ -1866,7 +1863,7 @@ def _build_declared(
                     f"{entry.context!r}",
                     errors.HOST_NOT_AS_ASSUMED,
                 )
-            _service_mod.write_build_exclusions(context, (0, 0))
+            sourcetree.write_build_exclusions(context, (0, 0))
             candidate = _candidate(entry.image)
             argv = ["build", "--tag", candidate, "-f", str(dockerfile)]
             for key, value in sorted(entry.args.items()):
