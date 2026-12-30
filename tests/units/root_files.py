@@ -732,8 +732,11 @@ class UnitTest(TempHost):
 
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
-        units._sweep_stale_units(
-            SHOP, ref, registry.load(SHOP), {f"{name}.container" for name in rendered}, set(), [])
+        held = registry.load(SHOP)
+        stale = units._stale_units(
+            SHOP, ref, held, {f"{name}.container" for name in rendered}, set())
+        if stale[0]:
+            units._sweep_stale_units(SHOP, ref, held, *stale, [])
         return [one[-1] for one in self.commands if "stop" in one]
 
     def test_a_sweep_takes_the_retired_unit_and_no_other_owners(self) -> None:

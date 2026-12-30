@@ -151,6 +151,7 @@ class Outcome:
     fresh_volumes: bool = False
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    finish: Callable[[], list[str]] = list
 
 
 def parse_from(values: list[str], verb: str) -> Source:
@@ -410,7 +411,8 @@ def refuse_foreign_project(
 
 
 def create(
-    resolved: names.Resolved, source: Source, config, now: str, check: bool = False
+    resolved: names.Resolved, source: Source, config, now: str, check: bool = False,
+    ready: Callable[[Collection[Path]], None] | None = None,
 ) -> Outcome:
     """Create or converge a service, or answer `check` and change nothing.
 
@@ -418,22 +420,61 @@ def create(
     each deploys under a lock of its own. `record-<service>` is what keeps one from
     saving over another's record: it is held from the read to the last save, and
     the render, the builds and the starts are outside it.
+
+    `ready` is given by a deploy that starts the units next. It refuses what could not
+    start, told which unit files are leaving, and only then are the units stopped: all
+    that can refuse comes first, and what ran runs on. Such a caller runs `finish` itself,
+    because the start must follow whether that succeeds or not.
     """
     if check:
         return _create(resolved, source, config, now, check)[0]
-    with conf.lock(f"record-{resolved.name}"):
-        outcome, install = _create(resolved, source, config, now, check)
-    if install is not None:
-        outcome.notes += install()
+    stopping = False
+
+    def stop(leaving: Collection[Path]) -> None:
+        nonlocal stopping
+        ready(leaving)
+        stopping = True
+        stop_units(resolved.name, resolved.escaped_ref)
+        autostart(resolved.name, resolved.escaped_ref, [])
+
+    try:
+        with conf.lock(f"record-{resolved.name}"):
+            outcome, install = _create(resolved, source, config, now, check)
+        if install is not None:
+            install(stop if ready else None)
+        elif ready:
+            stop(())
+    except (errors.GuardenError, OSError) as exc:
+        if ready is None:
+            raise
+        raise errors.GuardenError(
+            f"{errors.oneline(str(exc))}; {_after_refusal(stopping)}",
+            getattr(exc, "code", errors.HOST_NOT_AS_ASSUMED),
+        ) from exc
+    if ready:
+        return outcome
+    outcome.notes += outcome.finish()
     record = registry.load(resolved.name)
     if record is not None and _gate_blocked(record):
         autostart(resolved.name, resolved.escaped_ref, [])
     return outcome
 
 
+def _after_refusal(stopping: bool) -> str:
+    if stopping:
+        return (
+            "the units were being stopped, so the service may be down, and its files are the "
+            "new version's; repair this and deploy again to start it"
+        )
+    return (
+        "nothing was stopped, so what ran still runs; repair this and deploy again, and do not "
+        "restart it before that: its files and images may already be the new version's"
+    )
+
+
 def _create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool
-) -> tuple[Outcome, Callable[[], list[str]] | None]:
+) -> tuple[Outcome, Callable[..., None] | None]:
     existing = registry.load(resolved.name)
     tree = _deploy_tree(source, resolved.name)
     _refuse_symlinked_manifests(tree)
@@ -604,8 +645,6 @@ def _create(
     record.environment = resolved.track.name
     record.uid = identity.uid
     record.app = app
-    if source.kind == "poke" and source.sha and not resolved.escaped_ref:
-        record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
@@ -665,18 +704,17 @@ def _create(
     credentials_mod.materialise(resolved.name)
     _save_urls(record)
 
-    def install() -> list[str]:
-        notes = render_and_install() if source.kind != "module" else []
-        return notes + _withdraw(resolved, manifest, config, ingest)
-
-    def render_and_install() -> list[str]:
+    def install(stop: Callable[[Collection[Path]], None] | None) -> None:
+        if source.kind == "module":
+            return
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
-            return units.install(
-                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest
+            outcome.notes += units.install(
+                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, stop
             )
 
+    outcome.finish = lambda: _finish(resolved, manifest, config, ingest, source.sha)
     return outcome, install
 
 
@@ -701,11 +739,11 @@ def _save_urls(record) -> None:
     edges.compose_urls(record)
 
 
-def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
-              ingest: str | None) -> list[str]:
-    """Take the access the installed version no longer declares; an ingest that failed
-    before this leaves it all. One that another ingest of the ref has overtaken leaves
-    it to that one."""
+def _finish(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
+            ingest: str | None, sha: str | None = None) -> list[str]:
+    """Record the commit that is installed now and take the access it no longer declares;
+    an ingest that failed before this leaves it all. One that another ingest of the ref
+    has overtaken leaves it to that one."""
     ref = resolved.escaped_ref
     with conf.lock(f"record-{resolved.name}"):
         record = registry.load(resolved.name)
@@ -714,7 +752,9 @@ def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
             return []
         edges_gone = edges.release(record, ref or "", manifest, config)
         routes_gone = record.release_routes(ref or "", [route.host for route in manifest.routes])
-        if edges_gone or routes_gone:
+        deployed = sha if sha and not ref else record.deployed_sha
+        if edges_gone or routes_gone or deployed != record.deployed_sha:
+            record.deployed_sha = deployed
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
         return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
@@ -1188,7 +1228,7 @@ def claim_route_hosts(
 
     What the record holds beside them stays: another preview may serve it, and the
     version that is running uses it until the new one is installed. The ref that no
-    longer declares a host gives it back then (`_withdraw`).
+    longer declares a host gives it back then (`_finish`).
 
     `weedr expose set` calls this too, so a destination change and any host
     recalculation stay in one act.

@@ -21,8 +21,10 @@ from guarden import (
     registry,
     service,
     share,
+    tool,
     twig,
     units,
+    weedr,
 )
 
 NAME = "shop-preview"
@@ -97,7 +99,7 @@ class RouteClaimTest(Host):
                           dict.fromkeys(hosts, "tunnel"))
         registry.save(held, (0, 0))
         if not fails:
-            service._withdraw(asked, document, self.CONFIG, None)
+            service._finish(asked, document, self.CONFIG, None)
         return registry.load(NAME)
 
     def test_a_renamed_host_leaves_the_other_previews_theirs(self) -> None:
@@ -223,6 +225,75 @@ class PinTest(Host):
         self.assertTrue(self.pin_file("one").exists())
         service._pin_pods(record(), "one", None)
         self.assertFalse(self.pin_file("one").exists())
+
+
+class DeployTest(Host):
+    def test_a_deploy_leaves_the_stop_to_the_install_and_shows_its_warnings(self) -> None:
+        registry.save(record(), (0, 0))
+        ran: list[tuple[str, ...]] = []
+
+        def call(argv, **_options):
+            words = argv[argv.index("service") + 1:]
+            ran.append((words[0], *(word for word in words if word.startswith("--"))))
+            if "--check" in words:
+                return tool.Result((), 1, f"{NAME} would deploy\n", "")
+            return tool.Result((), 0, "", f"warning: from the {words[0]}\n")
+
+        with (
+            mock.patch.object(furrow.tool, "call", call),
+            mock.patch.object(furrow, "_gate", return_value=("not-required", "")),
+            mock.patch.object(furrow, "_sync_roots"),
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            furrow._sequence({"project": "shop", "sha": "9f2c1ab"},
+                             SimpleNamespace(name=NAME, escaped_ref=None), NAME)
+        self.assertEqual(ran, [("ingest", "--check", "--from"), ("ingest", "--from", "--stop"),
+                               ("start",)])
+        self.assertEqual(said.getvalue(), "warning: from the ingest\n")
+
+    def test_what_cannot_start_is_refused_before_the_stop(self) -> None:
+        resolved = SimpleNamespace(name=NAME, escaped_ref=None)
+        refusal = errors.GuardenError("no value is planted", errors.HOST_NOT_AS_ASSUMED)
+        for ready, stop, words, left in (
+            (refusal, None, "no value is planted; nothing was stopped, so what ran still runs", []),
+            (None, errors.GuardenError("no answer", 1), "no answer; the units were being stopped",
+             ["stop"]),
+        ):
+            done: list[str] = []
+
+            def stop_units(*_args, done=done, stop=stop):
+                done.append("stop")
+                raise stop
+
+            with (
+                self.subTest(words=words),
+                mock.patch.object(service, "_create", return_value=(
+                    service.Outcome(resolved=resolved, app=""), lambda stop: stop(()))),
+                mock.patch.object(service, "stop_units", stop_units),
+                self.assertRaises(errors.GuardenError) as caught,
+            ):
+                service.create(resolved, None, None, "", ready=mock.Mock(side_effect=ready))
+            self.assertIn(words, caught.exception.message)
+            self.assertEqual(done, left)
+
+    def test_a_host_that_does_not_follow_a_finished_install_still_gets_it_started(self) -> None:
+        args = SimpleNamespace(name=f"{NAME}/one", source=["poke", "shop@9f2c1ab"], stop=True)
+        for follow in ({"return_value": 1}, {"side_effect": errors.GuardenError("no edge", 1)},
+                       {"return_value": 0}):
+            with (
+                self.subTest(follow=follow),
+                mock.patch.object(weedr.config_mod, "load", return_value=SimpleNamespace(
+                    tracks=[SimpleNamespace(name="preview", kind="instance")])),
+                mock.patch.object(weedr.lineage, "take_back"),
+                mock.patch.object(weedr.service, "create"),
+                mock.patch.object(weedr, "_follow", **follow),
+                mock.patch.object(weedr, "_start") as start,
+                contextlib.redirect_stderr(io.StringIO()),
+                contextlib.suppress(errors.GuardenError),
+            ):
+                weedr._create(args, allow_default=False, verb="ingest")
+            self.assertEqual(start.call_count, 0 if follow == {"return_value": 0} else 1)
 
 
 class QueueTest(Host):
