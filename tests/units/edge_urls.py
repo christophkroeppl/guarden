@@ -69,7 +69,7 @@ class UrlHost(TempHost):
         if argv[:2] == ["systemd-creds", "decrypt"]:
             return answer(Path(argv[2]).read_text())
         if argv[2:5] == ["podman", "secret", "create"]:
-            self.secrets.add((argv[1], argv[5]))
+            self.secrets.add((argv[1], argv[-2]))
         if argv[2:5] == ["podman", "secret", "rm"]:
             if "--ignore" in argv:
                 self.assertIn(argv[-1], registry.load(argv[1]).urls,

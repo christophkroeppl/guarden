@@ -194,6 +194,17 @@ class ServiceTreeTest(TempHost):
         self.put(self.home / "compose.yaml", "changed")
         self.assertNotEqual(service._source_hash(self.home), before)
 
+    def test_a_build_never_sees_the_store_whatever_the_source_ignores(self) -> None:
+        self.put(self.home / ".dockerignore", "secret.txt\n")
+        self.put(self.home / ".containerignore", "!.local\n")
+        for _ in range(2):
+            service.write_build_exclusions(self.home, ME)
+            for name in (".dockerignore", ".containerignore"):
+                lines = (self.home / name).read_text().splitlines()
+                self.assertEqual(sorted(lines[:2]), ["!.local", "secret.txt"])
+                self.assertEqual(lines[2:], [service.BUILD_MARKER, *service.BUILD_EXCLUSIONS])
+        self.assertTrue([one for one in service.BUILD_EXCLUSIONS if ".local/share" in one])
+
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
         taken.mkdir()
