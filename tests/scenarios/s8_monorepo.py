@@ -80,11 +80,11 @@ def pg_tree(engine="db", other=""):
     return files
 
 
-def preview_tree(provider):
+def preview_tree(provider=None):
+    needs = (f"needs:\n  - service: {provider}\n    as: db\n    port: 5432\n"
+             "    auth: database\n    url: [DATABASE_URL]\n") if provider else ""
     return {
-        ".guarden/service.yml": (
-            f"project: shop\nunits: .guarden/quadlet/\nneeds:\n  - service: {provider}\n"
-            "    as: db\n    port: 5432\n    auth: database\n    url: [DATABASE_URL]\n"),
+        ".guarden/service.yml": f"project: shop\nunits: .guarden/quadlet/\n{needs}",
         ".guarden/quadlet/app.container": SLEEPER,
     }
 
@@ -384,9 +384,12 @@ def rename_engine(c, files, engine):
 def provider_moves(c):
     first = pubs(c, "postgres-staging")["db"]
     preview, container = "shop-preview/feature/x", preview_container("feature/x")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree())
+    c.check("preview with a slash in its ref deploys without an edge", rc == 0,
+            f"rc={rc} {ev(out, err)}")
     R(c, ["weedr", "service", "stop", "postgres-staging"], "stop provider", timeout=300)
     rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-staging"))
-    c.check("preview with a slash in its ref deploys while its provider is down", rc == 0,
+    c.check("poke adds a needs entry to the installed preview while its provider is down", rc == 0,
             f"rc={rc} {ev(out, err)}")
     seen = c.wait_for(lambda: edge_address(c, "shop-preview", container)
                       == f"postgres-staging:{first}", timeout=60)
@@ -473,6 +476,10 @@ def previews_share_url(c):
     ok, seen = dials(c, "shop-preview", preview_container("feature/y"),
                      edge_url(c, pw, "shop-preview"))
     c.check("second preview with the same provider shares the URL", ok, seen)
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree())
+    held = env_fp(c, "shop-preview", preview_container("feature/y"), "DATABASE_URL")
+    c.check("poke that takes the needs entry away again deploys without the URL",
+            rc == 0 and held == fingerprint(""), f"rc={rc} urlfp={held} {ev(out, err)}")
     R(c, ["weedr", "service", "remove", "shop-preview/feature/y"], "remove second preview",
       timeout=300)
     c.check("shared URL outlives one of its previews",
