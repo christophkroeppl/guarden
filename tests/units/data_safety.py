@@ -304,12 +304,12 @@ class RemapTreeTest(unittest.TestCase):
 
 
 class SeedNewTest(unittest.TestCase):
-    def seed(self, origin, **swap):
+    def seed(self, origin, fork_from="production", **swap):
         self.target = record_with("data", "new")
         self.target.unseeded = True
         resolved = SimpleNamespace(
             name=NAME, ref=None, escaped_ref=None,
-            track=SimpleNamespace(name="staging", fork_from="production", kind="slot"))
+            track=SimpleNamespace(name="staging", fork_from=fork_from, kind="slot"))
         with mock.patch.object(
                  lineage.conf, "lock", lambda *names: contextlib.nullcontext()), \
              mock.patch.object(lineage, "_target_of", return_value=self.target), \
@@ -334,6 +334,12 @@ class SeedNewTest(unittest.TestCase):
                 self.assertIn(why, said[0])
                 self.assertIn("starts empty", said[0])
                 self.assertFalse(self.target.unseeded)
+
+    def test_a_track_that_lost_its_fork_source_starts_empty_and_says_so(self):
+        said, swapped = self.seed(record_with("data", "new"), fork_from="")
+        self.assertFalse(swapped)
+        self.assertIn("starts empty", said[0])
+        self.assertFalse(self.target.unseeded)
 
     def test_a_service_that_was_not_seeded_waits_for_it_and_starts_nothing(self):
         with self.assertRaises(errors.GuardenError):
@@ -567,7 +573,7 @@ class PinsTest(unittest.TestCase):
             (paths.STAKES / "app-staging:data@3").write_text("kept")
             found, stray = pins.stored()
         self.assertEqual(stray, [])
-        self.assertIn(f"chown guarden:guarden {directory}/app-staging:data@3",
+        self.assertIn("`stakes pin app-staging:data@3 <note>` as root",
                       found[ids.SnapshotId("app-staging", "data", 3)])
 
     def test_a_link_or_directory_in_a_pins_place_is_refused(self):

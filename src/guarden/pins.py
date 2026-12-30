@@ -150,8 +150,7 @@ def _read(target: Path) -> str | None:
         if exc.errno in (errno.ENOENT, errno.ELOOP, errno.ENXIO):
             return None
         if exc.errno == errno.EACCES:
-            owner = sudoers.GUARDEN_USER
-            return f"its note is not readable; run `chown {owner}:{owner} {target}` as root"
+            return f"its note is not readable; `stakes pin {target.name} <note>` as root repairs it"
         raise
     if not stat.S_ISREG(os.fstat(handle).st_mode):
         os.close(handle)

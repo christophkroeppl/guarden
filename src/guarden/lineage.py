@@ -595,7 +595,10 @@ def _hand_over_snapshots(old: Path, new: Path) -> None:
     """
     if servicetree.is_directory(old / paths.SNAPSHOTS):
         servicetree.remove(new / paths.SNAPSHOTS)
-        servicetree.move(old / paths.SNAPSHOTS, new / paths.SNAPSHOTS)
+        if not servicetree.move(old / paths.SNAPSHOTS, new / paths.SNAPSHOTS):
+            raise errors.GuardenError(
+                f"{old / paths.SNAPSHOTS} is gone", errors.HOST_NOT_AS_ASSUMED
+            )
 
 
 def _hand_back_snapshots(new: Path, old: Path) -> None:
@@ -764,12 +767,19 @@ def seed_new(resolved, now: str) -> list[str]:
     that called this one. A source that lacks a volume seeds none of them, because a
     snapshot set is never completed from another moment. A source of another project
     seeds nothing: a workload's name is free to whoever deploys it first on a track, and
-    its data is not.
+    its data is not. A track that lost its `fork_from` since a seeding failed seeds nothing.
     """
-    source = lineage_of(resolved)
-    with _records(resolved.name, source.service):
+    source = lineage_of(resolved) if resolved.track.fork_from else None
+    with _records(resolved.name, *([source.service] if source else [])):
         target = _target_of(resolved)
-        said = _seed(resolved, target, source, now)
+        said = (
+            _seed(resolved, target, source, now)
+            if source
+            else [
+                f"the {resolved.track.name!r} track names no fork source any more, so "
+                f"{_label(resolved)} starts empty"
+            ]
+        )
         _end_waiting(target, resolved.escaped_ref)
     return said
 

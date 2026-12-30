@@ -617,6 +617,20 @@ def _emit(outcome: service.Outcome, verb: str) -> int:
     return 0
 
 
+def _create_seeded(resolved, source, config, now: str) -> service.Outcome:
+    outcome = service.create(resolved, source, config, now)
+    if outcome.fresh_volumes:
+        try:
+            outcome.notes += lineage.seed_new(resolved, now)
+        except errors.GuardenError as exc:
+            raise errors.GuardenError(
+                f"{exc.message}; {resolved.name} was created and not seeded, so it does not "
+                f"start until a deploy seeds it",
+                exc.code,
+            ) from exc
+    return outcome
+
+
 def _create(args, allow_default: bool, verb: str) -> int:
     config = config_mod.load()
     source = service.parse_from(args.source, verb)
@@ -625,18 +639,9 @@ def _create(args, allow_default: bool, verb: str) -> int:
     check = bool(getattr(args, "check", False))
     if not check:
         lineage.take_back(resolved)
-    outcome = service.create(resolved, source, config, now, check=check)
     if check:
-        return _checked(outcome)
-    if outcome.fresh_volumes:
-        try:
-            outcome.notes += lineage.seed_new(resolved, now)
-        except errors.GuardenError as exc:
-            raise errors.GuardenError(
-                f"{exc.message}; {args.name} was created and not seeded, so it does not start "
-                f"until a deploy seeds it",
-                exc.code,
-            ) from exc
+        return _checked(service.create(resolved, source, config, now, check=True))
+    outcome = _create_seeded(resolved, source, config, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()
@@ -1072,7 +1077,9 @@ def _create_guided_root(args) -> int:
     try:
         source = service.Source(kind="tree", tree=stage)
         for entry in resolved:
-            outcome = service.create(entry, source, config, now)
+            outcome = _create_seeded(entry, source, config, now)
+            for note in outcome.notes:
+                sys.stdout.write(f"{note}\n")
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
 
@@ -1483,6 +1490,7 @@ def _restart(args) -> int:
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -2343,7 +2351,7 @@ def _install_module(module: modules.Module, config) -> int:
             found[entry.name] = edgeconf.of_source(source, entry.name)
             modules.check_entrypoints(module, entry.name, found[entry.name])
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
-        outcome = service.create(
+        outcome = _create_seeded(
             resolved,
             service.Source(kind="module", module=module.name, service=entry.name),
             config,

@@ -588,9 +588,9 @@ def killed(c):
             rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
             c.check("a half-swapped service is not snapshotted",
                     rc == 1 and "cut off" in err, f"rc={rc} {ev(out, err)}")
-            before = kit.boot_id(c)
+            boot = kit.boot_id(c)
             c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
-            kit.wait_new_boot(c, before)
+            kit.wait_new_boot(c, boot)
             c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
             text = wait_body(c, PROD, ["data=v1"], timeout=300)
             c.check("a reboot starts production and not the half-swapped staging",
