@@ -726,7 +726,7 @@ def require_template(template_name: str | None) -> Path:
     that does not match `names.NAME_RE` — `^[a-z0-9][a-z0-9._-]*$`, the whole
     of "a template name" — is not a template name at all and is §1.2's row
     "a name that breaks a rule"; it is `2` whatever the host holds, the same
-    answer the same-shaped `add --from /tmp` gives (pinned by t250). An answer
+    answer the same-shaped `add --from /tmp` gives. An answer
     that names nothing where the installed set offered a choice is input too,
     so it is `2` as well.
 
@@ -2646,7 +2646,7 @@ def _row_field(name: str, reference: str, row: list[str], index: int, field: str
     database and the field, exit `2` (spec 1.2). The difference is only that
     the missing one was an `IndexError` out of the probe — a traceback where
     the spec promises one line — while the other was already refused
-    (measured, t352: `app:x:1000` came back as `IndexError: list index out of
+    (measured: `app:x:1000` came back as `IndexError: list index out of
     range` from `entry[3]`).
     """
     if len(row) > index:
@@ -2688,7 +2688,7 @@ def _is_number(value: str) -> bool:
     it lets a field through the guard and kills it in the conversion, which is
     what an image-controlled field did: a passwd uid of `²` walked out of
     `weedr service start` as a traceback instead of the refusal it is
-    (measured, t352).
+    (measured).
     """
     return value.isdecimal()
 
@@ -2722,7 +2722,7 @@ def _named(document: str, name: str) -> list[str] | None:
     `app:x:1000` names a user and a uid and stops: the gid the container
     would run with is a field of that row which the row does not carry, and
     the caller read it out of the row unguarded — so the short row came back
-    as an `IndexError` out of `weedr service start` (measured, t352), a
+    as an `IndexError` out of `weedr service start` (measured), a
     traceback where spec 1.2 promises one line.
 
     A missing field is the same class of the image's own declaration as a
@@ -2929,8 +2929,7 @@ def _podman(name: str, record, *argv: str):
 
     **`runuser` SETS `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` for a
     non-root target and inherits everything ELSE verbatim.** The measurement
-    that produced the refuted claim was `setpriv`, which this repository's own
-    `tests/t350-keepid.sh` uses and which genuinely keeps the caller's
+    that produced the refuted claim was `setpriv`, which genuinely keeps the caller's
     environment — the comment named both tools and only the second behaved
     that way.
 

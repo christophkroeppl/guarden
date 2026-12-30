@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 LXC = os.environ.get("GUARDEN_LXC", "/snap/bin/lxc")
 VM_REPO = "/home/ubuntu/guarden"
 INTERRUPTED = 130
+SCENARIOS = {path.name[:2]: path for path in sorted(HERE.glob("s[0-9]_*.py"))}
 
 
 def tree(files):
@@ -166,11 +167,20 @@ def push_tree(vm):
     return True
 
 
-def load_scenario(pattern):
-    matches = sorted(HERE.glob(f"{pattern}_*.py"))
-    if not matches:
-        raise SystemExit(f"error: no scenario file for {pattern!r} in {HERE}")
-    spec = importlib.util.spec_from_file_location(matches[0].stem, matches[0])
+def print_tree():
+    def git(*argv):
+        return local_run(["git", "-C", str(ROOT), *argv])[1]
+
+    branch = git("rev-parse", "--abbrev-ref", "HEAD").strip()
+    commit = git("rev-parse", "--short", "HEAD").strip()
+    changes = hashlib.sha1(git("diff", "HEAD").encode()).hexdigest()[:10]
+    print(f"TREE UNDER TEST: {ROOT} ({branch} {commit}, "
+          f"uncommitted diff sha {changes})", flush=True)
+
+
+def load_scenario(name):
+    path = SCENARIOS[name]
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     module = importlib.util.module_from_spec(spec)
     sys.path.insert(0, str(HERE))
     spec.loader.exec_module(module)
@@ -179,9 +189,10 @@ def load_scenario(pattern):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="run one scenario, or every scenario in turn")
-    for dest, kw in (("scenario", {"nargs": "?"}), ("--keep", {"action": "store_true"}),
-                     ("--vm", {}), ("--from", {"dest": "from_step"})):
-        parser.add_argument(dest, **kw)
+    parser.add_argument("scenario", nargs="?", choices=list(SCENARIOS))
+    parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--vm")
+    parser.add_argument("--from", dest="from_step")
     args = parser.parse_args(argv)
     if args.scenario:
         return run_scenario(args, load_scenario(args.scenario).STEPS)
@@ -192,7 +203,7 @@ def main(argv=None):
 
 def run_all(args):
     # Every file is loaded first: one that does not import stops the run before a VM is cut.
-    names = sorted(path.name.split("_")[0] for path in HERE.glob("s[0-9]*_*.py"))
+    names = list(SCENARIOS)
     scenarios = [(name, load_scenario(name).STEPS) for name in names]
     results = []
     for args.scenario, steps in scenarios:
@@ -222,6 +233,7 @@ def run_scenario(args, steps):
     if len(name) > 63:
         print(f"error: VM name {name!r} exceeds 63 characters", file=sys.stderr)
         return 2
+    print_tree()
     base = Path(tempfile.gettempdir()) / "guarden-scenarios" / name
     base.mkdir(parents=True, exist_ok=True)
     ctx = Ctx(vm := VM(name, base))

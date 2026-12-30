@@ -11,30 +11,9 @@ test:
     tests/lxc.sh provision
     python3 tests/scenarios/driver.py
 
-# run one scenario: just test-one s3 (or one old suite: just test-one t30-create)
-test-one pattern *args:
-    @case "{{pattern}}" in s[0-9]) python3 tests/scenarios/driver.py "{{pattern}}" {{args}} ;; *) tests/lxc.sh run "{{pattern}}" {{args}} ;; esac
-
-# cut a fresh machine per test file, whatever any suite declares
-test-fresh:
-    tests/lxc.sh run "" --fresh
-
-# cut one machine for the whole run, whatever any suite declares
-test-shared:
-    tests/lxc.sh run "" --shared
-
-# run the suites in the opposite order, on machines of their own
-test-reverse:
-    tests/lxc.sh run "" --reverse
-
-# run every suite and record the results, inheriting nothing (what a release gate uses)
-test-gate:
-    tests/lxc.sh run "" --no-cache
-
-# throw the recorded suite results away, keeping the golden
-test-cache-clear:
-    rm -rf "${XDG_CACHE_HOME:-$HOME/.cache}/guarden/suite-results"
-    @echo "cleared the suite cache"
+# run one scenario: just test-one s3 [--keep] [--vm NAME] [--from STEP]
+test-one scenario *args:
+    @python3 tests/scenarios/driver.py "{{scenario}}" {{args}}
 
 # build the golden VM without running anything against it
 provision:
@@ -57,14 +36,13 @@ lint:
 env:
     @if command -v varlock >/dev/null; then varlock load -p .env.schema; else echo "varlock not installed"; fi
 
-# run the lint, the unit tests and the VM test suite
+# run the lint, the unit tests and the scenarios
 ci: lint unit test
 
-# run the Python unit tests (tests/units/*.py and the old tests/test_*.py)
+# run the Python unit tests (tests/units/*.py)
 unit:
-    @py=python3; [ ! -x .venv/bin/python ] || py=.venv/bin/python; export PYTHONPATH=src; \
-        rc=0; "$py" -m unittest discover -s tests/units -p '*.py' -v || rc=1; \
-        "$py" -m unittest discover -s tests -p 'test_*.py' -v || rc=1; exit $rc
+    @py=python3; [ ! -x .venv/bin/python ] || py=.venv/bin/python; \
+        PYTHONPATH=src "$py" -m unittest discover -s tests/units -p '*.py' -v
 
 # throw the machine away and run the golden VM (minutes, manual)
 golden-vm:

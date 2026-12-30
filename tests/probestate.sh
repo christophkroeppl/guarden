@@ -1,28 +1,6 @@
 #!/bin/sh
-# tests/probestate.sh — the probe cut's three storage conditions, asked on the
-# machine itself (ticket 352).
-#
-# One line out, always, and the exit status answers the whole question:
-#
-#   state=<word>   the conversion's own record: `done` once it has converged,
-#                  and `none` when there is no record to read — the word the
-#                  conversion's own reader (soil-storage-convert) uses, so the
-#                  vocabulary here is its, not a second one
-#   marker=<word>  `present` while a reboot is still outstanding
-#   snapper=ok     `snapper -c root get-config` answers, so the configuration
-#                  the apt hook snapshots into exists; `rc=N` when it does not
-#
-# Exit 0 only when all three hold. The line is printed whichever way they fall,
-# because the evidence is what a failure has to name: "the storage is wrong",
-# with no answer under it, is the report ticket 352 was filed against.
-#
-# `tests/probecut.sh` ships these bytes into the machine with `sh -c`, the way
-# the runner ships `tests/aptlock.sh` into a cut.
-#
-# It reads and touches nothing: no file is created, no configuration modified.
-#
-# POSIX sh on purpose: `sh -c` in the guest runs whatever the image's /bin/sh
-# is, and a suite runs this file the same way.
+# Asked in the guest by tests/probecut.sh: is the storage conversion complete?
+# One line is always printed, and exit 0 means all three conditions hold.
 
 state_file=/var/lib/guarden/soil/state
 marker_file=/var/lib/guarden/soil/reboot-required
