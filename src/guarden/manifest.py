@@ -124,7 +124,7 @@ REFUSED_KEYS = {
 
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
-AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+AS_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
 DOMAIN_PLACEHOLDER = "${domain}"

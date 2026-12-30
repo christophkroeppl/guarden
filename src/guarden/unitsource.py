@@ -136,13 +136,21 @@ class Unit:
 def parse(path: Path) -> Unit:
     """Read one unit file. A unit source is input, so a broken one is exit 2."""
     try:
-        text = path.read_text(encoding="utf-8")
+        body = path.read_bytes()
     except FileNotFoundError:
         raise errors.GuardenError(f"the unit source {path} does not exist") from None
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise errors.GuardenError(
-            f"the unit source {path} could not be read: {getattr(exc, 'strerror', exc)}"
+            f"the unit source {path} could not be read: {exc.strerror}"
         ) from exc
+    return decode(body, path)
+
+
+def decode(body: bytes, path: Path) -> Unit:
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise errors.GuardenError(f"the unit source {path} could not be read: {exc}") from exc
     return loads(text, path)
 
 

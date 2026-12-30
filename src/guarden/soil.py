@@ -18,7 +18,7 @@ install that needs it, and `--check` never refreshes it.** A refresh is not an
 item: it is not a fact about the host with a "does it already hold" question, so
 there is nothing for `--check` to ask of it and asking anyway would be a check
 that changed something. It is not a phase step before the items either — it
-runs from `hostprep._ensure_index`, once per run, only when an install is about
+runs from `hostpackages._ensure_index`, once per run, only when an install is about
 to resolve against it, because a step before the items refreshed for applies
 that converged nothing about any package. Its two failures arrive from the
 `converge` that triggered it and are classified by `_apply` the way the old
@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from guarden import errors, hostprep, packagelist, swap, userdata
+from guarden import errors, hostpackages, hostprep, packagelist, swap, userdata
 from guarden.hostprep import PHASES
 from guarden.hosttool import Item, drift_line, error
 
@@ -297,7 +297,7 @@ def _prepare(phase: str, family: str | None) -> tuple[bool, int | None]:
     `(True, None)` is the ordinary case, and it is the only case a phase
     produces today: `prepare_for` returns None for every phase, and the packages
     phase's index refresh runs inside the install that needs it
-    (`hostprep._ensure_index`), classified by `_apply`'s converge-catch. The two
+    (`hostpackages._ensure_index`), classified by `_apply`'s converge-catch. The two
     failure shapes below are this function's contract for a future phase that
     does populate a step; they are kept because `_apply`'s classification is
     written against them.
@@ -318,7 +318,7 @@ def _prepare(phase: str, family: str | None) -> tuple[bool, int | None]:
         prepare = hostprep.prepare_for(phase, family)
         if prepare is not None:
             prepare()
-    except hostprep.IncompleteRecord as exc:
+    except hostpackages.IncompleteRecord as exc:
         return False, _reject(f"a pinned artefact is not installable: {exc}")
     except packagelist.UnknownFamily as exc:
         return False, _reject(str(exc))
@@ -388,11 +388,11 @@ def _apply(
             if ready:
                 try:
                     item.converge()
-                except hostprep.IncompleteRecord as exc:
+                except hostpackages.IncompleteRecord as exc:
                     return _reject(f"a pinned artefact is not installable: {exc}")
                 except packagelist.UnknownFamily as exc:
                     return _reject(str(exc))
-                except hostprep.IndexUnavailable as exc:
+                except hostpackages.IndexUnavailable as exc:
                     if exc.code == errors.REJECTED_INPUT:
                         return _reject(exc.message)
                     error(exc.message)

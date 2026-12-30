@@ -4,7 +4,7 @@
 # **This is the phase's machinery, shipped with the programs.** It lives under
 # `/usr/lib/guarden/templates/convert/` — installed by `soil install` from
 # `src/guarden/templates/convert/` — and `soil storage` is what runs it:
-# `hostprep.storage_items`' btrfs-layout item and root-conversion-marker item
+# `hoststorage.storage_items`' btrfs-layout item and root-conversion-marker item
 # invoke `--apply` and translate its exit codes into the phase's own
 # reporting. `75` means "a reboot is required", which is a state of the host
 # and not a failure; everything else is the script's own stderr, reported.
@@ -18,7 +18,7 @@
 # Two things differ from that script and both are forced by the spec:
 #
 #   * the subvolumes are `@`, `@var` and `@tmp`, not `@` and `@home` — spec 6.1
-#     and src/guarden/hostprep.py `_btrfs_layout_holds()`, which reads
+#     and src/guarden/hoststorage.py `_btrfs_layout_holds()`, which reads
 #     `btrfs subvolume list /` and requires exactly those three names;
 #   * the state directory is `/var/lib/guarden/soil/` (spec 6.1's filesystem
 #     table: "soil/ — the btrfs convert state and the reboot marker", 0750
@@ -27,7 +27,7 @@
 # /home is NOT split off: it stays a directory inside `@`, and snapper
 # snapshots a subvolume, so a configuration for it could not be created on
 # that layout at all -- the host's configurations are `root` alone
-# (hostprep.HOST_CONFIGURATIONS), and `_btrfs_layout_holds()` is written to
+# (hoststorage.HOST_CONFIGURATIONS), and `_btrfs_layout_holds()` is written to
 # accept exactly that layout.
 #
 # `@tmp` is the third subvolume and it is the one with **no snapper
@@ -43,7 +43,7 @@
 # Usage: soil-storage-convert [--check|--apply] [--yes]
 set -euo pipefail
 
-# --- layout, per spec 6.1 and hostprep.py ------------------------------------
+# --- layout, per spec 6.1 and hoststorage.py ---------------------------------
 STATE_DIR="/var/lib/guarden/soil"
 STATE_FILE="${STATE_DIR}/state"
 ROOT_MOUNT="/"
@@ -150,7 +150,7 @@ check_mount() { # <mount> <subvol> [quiet]
   return 1
 }
 
-# The predicate hostprep._btrfs_layout_holds() applies, and one step stricter.
+# The predicate hoststorage._btrfs_layout_holds() applies, and one step stricter.
 # The phase asks whether the three subvolumes exist —
 #   h.run("btrfs", "subvolume", "list", "/")  then
 #   "@" in layout and "@var" in layout and "@tmp" in layout
