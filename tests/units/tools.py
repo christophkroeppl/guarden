@@ -65,6 +65,14 @@ class ToolTest(unittest.TestCase):
             tool.call(["sh", "-c", "setsid sleep 8 & echo done"], limit=1)
         self.assertLess(time.monotonic() - started, 6)
 
+    def test_snapper_has_a_locale_every_host_has(self):
+        for limit in (5, None):
+            with self.subTest(limit=limit), mock.patch.dict(os.environ, LC_ALL="xx_XX.UTF-8"):
+                locale = {name: tool.execute(
+                    [name, "-c", "echo $LC_ALL"], limit, executable="/bin/sh",
+                    stdout=subprocess.PIPE, text=True).stdout.strip() for name in ("snapper", "sh")}
+                self.assertEqual(locale, {"snapper": "C.UTF-8", "sh": "xx_XX.UTF-8"})
+
     def test_a_command_without_a_limit_stays_in_this_session(self):
         inner = tool.call(["sh", "-c", "ps -o sid= -p $$"], limit=None)
         self.assertEqual(int(inner.stdout), os.getsid(0))
