@@ -262,20 +262,24 @@ def preview_x(c):
       "expose preview service to tunnel", timeout=300)
     R(c, ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/roots", "sync"],
       "roots sync after tunnel exposure", timeout=300)
-    warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
-    c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
     dyn = cat(c, "/var/lib/guarden/edge/dynamic/shop-preview.yml")
     c.check("dashed preview router on warpsecure carries the slug",
             "warpsecure" in dyn and "Path(`/feat-x-y`)" in dyn
             and "PathPrefix(`/feat-x-y/`)" in dyn and "/feat/x-y" not in dyn,
             ev(dyn))
-    rc, out, err = c.vm.run(["curl", "-sk", "-m", "12", "-H",
-                             "Host: preview.shop.example.com",
-                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
-                            timeout=60)
+    rc, out = x_over_tunnel(c)
     c.check("dashed preview works via warpsecure with X-Forwarded-Prefix",
             rc == 0 and "version=vx" in out and "prefix=/feat-x-y" in out,
-            f"rc={rc} warp={warp.group(1)} {ev(out, err)}")
+            f"rc={rc} {ev(out)}")
+
+
+def x_over_tunnel(c):
+    warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
+    c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
+    rc, out, err = c.vm.run(["curl", "-sSk", "-m", "12", "-H", "Host: preview.shop.example.com",
+                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
+                            timeout=60)
+    return rc, out + err
 
 
 def preview_y(c):
@@ -315,6 +319,9 @@ def preview_y(c):
             rc == 0 and got.strip() == "only-x" and missing == 0,
             f"exec_rc={rc} {ev(out, err)} xdir={xdir} got={got!r} ydir={ydir} "
             f"missing_rc={missing}")
+    code, body = x_over_tunnel(c)
+    c.check("preview x keeps its route beside a preview that declares none",
+            code == 0 and "version=vx" in body, f"rc={code} {ev(body)}")
     tree = "/var/lib/guarden/services/shop-preview"
     rc, out, err = c.vm.run(["find", tree, "-xdev", "-uid", "0"], timeout=120)
     foreign = [p for p in out.splitlines() if ".snapshots" not in p.split("/")]
