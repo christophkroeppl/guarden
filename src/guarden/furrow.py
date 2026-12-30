@@ -664,11 +664,12 @@ def _weedr_drop(resolved: names.Resolved) -> None:
     with conf.lock(resolved.deploy_lock):
         try:
             _weedr("remove", target, f"dropping the preview instance {target}")
-        except errors.GuardenError:
+        except errors.GuardenError as failure:
             record = registry.load(resolved.name)
             if record is not None and resolved.escaped_ref in record.instances:
                 raise
-            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} was already gone\n")
+            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} is gone "
+                             f"({failure.message})\n")
             return
     sys.stdout.write(f"dropped the instance {resolved.ref} of {resolved.name}\n")
 

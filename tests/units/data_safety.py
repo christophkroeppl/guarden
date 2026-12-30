@@ -80,7 +80,7 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(
                  weedr.service, "purge", side_effect=purge) as deleted, \
              mock.patch.object(weedr.firewall, "install", return_value=[]), \
-             mock.patch.object(weedr, "_sync_routes", return_value=""), \
+             mock.patch.object(weedr, "_sync_routes", return_value=weedr.ROUTE_SYNC_OK), \
              mock.patch.object(weedr, "_sync_dashboard"), \
              mock.patch.object(
                  weedr.service, "_gated_refusal",
