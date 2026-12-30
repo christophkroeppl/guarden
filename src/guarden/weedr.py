@@ -633,8 +633,8 @@ def _create(args, allow_default: bool, verb: str) -> int:
             outcome.notes += lineage.seed_new(resolved, now)
         except errors.GuardenError as exc:
             raise errors.GuardenError(
-                f"{exc.message}; {args.name} was created with empty volumes, and the next "
-                f"deploy starts it on them",
+                f"{exc.message}; {args.name} was created and not seeded, so it does not start "
+                f"until a deploy seeds it",
                 exc.code,
             ) from exc
     _filter_set(resolved.name)
@@ -1374,6 +1374,7 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -2097,9 +2098,7 @@ def _snapshot(args) -> int:
 def _fork(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    if resolved.ref:
-        source = lineage.Source(service=resolved.name)
-    elif args.from_service:
+    if args.from_service:
         source = lineage.parse_source(args.from_service)
     else:
         source = lineage.lineage_of(resolved)

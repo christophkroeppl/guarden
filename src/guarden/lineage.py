@@ -26,11 +26,9 @@ and `weedr service fork --from <service>@<time>` both take a time, because a
 service with several state volumes has a *different* number in each
 configuration and no single number names the whole set.
 
-**A fork pins the source for the duration by creating its pin file** — not by
-taking a lock and not with a counter. The reconciler therefore cannot unmark the
-source underneath the clone and snapper's cleanup cannot run against it, and the
-pin is released on every path out of the verb, so a failed clone leaves nothing
-pinned forever.
+**A fork pins nothing while it runs.** Each clone is made under the `snapshots` lock,
+which snapper's cleanup takes too, and a snapshot that went before its clone was made
+fails the fork with nothing changed. Afterwards the recorded seed is what protects it.
 
 **A failed fork restores what it moved and starts the target.** A service left
 holding half its old volumes and half its new ones is worse than a failed fork.
@@ -53,7 +51,6 @@ from guarden import (
     errors,
     names,
     paths,
-    pins,
     registry,
     service,
     servicetree,
@@ -326,19 +323,13 @@ def fork(resolved, source: Source, now: str) -> list[str]:
                 f"bulk volume is created empty and is never a fork source"
             )
         plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
-        wanted = _ids(plan)
-        created: list[ids.SnapshotId] = []
-        try:
-            for item in wanted:
-                with volumes.holding_volume(item.service, item.volume):
-                    if pins.write_new(item, f"held for a fork of {resolved.name}"):
-                        created.append(item)
-            warnings = _swap(resolved, target, plan, now, held.stop, fork=True)
-        finally:
-            for item in created:
-                pins.remove(item)
+        warnings = _swap(resolved, target, plan, now, held.stop, fork=True)
+        _end_waiting(target, resolved.escaped_ref)
     return [
-        f"forked {resolved.name} from {source.service}", *warnings, *_swap_lines(plan), held.said
+        f"forked {_label(resolved)} from {source.service}",
+        *warnings,
+        *_swap_lines(plan),
+        held.said,
     ]
 
 
@@ -387,6 +378,7 @@ def _plan(
             errors.HOST_NOT_AS_ASSUMED,
         )
     _refuse_half_swapped(source_record)
+    service.refuse_unseeded(source_record)
     available = {volume.name for volume in _state(source_record)}
     moment = source.when or _moment()
     plan: list[Plan] = []
@@ -476,6 +468,14 @@ def _validate(plan: list[Plan], name: str) -> None:
 def _seeded(target, escaped: str | None):
     """What carries the seed: the service's own record, or one instance's entry in it."""
     return target.instances[escaped] if escaped else target
+
+
+def _end_waiting(target, escaped: str | None) -> None:
+    """The creation's seeding is settled, so its units may start and no deploy seeds again."""
+    holder = _seeded(target, escaped)
+    if holder.unseeded:
+        holder.unseeded = False
+        _save(target)
 
 
 def _swap(
@@ -768,33 +768,37 @@ def seed_new(resolved, now: str) -> list[str]:
     seeds nothing: a workload's name is free to whoever deploys it first on a track, and
     its data is not.
     """
-    if not resolved.track.fork_from:
-        return []
     source = lineage_of(resolved)
     with _records(resolved.name, source.service):
         target = _target_of(resolved)
-        state = _state(target)
-        if not state:
-            return []
-        origin = registry.load(source.service)
-        if origin is None:
-            return [
-                f"the fork source {source.service} has no registry entry, so "
-                f"{_label(resolved)} starts empty"
-            ]
-        if origin.project != target.project:
-            return [
-                f"the fork source {source.service} belongs to another project, so "
-                f"{_label(resolved)} starts empty"
-            ]
-        lacking = sorted({one.name for one in state} - {one.name for one in _state(origin)})
-        if lacking:
-            return [
-                f"the fork source {source.service} declares no state volume "
-                f"{', '.join(lacking)}, so {_label(resolved)} starts empty"
-            ]
-        plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
-        warnings = _swap(resolved, target, plan, now, fork=True)
+        said = _seed(resolved, target, source, now)
+        _end_waiting(target, resolved.escaped_ref)
+    return said
+
+
+def _seed(resolved, target, source: Source, now: str) -> list[str]:
+    state = _state(target)
+    if not state:
+        return []
+    origin = registry.load(source.service)
+    if origin is None:
+        return [
+            f"the fork source {source.service} has no registry entry, so "
+            f"{_label(resolved)} starts empty"
+        ]
+    if origin.project != target.project:
+        return [
+            f"the fork source {source.service} belongs to another project, so "
+            f"{_label(resolved)} starts empty"
+        ]
+    lacking = sorted({one.name for one in state} - {one.name for one in _state(origin)})
+    if lacking:
+        return [
+            f"the fork source {source.service} declares no state volume "
+            f"{', '.join(lacking)}, so {_label(resolved)} starts empty"
+        ]
+    plan = _plan(target, source, state, _seeded(target, resolved.escaped_ref).seed, now)
+    warnings = _swap(resolved, target, plan, now, fork=True)
     return [
         f"forked {_label(resolved)} from {source.service}",
         *warnings,

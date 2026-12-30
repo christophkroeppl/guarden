@@ -40,6 +40,14 @@ sys.argv = ["weedr", *sys.argv[2:]]
 raise SystemExit(weedr.main())
 """
 
+KILL_BEFORE_SEED = """
+import os, signal, sys
+from guarden import lineage, weedr
+lineage.seed_new = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+sys.argv = ["weedr", *sys.argv[1:]]
+raise SystemExit(weedr.main())
+"""
+
 
 def data_tree(version):
     man = ("project: dataapp\nunits: .guarden/quadlet/\nstate:\n  - data\n  - app-cache\n"
@@ -672,8 +680,13 @@ def named_volume(c):
 
 def preview(c):
     named_volume(c)
-    rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
-    c.must(rc == 0, f"staging snapshot before preview rc={rc}: {ev(out, err)}")
+    name = "dataapp-preview/feature/x"
+    rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE_SEED, "service", "add", name,
+                             "--from", STG], timeout=600)
+    c.must(rc == 137, f"the creation was not killed before its seeding: rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "start", name], timeout=300)
+    c.check("a preview whose creation was killed before its seeding does not start empty",
+            rc == 1 and "was not seeded" in err, f"rc={rc} {ev(out, err)}")
     stg_bulk = host_read(c, vol_path(STG, "chainstate") + "/bulkmarker")
     rc, out, err, _ = next_poke(c, "feature/x", data_tree("vprev"))
     c.must(rc == 0, f"preview poke rc={rc}: {ev(out, err)}")
@@ -683,19 +696,26 @@ def preview(c):
     got = {v: host_read(c, f"{inst}/state/{v}/data/marker") for v in ("data", "app-cache")}
     rc_b, _, _ = c.vm.run(["btrfs", "subvolume", "show", inst + "/bulk/chainstate"], timeout=60)
     bulk = host_read(c, inst + "/bulk/chainstate/bulkmarker")
-    c.check("preview seeded from staging live v1; bulk empty subvolume, preview-owned",
+    c.check("the next deploy seeds it from what staging holds since its rollback; "
+            "bulk empty subvolume, preview-owned",
             len(names) == 1 and got == {"data": "v1", "app-cache": "v1"} and rc_b == 0
             and bulk == "bulk-vprev" and bulk != stg_bulk
             and owner_of(c, inst + "/state/data") == "dataapp-preview",
             f"names={names} got={got} bulk={bulk} stg_bulk={stg_bulk} rc_b={rc_b}")
-    rc, out, err = c.vm.run(["weedr", "service", "rollback", "dataapp-preview/feature/x", "--to",
+    rc, out, err = c.vm.run(["weedr", "service", "rollback", name, "--to",
                              "2099-01-01T00:00:00Z"], timeout=120)
     kept = {v: host_read(c, f"{inst}/state/{v}/data/marker") for v in ("data", "app-cache")}
     c.check("rollback of a preview refused rc=2, nothing moved",
             rc == 2 and "not snapshotted" in err and kept == got
             and ".replaced." not in c.vm.run(["ls", inst + "/state"], timeout=30)[1],
             f"rc={rc} kept={kept} {ev(out, err)}")
-    rc, out, err = c.vm.run(["weedr", "service", "remove", "dataapp-preview/feature/x"],
+    for source, extra, want in ((PROD, ["--from", PROD], "shared"), (STG, [], "shared\nmore")):
+        rc, out, err = c.vm.run(["weedr", "service", "fork", name, *extra], timeout=600)
+        shared = host_read(c, f"{inst}/state/data/data/shared.txt")
+        c.check(f"fork of a preview {' '.join(extra)} takes the data of {source}",
+                rc == 0 and f"forked {name} from {source}" in out and shared == want,
+                f"rc={rc} shared={shared!r} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "remove", name],
                             timeout=300)
     gone = c.vm.run(["test", "!", "-e", inst], timeout=30)[0]
     text = wait_body(c, STG, ["data=v1"], timeout=90)

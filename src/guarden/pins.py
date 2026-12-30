@@ -108,16 +108,18 @@ def write(snapshot: ids.SnapshotId, note: str = "") -> bool:
     _check_exists(snapshot)
     target = path_for(snapshot)
     existed = target.exists()
-    _put(target, note, os.O_TRUNC)
+    _put(target, note)
     return not existed
 
 
-def _put(target: Path, note: str, flag: int) -> None:
+def _put(target: Path, note: str) -> None:
     """Root pins too, and `guarden` can write this directory: follow no link in it."""
     paths.STAKES.mkdir(parents=True, exist_ok=True)
     try:
         handle = os.open(
-            target, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | flag, PIN_MODE
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_NONBLOCK,
+            PIN_MODE,
         )
     except OSError as exc:
         if exc.errno not in (errno.ELOOP, errno.EISDIR, errno.ENXIO):
@@ -195,19 +197,6 @@ def _numbers(config: str) -> list[int] | None:
                 counts = volume["snapshots"]
                 return None if counts is None else counts["numbers"]
     return []
-
-
-def write_new(snapshot: ids.SnapshotId, note: str = "") -> bool:
-    """Pin unless a pin is there already; `False` leaves that one and its note alone."""
-    _check_exists(snapshot)
-    target = path_for(snapshot)
-    try:
-        _put(target, note, os.O_EXCL)
-    except FileExistsError:
-        if _read(target) is None:
-            raise _not_a_pin(target) from None
-        return False
-    return True
 
 
 def remove(snapshot: ids.SnapshotId) -> bool:

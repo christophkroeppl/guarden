@@ -304,21 +304,25 @@ class RemapTreeTest(unittest.TestCase):
 
 
 class SeedNewTest(unittest.TestCase):
-    def seed(self, origin):
+    def seed(self, origin, **swap):
+        self.target = record_with("data", "new")
+        self.target.unseeded = True
         resolved = SimpleNamespace(
             name=NAME, ref=None, escaped_ref=None,
             track=SimpleNamespace(name="staging", fork_from="production", kind="slot"))
         with mock.patch.object(
                  lineage.conf, "lock", lambda *names: contextlib.nullcontext()), \
-             mock.patch.object(lineage, "_target_of", return_value=record_with("data", "new")), \
+             mock.patch.object(lineage, "_target_of", return_value=self.target), \
+             mock.patch.object(lineage, "_save"), \
              mock.patch.object(lineage.registry, "load", return_value=origin), \
              mock.patch.object(lineage, "_plan", return_value=[]), \
-             mock.patch.object(lineage, "_swap", return_value=[]) as swap:
+             mock.patch.object(lineage, "_swap", **(swap or {"return_value": []})) as swap:
             return lineage.seed_new(resolved, "2026-12-29T00:00:00Z"), swap.called
 
     def test_only_the_same_project_with_every_volume_seeds(self):
         self.assertEqual(
             self.seed(record_with("data", "new")), ([f"forked {NAME} from app-production"], True))
+        self.assertFalse(self.target.unseeded)
         foreign = record_with("data", "new")
         foreign.project = "other"
         for origin, why in ((None, "no registry entry"), (foreign, "another project"),
@@ -329,6 +333,22 @@ class SeedNewTest(unittest.TestCase):
                 self.assertEqual(len(said), 1)
                 self.assertIn(why, said[0])
                 self.assertIn("starts empty", said[0])
+                self.assertFalse(self.target.unseeded)
+
+    def test_a_service_that_was_not_seeded_waits_for_it_and_starts_nothing(self):
+        with self.assertRaises(errors.GuardenError):
+            self.seed(record_with("data", "new"), side_effect=errors.GuardenError("no space"))
+        self.target.instances["x"] = registry.Instance(
+            ref="b/x", escaped_ref="x", created="", unseeded=True)
+        read = registry.Registry.from_document(self.target.to_document())
+        for ref, label in ((None, NAME), ("x", f"{NAME}/b/x")):
+            with self.subTest(ref=ref), \
+                 mock.patch.object(service.registry, "load", return_value=read), \
+                 mock.patch.object(service.tool, "call") as call, \
+                 self.assertRaises(errors.GuardenError) as caught:
+                service.start_units(NAME, ref)
+            call.assert_not_called()
+            self.assertTrue(caught.exception.message.startswith(f"{label} was not seeded"))
 
 
 class Killed(BaseException):
@@ -528,22 +548,6 @@ class SnapshotAllTest(unittest.TestCase):
 
 
 class PinsTest(unittest.TestCase):
-    def test_exclusive_create_leaves_an_existing_pin_alone(self):
-        snapshot = ids.SnapshotId("app-staging", "data", 3)
-        with tempfile.TemporaryDirectory() as directory:
-            stakes = pathlib.Path(directory) / "stakes"
-            stakes.mkdir()
-            path = stakes / str(snapshot)
-            path.write_text("operator keep")
-            with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins, "_numbers", return_value=[3, 4, 5]):
-                self.assertFalse(pins.write_new(snapshot, "held for a fork of app-preview"))
-                self.assertEqual(path.read_text(), "operator keep")
-                other = ids.SnapshotId("app-staging", "data", 4)
-                self.assertTrue(pins.write_new(other, "held for a fork"))
-                self.assertFalse(pins.write_new(other, "overwritten"))
-                self.assertEqual((stakes / str(other)).read_text(), "held for a fork")
-
     def test_a_link_or_directory_in_a_pins_place_is_refused(self):
         snapshot = ids.SnapshotId("app-staging", "data", 3)
         with tempfile.TemporaryDirectory() as directory:
@@ -558,8 +562,6 @@ class PinsTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError) as caught:
                     pins.write(snapshot, "note")
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
-                with self.assertRaises(errors.GuardenError):
-                    pins.write_new(snapshot, "note")
                 in_the_way = ids.SnapshotId("app-staging", "data", 4)
                 (stakes / str(in_the_way)).mkdir()
                 with self.assertRaises(errors.GuardenError):
