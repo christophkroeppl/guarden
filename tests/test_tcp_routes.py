@@ -40,23 +40,12 @@ class ManifestProtocolTest(unittest.TestCase):
         )
         self.assertEqual(document.routes[0].protocol, "http")
 
-    def test_tcp_parses_and_dumps(self) -> None:
+    def test_tcp_parses(self) -> None:
         document = _manifest(
             "units: compose.yaml\nroutes:\n  - container: socks\n    port: 1080\n"
             "    host: socks\n    protocol: tcp\n"
         )
         self.assertEqual(document.routes[0].protocol, "tcp")
-        dumped = manifest._dump(document)
-        self.assertIn("protocol: tcp", dumped)
-
-    def test_a_combined_manifest_keeps_the_names_its_apps_ask_for(self) -> None:
-        documents = [
-            _manifest("units: compose.yaml\nenv: [SHARED, WEB]\n"),
-            _manifest("units: compose.yaml\nenv: [SHARED, API]\n"),
-        ]
-        combined = manifest.combine(documents, Path("/srv/app"))
-        self.assertEqual(combined.env, ["SHARED", "WEB", "API"])
-        self.assertIn("env:\n- SHARED\n- WEB\n- API", manifest._dump(combined))
 
     def test_unknown_protocol_is_refused(self) -> None:
         with self.assertRaises(Exception) as caught:

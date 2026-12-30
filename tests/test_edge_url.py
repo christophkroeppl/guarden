@@ -32,13 +32,14 @@ def entry(**changes) -> dict:
     return {key: value for key, value in base.items() if value is not None}
 
 
-def parse(*needs: dict, **top) -> manifest.Manifest:
+def text(*needs: dict, **top) -> str:
     import yaml
 
-    with tempfile.TemporaryDirectory() as directory:
-        path = Path(directory) / "service.yml"
-        path.write_text(yaml.safe_dump({"project": "app", "needs": list(needs), **top}))
-        return manifest.read(path)
+    return yaml.safe_dump({"project": "app", "needs": list(needs), **top})
+
+
+def parse(*needs: dict, **top) -> manifest.Manifest:
+    return manifest.loads(text(*needs, **top).encode(), Path("service.yml"))
 
 
 def record(**changes) -> registry.Registry:
@@ -61,13 +62,6 @@ class ParseTest(unittest.TestCase):
 
     def test_an_edge_without_it_has_none(self):
         self.assertEqual(parse(entry(url=None)).needs[0].url, ())
-
-    def test_a_dump_reads_back(self):
-        document = parse(entry(databases=["shop"]))
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "service.yml"
-            path.write_text(manifest._dump(document))
-            self.assertEqual(manifest.read(path).needs, document.needs)
 
     def test_another_auth_kind_is_refused(self):
         for auth in ("secret", "none"):
@@ -141,18 +135,6 @@ class NamesTest(unittest.TestCase):
     def test_two_edges_that_would_share_one_credential(self):
         self.refused(entry(databases=["x"]), entry(**{"as": "db_x"}, url=["OTHER"]),
                      word="DB_X_URL")
-
-    def test_two_apps_with_one_container_name_keep_both_sets(self):
-        with tempfile.TemporaryDirectory() as directory:
-            roots = [Path(directory) / name for name in ("a", "b")]
-            for root, variable in zip(roots, ("DATABASE_URL", "OTHER"), strict=True):
-                (root / ".guarden" / "quadlet").mkdir(parents=True)
-                (root / ".guarden" / "quadlet" / "web.container").write_text(
-                    f"[Container]\nImage=x\nEnvironment={variable}=1\n")
-            document = parse(entry())
-            with self.assertRaises(errors.GuardenError) as caught:
-                service._check_url_names(document, roots, [document, document], "staging")
-            self.assertIn("'web'", caught.exception.message)
 
     def test_a_bare_name_is_seen_by_the_render_too(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -398,7 +380,7 @@ class PlantTest(unittest.TestCase):
              mock.patch.object(service.units, "install") as rendered, \
              mock.patch.object(service.firewall_mod, "sync"), \
              mock.patch.object(service.firewall_mod, "load_set") as self.filtered:
-            (Path(directory) / "service.yml").write_text(manifest._dump(parse(*needs)))
+            (Path(directory) / "service.yml").write_text(text(*needs))
             environment = Path(directory) / render.ENV_FILE
             environment.write_text(installed)
             service.converge_edges(CONSUMER)
@@ -872,7 +854,7 @@ class LinkTest(unittest.TestCase):
                 path.symlink_to(target if where == "quadlet" else target / "web.container")
                 document = parse(entry(), schema=".guarden/.env.schema")
                 with self.assertRaises(errors.GuardenError) as caught:
-                    service._check_url_names(document, [root], [document], "staging")
+                    service._check_url_names(document, root, "staging")
                 self.assertEqual(caught.exception.code, errors.REJECTED_INPUT)
                 self.assertIn(str(path), caught.exception.message)
                 self.assertNotIn("root-only-content", caught.exception.message)

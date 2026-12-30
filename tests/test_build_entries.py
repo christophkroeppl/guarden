@@ -88,20 +88,6 @@ class BuildEntryTest(unittest.TestCase):
                 "      MARKET: 3\n"
             )
 
-    def test_the_dump_keeps_the_entry(self) -> None:
-        document = _read(
-            "units: compose.yaml\n"
-            "build:\n"
-            "  - container: web\n"
-            "    image: localhost/app-web:latest\n"
-            "    dockerfile: apps/web/Containerfile\n"
-            "    args: { MARKET: dachl }\n"
-        )
-        dumped = manifest._dump(document)
-        self.assertIn("build:", dumped)
-        self.assertIn("apps/web/Containerfile", dumped)
-        self.assertIn("MARKET: dachl", dumped)
-
 
 class ManifestSelectionTest(unittest.TestCase):
     def test_the_tracks_own_manifest_wins(self) -> None:

@@ -137,19 +137,17 @@ class NameTest(UrlHost):
                 edges.check_urls(self.manifest(text(*wanted)), schema, environment)
         edges.check_urls(self.manifest(text(needs("DB_URL"))), {"TOKEN"}, {"web": {"LANG"}})
 
-    def test_two_apps_with_one_container_name_keep_both_sets_of_variables(self) -> None:
-        roots = [self.root / name for name in ("a", "b")]
-        for root, variable in zip(roots, ("DATABASE_URL", "OTHER=1"), strict=True):
-            self.put(root / ".guarden/quadlet/web.container",
-                     f"[Container]\nImage=x\nEnvironment={variable}\n")
+    def test_a_name_the_unit_source_sets_is_refused(self) -> None:
+        self.put(self.root / "a/.guarden/quadlet/web.container",
+                 "[Container]\nImage=x\nEnvironment=DATABASE_URL\n")
         document = self.manifest(text(needs()))
         with self.refused(errors.REJECTED_INPUT, "'web'"):
-            service._check_url_names(document, roots, [document, document], "staging")
+            service._check_url_names(document, self.root / "a", "staging")
         for form in ("{DATABASE_URL: x}", "[DATABASE_URL=x]", "[DATABASE_URL]"):
             root = self.put(self.root / str(len(form)) / "compose.yaml",
                             f"services:\n  api:\n    image: x\n    environment: {form}\n").parent
             with self.subTest(form=form), self.refused(errors.REJECTED_INPUT, "'api'"):
-                service._check_url_names(document, [root], [document], "staging")
+                service._check_url_names(document, root, "staging")
 
     def test_a_link_in_the_unit_source_is_refused_and_not_quoted(self) -> None:
         canary = self.put(self.root / "target/web.container", "root-only-canary\n")
@@ -161,7 +159,7 @@ class NameTest(UrlHost):
                 planted.symlink_to(canary.parent if where.endswith("quadlet") else canary)
                 document = self.manifest(text(needs(), schema=".guarden/.env.schema"))
                 with self.refused(errors.REJECTED_INPUT, planted) as caught:
-                    service._check_url_names(document, [root], [document], "staging")
+                    service._check_url_names(document, root, "staging")
                 self.assertNotIn("canary", caught.message)
 
     def test_a_databases_list_fits_its_edge(self) -> None:

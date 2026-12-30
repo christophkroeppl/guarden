@@ -27,7 +27,6 @@ from pathlib import Path
 from typing import Any
 
 from guarden import conf, errors, paths
-from guarden import manifest as manifest_mod
 
 REGISTRY_MODE = 0o640
 SOURCE_MANUAL = "manual"
@@ -376,7 +375,6 @@ class Registry:
     installed_by: str | None = None
     control_surface: bool = False
     app: str = ""
-    grouping: str = manifest_mod.GROUPING_DEFAULT
     deployed_sha: str | None = None
     source_hash: str | None = None
     ingest: str | None = None

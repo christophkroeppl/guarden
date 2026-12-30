@@ -85,9 +85,6 @@ class ManifestEnvSelectionTest(unittest.TestCase):
                 )
             discovered = apps.discover(root, "production", domain="example.com")
             self.assertEqual([app.name for app in discovered], ["api", "web"])
-            self.assertTrue(
-                all(app.grouping == "one-service-per-app" for app in discovered)
-            )
             self.assertEqual(
                 apps.resolve(root, "web", domain="example.com").name, "web"
             )
