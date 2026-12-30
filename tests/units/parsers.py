@@ -594,9 +594,10 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="a key declared twice, in a value that is itself replaced"):
             twice = 'x: {"a\\nb": 1, "a\\nb": 2}\n    x: 1'
             refused(self, lambda: document(twice), "declared twice")
-        needs = "".join('  - {service: db-staging, port: 1, auth: none, as: "db\\n"}\n'
-                        for _ in range(2))
-        refused(self, lambda: read_manifest(f"units: compose.yaml\nneeds:\n{needs}"), "two needs")
+        needs = 'needs:\n  - {service: db-staging, port: 1, auth: none, as: "db\\n"}\n'
+        refused(self, lambda: read_manifest(f"units: compose.yaml\n{needs}"), "'db\\n'")
+        needs = "needs:\n" + "  - {service: db-staging, port: 1, auth: none, as: db}\n" * 2
+        refused(self, lambda: read_manifest(f"units: compose.yaml\n{needs}"), "as: db`")
         document('environment: {"FOO": "a\\nb=1"}\n    entrypoint: ["sh", "-c", "a\\nb"]')
 
         for line in (

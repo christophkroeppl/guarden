@@ -127,7 +127,7 @@ REFUSED_KEYS = {
 
 VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
-AS_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+AS_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
 DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
 DOMAIN_PLACEHOLDER = "${domain}"
@@ -1050,7 +1050,7 @@ def _needs(value: Any, path: Path) -> list[Edge]:
             )
         if prefix in seen:
             raise errors.GuardenError(
-                f"the manifest {path}: two needs entries use `as: {prefix!r}`, and it is the "
+                f"the manifest {path}: two needs entries use `as: {prefix}`, and it is the "
                 f"prefix of the generated variables, so it has to be unique"
             )
         seen[prefix] = 1
