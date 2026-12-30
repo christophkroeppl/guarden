@@ -869,6 +869,25 @@ class UnitTest(TempHost):
             weedr._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
+    def test_a_refused_start_unlinks_what_the_gate_stops(self) -> None:
+        self.unit("web").write_text("[Container]\nSecret=MINE\n")
+        resolved = SimpleNamespace(name=SHOP, escaped_ref=None)
+        finished = SimpleNamespace(source_hash="1", ingest="a")
+        cut_off = SimpleNamespace(source_hash=None, ingest="a")
+        for held, missing, unlinks in (
+            (finished, "NEW", True), (cut_off, "NEW", False), (cut_off, "MINE", True),
+            (None, "NEW", True),
+        ):
+            verdict = gate.Verdict(state=gate.BLOCKED, reason="no", unsatisfied=(missing,))
+            record = SimpleNamespace(deployment=lambda _ref, held=held: held)
+            with self.subTest(held=held, missing=missing), \
+                 mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+                 mock.patch.object(gate, "write"), \
+                 mock.patch.object(service, "autostart") as autostart:
+                with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
+                    weedr._refuse_unstartable(resolved, record)
+                self.assertEqual(autostart.called, unlinks)
+
     def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
         web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
         made = images.deploy_tag(web, None, two)

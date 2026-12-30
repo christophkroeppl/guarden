@@ -1422,7 +1422,8 @@ def _start_verdict(
 def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> None:
     """Record the gate's answer for a start, and refuse one whose credentials are not there.
     `requests` are those of units a deploy has not installed. While a deploy is not finished,
-    the schema in the home is not that of what is installed, which still boots."""
+    the schema in the home is not that of what is installed, which still boots unless its own
+    units ask for what is missing."""
     now = _now()
     verdict = _start_verdict(resolved, record, now, requests)
     gate.write(record, verdict, now)
@@ -1430,7 +1431,9 @@ def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> 
         sys.stderr.write(f"{warning}\n")
     if verdict.state == gate.BLOCKED:
         held = record.deployment(resolved.escaped_ref)
-        if held.source_hash or not held.ingest:
+        unfinished = held is not None and held.ingest and not held.source_hash
+        installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
+        if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
             service.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
