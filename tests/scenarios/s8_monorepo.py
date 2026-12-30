@@ -633,6 +633,13 @@ def two_apps(c):
                 "shop-web-staging-btcpay:shop-web-staging",
                 "shop-web-staging-odoo:shop-web-staging"], f"roles={roles} owners={owners}")
 
+    running = [info(c, "shop-db-staging", "db"), info(c, "shop-web-staging")]
+    c.must(all(ok for ok, _ in running), f"inspect both apps: {running}")
+    rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree())
+    after = [info(c, "shop-db-staging", "db"), info(c, "shop-web-staging")]
+    c.check("poke of an unchanged two-app tree rc=0 restarts neither container",
+            rc == 0 and after == running, f"rc={rc} {running} -> {after} {ev(out, err)}")
+
     ok, before = info(c, "shop-db-staging", "db")
     c.must(ok, f"inspect db: {before}")
     rc, out, err, _ = poke_key(c, "poke_key", "main", twoapp_tree(failing_build=True))

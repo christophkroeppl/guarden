@@ -37,7 +37,6 @@ MIN_VERSION = 100000
 READY_WAIT = 60.0
 READY_POLL = 0.5
 NOT_READY = (1, 2)  # pg_isready: refuses connections, does not answer
-SQL_ON_STDIN: tuple[str, ...] = ("-f", "-")
 SERVICE_CWD = "/tmp"
 MAX_IDENTIFIER = 63
 

@@ -23,7 +23,7 @@ class SnapperNamesTest(unittest.TestCase):
         self.enterContext(mock.patch.object(paths, "SNAPPER_CONFIGS", self.configs))
         lists = (root / "absent", self.list)
         self.enterContext(mock.patch.object(paths, "SNAPPER_LISTS", lists))
-        self.ended = self.enterContext(mock.patch.object(snapper, "_end_daemon"))
+        self.ended = self.enterContext(mock.patch.object(snapper, "end_daemon"))
 
     def files(self):
         return sorted(path.name for path in self.configs.iterdir())

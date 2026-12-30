@@ -89,7 +89,7 @@ SERVICE = (
     ("add", "create or reconcile a service from another service's tree"),
     ("create", "manually create a new service from a template"),
     ("remove", "remove a service, or one instance of one; alias: rm"),
-    ("purge", "delete a service's volumes; the only path in guarden that destroys data"),
+    ("purge", "delete a service and its volumes; the only path in guarden that destroys data"),
     ("gate", "evaluate the credential gate; change nothing else, and take no /<ref>"),
     ("start", "start a service or one instance; re-evaluates the gate"),
     ("stop", "stop a service or one instance"),
@@ -317,7 +317,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     for verb, help_text in (
         ("remove", "a whole service, or one instance with /<ref>"),
-        ("purge", "the service whose volumes are destroyed"),
+        ("purge", "the service that is destroyed, volumes included"),
         ("gate", "the service whose credential gate is evaluated"),
         ("start", "the service, or one instance"),
         ("stop", "the service, or one instance"),
@@ -623,11 +623,20 @@ def _create(args, allow_default: bool, verb: str) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default)
     now = _now()
     check = bool(getattr(args, "check", False))
+    if not check:
+        lineage.take_back(resolved)
     outcome = service.create(resolved, source, config, now, check=check)
     if check:
         return _checked(outcome)
-    if outcome.fresh_instance:
-        outcome.notes += lineage.seed_instance(resolved, now)
+    if outcome.fresh_volumes:
+        try:
+            outcome.notes += lineage.seed_new(resolved, now)
+        except errors.GuardenError as exc:
+            raise errors.GuardenError(
+                f"{exc.message}; {args.name} was created with empty volumes, and the next "
+                f"deploy starts it on them",
+                exc.code,
+            ) from exc
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()
@@ -1146,7 +1155,12 @@ def _choose_template() -> str | None:
 def _remove(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    for line in service.remove(resolved, config, _now()):
+    lineage.take_back(resolved)
+    return _removed(resolved, config, service.remove(resolved, config, _now()))
+
+
+def _removed(resolved, config, lines: list[str]) -> int:
+    for line in lines:
         sys.stdout.write(f"{line}\n")
     firewall.print_diff(firewall.install(config))
     cause = _sync_routes()
@@ -1166,8 +1180,7 @@ def _purge_record(resolved):
             f"{resolved.name} has no registry entry, so there is nothing to destroy",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    if resolved.track.gated:
-        service._gated_refusal(resolved.name, resolved.track.name)
+    service.refuse_removal(resolved, record)
     volumes.refuse_planted(resolved.name, record)
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
@@ -1181,7 +1194,10 @@ def _purge_record(resolved):
 
 def _purge_shown(resolved) -> tuple[frozenset, tuple]:
     record = _purge_record(resolved)
-    sys.stdout.write(f"about to destroy every volume of {resolved.name}:\n")
+    sys.stdout.write(
+        f"about to destroy every volume of {resolved.name}, its user, its home, its "
+        f"credentials and its pins:\n"
+    )
     for volume in record.volume_list():
         where = paths.volume(resolved.name, volume.kind, volume.name)
         sys.stdout.write(f"  {volume.kind} {volume.name} {where}\n")
@@ -1197,7 +1213,7 @@ def _purge_shown(resolved) -> tuple[frozenset, tuple]:
     return shown, tuple(asides)
 
 
-def _purge_volumes(resolved, shown) -> None:
+def _purge_service(resolved, shown) -> list[str]:
     record = _purge_record(resolved)
     asides = volumes.replaced(resolved.name, record)
     current = frozenset((volume.kind, volume.name) for volume in record.volume_list())
@@ -1207,13 +1223,7 @@ def _purge_volumes(resolved, shown) -> None:
             f"destroyed; run the purge again",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    owner = units.owner_of(record)
-    for volume in record.volume_list():
-        if volume.kind == volumes.SUBVOLUME:
-            volumes.delete_config(resolved.name, volume.name, owner)
-        servicetree.remove(paths.volume(resolved.name, volume.kind, volume.name))
-    for aside in asides:
-        volumes.destroy(aside, owner)
+    return service.purge(resolved, record, asides)
 
 
 def _purge(args) -> int:
@@ -1224,6 +1234,9 @@ def _purge(args) -> int:
             f"{resolved.name}/{resolved.ref} is an instance, and an instance's volumes are "
             f"the service's data, so purging one would destroy it"
         )
+    if registry.load(resolved.name) is None:
+        _removed(resolved, config, [])
+    lineage.take_back(resolved)
     shown = _purge_shown(resolved)
     try:
         answer = input(f"type {resolved.name} to destroy every volume of it: ")
@@ -1240,9 +1253,8 @@ def _purge(args) -> int:
             errors.REJECTED_INPUT,
         )
     with conf.lock(f"record-{resolved.name}"):
-        _purge_volumes(resolved, shown)
-    sys.stdout.write(f"destroyed every volume of {resolved.name}\n")
-    return 0
+        lines = _purge_service(resolved, shown)
+    return _removed(resolved, config, lines)
 
 
 def _list(args) -> int:
@@ -1360,6 +1372,7 @@ def _start(args) -> int:
     credential and ran this starts the service with no second push (spec 6.6)."""
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
@@ -1466,6 +1479,7 @@ def _restart(args) -> int:
     """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     now = _now()
@@ -2144,9 +2158,10 @@ def _mutable(args) -> int:
 
 
 def _pin_sync(args) -> int:
-    for line in reconcile.run():
+    lines, failed = reconcile.run()
+    for line in lines:
         sys.stdout.write(f"{line}\n")
-    return 0
+    return 1 if failed else 0
 
 
 
@@ -2936,6 +2951,7 @@ def _module_remove(args) -> int:
     for entry in removed:
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
         try:
+            lineage.take_back(resolved)
             for line in service.remove(resolved, config, now):
                 sys.stdout.write(f"{line}\n")
             if resolved.track.gated:

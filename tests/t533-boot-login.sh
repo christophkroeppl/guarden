@@ -354,6 +354,9 @@ reg_after=$(sha256sum /var/lib/guarden/registry/legacy-staging.toml | cut -d' ' 
 [ "$reg_before" = "$reg_after" ] || _fail "refused ingest changed the registry"
 assert_file_missing /var/lib/guarden/services/legacy-staging/state/legacydata
 assert_file_has "$mountpoint/marker" "legacy-data"
+# A snapperd that ends on its own writes its configurations back.
+run systemctl stop snapperd.service
+assert_exit 0
 run rm -f /etc/snapper/configs/legacy-staging-legacydata
 assert_exit 0
 
