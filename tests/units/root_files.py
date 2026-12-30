@@ -15,6 +15,7 @@ from unittest import mock
 from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
+    builds,
     clone,
     compose,
     conf,
@@ -44,12 +45,14 @@ from guarden import (
     share,
     sourcetree,
     ssh,
+    startgate,
     tcproute,
     units,
     unitsource,
     users,
     volumes,
     weedr,
+    weedrparser,
 )
 
 SHOP = "shop-staging"
@@ -365,7 +368,7 @@ class VolumeTest(TempHost):
 
         with mock.patch.object(servicetree, "copy", copy_then_swap), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "symbolic link"):
-            weedr._build_declared(
+            builds._build_declared(
                 home, home, SHOP, [entry], lambda _built: None, lambda _built: None, None)
         self.assertEqual(os.listdir(outside / "app"), ["Containerfile"])
         self.assertFalse([one for one in self.commands if "build" in one])
@@ -506,7 +509,7 @@ class SshWithdrawalTest(TempHost):
 
     def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
         entry = "container: web, user: alice, scope: "
-        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        disable = weedrparser.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
         for scope in ("exec", "tui"):
             with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
                 self.expose(SHOP, entry + scope)
@@ -827,10 +830,25 @@ class UnitTest(TempHost):
         before = [path.read_bytes() for path in old]
         files = units._rendered_files(out, SHOP, None, registry.load(SHOP))
         full = units._File(self.root / "full", "new", mock.Mock(side_effect=OSError("full")))
-        with self.assertRaisesRegex(OSError, "full"):
+        with self.assertRaisesRegex(OSError, "full"), \
+             contextlib.redirect_stderr(io.StringIO()) as said:
             units._put_in_place([*files, full])
+        self.assertEqual(said.getvalue(), "")
         self.assertEqual([path.read_bytes() for path in old], before)
         self.assertFalse([path for path in fresh if path.exists()])
+        for number, file in enumerate(files):
+            def written_then_interrupted(path, text, real=file.put) -> None:
+                real(path, text)
+                if text == "new":
+                    raise KeyboardInterrupt
+
+            cut_off = units._File(file.path, "new", written_then_interrupted)
+            with self.subTest(interrupted=file.path), self.assertRaises(KeyboardInterrupt), \
+                 contextlib.redirect_stderr(io.StringIO()) as said:
+                units._put_in_place([*files[:number], cut_off])
+            self.assertEqual([path.read_bytes() for path in old], before)
+            self.assertFalse([path for path in fresh if path.exists()])
+            self.assertEqual(said.getvalue(), "")
         units._put_in_place(files)
         self.assertEqual([path.read_text() for path in (*old[:2], *fresh)], ["new"] * 5)
         self.assertFalse(old[2].exists())
@@ -859,18 +877,19 @@ class UnitTest(TempHost):
         tags = [web, installed, waits, refused, other, gone, "localhost/mine:1"]
         with mock.patch.object(images, "held", return_value=tags), \
              mock.patch.object(images, "in_containers", return_value=[waits]), \
-             mock.patch.object(weedr, "_drop_candidates") as dropped:
-            weedr._drop_leftover_tags(SHOP, None)
+             mock.patch.object(builds, "_drop_candidates") as dropped:
+            builds._drop_leftover_tags(SHOP, None)
             dropped.assert_called_once_with(SHOP, [web, gone])
             alpha = images.deployment_key("alpha")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [web, refused, gone])
             self.unit("web", "x-alpha").write_text(f"[Container]\nImage={web}\n")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
     def test_a_refused_start_unlinks_what_the_gate_stops(self) -> None:
         self.unit("web").write_text("[Container]\nSecret=MINE\n")
+        self.put(paths.cred_blob(SHOP, "MINE"), "a placeholder")
         resolved = SimpleNamespace(name=SHOP, escaped_ref=None)
         finished = SimpleNamespace(source_hash="1", ingest="a")
         cut_off = SimpleNamespace(source_hash=None, ingest="a")
@@ -881,12 +900,41 @@ class UnitTest(TempHost):
             verdict = gate.Verdict(state=gate.BLOCKED, reason="no", unsatisfied=(missing,))
             record = SimpleNamespace(deployment=lambda _ref, held=held: held)
             with self.subTest(held=held, missing=missing), \
-                 mock.patch.object(weedr, "_start_verdict", return_value=verdict), \
+                 mock.patch.object(startgate, "_start_verdict", return_value=verdict), \
                  mock.patch.object(gate, "write"), \
                  mock.patch.object(runner, "autostart") as autostart:
                 with self.assertRaisesRegex(errors.GuardenError, "cannot start"):
-                    weedr._refuse_unstartable(resolved, record)
+                    startgate.refuse_unstartable(resolved, record, NOW)
                 self.assertEqual(autostart.called, unlinks)
+
+    def test_a_url_nobody_can_compose_unlinks_the_unit_that_asks_for_it(self) -> None:
+        self.unit("web").write_text("[Container]\nSecret=DB_URL\n")
+        held = registry.load(SHOP)
+        held.edges = {"db": {"as": "db", "auth": edges.AUTH_DATABASE}}
+        held.urls = {"DB_URL": {"edge": "db", "database": "shop", "refs": [""]}}
+        cut_off = SimpleNamespace(source_hash=None, ingest="a")
+        resolved = SimpleNamespace(name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=True))
+        for planted, unlinks in ((False, True), (True, False)):
+            if planted:
+                self.put(paths.cred_blob(SHOP, "DB_URL"), "a url")
+            with self.subTest(planted=planted), \
+                 mock.patch.object(type(held), "deployment", return_value=cut_off), \
+                 mock.patch.object(runner, "autostart") as autostart, \
+                 self.refused(errors.HOST_NOT_AS_ASSUMED, "DB_PASSWORD"):
+                startgate.refuse_unstartable(resolved, held, NOW, ["DB_PASSWORD", "DB_URL"])
+            self.assertEqual(autostart.called, unlinks)
+
+    def test_a_deploy_is_refused_for_what_only_its_new_units_ask_for(self) -> None:
+        self.unit("web").write_text("[Container]\nImage=x\n")
+        new = unitsource.decode(b"[Container]\nSecret=NEW\n", Path("web.container"))
+        outcome = SimpleNamespace(builds=frozenset())
+        for gated in (True, False):
+            resolved = SimpleNamespace(
+                name=SHOP, escaped_ref=None, track=SimpleNamespace(gated=gated))
+            with self.subTest(gated=gated), contextlib.redirect_stderr(io.StringIO()):
+                startgate.ready(resolved, NOW, None, outcome)
+                with self.refused(errors.HOST_NOT_AS_ASSUMED, f"weedr secret set {SHOP} NEW"):
+                    startgate.ready(resolved, NOW, {"web.container": new}, outcome)
 
     def test_an_install_that_builds_nothing_names_the_image_that_is_there(self) -> None:
         web, one, two = "localhost/shop:latest", "1" * 16, "2" * 64
@@ -900,11 +948,11 @@ class UnitTest(TempHost):
                 (units.unit_dir(SHOP) / "web.container").unlink()
             else:
                 self.unit("web").write_text(f"[Container]\nImage={installed}\n")
-            for builds, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
+            for makes, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
                 with mock.patch.object(images, "held", return_value=held):
                     self.assertEqual(
-                        service._tree_of_images(resolved, built, frozenset(builds), two), wanted,
-                        (installed, builds, held))
+                        service._tree_of_images(resolved, built, frozenset(makes), two), wanted,
+                        (installed, makes, held))
 
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
         self.unit("web", "alpha")

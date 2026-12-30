@@ -9,24 +9,18 @@ would grant the capability with it. There is no `weedr redeploy` — deploying i
 
 from __future__ import annotations
 
-import argparse
-import fcntl
 import json
 import os
 import pwd
-import re
 import shutil
-import socket
-import stat
 import sys
 import time
-from collections.abc import Callable
-from contextlib import suppress
 from pathlib import Path
 
 from guarden import (
     apps,
     basicauth,
+    builds,
     cli,
     clone,
     conf,
@@ -52,26 +46,25 @@ from guarden import (
     publications,
     reconcile,
     registry,
-    render,
     report,
+    routesync,
     runner,
     service,
     servicetree,
     snapper,
     snapshotid,
-    sourcetree,
     ssh,
+    startgate,
     sudoers,
     tcproute,
     tool,
     units,
-    unitsource,
     users,
     volumes,
+    weedrparser,
 )
 from guarden import config as config_mod
 from guarden import hosttool as h
-from guarden import images as images_mod
 from guarden import (
     manifest as manifest_mod,
 )
@@ -84,513 +77,6 @@ EDGE_MODE = 0o2750
 GATE_MODULE = "gate-traefik"
 
 DASHBOARD_MODE = 0o755
-DASHBOARD_MODULE = "homepage"
-
-LOCAL_REFERENCE = "localhost"
-BUILD_TAG = "latest"
-
-SERVICE = (
-    ("ingest", "create or reconcile a service from a poke's staged tree"),
-    ("add", "create or reconcile a service from another service's tree"),
-    ("create", "manually create a new service from a template"),
-    ("remove", "remove a service, or one instance of one; alias: rm"),
-    ("purge", "delete a service and its volumes; the only path in guarden that destroys data"),
-    ("gate", "evaluate the credential gate; change nothing else, and take no /<ref>"),
-    ("start", "start a service or one instance; re-evaluates the gate"),
-    ("stop", "stop a service or one instance"),
-    ("restart", "restart a service or one instance"),
-    ("list", "every service, its identity, its ports, its volumes and its instances"),
-    ("status", "one service, its unit state, its publications and its snapshots"),
-    ("snapshot", "take a routine snapshot of every state volume, without stopping anything"),
-    ("fork", "replace a service's state volumes with clones of a snapshot"),
-    ("rollback", "replace a service's state volumes with clones of a snapshot"),
-    ("immutable", "set chattr +i on a snapshot and record it, in one act"),
-    ("mutable", "clear chattr +i on a snapshot and its record, in one act"),
-    ("build", "podman build, as the service user"),
-    ("reprobe", "re-probe a service's image owner and write its keep-id line"),
-)
-
-PROGRAM_GROUP = "guarden"
-
-SECRET = (
-    ("set", "plant a value, encrypted, with the terminal's echo off"),
-    ("list", "the key names and whether each is set; never a value"),
-    ("materialise", "decrypt the blobs into a service's podman store"),
-)
-
-EXPOSE = (
-    ("set", "record a service's exposure for its environment: loopback, tunnel or public"),
-    ("unset", "return a service to its default exposure"),
-    ("list", "every service's recorded exposure and what it resolves to"),
-)
-
-BASICAUTH = (
-    ("off", "turn the default basic-auth middleware off for one service"),
-    ("on", "put the middleware back; the same login is re-attached"),
-    ("list", "every service's basic-auth posture: the mint and the operator's setting"),
-)
-
-SSH = (
-    ("enable", "enable container-only SSH exposure for a manifest ssh entry"),
-    ("disable", "disable container-only SSH exposure for a manifest ssh entry"),
-    ("authorize", "authorize a public key for a manifest ssh user"),
-    ("revoke", "revoke a public key for a manifest ssh user"),
-    ("list", "list a service's manifest ssh exposures and authorized keys"),
-)
-
-PORT = (
-    ("list", "requested, granted and pending, per service"),
-    ("open", "grant a public port the manifest requested"),
-    ("close", "revoke a granted public port"),
-)
-
-TCP = (
-    ("list", "every service's TCP slot claims and the free slots"),
-    ("open", "claim an edge TCP slot for one TCP route"),
-    ("close", "release a TCP route's slot"),
-)
-
-FIREWALL = (
-    ("list", "every requested rule, deduplicated by content, with its services"),
-    ("open", "install a requested rule the manifest asked for"),
-    ("close", "revoke a granted rule"),
-    ("show", "one service's dial-set and door-set"),
-    ("check", "report squatted publications on the loopback"),
-    ("sync", "re-render all firewall rules from current registry state"),
-)
-
-PIN = (("sync", "recompute the snapper marks from the pin files and the registries"),)
-
-CLONE = (
-    ("snapshot", "a throwaway container cut from a snapshot"),
-    ("dump", "a dump out of a service's running database"),
-    ("transform", "the scrub, and what it removed"),
-    ("load", "a dump into a service's own database"),
-    ("remove", "the throwaway container and the clone it runs against"),
-)
-
-SHARE = (
-    ("issue", "record a time-bounded grant to reach a tunnel route"),
-    ("revoke", "end one issuance immediately"),
-    ("list", "every issuance, live, expired and revoked, with its deadline"),
-    ("reconcile", "recompute the vendor's Access policies from the record"),
-)
-
-MODULE = (
-    ("list", "the enabled modules and the available ones"),
-    ("add", "install a module's services, groups and grants"),
-    ("remove", "the inverse, in the order spec 6.2 states"),
-)
-
-PROJECT = (
-    ("list", "every project and the tracks its refs may deploy to"),
-    ("add", "register a project and its repository"),
-    ("remove", "forget a project; alias: rm"),
-    ("keys", "the poke keys installed for a project"),
-    ("grant", "install one poke key, bound to this project by a forced command"),
-    ("revoke", "remove one poke key"),
-)
-
-HOSTS = (
-    ("sync", "write the fenced /etc/hosts resolution block from the generated tunnel hosts list"),
-)
-
-GROUPS = (
-    ("service", "identities, volumes, units, snapshots, forks and rollbacks", SERVICE),
-    ("secret", "the values a service's containers are given", SECRET),
-    ("port", "the public ports an admin has granted", PORT),
-    ("tcp", "the edge TCP slots a service's TCP routes are carried on", TCP),
-    ("pin", "the privileged bridge into snapper", PIN),
-    ("clone", "the snapshot-clone chain: a tmp container, a dump, a scrub and a load", CLONE),
-    ("share", "the time-bounded grants that reach a tunnel route", SHARE),
-    ("module", "the shipped bundles of services and shared programs", MODULE),
-    ("hosts", "the root-managed fenced host /etc/hosts resolution block", HOSTS),
-    ("firewall", "the firewall rules a service asks for", FIREWALL),
-    ("expose", "the per-service exposure record: loopback, tunnel or public", EXPOSE),
-    ("basicauth", "the per-service opt-out from the default basic-auth middleware",
-     BASICAUTH),
-    ("project", "repositories, their refs and their poke keys", PROJECT),
-    ("ssh", "container-only SSH exposure and authorized keys", SSH),
-)
-
-EPILOG = """\
-`remove` is the only verb with an alias, and it is `rm`: weedr service rm,
-weedr project rm. Nothing else in guarden has one, and nothing else will.
-
-Not on the guarden sudoers rule, and not reachable from a deploy:
-`weedr port open`, `weedr port close`, `weedr tcp open`, `weedr tcp close`,
-`weedr firewall open`,
-`weedr firewall close`, `weedr service purge`,
-`weedr hosts sync`, `weedr service rollback`, `weedr service add`,
-`weedr module add`, `weedr expose set`, `weedr expose unset`,
-`weedr basicauth off`, `weedr basicauth on`,
-`weedr ssh enable`, `weedr ssh disable`, `weedr ssh authorize`,
-`weedr ssh revoke`, `weedr ssh list`, `weedr service reprobe`,
-`weedr project add`,
-`weedr project grant`, `weedr project revoke`, every `weedr share` verb,
-and every `weedr clone` verb: a clone reads production data and a load
-writes it, so neither is reachable from a poke. `weedr service create` is on
-the mutator's list, but no deploy reaches it either. A customer-facing grant is
-safe to have precisely because a poke can deploy to a preview and cannot
-mint, extend or revoke access to one.
-"""
-
-
-def _add_service_name(parser: argparse.ArgumentParser, help_text: str) -> None:
-    cli.add_name(parser, help_text)
-
-
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
-        prog="weedr",
-        description="The privileged mutator.",
-        epilog=EPILOG,
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-    )
-    top = cli.add_groups(parser, "group", GROUPS)
-
-    for verb, help_text in (
-        ("ingest", "the service to create, with a ref on an instance track"),
-        ("add", "the service to create; a name with no environment resolves a default"),
-    ):
-        creator = top["service"]["verbs"][verb]
-        cli.add_name(creator, help_text)
-        from_help = (
-            "`poke <project>@<sha>`"
-            if verb == "ingest"
-            else "the service to copy from"
-        )
-        creator.add_argument(
-            "--from",
-            dest="source",
-            metavar="SOURCE",
-            nargs="+",
-            required=True,
-            help=from_help,
-        )
-        if verb == "ingest":
-            creator.add_argument(
-                "--check",
-                action="store_true",
-                help="answer whether this ingest would change anything, and change nothing",
-            )
-            creator.add_argument(
-                "--stop",
-                action="store_true",
-                help="for a deploy that starts the units next: stop them once nothing can "
-                "refuse the new version any more",
-            )
-
-    create = top["service"]["verbs"]["create"]
-    cli.add_name(create, "the service to create; a name with no environment resolves a default")
-    create.add_argument(
-        "--env",
-        dest="environments",
-        metavar="ENVIRONMENTS",
-        default="production",
-        help="comma-separated environments to create the service in (default: production)",
-    )
-    create.add_argument(
-        "--template",
-        dest="template",
-        metavar="TEMPLATE",
-        default=None,
-        help="the template to create from; asked for at a terminal when omitted",
-    )
-    create.add_argument(
-        "--guided",
-        dest="guided",
-        action="store_true",
-        help="ask the operator the questions and build the tree (ticket 328)",
-    )
-    create.add_argument(
-        "--tree",
-        dest="tree",
-        metavar="TREE",
-        default=None,
-        help="the tree the guided mode writes; a directory of the operator's own",
-    )
-    create.add_argument(
-        "--plant",
-        dest="plant",
-        metavar="KEY",
-        nargs="*",
-        default=None,
-        help="the credential keys to plant; the values are read at the terminal",
-    )
-    create.add_argument(
-        "--start",
-        dest="start",
-        action="store_true",
-        help="start the service after it is created, and verify it",
-    )
-
-    for verb, help_text in (
-        ("remove", "a whole service, or one instance with /<ref>"),
-        ("purge", "the service that is destroyed, volumes included"),
-        ("gate", "the service whose credential gate is evaluated"),
-        ("start", "the service, or one instance"),
-        ("stop", "the service, or one instance"),
-        ("restart", "the service, or one instance"),
-    ):
-        _add_service_name(top["service"]["verbs"][verb], help_text)
-
-    cli.add_json(top["service"]["verbs"]["list"])
-
-    status = top["service"]["verbs"]["status"]
-    _add_service_name(status, "the service to report on")
-    cli.add_json(status)
-
-    snapshot = top["service"]["verbs"]["snapshot"]
-    snapshot.add_argument(
-        "name",
-        metavar="NAME",
-        nargs="?",
-        help="the service to snapshot; or --all for every service with a state volume",
-    )
-    snapshot.add_argument(
-        "--all",
-        action="store_true",
-        help="every service with a state volume, which is what the nightly timer uses",
-    )
-
-    fork = top["service"]["verbs"]["fork"]
-    cli.add_name(fork, "the service that receives the clone")
-    fork.add_argument(
-        "--from",
-        dest="from_service",
-        metavar="SERVICE[@TIME]",
-        help="the service to clone from, and optionally the moment to clone as of",
-    )
-
-    rollback = top["service"]["verbs"]["rollback"]
-    cli.add_name(rollback, "the service to roll back")
-    rollback.add_argument(
-        "--to",
-        dest="when",
-        metavar="TIME",
-        required=True,
-        help="the moment to restore, never a number: a number cannot name a set",
-    )
-
-    immutable = top["service"]["verbs"]["immutable"]
-    immutable.add_argument("id", metavar="SNAPSHOT", help="<service>:<volume>@<number>")
-    immutable.add_argument("reason", metavar="REASON", help="why, in the operator's words")
-    top["service"]["verbs"]["mutable"].add_argument(
-        "id", metavar="SNAPSHOT", help="<service>:<volume>@<number>"
-    )
-
-    build = top["service"]["verbs"]["build"]
-    cli.add_name(build, "the service whose own tree the build runs on")
-    build.add_argument(
-        "--from",
-        dest="from_",
-        nargs=2,
-        metavar=("KIND", "SOURCE"),
-        help="build a confined staged tree instead of the home: poke <project>@<sha>",
-    )
-
-    top["service"]["verbs"]["reprobe"].add_argument("name", metavar="NAME", help="the service")
-
-    secret_set = top["secret"]["verbs"]["set"]
-    secret_set.add_argument("name", metavar="NAME", help="the service that owns the value")
-    secret_set.add_argument("key", metavar="KEY", help="the schema's key")
-    secret_list = top["secret"]["verbs"]["list"]
-    secret_list.add_argument("name", metavar="NAME", help="the service")
-    cli.add_json(secret_list)
-    top["secret"]["verbs"]["materialise"].add_argument(
-        "name",
-        metavar="NAME",
-        nargs="?",
-        help="one service, or every service that has a blob; the units pass none",
-    )
-
-    cli.add_json(top["port"]["verbs"]["list"])
-    for verb in ("open", "close"):
-        verb_parser = top["port"]["verbs"][verb]
-        verb_parser.add_argument("name", metavar="NAME", help="the service")
-        verb_parser.add_argument("public_port", metavar="PUBLIC_PORT", help="the public port")
-
-    cli.add_json(top["tcp"]["verbs"]["list"])
-    tcp_open = top["tcp"]["verbs"]["open"]
-    tcp_open.add_argument("name", metavar="NAME", help="the service")
-    tcp_open.add_argument("label", metavar="LABEL", help="the TCP route's host label")
-    tcp_open.add_argument("entrypoint", metavar="ENTRYPOINT", help="the edge TCP slot, e.g. tcp0")
-    tcp_close = top["tcp"]["verbs"]["close"]
-    tcp_close.add_argument("name", metavar="NAME", help="the service")
-    tcp_close.add_argument("label", metavar="LABEL", help="the TCP route's host label")
-
-    # --- the snapshot-clone chain (ticket 327, ADR-0025) --------------------
-    clone_snapshot = top["clone"]["verbs"]["snapshot"]
-    clone_snapshot.add_argument(
-        "id", metavar="SNAPSHOT", help="<service>:<volume>@<number>, the clone's source"
-    )
-    clone_snapshot.add_argument(
-        "--as",
-        dest="as_name",
-        metavar="NAME",
-        required=True,
-        help="the throwaway container's name, and the clone's directory below the service",
-    )
-
-    clone_remove = top["clone"]["verbs"]["remove"]
-    cli.add_name(clone_remove, "the service whose clone is removed")
-    clone_remove.add_argument(
-        "--as",
-        dest="as_name",
-        metavar="NAME",
-        required=True,
-        help="the clone's name, as `weedr clone snapshot --as` gave it",
-    )
-
-    for verb, help_text in (
-        ("dump", "the service whose database is dumped"),
-        ("load", "the service whose database is loaded"),
-    ):
-        verb_parser = top["clone"]["verbs"][verb]
-        cli.add_name(verb_parser, help_text)
-        verb_parser.add_argument(
-            "--db",
-            dest="database",
-            metavar="DATABASE",
-            required=True,
-            help="the database inside the service",
-        )
-
-    top["clone"]["verbs"]["dump"].add_argument(
-        "--out",
-        dest="out",
-        metavar="FILE",
-        required=True,
-        help="the dump's name, inside the service's own bulk volume",
-    )
-    top["clone"]["verbs"]["dump"].add_argument(
-        "--from",
-        dest="source",
-        metavar="SERVICE:CONTAINER",
-        default=None,
-        help="the source service and container to dump from, as `<service>:<container>`; the "
-        "service's own database container when omitted, and the throwaway clone as "
-        "`<source-service>:<as-name>` in the chain's own first step. The container runs in the "
-        "SOURCE service's podman store, so the service it belongs to is part of the name",
-    )
-
-    clone_transform = top["clone"]["verbs"]["transform"]
-    cli.add_name(clone_transform, "the service whose `scrub:` rule is applied")
-    clone_transform.add_argument(
-        "--from",
-        dest="source",
-        metavar="FILE",
-        required=True,
-        help="the dump to transform, inside the service's own bulk volume",
-    )
-    clone_transform.add_argument(
-        "--out",
-        dest="out",
-        metavar="FILE",
-        required=True,
-        help="the scrubbed dump's name, inside the service's own bulk volume",
-    )
-
-    top["clone"]["verbs"]["load"].add_argument(
-        "--from",
-        dest="source",
-        metavar="FILE",
-        required=True,
-        help="the dump to load, inside the service's own bulk volume",
-    )
-
-    cli.add_json(top["firewall"]["verbs"]["list"])
-    for verb in ("open", "close"):
-        verb_parser = top["firewall"]["verbs"][verb]
-        verb_parser.add_argument("name", metavar="NAME", help="the service")
-        verb_parser.add_argument("rule", metavar="RULE", help="the name it asked for")
-
-    show_parser = top["firewall"]["verbs"]["show"]
-    show_parser.add_argument("name", metavar="NAME", help="the service")
-
-    expose_set = top["expose"]["verbs"]["set"]
-    _add_service_name(expose_set, "the service whose exposure is recorded")
-    expose_set.add_argument(
-        "value",
-        metavar="VALUE",
-        help="loopback, tunnel or public; public is refused off a gated track",
-    )
-    _add_service_name(
-        top["expose"]["verbs"]["unset"], "the service returned to its default exposure"
-    )
-    cli.add_json(top["expose"]["verbs"]["list"])
-
-    for verb, help_text in (
-        ("off", "the service whose edge routers lose the middleware"),
-        ("on", "the service whose middleware comes back"),
-    ):
-        _add_service_name(top["basicauth"]["verbs"][verb], help_text)
-    cli.add_json(top["basicauth"]["verbs"]["list"])
-
-    ssh_enable = top["ssh"]["verbs"]["enable"]
-    ssh_disable = top["ssh"]["verbs"]["disable"]
-    ssh_authorize = top["ssh"]["verbs"]["authorize"]
-    ssh_revoke = top["ssh"]["verbs"]["revoke"]
-    ssh_list = top["ssh"]["verbs"]["list"]
-    for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke, ssh_list):
-        verb_parser.add_argument("--name", metavar="NAME", help="the service")
-        verb_parser.add_argument(
-            "--scope", metavar="SCOPE", default="tui", help="the ssh scope (tui or exec)"
-        )
-    ssh_disable.set_defaults(scope=None)
-    for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke):
-        verb_parser.add_argument("--container", metavar="CONTAINER", help="the container")
-        verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
-    ssh_authorize.add_argument("--key", metavar="KEY", help="an ed25519 public key")
-    ssh_revoke.add_argument("--key", metavar="KEY", help="an ed25519 public key")
-
-    cli.add_json(top["module"]["verbs"]["list"])
-    for verb in ("add", "remove"):
-        top["module"]["verbs"][verb].add_argument("name", metavar="NAME", help="the module")
-
-    share_issue = top["share"]["verbs"]["issue"]
-    _add_service_name(share_issue, "the service, or one instance, whose route is shared")
-    share_issue.add_argument(
-        "email", metavar="EMAIL", help="the address the customer signs in with"
-    )
-    share_issue.add_argument(
-        "--until",
-        metavar="DURATION",
-        required=True,
-        help="how long the grant lasts, as `<number><unit>` (`7d`, `12h30m`); there is no "
-        "spelling of \"never\"",
-    )
-    top["share"]["verbs"]["revoke"].add_argument(
-        "id", metavar="ID", help="the issuance to end, as `weedr share list` prints it"
-    )
-    cli.add_json(top["share"]["verbs"]["list"])
-
-    cli.add_json(top["project"]["verbs"]["list"])
-    project_add = top["project"]["verbs"]["add"]
-    project_add.add_argument("name", metavar="NAME", help="the project")
-    project_add.add_argument(
-        "--repository",
-        required=True,
-        metavar="URL",
-        help="the repository a poke's source comes from",
-    )
-    project_add.add_argument(
-        "--environments",
-        metavar="MAPPING",
-        help="which tracks a ref may deploy to, as `ref=track` pairs",
-    )
-
-    for verb, help_text in (("remove", "the project"), ("keys", "the project to list keys for")):
-        top["project"]["verbs"][verb].add_argument("name", metavar="NAME", help=help_text)
-    cli.add_json(top["project"]["verbs"]["keys"])
-
-    for verb in ("grant", "revoke"):
-        verb_parser = top["project"]["verbs"][verb]
-        verb_parser.add_argument("name", metavar="NAME", help="the project")
-        verb_parser.add_argument("pubkey", metavar="PUBKEY", help="an ed25519 public key")
-
-    return parser
 
 
 def _now() -> str:
@@ -656,7 +142,9 @@ def _create(args, allow_default: bool, verb: str) -> int:
     if not getattr(args, "stop", False):
         return _follow(service.create(resolved, source, config, now), verb, now)
     outcome = service.create(
-        resolved, source, config, now, ready=lambda *ending: _ready(resolved, *ending))
+        resolved, source, config, now,
+        ready=lambda *ending: startgate.ready(resolved, _now(), *ending),
+    )
     code = 1
     try:
         code = _follow(outcome, verb, now, stopped=True)
@@ -664,22 +152,6 @@ def _create(args, allow_default: bool, verb: str) -> int:
         if code:
             _start_installed(args)
     return code
-
-
-def _ready(resolved, rendered: dict[str, unitsource.Unit] | None, outcome: service.Outcome) -> None:
-    """Refuse, before a deploy changes anything, what the start would refuse after it."""
-    unbuilt = outcome.builds - set(images_mod.held(resolved.name)) if outcome.builds else ()
-    if unbuilt:
-        raise errors.GuardenError(
-            f"{resolved.name}: {', '.join(sorted(map(images_mod.declared, unbuilt)))} was not "
-            f"built from this tree",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _refuse_unstartable(
-        resolved, _record_for(resolved.name),
-        None if rendered is None else gate.requests_of(rendered.values()),
-    )
-    service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
 
 
 def _start_installed(args) -> None:
@@ -702,13 +174,10 @@ def _follow(outcome: service.Outcome, verb: str, now: str, stopped: bool = False
     _seed_fresh(outcome, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
-    cause = _sync_routes()
-    _sync_dashboard()
-    if _route_sync_failed(
-        cause,
+    if not routesync.converge(
         f"{resolved.name}: the service was written, but the route and /etc/hosts sync did "
         f"not converge",
-        tolerated=ROUTE_SYNC_ROOTS_FAILED,
+        tolerated=routesync.ROOTS_FAILED,
     ):
         return 1
     return _emit(outcome, "created" if not outcome.converged else "converged")
@@ -1214,10 +683,7 @@ def _removed(resolved, config, lines: list[str]) -> int:
     for line in lines:
         sys.stdout.write(f"{line}\n")
     firewall.print_diff(firewall.install(config))
-    cause = _sync_routes()
-    _sync_dashboard()
-    if _route_sync_failed(
-        cause,
+    if not routesync.converge(
         f"{resolved.name} is removed, but the route and /etc/hosts sync did not converge",
     ):
         return 1
@@ -1314,50 +780,6 @@ def _list(args) -> int:
     return 0
 
 
-def _record_for(name: str):
-    record = registry.load(name)
-    if record is None:
-        raise errors.GuardenError(
-            f"{name} has no registry entry, so there is nothing to ask about",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    return record
-
-
-def _plant_tail(name: str, verdict: gate.Verdict) -> str:
-    """The sentence that tells an operator what to plant, or nothing to plant.
-
-    One command per key, because `weedr secret set` takes one key and a comma-joined
-    list would be a command that does not parse. A composed credential is guarden's
-    to write, so it is the start that restores it.
-    """
-    tail = ""
-    if verdict.unsatisfied:
-        commands = " then ".join(
-            f"`weedr secret set {name} {key}`" for key in verdict.unsatisfied)
-        tail = f"; {commands} plants it, and this verb re-checks"
-    if verdict.uncomposed:
-        tail += f"; `weedr service start {name}` composes {', '.join(verdict.uncomposed)} again"
-    return tail
-
-
-def _refuse_unplanted(name: str, verdict: gate.Verdict) -> None:
-    """Refuse a start whose units ask for a credential nothing planted, on either track.
-
-    The podman secret does not exist, so the container cannot be created: the host is
-    not in the state the request assumed and the answer is exit `1` (spec 1.2, §6.6).
-    One line, and it names every key and the command that plants each.
-    """
-    if not verdict.unsatisfied and not verdict.uncomposed:
-        return
-    keys = ", ".join([*verdict.unsatisfied, *verdict.uncomposed])
-    raise errors.GuardenError(
-        f"{name} cannot start: the unit asks for {keys} and no value is planted for it"
-        f"{_plant_tail(name, verdict)}",
-        errors.HOST_NOT_AS_ASSUMED,
-    )
-
-
 def _gate(args) -> int:
     """Evaluate and record, and change nothing else (spec 6.6 step 3).
 
@@ -1373,77 +795,10 @@ def _gate(args) -> int:
             f"the gate verdict is per SERVICE, because every instance of {resolved.name} shares "
             f"the service's one secret store; weedr service gate takes no /<ref>"
         )
-    record = _record_for(resolved.name)
-    now = _now()
-    verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
-        edges.url_keys(record),
-    )
-    gate.write(record, verdict, now)
-    for warning in verdict.warnings:
-        sys.stderr.write(f"{warning}\n")
-    if verdict.state == gate.BLOCKED:
-        raise errors.GuardenError(
-            f"{resolved.name} is on the gated track {resolved.track.name!r} and cannot start: "
-            f"{verdict.reason}{_plant_tail(resolved.name, verdict)}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    sys.stdout.write(f"{resolved.name} gate {verdict.state}\n")
+    record = registry.require(resolved.name)
+    state = startgate.check(resolved, record, _now())
+    sys.stdout.write(f"{resolved.name} gate {state}\n")
     return 0
-
-
-def _start_verdict(
-    resolved, record, now: str, requests: list[str] | None = None
-) -> gate.Verdict:
-    """The gate's answer for a start, asked again once a missing URL is composed: the
-    record and the planted password are all that takes.
-
-    Every blob the units ask for goes into the service's podman store first, so the
-    containers of this start are created with the values the gate has judged, however a
-    blob got there. A blob no unit asks for cannot stop the start.
-    """
-    if requests is None:
-        requests = gate.unit_requests(resolved.name, resolved.escaped_ref)
-    for key in requests:
-        with conf.lock("creds"):
-            credentials.store(resolved.name, key)
-
-    def ask() -> gate.Verdict:
-        return gate.evaluate(
-            resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
-            now, edges.url_keys(record), requests,
-        )
-
-    verdict = ask()
-    if not verdict.uncomposed:
-        return verdict
-    with conf.lock(f"record-{resolved.name}"):
-        edges.compose_urls(_record_for(resolved.name))
-    return ask()
-
-
-def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> None:
-    """Record the gate's answer for a start, and refuse one whose credentials are not there.
-    `requests` are those of units a deploy has not installed. While a deploy is not finished,
-    the schema in the home is not that of what is installed, which still boots unless its own
-    units ask for what is missing."""
-    now = _now()
-    verdict = _start_verdict(resolved, record, now, requests)
-    gate.write(record, verdict, now)
-    for warning in verdict.warnings:
-        sys.stderr.write(f"{warning}\n")
-    if verdict.state == gate.BLOCKED:
-        held = record.deployment(resolved.escaped_ref)
-        unfinished = held is not None and held.ingest and not held.source_hash
-        installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
-        if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
-            runner.autostart(resolved.name, resolved.escaped_ref, [])
-        raise errors.GuardenError(
-            f"{resolved.name} cannot start: {verdict.reason}"
-            f"{_plant_tail(resolved.name, verdict)}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _refuse_unplanted(resolved.name, verdict)
 
 
 def _start(args) -> int:
@@ -1452,10 +807,10 @@ def _start(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
-    record = _record_for(resolved.name)
+    record = registry.require(resolved.name)
     runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
-    _refuse_unstartable(resolved, record)
+    startgate.refuse_unstartable(resolved, record, _now())
     if not units.units_of(resolved.name, resolved.escaped_ref):
         directory = units.unit_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
@@ -1465,7 +820,7 @@ def _start(args) -> int:
         )
     service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
     with conf.lock(f"record-{resolved.name}"):
-        current = _record_for(resolved.name)
+        current = registry.require(resolved.name)
         if resolved.ref:
             previews.instance_of(resolved, current)
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
@@ -1476,7 +831,7 @@ def _start(args) -> int:
     if record.owner_image:
         imageusers.warn_root_magic(resolved.name, record.owner_image)
     runner.start_units(resolved.name, resolved.escaped_ref)
-    _prune_images(resolved.name)
+    builds.prune(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
 
@@ -1548,10 +903,10 @@ def _restart(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
-    record = _record_for(resolved.name)
+    record = registry.require(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     runner.refuse_unseeded(record, resolved.escaped_ref)
-    _refuse_unstartable(resolved, record)
+    startgate.refuse_unstartable(resolved, record, _now())
     imageusers.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     runner.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
@@ -1588,373 +943,11 @@ def _stop(args) -> int:
 
 
 def _build(args) -> int:
-    """`podman build` as the service user, from a confined source tree.
-
-    The image references and recipes are the manifest's `build:` entries: a
-    container, its `image:`, the Containerfile and context inside the service's
-    tree, and the build args (the market among them). The tree is the service's
-    home by default, or -- for a deploy -- the poke tree named by
-    `--from poke <project>@<sha>`, which is confined to `paths.STAGING` and to
-    the service's own project. `furrow` passes it because it builds BEFORE it
-    installs the new tree into the home; building the home would build the
-    previous deploy.
-
-    The build runs on a copy of the tree under the service's home, never on the
-    staged tree itself: guarden writes its ignore exclusion into the context,
-    and the staged tree belongs to `hose`. Every image is built to a candidate
-    tag first, so a failure on the third image leaves all images in use and running
-    containers as they were. Once every build succeeded and every image's user could be
-    read, a deploy's images get the names its units will carry (`images.deploy_tag`),
-    and those of a build by hand the names the installed units carry.
-    """
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    record = registry.load(resolved.name)
-    if record is None:
-        raise errors.GuardenError(
-            f"{resolved.name} has no registry entry, so there is nothing to build",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-    home = paths.service_home(resolved.name)
-    if not home.is_dir():
-        raise errors.GuardenError(
-            f"{resolved.name} has no home at {home}, so there is no tree to build",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-    tree = home
-    from_arg = getattr(args, "from_", None)
-    if from_arg:
-        kind, source = from_arg
-        if kind != "poke":
-            raise errors.GuardenError(
-                f"build --from takes `poke`, not {kind!r}; a build has one confined source",
-                errors.REJECTED_INPUT,
-            )
-        project, separator, sha = source.partition("@")
-        if not separator or not sha:
-            raise errors.GuardenError(
-                f"build --from poke needs <project>@<sha>, not {source!r}",
-                errors.REJECTED_INPUT,
-            )
-        if project != record.project:
-            raise errors.GuardenError(
-                f"{resolved.name} belongs to project {record.project!r}, and the staged "
-                f"tree names {project!r}",
-                errors.REJECTED_INPUT,
-            )
-        root = paths.STAGING.resolve()
-        candidate = paths.STAGING / project / sha
-        try:
-            tree = candidate.resolve(strict=True)
-        except FileNotFoundError:
-            raise errors.GuardenError(
-                f"the staged tree {candidate} does not exist",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from None
-        if root not in tree.parents or tree.parent != (paths.STAGING / project).resolve():
-            raise errors.GuardenError(
-                f"the staged tree {tree} is not one project's own staging directory under "
-                f"{root}",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-
-        # The path as root names it, so that every level under STAGING is opened as itself.
-        tree = paths.STAGING / tree.relative_to(root)
-
-    base = tree.joinpath(*record.app.split("/")) if record.app else tree
-    manifest_path = manifest_mod.in_tree(base, record.environment)
-    manifest = manifest_mod.read(manifest_path, domain=config.domain)
-    source = render.declared_source(base, manifest)
-    render.check_containers(manifest, source)
-
-    ref = resolved.escaped_ref
-    named = {
-        container: images_mod.declared_or_built(base, resolved.name, container)
-        for container in source.containers()
-    }
-
-    def accept(candidates: dict[str, str]) -> None:
-        imageusers.refuse_image_users(resolved.name, record, source.units, named, candidates)
-
-    def take(candidates: dict[str, str]) -> None:
-        if from_arg:
-            built_from = sourcetree.source_hash(tree)
-            names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
-                        for image in candidates}
-        else:
-            installed = imageusers.installed_images(resolved.name, ref)
-            names_of = {images_mod.declared(name): name for name in installed.values()}
-        tags = {names_of.get(images_mod.full(image), image): tag
-                for image, tag in candidates.items()}
-        with conf.lock(f"record-{resolved.name}"):
-            _retag(resolved.name, tags)
-        _invalidate_owner(resolved.name, list(tags))
-
-    entries = manifest.build
-    if not entries:
-        recipe = next(
-            (name for name in ("Containerfile", "Dockerfile") if (base / name).is_file()), None
-        )
-        asked = images_mod.built(base, manifest, resolved.name)
-        entries = [
-            manifest_mod.Build(container=container, dockerfile=recipe, context=".", image=image)
-            for container, image in named.items()
-            if images_mod.full(image) in asked or not (asked or from_arg)
-        ] if recipe else []
-    built = []
-    if entries:
-        with conf.lock(f"build-{resolved.name}", how=fcntl.LOCK_SH):
-            built = _build_declared(base, home, resolved.name, entries, accept, take,
-                                    images_mod.deployment_key(ref) if from_arg else None)
-
-    if not built:
-        raise errors.GuardenError(
-            f"{resolved.name} has no unit source with a build instruction, so there is "
-            f"nothing to build",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-    for image in built:
+    for image in builds.build(resolved, config, args.from_):
         sys.stdout.write(f"{image}\n")
     return 0
-
-
-CANDIDATE_TAG = re.compile(r":candidate-(\d+)(?:-(\d+)(?:-.+)?)?\Z")
-
-
-def _candidate(reference: str) -> str:
-    name, _, tag = images_mod.full(reference).rpartition(":")
-    return f"{name}:candidate-{os.getpid()}-{tool.began(os.getpid())}-{tag}"
-
-
-def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
-    """The names nothing needs any longer, before a build adds its own: those of builds that
-    were killed (the process each one names is gone; a tag from before the start time was part
-    of it names its process by the pid alone), of older or refused deploys of the deployment
-    that `deploying` is the key of, of previews that are gone, and the declared name a
-    deploy's own name has taken over from.
-    What an installed unit names or a container was made from stays, and so do the images
-    a deployment has built and not installed yet: only its own deploy, one at a time, knows
-    that it needs them no longer."""
-
-    def runs(pid: str, began: str | None) -> bool:
-        now = tool.began(int(pid))
-        return now is not None and began in (None, str(now))
-
-    refs = [None, *_record_for(service_name).instances]
-    installed = {
-        images_mod.full(image)
-        for ref in refs for image in imageusers.installed_images(service_name, ref).values()
-    }
-    used = installed | set(images_mod.in_containers(service_name))
-    replaced = {images_mod.declared(image) for image in installed}
-    others = {images_mod.deployment_key(ref) for ref in refs} - {deploying}
-
-    def left_over(tag: str) -> bool:
-        if tag in used:
-            return False
-        if found := images_mod.DEPLOY_TAG.match(tag):
-            return found[2] not in others
-        found = CANDIDATE_TAG.search(tag)
-        return not runs(*found.groups()) if found else tag in replaced
-
-    _drop_candidates(
-        service_name, [tag for tag in images_mod.held(service_name) if left_over(tag)])
-
-
-def _prune_images(service_name: str) -> None:
-    """Remove every image that has no name and no container. A running build of the service
-    has such images of its own, so it holds the lock and the next start does this."""
-    try:
-        with conf.lock(f"build-{service_name}", how=fcntl.LOCK_EX | fcntl.LOCK_NB):
-            tool.run(
-                tool.runuser_as(service_name, "podman", "image", "prune", "--force"),
-                cwd=paths.service_home(service_name), limit=tool.LONG_LIMIT,
-            )
-    except BlockingIOError:
-        return
-    except (errors.GuardenError, OSError) as exc:
-        sys.stderr.write(errors.warn(
-            f"{service_name}: old images stay: {errors.oneline(str(exc))}") + "\n")
-
-
-def _drop_candidates(service: str, tags: list[str]) -> None:
-    """Untagged and not removed: a container may still run what a tag names."""
-    home = paths.service_home(service)
-    for tag in tags:
-        result = tool.call(tool.runuser_as(service, "podman", "untag", tag, tag), cwd=home)
-        if not result.ok:
-            detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-            sys.stderr.write(errors.warn(f"build {service}: {tag} stays: {detail}") + "\n")
-
-
-def _image_id(service: str, reference: str, home: Path) -> str:
-    """The image ID a reference holds now, or "" when nothing holds it."""
-    result = tool.call(
-        tool.runuser_as(
-            service, "podman", "image", "inspect", "--format", "{{.ID}}", reference
-        ),
-        cwd=home,
-    )
-    return result.stdout.strip() if result.ok else ""
-
-
-def _build_declared(
-    tree: Path,
-    home: Path,
-    service: str,
-    entries: list[manifest_mod.Build],
-    accept: Callable[[dict[str, str]], None],
-    take: Callable[[dict[str, str]], None],
-    deploying: str | None,
-) -> list[str]:
-    """Build each manifest `build:` entry from a scratch copy of the tree.
-
-    `accept` is given each image and its candidate, and raises to keep the old images.
-    `take` is given the same next: the candidate tags go when it returns.
-    """
-    scratch = home / f".build-context-{os.getpid()}"
-
-    def host_owned(relative: Path) -> bool:
-        return len(relative.parts) == 1 and (
-            relative.name in (".local", ".config") or relative.name.startswith(".build-context")
-        )
-
-    def drop_scratch() -> None:
-        with suppress(errors.GuardenError):
-            servicetree.remove(scratch)
-
-    try:
-        _drop_leftover_tags(service, deploying)
-    except (errors.GuardenError, OSError) as exc:
-        sys.stderr.write(errors.warn(
-            f"{service}: old image names stay: {errors.oneline(str(exc))}") + "\n")
-    servicetree.remove(scratch)
-    try:
-        servicetree.copy(tree, scratch, users.passwd_entries()[service], skip=host_owned)
-        confined = scratch.resolve()
-        for root, directories, files in os.walk(scratch):
-            for name in directories + files:
-                item = Path(root) / name
-                if item.is_symlink():
-                    try:
-                        target = item.resolve()
-                    except (OSError, RuntimeError):
-                        raise errors.GuardenError(
-                            f"build {service}: the link {item} cannot be resolved",
-                            errors.HOST_NOT_AS_ASSUMED,
-                        ) from None
-                    if target != confined and confined not in target.parents:
-                        raise errors.GuardenError(
-                            f"build {service}: the link {item} points outside the build context",
-                            errors.HOST_NOT_AS_ASSUMED,
-                        )
-    except BaseException:
-        drop_scratch()
-        raise
-    built: list[tuple[str, str]] = []
-    try:
-        for entry in entries:
-            context = scratch / entry.context
-            dockerfile = (context / entry.dockerfile).resolve()
-            if context.resolve() not in dockerfile.parents or not dockerfile.is_file():
-                raise errors.GuardenError(
-                    f"build {service}: {entry.dockerfile!r} is not a file inside "
-                    f"{entry.context!r}",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            sourcetree.write_build_exclusions(context, (0, 0))
-            candidate = _candidate(entry.image)
-            argv = ["build", "--tag", candidate, "-f", str(dockerfile)]
-            for key, value in sorted(entry.args.items()):
-                argv += ["--build-arg", f"{key}={value}"]
-            argv.append(".")
-            with servicetree.directory(context) as held:
-                result = tool.call(
-                    tool.runuser_as(service, "podman", *argv), cwd=held, limit=tool.LONG_LIMIT
-                )
-            if not result.ok:
-                detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-                raise errors.GuardenError(
-                    f"build {service}: podman build exited {result.returncode}: {detail}",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            built.append((entry.image, candidate))
-        accept(dict(built))
-        take(dict(built))
-    finally:
-        drop_scratch()
-        _drop_candidates(service, [candidate for _, candidate in built])
-    return [image for image, _ in built]
-
-
-def _retag(service: str, images: dict[str, str]) -> None:
-    """Give each reference the image that its candidate tag holds, or change none."""
-    home = paths.service_home(service)
-    previous = {image: _image_id(service, image, home) for image in images}
-    retagged: list[str] = []
-    try:
-        for image, candidate in images.items():
-            result = tool.call(
-                tool.runuser_as(service, "podman", "tag", candidate, image), cwd=home
-            )
-            if not result.ok:
-                detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-                raise errors.GuardenError(
-                    f"{service}: podman tag exited {result.returncode}: {detail}",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            retagged.append(image)
-    except errors.GuardenError:
-        for image in retagged:
-            before = previous.get(image)
-            undo = ("tag", before, image) if before else ("untag", image, image)
-            try:
-                tool.run(tool.runuser_as(service, "podman", *undo), cwd=home)
-            except (errors.GuardenError, OSError) as exc:
-                sys.stderr.write(errors.warn(
-                    f"{service}: {image} could not be put back: {errors.oneline(str(exc))}"
-                ) + "\n")
-        raise
-
-
-def _invalidate_owner(name: str, references: list[str]) -> None:
-    """Take the probe's answer away from a rebuilt image, so the next start is
-    the probe's condition again for the units that name it.
-
-    `owner_image` records the REFERENCE and the build re-tags it, which is
-    why the reference is not an anchor: whatever the record holds for one of
-    `references` was read from the image that tag used to point at. Under the
-    registry lock and re-read inside it, the way every other registry writer
-    does it (spec 3.5) — a start probing this record must not have its answer
-    overwritten by a copy read before the build finished.
-
-    Two shapes, matching what the record holds. The scalar anchor goes whole:
-    `owner_uid`, `owner_gid` and `owner_image` are ONE answer, and a record
-    missing the uid is the probe's condition for every image. A per-unit entry
-    goes only for the image it names, so a service whose other unit names an
-    untouched image keeps that pair — and the probe's plan then asks for the
-    rebuilt one alone.
-    """
-    with conf.lock(f"record-{name}", "registry"):
-        record = registry.load(name)
-        if record is None:
-            return
-        stale = {images_mod.full(reference) for reference in references}
-        touched = False
-        if record.owner_image and images_mod.full(record.owner_image) in stale:
-            record.owner_uid = None
-            record.owner_gid = None
-            record.owner_image = None
-            touched = True
-        for stem, entry in list(record.owner_units.items()):
-            if images_mod.full(entry.image) in stale:
-                del record.owner_units[stem]
-                touched = True
-        if touched:
-            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
 
 
 def _refuse_composed(record, key: str) -> None:
@@ -1970,14 +963,14 @@ def _refuse_composed(record, key: str) -> None:
 def _secret_set(args) -> int:
     key = credentials.validate_key(args.key)
     names.validate(args.name)
-    _refuse_composed(_record_for(args.name), key)
+    _refuse_composed(registry.require(args.name), key)
     stored = credentials.prompt(f"{args.name} {key}")
     if not stored:
         raise errors.GuardenError(
             f"nothing was typed for {key} of {args.name}, so there is nothing to encrypt"
         )
     with conf.lock(f"record-{args.name}", "creds"):
-        record = _record_for(args.name)
+        record = registry.require(args.name)
         _refuse_composed(record, key)
         if key in edges.password_keys(record) and edges.unquotable(stored):
             raise errors.GuardenError(
@@ -1995,7 +988,7 @@ def _secret_set(args) -> int:
 def _secret_list(args) -> int:
     """Names and booleans, and never a value (spec 1.2, 6.2)."""
     names.validate(args.name)
-    record = _record_for(args.name)
+    record = registry.require(args.name)
     schema = gate.schema_for(args.name, record.app)
     declared = {key.name: key for key in schema.keys}
     derived = edges.url_keys(record)
@@ -2059,8 +1052,8 @@ def _tcp_open(args) -> int:
     rc = tcproute.open_route(args.name, args.label, args.entrypoint)
     if rc != 0:
         return rc
-    cause = _sync_routes()
-    if cause == ROUTE_SYNC_ROOTS_FAILED:
+    cause = routesync.sync_routes()
+    if cause == routesync.ROOTS_FAILED:
         tcproute.restore_route(args.name, args.label, previous)
         firewall.print_diff(firewall.install(config_mod.load()))
         sys.stderr.write(
@@ -2071,7 +1064,7 @@ def _tcp_open(args) -> int:
             + "\n"
         )
         return 1
-    if cause == ROUTE_SYNC_HOSTS_FAILED:
+    if cause == routesync.HOSTS_FAILED:
         firewall.print_diff(firewall.install(config_mod.load()))
         sys.stderr.write(
             errors.warn(
@@ -2089,8 +1082,8 @@ def _tcp_close(args) -> int:
     rc = tcproute.close_route(args.name, args.label)
     if rc == 0:
         firewall.print_diff(firewall.install(config_mod.load()))
-        cause = _sync_routes()
-        if _route_sync_failed(
+        cause = routesync.sync_routes()
+        if routesync.failed(
             cause,
             f"{args.name} {args.label}: the TCP claim was released but the route and "
             f"/etc/hosts sync did not converge",
@@ -2143,12 +1136,9 @@ def _fork(args) -> int:
         source = lineage.lineage_of(resolved)
     for line in lineage.fork(resolved, source, _now()):
         sys.stdout.write(f"{line}\n")
-    cause = _sync_routes()
-    _sync_dashboard()
-    if _route_sync_failed(
-        cause,
+    if not routesync.converge(
         f"{resolved.name}: the route and /etc/hosts sync did not converge",
-        tolerated=ROUTE_SYNC_ROOTS_FAILED,
+        tolerated=routesync.ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2166,12 +1156,9 @@ def _rollback(args) -> int:
         )
     for line in lineage.rollback(resolved, when, _now()):
         sys.stdout.write(f"{line}\n")
-    cause = _sync_routes()
-    _sync_dashboard()
-    if _route_sync_failed(
-        cause,
+    if not routesync.converge(
         f"{resolved.name}: the route and /etc/hosts sync did not converge",
-        tolerated=ROUTE_SYNC_ROOTS_FAILED,
+        tolerated=routesync.ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2199,8 +1186,6 @@ def _pin_sync(args) -> int:
     for line in lines:
         sys.stdout.write(f"{line}\n")
     return 1 if failed else 0
-
-
 
 
 def _clone_snapshot(args) -> int:
@@ -2336,7 +1321,7 @@ def _module_add(args) -> int:
     with conf.lock("modules"):
         merged = list(dict.fromkeys([*config.modules, module.name]))
         if merged != list(config.modules):
-            gid = users.group_id(PROGRAM_GROUP)
+            gid = users.group_id(units.GUARDEN_GROUP)
             conf.write_file(
                 paths.GUARDEN_TOML,
                 h.set_string_list(paths.GUARDEN_TOML.read_text(encoding="utf-8"), "modules",
@@ -2413,13 +1398,10 @@ def _install_module(module: modules.Module, config) -> int:
     _dashboard_directory(module)
     _tunnel_directory(module)
     _converge_ingress()
-    cause = _sync_routes()
-    _sync_dashboard()
-    if _route_sync_failed(
-        cause,
+    if not routesync.converge(
         f"the module {module.name} is recorded but the route and /etc/hosts sync did "
         f"not converge",
-        tolerated=ROUTE_SYNC_ROOTS_FAILED,
+        tolerated=routesync.ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2434,7 +1416,7 @@ def _dashboard_directory(module: modules.Module) -> None:
     creates it, and only that module's remove takes it away, so a host with no
     dashboard module has no dashboard directory either.
     """
-    if module.name != DASHBOARD_MODULE:
+    if module.name != routesync.DASHBOARD_MODULE:
         return
     path = paths.DASHBOARD
     path.mkdir(parents=True, exist_ok=True)
@@ -2591,383 +1573,6 @@ def _converge_ingress() -> None:
         )
 
 
-ROUTE_SYNC_OK = "ok"
-ROUTE_SYNC_ROOTS_FAILED = "roots_failed"
-ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
-
-
-ROUTE_SYNC_REPEAT = {
-    ROUTE_SYNC_ROOTS_FAILED: (
-        "the edge and the tunnel still carry the routes they had before; when the cause above "
-        "is gone, `runuser -u guarden -- roots sync` repeats the sync"
-    ),
-    ROUTE_SYNC_HOSTS_FAILED: (
-        "/etc/hosts is behind the routes; when the cause above is gone, `weedr hosts sync` "
-        "repeats the sync"
-    ),
-}
-
-
-def _route_sync_failed(cause: str, what: str, tolerated: str = ROUTE_SYNC_OK) -> bool:
-    """Whether a verb must answer 1 because the routes on the host are not what it asked for.
-
-    A verb that may take a route away tolerates nothing: a route that is still up is
-    access its caller believes is gone. A verb that only prepares or adds one tolerates
-    `roots_failed`, which `_sync_routes` has warned about. For an ingest that also keeps
-    the deploy going: it runs between the stop and the start, and `furrow` syncs the
-    routes after the start and fails there.
-    """
-    if cause in (ROUTE_SYNC_OK, tolerated):
-        return False
-    sys.stderr.write(errors.warn(f"{what} ({cause}): {ROUTE_SYNC_REPEAT[cause]}") + "\n")
-    return True
-
-
-def _serves_routes() -> bool:
-    for name in config_mod.load().modules:
-        try:
-            if modules.read(name).edge() is not None:
-                return True
-        except errors.GuardenError:
-            return True
-    return False
-
-
-STUB_RESOLVER = "127.0.0.53"
-HOSTS_VERIFY_TIMEOUT = 6.0
-HOSTS_VERIFY_POLL = 0.25
-
-
-def _first_nameserver() -> str | None:
-    try:
-        text = paths.RESOLV_CONF.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return None
-    for raw in text.splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        fields = line.split()
-        if not fields or fields[0] != "nameserver":
-            continue
-        return fields[1] if len(fields) >= 2 else ""
-    return None
-
-
-def _resolver_names_stub() -> bool:
-    return _first_nameserver() == STUB_RESOLVER
-
-
-def _flush_resolver_cache() -> None:
-    if shutil.which("resolvectl") is None:
-        sys.stderr.write(
-            errors.warn(
-                "resolvectl is not available, so systemd-resolved's cache was not flushed; "
-                "systemd-resolved re-reads /etc/hosts within about 2 s"
-            )
-            + "\n"
-        )
-        return
-    result = tool.call(["resolvectl", "flush-caches"])
-    if not result.ok:
-        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        sys.stderr.write(
-            errors.warn(
-                f"resolvectl flush-caches exited {result.returncode}: {detail}; "
-                f"systemd-resolved re-reads /etc/hosts within about 2 s"
-            )
-            + "\n"
-        )
-
-
-def _read_hosts_file(path: Path) -> tuple[bool, bytes, int, tuple[int, int]]:
-    try:
-        info = os.lstat(path)
-    except FileNotFoundError:
-        return False, b"", 0o644, (0, 0)
-    except OSError as exc:
-        raise errors.GuardenError(
-            f"{path} could not be inspected: {exc.strerror or exc}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    if stat.S_ISLNK(info.st_mode):
-        raise errors.GuardenError(
-            f"{path} is a symlink, so the root-managed /etc/hosts fence will not write it",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if not stat.S_ISREG(info.st_mode):
-        raise errors.GuardenError(
-            f"{path} is not a regular file, so the root-managed /etc/hosts fence will not "
-            f"write it",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    try:
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
-    except OSError as exc:
-        raise errors.GuardenError(
-            f"{path} could not be opened: {exc.strerror or exc}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    try:
-        with os.fdopen(fd, "rb") as stream:
-            data = stream.read()
-    except OSError as exc:
-        raise errors.GuardenError(
-            f"{path} could not be read: {exc.strerror or exc}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    return True, data, stat.S_IMODE(info.st_mode), (info.st_uid, info.st_gid)
-
-
-def _known_hosts_candidates(original: bytes) -> list[str]:
-    names = hostfence.outside_hostnames(original)
-    try:
-        fence = hostfence.parse_fence(original) or []
-    except hostfence.HostsError:
-        fence = []
-    for _, host in fence:
-        names.add(host)
-    hostname = socket.gethostname().rstrip(".").lower()
-    candidates: list[str] = []
-    if hostname and hostname in names:
-        candidates.append(hostname)
-    if "localhost" in names:
-        candidates.append("localhost")
-    for name in sorted(names):
-        if name not in candidates:
-            candidates.append(name)
-    return [name for name in candidates if hostfence.valid_hostname(name)]
-
-
-def _precondition_resolver(
-    original: bytes, canonical_names: list[str], target: Path
-) -> str | None:
-    del canonical_names
-    if not _resolver_names_stub():
-        first = _first_nameserver()
-        seen = f"the first nameserver is {first!r}" if first else "there is no nameserver"
-        raise errors.GuardenError(
-            f"{paths.RESOLV_CONF} does not name the systemd-resolved stub {STUB_RESOLVER} as "
-            f"its first nameserver ({seen}); {target} was left unchanged",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    candidates = _known_hosts_candidates(original)
-    if not candidates:
-        return None
-    candidate = candidates[0]
-    try:
-        hostfence.probe_name(candidate, expected=None, server=STUB_RESOLVER)
-    except hostfence.HostsError as failure:
-        raise errors.GuardenError(
-            f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not answer raw DNS UDP and "
-            f"TCP for the hosts file name {candidate!r} ({failure.message}); "
-            f"{target} was left unchanged",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    return candidate
-
-
-def _verify_active_fence(
-    hostname: str, alias: str, target: Path
-) -> None:
-    del target
-    deadline = time.monotonic() + HOSTS_VERIFY_TIMEOUT
-    last = ""
-    while True:
-        try:
-            hostfence.probe_name(hostname, expected=alias, server=STUB_RESOLVER)
-            return
-        except hostfence.HostsError as failure:
-            last = failure.message
-        if time.monotonic() >= deadline:
-            raise errors.GuardenError(
-                f"the systemd-resolved stub at {STUB_RESOLVER}:53 did not return {alias!r} "
-                f"for the managed hostname {hostname!r} over raw UDP and TCP ({last})",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        time.sleep(HOSTS_VERIFY_POLL)
-
-
-def _sync_hosts() -> None:
-    try:
-        with conf.lock("hosts"):
-            _sync_hosts_locked()
-    except errors.GuardenError:
-        raise
-    except OSError as exc:
-        detail = exc.strerror or str(exc)
-        raise errors.GuardenError(
-            f"the /etc/hosts fence sync failed: {detail}",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-
-
-def _reject_reserved_managed_hostname(hostname: str, canonical: Path) -> None:
-    local = socket.gethostname().rstrip(".").lower()
-    reserved = {"localhost", "localhost.localdomain", "ip6-localhost", "ip6-loopback"}
-    if local:
-        reserved.add(local)
-        if "." in local:
-            reserved.add(local.split(".", 1)[0])
-    if hostname in reserved or hostname.endswith(".localhost"):
-        raise errors.GuardenError(
-            f"{canonical}: managed hostname {hostname!r} is host-local or reserved and cannot "
-            f"be written to {paths.HOSTS}; {paths.HOSTS} was left unchanged",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-
-
-def _sync_hosts_locked() -> None:
-    config = config_mod.load()
-    canonical = paths.TUNNEL_HOSTS
-    try:
-        canonical_bytes = canonical.read_bytes()
-    except FileNotFoundError:
-        entries: list[tuple[str, str]] = []
-    except OSError as exc:
-        raise errors.GuardenError(
-            f"{canonical} could not be read: {exc.strerror or exc}; "
-            f"{paths.HOSTS} was left unchanged",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    else:
-        try:
-            entries = hostfence.parse_canonical(canonical_bytes, config.alias)
-        except hostfence.HostsError as failure:
-            raise errors.GuardenError(
-                f"{canonical}: {failure.message}; {paths.HOSTS} was left unchanged",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from None
-        for _alias, hostname in entries:
-            _reject_reserved_managed_hostname(hostname, canonical)
-    target = paths.HOSTS
-    existed, original, mode, owner = _read_hosts_file(target)
-    try:
-        desired = hostfence.merge_hosts(original, entries)
-    except hostfence.HostsError as failure:
-        raise errors.GuardenError(
-            f"{target}: {failure.message}; {target} was left unchanged",
-            errors.HOST_NOT_AS_ASSUMED,
-        ) from None
-    active = bool(entries)
-    if active:
-        _precondition_resolver(
-            original,
-            [hostname for _, hostname in entries],
-            target,
-        )
-    changed = desired != original
-    if changed or not existed:
-        try:
-            conf.write_file(
-                target,
-                desired,
-                mode if existed else 0o644,
-                owner if existed else (0, 0),
-            )
-        except OSError as exc:
-            raise errors.GuardenError(
-                f"{target} could not be written: {exc.strerror or exc}",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from None
-    if changed:
-        _flush_resolver_cache()
-    if active:
-        first_host = entries[0][1]
-        try:
-            _verify_active_fence(first_host, config.alias, target)
-        except errors.GuardenError as failure:
-            restore_note = f"; {target} was left unchanged"
-            if changed or not existed:
-                try:
-                    if existed:
-                        conf.write_file(target, original, mode, owner)
-                    else:
-                        target.unlink(missing_ok=True)
-                except Exception as restore_failure:  # noqa: BLE001
-                    detail = getattr(restore_failure, "strerror", None) or str(restore_failure)
-                    raise errors.GuardenError(
-                        f"{failure.message}; restoring the previous {target} failed: "
-                        f"{detail}",
-                        errors.HOST_NOT_AS_ASSUMED,
-                    ) from None
-                restore_note = f"; restored the previous {target}"
-                try:
-                    _flush_resolver_cache()
-                except Exception as flush_failure:  # noqa: BLE001
-                    detail = getattr(flush_failure, "strerror", None) or str(flush_failure)
-                    sys.stderr.write(
-                        errors.warn(
-                            f"the previous {target} was restored, but flushing the resolver "
-                            f"cache failed: {detail}"
-                        )
-                        + "\n"
-                    )
-            raise errors.GuardenError(
-                f"{failure.message}{restore_note}",
-                errors.HOST_NOT_AS_ASSUMED,
-            ) from None
-    outside = hostfence.outside_hostnames(original)
-    for _, hostname in entries:
-        if hostname in outside:
-            sys.stderr.write(
-                errors.warn(
-                    f"operator entry outside the guarden /etc/hosts fence also maps "
-                    f"{hostname!r}; it is left untouched and systemd-resolved may return "
-                    f"both addresses"
-                )
-                + "\n"
-            )
-
-
-def _sync_routes() -> str:
-    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync.
-
-    `roots` refuses a host without an edge. That host serves no route, so there is none to
-    add or to take away.
-    """
-    result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "roots"), "sync"),
-                       cwd="/tmp")
-    if not result.ok:
-        if not _serves_routes():
-            return ROUTE_SYNC_OK
-        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        sys.stderr.write(
-            errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
-        )
-        return ROUTE_SYNC_ROOTS_FAILED
-    if result.stderr:
-        sys.stderr.write(result.stderr)
-    try:
-        _sync_hosts()
-    except errors.GuardenError as failure:
-        sys.stderr.write(
-            errors.warn(f"hosts sync failed after roots sync: {failure.message}") + "\n"
-        )
-        return ROUTE_SYNC_HOSTS_FAILED
-    return ROUTE_SYNC_OK
-
-
-def _sync_dashboard() -> None:
-    """`twig sync`, as `guarden`, and only when the dashboard module is on.
-
-    A card appears and disappears with its service with no manual step and no
-    restart of the dashboard (spec 6.9), so this runs at the end of every verb
-    that changes which services exist. On a host with no dashboard module there
-    is no directory to write and nothing to warn about.
-    """
-    config = config_mod.load()
-    if DASHBOARD_MODULE not in config.modules or not paths.DASHBOARD.is_dir():
-        return
-    result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "twig"), "sync"),
-                       cwd="/tmp")
-    if not result.ok:
-        detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
-        sys.stderr.write(
-            errors.warn(f"twig sync exited {result.returncode}: {detail}") + "\n"
-        )
-
-
 def _remove_module(config, module: modules.Module) -> None:
     """Take the module out of `[modules] enabled`, through the protocol.
 
@@ -2976,7 +1581,7 @@ def _remove_module(config, module: modules.Module) -> None:
     """
     remaining = [name for name in config.modules if name != module.name]
     with conf.lock("modules"):
-        gid = users.group_id(PROGRAM_GROUP)
+        gid = users.group_id(units.GUARDEN_GROUP)
         conf.write_file(
             paths.GUARDEN_TOML,
             h.set_string_list(paths.GUARDEN_TOML.read_text(encoding="utf-8"), "modules",
@@ -3053,12 +1658,12 @@ def _module_remove(args) -> int:
     firewall.print_diff(firewall.install(remaining))
     firewall.load_set()
     _converge_ingress()
-    cause = _sync_routes()
-    if module.name == DASHBOARD_MODULE:
+    cause = routesync.sync_routes()
+    if module.name == routesync.DASHBOARD_MODULE:
         _drop_dashboard()
-    _sync_dashboard()
+    routesync.sync_dashboard()
     _switches(module, remaining)
-    if _route_sync_failed(
+    if routesync.failed(
         cause,
         f"the module {module.name} is removed but the route and /etc/hosts sync did "
         f"not converge",
@@ -3175,7 +1780,7 @@ def _write_exposure(config, record, track, value: str | None) -> str:
         _save_exposure(config, registry.load(record.service) or record, track, value)
     firewall.print_diff(firewall.install(config))
     firewall.load_set()
-    return _sync_routes()
+    return routesync.sync_routes()
 
 
 def _save_exposure(config, record, track, value: str | None) -> None:
@@ -3203,7 +1808,7 @@ def _save_exposure(config, record, track, value: str | None) -> None:
             f"edge with a Let's Encrypt certificate"
         )
     with conf.lock("registry"):
-        registry.save(record, (0, users.group_id(PROGRAM_GROUP)))
+        registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
 
 
 def _expose_set(args) -> int:
@@ -3228,7 +1833,7 @@ def _expose_set(args) -> int:
             errors.REJECTED_INPUT,
         )
     cause = _write_exposure(config, record, track, args.value)
-    if _route_sync_failed(
+    if routesync.failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
         f"did not converge",
@@ -3244,8 +1849,8 @@ def _expose_unset(args) -> int:
     config = config_mod.load()
     record, track = _exposure_record(config, args.name)
     already = record.exposure is None
-    cause = _sync_routes() if already else _write_exposure(config, record, track, None)
-    if _route_sync_failed(
+    cause = routesync.sync_routes() if already else _write_exposure(config, record, track, None)
+    if routesync.failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
         f"did not converge",
@@ -3351,10 +1956,10 @@ def _basicauth_set(args, required: bool) -> int:
         already = opted_out if not required else not opted_out
         if not already:
             granted.basicauth_required = required
-            overrides.save(record.service, granted, (0, users.group_id(PROGRAM_GROUP)))
+            overrides.save(record.service, granted, (0, users.group_id(units.GUARDEN_GROUP)))
 
-    cause = _sync_routes()
-    if _route_sync_failed(
+    cause = routesync.sync_routes()
+    if routesync.failed(
         cause,
         f"{record.service}: basic-auth middleware setting is in {path}, but the route "
         f"and /etc/hosts sync did not converge",
@@ -3413,7 +2018,6 @@ def _basicauth_list(args) -> int:
             note = " (opted out; the login is still there)"
         sys.stdout.write(f"{row['service']} {row['middleware']}{note}\n")
     return 0
-
 
 
 def _ssh_enable(args) -> int:
@@ -3484,7 +2088,7 @@ def _reprobe(args) -> int:
             errors.HOST_NOT_AS_ASSUMED,
         )
     images = list(imageusers.installed_images(resolved.name, resolved.escaped_ref).values())
-    _invalidate_owner(resolved.name, list(dict.fromkeys(images)))
+    imageusers.invalidate_owner(resolved.name, list(dict.fromkeys(images)))
     imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")
     return 0
@@ -3492,7 +2096,7 @@ def _reprobe(args) -> int:
 
 def _hosts_sync(args) -> int:
     del args
-    _sync_hosts()
+    hostfence.sync()
     sys.stdout.write("synchronized the guarden cloudflared /etc/hosts fence\n")
     return 0
 
@@ -3661,7 +2265,7 @@ def _guarden_may(call: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
+    parser = weedrparser.build_parser()
     args = parser.parse_args(argv)
     call = " ".join(part for part in ("weedr", args.group, args.verb) if part)
     handler = HANDLERS.get(call)

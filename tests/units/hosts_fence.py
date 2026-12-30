@@ -18,6 +18,7 @@ from guarden import (
     overrides,
     paths,
     registry,
+    routesync,
     weedr,
 )
 
@@ -115,7 +116,7 @@ class HostsFenceTest(unittest.TestCase):
         for host in hosts:
             with self.subTest(protects="reserved managed hostname refused", host=host):
                 with self.assertRaises(errors.GuardenError) as caught:
-                    weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
+                    hostfence._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
                 self.assertIn("reserved", str(caught.exception))
         with self.subTest(protects="host's own hostname and short label reserved"):
@@ -123,7 +124,7 @@ class HostsFenceTest(unittest.TestCase):
                 for host in ("myhost.example", "myhost"):
                     with self.subTest(host=host):
                         with self.assertRaises(errors.GuardenError) as caught:
-                            weedr._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
+                            hostfence._reject_reserved_managed_hostname(host, Path("/canon/hosts"))
                         self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
                         self.assertIn("reserved", str(caught.exception))
 
@@ -140,29 +141,29 @@ class HostsSyncTest(TempHost):
         self.put(paths.RESOLV_CONF, "nameserver 127.0.0.53\n")
         self.resolves = True
         self.probed: list[str] = []
-        self.replace(weedr, "HOSTS_VERIFY_TIMEOUT", 0.0)
-        self.replace(hostfence, "probe_name", self.probe)
+        self.replace(hostfence, "_HOSTS_VERIFY_TIMEOUT", 0.0)
+        self.replace(hostfence, "_probe_name", self.probe)
 
-    def probe(self, name, expected=None, **_options) -> None:
+    def probe(self, name, expected=None) -> None:
         self.probed.append(name)
         if expected is not None and not self.resolves:
             raise hostfence.HostsError("wrong answer")
 
     def test_the_fence_follows_its_list_and_keeps_the_files_mode(self) -> None:
         self.hosts.chmod(0o640)
-        weedr._sync_hosts()
+        hostfence.sync()
         self.assertEqual(hostfence.parse_fence(self.hosts.read_bytes()), [(ALIAS, "web.example")])
         self.assertTrue(self.hosts.read_bytes().startswith(self.before))
         self.assertEqual(stat.S_IMODE(self.hosts.stat().st_mode), 0o640)
         written = self.hosts.stat()
-        weedr._sync_hosts()
+        hostfence.sync()
         self.assertEqual(self.hosts.stat().st_ino, written.st_ino)
         for protects, act in (("an empty list", lambda: self.wanted.write_text("# none\n")),
                               ("no list", self.wanted.unlink)):
             with self.subTest(protects=protects):
                 paths.RESOLV_CONF.unlink(missing_ok=True)
                 act()
-                weedr._sync_hosts()
+                hostfence.sync()
                 self.assertEqual(self.hosts.read_bytes(), self.before)
 
     def test_a_sync_that_cannot_be_right_leaves_the_file_as_it_was(self) -> None:
@@ -183,7 +184,7 @@ class HostsSyncTest(TempHost):
                 self.resolves = True
                 act()
                 with self.refused(errors.HOST_NOT_AS_ASSUMED, word):
-                    weedr._sync_hosts()
+                    hostfence.sync()
                 self.assertEqual(self.hosts.read_bytes(), self.before)
 
     def test_the_resolver_is_first_asked_for_a_name_the_file_already_has(self) -> None:
@@ -192,10 +193,10 @@ class HostsSyncTest(TempHost):
                              ("192.0.2.7 other.example\n", ["other.example"]),
                              ("# no name\n", [])):
             with self.subTest(lines=lines), \
-                 mock.patch.object(weedr.socket, "gethostname", return_value="myhost"):
+                 mock.patch.object(hostfence.socket, "gethostname", return_value="myhost"):
                 self.hosts.write_text(lines)
                 self.probed.clear()
-                weedr._sync_hosts()
+                hostfence.sync()
                 self.assertEqual(self.probed, [*asked, "web.example"])
 
     def test_a_missing_file_is_made_and_taken_back_and_a_second_entry_is_said(self) -> None:
@@ -203,20 +204,20 @@ class HostsSyncTest(TempHost):
         self.replace(conf.os, "fchown", lambda *_args: None)
         self.resolves = False
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "restored the previous"):
-            weedr._sync_hosts()
+            hostfence.sync()
         self.assertFalse(self.hosts.exists())
         self.resolves = True
-        weedr._sync_hosts()
+        hostfence.sync()
         self.assertEqual(stat.S_IMODE(self.hosts.stat().st_mode), 0o644)
         self.hosts.write_text("192.0.2.7 web.example\n")
         with contextlib.redirect_stderr(io.StringIO()) as said:
-            weedr._sync_hosts()
+            hostfence.sync()
         self.assertRegex(said.getvalue(), "warning: operator entry .*'web.example'")
         self.assertTrue(self.hosts.read_text().startswith("192.0.2.7 web.example\n"))
 
     def test_the_file_is_read_and_written_under_one_lock(self) -> None:
         held = []
-        real = weedr._read_hosts_file
+        real = hostfence._read_hosts_file
 
         def read(path):
             held.append(self.locked("hosts"))
@@ -227,9 +228,9 @@ class HostsSyncTest(TempHost):
             real_write(*args)
 
         real_write = conf.write_file
-        with mock.patch.object(weedr, "_read_hosts_file", read), \
+        with mock.patch.object(hostfence, "_read_hosts_file", read), \
              mock.patch.object(conf, "write_file", write):
-            weedr._sync_hosts()
+            hostfence.sync()
         self.assertEqual(held, [True, True])
 
     def test_a_restore_that_failed_is_not_called_a_restore(self) -> None:
@@ -244,28 +245,28 @@ class HostsSyncTest(TempHost):
 
         with mock.patch.object(conf, "write_file", full_disk_at_the_second), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "restoring the previous", "No space"):
-            weedr._sync_hosts()
+            hostfence.sync()
 
     def test_a_link_or_a_directory_in_its_place_is_not_written(self) -> None:
         target = self.hosts.rename(self.root / "target")
         self.hosts.symlink_to(target)
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "symlink"):
-            weedr._sync_hosts()
+            hostfence.sync()
         self.assertEqual(target.read_bytes(), self.before)
         self.hosts.unlink()
         self.hosts.mkdir()
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "not a regular file"):
-            weedr._sync_hosts()
+            hostfence.sync()
 
     def test_a_route_sync_tells_a_stale_fence_from_a_failed_render(self) -> None:
-        self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
+        self.assertEqual(routesync.sync_routes(), routesync.OK)
         self.wanted.write_text("192.0.2.9 web.example\n")
         with contextlib.redirect_stderr(io.StringIO()):
-            self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_HOSTS_FAILED)
+            self.assertEqual(routesync.sync_routes(), routesync.HOSTS_FAILED)
             with mock.patch.object(self, "answers", return_value=answer(code=1)):
-                self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
-                with mock.patch.object(weedr, "_serves_routes", return_value=True):
-                    self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_ROOTS_FAILED)
+                self.assertEqual(routesync.sync_routes(), routesync.OK)
+                with mock.patch.object(routesync, "_serves_routes", return_value=True):
+                    self.assertEqual(routesync.sync_routes(), routesync.ROOTS_FAILED)
 
     def test_a_route_that_may_still_be_up_is_never_reported_as_taken_away(self) -> None:
         name = "app-production"
@@ -273,8 +274,8 @@ class HostsSyncTest(TempHost):
         registry.save(held, ME)
         settings = self.config()
         service = names.resolve(name, list(settings.tracks), allow_default=False)
-        self.replace(weedr, "_sync_routes", lambda: weedr.ROUTE_SYNC_ROOTS_FAILED)
-        self.replace(weedr, "_sync_dashboard", lambda: None)
+        self.replace(routesync, "sync_routes", lambda: routesync.ROOTS_FAILED)
+        self.replace(routesync, "sync_dashboard", lambda: None)
         self.replace(firewall, "install", lambda _config: "")
         self.replace(firewall, "load_set", lambda: None)
         asked = SimpleNamespace(name=name, value="loopback")
@@ -300,7 +301,7 @@ class HostsSyncTest(TempHost):
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "did not converge"):
             furrow._await_hosts_fence(entries)
         self.wanted.write_text(f"{ALIAS} new.example\n")
-        weedr._sync_hosts()
+        hostfence.sync()
         furrow._await_hosts_fence(entries)
 
     def test_a_tcp_grant_is_taken_back_only_when_its_route_was_not_written(self) -> None:
@@ -311,12 +312,12 @@ class HostsSyncTest(TempHost):
             overrides.save(asked.name, overrides.Overrides(tcp_routes={"socks": "tcp0"}), ME)
             return 0
 
-        for cause, kept in ((weedr.ROUTE_SYNC_ROOTS_FAILED, {}),
-                            (weedr.ROUTE_SYNC_HOSTS_FAILED, {"socks": "tcp0"})):
+        for cause, kept in ((routesync.ROOTS_FAILED, {}),
+                            (routesync.HOSTS_FAILED, {"socks": "tcp0"})):
             with self.subTest(cause=cause), \
                  contextlib.redirect_stderr(io.StringIO()), \
                  mock.patch.object(weedr.tcproute, "open_route", grant), \
-                 mock.patch.object(weedr, "_sync_routes", return_value=cause), \
+                 mock.patch.object(routesync, "sync_routes", return_value=cause), \
                  mock.patch.object(firewall, "install", return_value=""):
                 self.assertEqual(weedr._tcp_open(asked), 1)
                 self.assertEqual(overrides.load(asked.name).tcp_routes, kept)

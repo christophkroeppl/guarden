@@ -14,6 +14,7 @@ from guarden import (
     pins,
     reconcile,
     registry,
+    routesync,
     runner,
     service,
     servicetree,
@@ -82,8 +83,8 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(
                  weedr.service, "purge", side_effect=purge) as deleted, \
              mock.patch.object(weedr.firewall, "install", return_value=[]), \
-             mock.patch.object(weedr, "_sync_routes", return_value=weedr.ROUTE_SYNC_OK), \
-             mock.patch.object(weedr, "_sync_dashboard"), \
+             mock.patch.object(routesync, "sync_routes", return_value=routesync.OK), \
+             mock.patch.object(routesync, "sync_dashboard"), \
              mock.patch.object(
                  weedr.service, "_gated_refusal",
                  side_effect=errors.GuardenError(

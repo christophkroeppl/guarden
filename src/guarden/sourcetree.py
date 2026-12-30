@@ -234,7 +234,7 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int]) -> None:
     **A file that is not copied is not in the context, and that is not the
     same as being excluded from it.** The exclusion in the context's own
     ignore file is a second thing and is written at BUILD time
-    (`weedr._build_declared`), because the home's store grows after this copy and a
+    (`builds.build`), because the home's store grows after this copy and a
     copy-time exclusion would be a statement about the past.
 
     **A link is carried and never followed**, on either side: the source is a
