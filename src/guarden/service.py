@@ -2263,7 +2263,7 @@ def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
         entry = units.entry_stem(pod, escaped_ref)
         target = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
         if pin is None:
-            target.unlink(missing_ok=True)
+            units.remove_admin_dropin(target)
         else:
             units.write_admin_dropin(target, render.pin_dropin(name, pin))
 

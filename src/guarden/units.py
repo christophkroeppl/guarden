@@ -16,7 +16,8 @@ import hashlib
 import os
 import shutil
 import sys
-from contextlib import suppress
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 from guarden import conf, errors, paths, registry, servicetree, tool, unitsource, users
@@ -825,10 +826,28 @@ def _install_admin_dropins(
 
 
 def write_admin_dropin(target: Path, text: str) -> None:
-    for parent in [*paths.admin_parents(), target.parent]:
-        parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(parent, ADMIN_DIR_MODE)
-    conf.write_file(target, text, ADMIN_DROPIN_MODE)
+    with _changing(target):
+        for parent in [*paths.admin_parents(), target.parent]:
+            parent.mkdir(parents=True, exist_ok=True)
+            os.chmod(parent, ADMIN_DIR_MODE)
+        conf.write_file(target, text, ADMIN_DROPIN_MODE)
+
+
+def remove_admin_dropin(target: Path) -> None:
+    with _changing(target):
+        target.unlink(missing_ok=True)
+
+
+@contextmanager
+def _changing(target: Path) -> Iterator[None]:
+    try:
+        yield
+    except OSError as exc:
+        raise errors.GuardenError(
+            f"the unit drop-in {target} could not be changed: "
+            f"{errors.oneline(str(exc.strerror or exc))}",
+            errors.HOST_NOT_AS_ASSUMED,
+        ) from exc
 
 
 def _drop_stale_admin_dropins(
@@ -867,9 +886,7 @@ def _drop_stale_admin_dropins(
             if kind == ".pod"
             else paths.admin_dropin_dir(uid, unit)
         )
-        stale = directory / paths.KEEPID_DROPIN
-        if stale.is_file():
-            stale.unlink()
+        remove_admin_dropin(directory / paths.KEEPID_DROPIN)
 
 
 def entry_stem(unit: str, escaped_ref: str | None) -> str:
