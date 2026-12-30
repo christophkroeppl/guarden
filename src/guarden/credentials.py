@@ -24,12 +24,11 @@ the same `0700 root` directory, and it is why the gate is a mutator verb rather 
 something an unprivileged program evaluates. Nothing here ever returns a value to a
 caller: the caller is handed a boolean, or the comparison it asked for.
 
-`materialise` is the only thing that decrypts a blob into a podman store —
+`store` is the only thing that decrypts a blob into a podman store —
 `credentials.value()` also decrypts, in-process, for the gate, the edge, and
-`weedr secret list` —
-and every start asks it for the service's own blobs. A path unit on
-`/etc/guarden/creds/` and one boot-time oneshot (spec 6.9) ask it for all of them,
-rather than a pair of units per service.
+`weedr secret list`. A start calls it for the keys its units ask for. `materialise`
+calls it for every blob, from one path unit on `/etc/guarden/creds/` and one boot-time
+oneshot (spec 6.9) rather than a pair of units per service.
 """
 
 from __future__ import annotations

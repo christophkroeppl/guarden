@@ -314,6 +314,11 @@ def starts_while_materialised(c):
         turns.append(f"cp -p {held} {blob}.new && mv {blob}.new {blob} && "
                      "/usr/lib/guarden/bin/weedr secret materialise shop-staging || exit 1")
     loop = f"while [ -e {flag} ]; do {'; '.join(turns)}; done"
+    def unchanged():
+        return podman_as(c, "shop-staging", "secret", "inspect", "--format", "{{.ID}}",
+                         "AUTH_SECRET")[:2]
+
+    before = unchanged()
     R(c, ["touch", flag], "hold the materialise loop open", timeout=30)
     R(c, ["systemd-run", f"--unit={unit}", "sh", "-c", loop], "materialise in a loop", timeout=30)
     uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
@@ -328,6 +333,8 @@ def starts_while_materialised(c):
     R(c, ["rm", flag], "end the materialise loop", timeout=30)
     ended = c.wait_for(lambda: c.vm.run(["systemctl", "is-active", unit], timeout=30)[1].strip()
                        == "inactive", timeout=120)
+    c.check("a secret whose value is already right is left alone",
+            before[0] == 0 and unchanged() == before, f"{before} -> {unchanged()}")
     c.check("the credentials were materialised all the while and never failed",
             looping == "active" and ended,
             f"during={looping} {ev(c.vm.run(['journalctl', '-u', unit, '-n', '8'])[1])}")

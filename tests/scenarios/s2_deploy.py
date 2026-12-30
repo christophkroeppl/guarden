@@ -394,8 +394,12 @@ def blobs_restored(c):
             store_gets(c, "prod-secret-1"), ev(c.vm.run(journal)[1]))
     R(c, f"cp -p {KEPT_CREDS}/new/DB_PASSWORD.cred {PROD_CREDS}/ && rm -r {KEPT_CREDS}",
       "put a kept blob back without the verb", timeout=60)
+    unasked = f"{PROD_CREDS}/OLD_KEY.cred"
+    R(c, ["install", "-m", "0600", "/dev/stdin", unasked], "a broken blob no unit asks for",
+      input="not a credential\n", timeout=30)
     R(c, ["weedr", "service", "restart", "shop-production"],
       "restart production after the blob came back", timeout=300)
+    R(c, ["rm", unasked], "take the broken blob away", timeout=30)
     text = wait_body(c, "shop-production", ["version=vprod3"], timeout=120)
     c.check("a restored blob is what the restarted service gets, and vprod3 is live",
             "version=vprod3" in text

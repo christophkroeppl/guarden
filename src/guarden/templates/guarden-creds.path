@@ -7,7 +7,7 @@ Description=materialise the credential blobs when a service directory under /etc
 # install, reload and eventually forget to remove. systemd watches this directory's
 # own entries, so a blob that changes inside an existing service directory does not
 # fire it. Nothing rests on that: `weedr secret set` asks the materialiser to run,
-# and every start of a service puts that service's blobs into its podman store.
+# and every start of a service puts the blobs its units ask for into its podman store.
 PathChanged=/etc/guarden/creds/
 Unit=guarden-creds-boot.service
 
