@@ -1531,7 +1531,8 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
 
     What was copied is read from the root-owned list beside the registry entry, so a
     file the service wrote itself stays. A home without a list was last deployed by a
-    guarden that kept none: there, only the unit source and the manifests count.
+    guarden that kept none: there, only the unit source and the manifests count. An
+    ignore file a build wrote goes too: it repeats the patterns of an earlier tree.
     """
     home = paths.service_home(name)
     held = registry.load_source(name)
@@ -1542,6 +1543,7 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
         if servicetree.is_directory(quadlet):
             places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
+    held |= {Path(ignore) for ignore in BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
         servicetree.remove_file(home / relative, home)
@@ -1735,6 +1737,15 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     for name in BUILD_IGNORE_NAMES:
         body = "\n".join([*source_lines, *guarden_lines]) + "\n"
         servicetree.write(home / name, body, IGNORE_MODE, owner)
+
+
+def _wrote_ignore(path: Path) -> bool:
+    """Whether a build wrote this ignore file (`write_build_exclusions`)."""
+    try:
+        content = servicetree.read(path)
+    except servicetree.Refused:
+        return False
+    return content is not None and BUILD_MARKER.encode() in content
 
 
 def _source_ignore_lines(body: str) -> list[str]:
