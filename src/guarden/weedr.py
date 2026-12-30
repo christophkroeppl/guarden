@@ -19,7 +19,7 @@ import socket
 import stat
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from pathlib import Path
 
@@ -102,7 +102,6 @@ SERVICE = (
     ("immutable", "set chattr +i on a snapshot and record it, in one act"),
     ("mutable", "clear chattr +i on a snapshot and its record, in one act"),
     ("build", "podman build, as the service user"),
-    ("commit", "record the deployed sha after a successful build (option B)"),
     ("reprobe", "re-probe a service's image owner and write its keep-id line"),
 )
 
@@ -270,6 +269,12 @@ def build_parser() -> argparse.ArgumentParser:
                 action="store_true",
                 help="answer whether this ingest would change anything, and change nothing",
             )
+            creator.add_argument(
+                "--stop",
+                action="store_true",
+                help="for a deploy that starts the units next: stop them once nothing can "
+                "refuse the new version any more",
+            )
 
     create = top["service"]["verbs"]["create"]
     cli.add_name(create, "the service to create; a name with no environment resolves a default")
@@ -380,9 +385,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="build a confined staged tree instead of the home: poke <project>@<sha>",
     )
 
-    commit = top["service"]["verbs"]["commit"]
-    cli.add_name(commit, "the service whose deployed sha is recorded")
-    commit.add_argument("sha", metavar="SHA", help="the commit that was deployed")
     top["service"]["verbs"]["reprobe"].add_argument("name", metavar="NAME", help="the service")
 
     secret_set = top["secret"]["verbs"]["set"]
@@ -619,16 +621,21 @@ def _emit(outcome: service.Outcome, verb: str) -> int:
 
 def _create_seeded(resolved, source, config, now: str) -> service.Outcome:
     outcome = service.create(resolved, source, config, now)
-    if outcome.fresh_volumes:
-        try:
-            outcome.notes += lineage.seed_new(resolved, now)
-        except errors.GuardenError as exc:
-            raise errors.GuardenError(
-                f"{exc.message}; {resolved.name} was created and not seeded, so it does not "
-                f"start until a deploy seeds it",
-                exc.code,
-            ) from exc
+    _seed_fresh(outcome, now)
     return outcome
+
+
+def _seed_fresh(outcome: service.Outcome, now: str) -> None:
+    if not outcome.fresh_volumes:
+        return
+    try:
+        outcome.notes += lineage.seed_new(outcome.resolved, now)
+    except errors.GuardenError as exc:
+        raise errors.GuardenError(
+            f"{exc.message}; {outcome.resolved.name} was created and not seeded, so it does "
+            f"not start until a deploy seeds it",
+            exc.code,
+        ) from exc
 
 
 def _create(args, allow_default: bool, verb: str) -> int:
@@ -637,11 +644,46 @@ def _create(args, allow_default: bool, verb: str) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default)
     now = _now()
     check = bool(getattr(args, "check", False))
-    if not check:
-        lineage.take_back(resolved)
     if check:
         return _checked(service.create(resolved, source, config, now, check=True))
-    outcome = _create_seeded(resolved, source, config, now)
+    lineage.take_back(resolved)
+    if not getattr(args, "stop", False):
+        return _follow(service.create(resolved, source, config, now), verb, now)
+    outcome = service.create(
+        resolved, source, config, now, ready=lambda leaving: _ready(resolved, leaving))
+    code = 1
+    try:
+        code = _follow(outcome, verb, now, stopped=True)
+    finally:
+        if code:
+            _start_installed(args)
+    return code
+
+
+def _ready(resolved, leaving: Collection[Path]) -> None:
+    """Refuse, before a deploy stops anything, what the start would refuse after it."""
+    _refuse_unstartable(resolved, _record_for(resolved.name), leaving)
+    service.refuse_legacy_volumes(resolved.name, resolved.escaped_ref)
+
+
+def _start_installed(args) -> None:
+    """The start of a deploy that ends here: the new version is installed and its units
+    are stopped, and only what follows a service on the host failed."""
+    try:
+        _start(args)
+    except (errors.GuardenError, OSError) as exc:
+        said = f"{args.name} is installed and does not run: {errors.oneline(str(exc))}"
+    else:
+        said = f"{args.name} is installed and started; repair what failed and deploy it again"
+    sys.stderr.write(errors.warn(said) + "\n")
+
+
+def _follow(outcome: service.Outcome, verb: str, now: str, stopped: bool = False) -> int:
+    """Bring the host in line with a service that was just written, and say what was done."""
+    resolved = outcome.resolved
+    if stopped:
+        outcome.notes += outcome.finish()
+    _seed_fresh(outcome, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()
@@ -1356,7 +1398,9 @@ def _gate(args) -> int:
     return 0
 
 
-def _start_verdict(resolved, record, now: str) -> gate.Verdict:
+def _start_verdict(
+    resolved, record, now: str, leaving: Collection[Path] = ()
+) -> gate.Verdict:
     """The gate's answer for a start, asked again once a missing URL is composed: the
     record and the planted password are all that takes.
 
@@ -1364,14 +1408,14 @@ def _start_verdict(resolved, record, now: str) -> gate.Verdict:
     containers of this start are created with the values the gate has judged, however a
     blob got there. A blob no unit asks for cannot stop the start.
     """
-    for key in gate.unit_requests(resolved.name):
+    for key in gate.unit_requests(resolved.name, leaving):
         with conf.lock("creds"):
             credentials.store(resolved.name, key)
 
     def ask() -> gate.Verdict:
         return gate.evaluate(
             resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
-            now, edges.url_keys(record),
+            now, edges.url_keys(record), leaving,
         )
 
     verdict = ask()
@@ -1382,16 +1426,10 @@ def _start_verdict(resolved, record, now: str) -> gate.Verdict:
     return ask()
 
 
-def _start(args) -> int:
-    """The gate is re-evaluated here every time, so an operator who planted the
-    credential and ran this starts the service with no second push (spec 6.6)."""
-    config = config_mod.load()
-    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    lineage.take_back(resolved)
-    record = _record_for(resolved.name)
-    service.refuse_unseeded(record, resolved.escaped_ref)
+def _refuse_unstartable(resolved, record, leaving: Collection[Path] = ()) -> None:
+    """Record the gate's answer for a start, and refuse one whose credentials are not there."""
     now = _now()
-    verdict = _start_verdict(resolved, record, now)
+    verdict = _start_verdict(resolved, record, now, leaving)
     gate.write(record, verdict, now)
     for warning in verdict.warnings:
         sys.stderr.write(f"{warning}\n")
@@ -1402,9 +1440,19 @@ def _start(args) -> int:
             f"{_plant_tail(resolved.name, verdict)}",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    _refuse_slot_start(resolved, record)
-
     _refuse_unplanted(resolved.name, verdict)
+
+
+def _start(args) -> int:
+    """The gate is re-evaluated here every time, so an operator who planted the
+    credential and ran this starts the service with no second push (spec 6.6)."""
+    config = config_mod.load()
+    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
+    lineage.take_back(resolved)
+    record = _record_for(resolved.name)
+    service.refuse_unseeded(record, resolved.escaped_ref)
+    _refuse_slot_start(resolved, record)
+    _refuse_unstartable(resolved, record)
     if not service.units_of(resolved.name, resolved.escaped_ref):
         directory = service.units_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
@@ -1499,19 +1547,7 @@ def _restart(args) -> int:
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
     service.refuse_unseeded(record, resolved.escaped_ref)
-    now = _now()
-    verdict = _start_verdict(resolved, record, now)
-    gate.write(record, verdict, now)
-    for warning in verdict.warnings:
-        sys.stderr.write(f"{warning}\n")
-    if verdict.state == gate.BLOCKED:
-        service.autostart(resolved.name, resolved.escaped_ref, [])
-        raise errors.GuardenError(
-            f"{resolved.name} cannot start: {verdict.reason}"
-            f"{_plant_tail(resolved.name, verdict)}",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    _refuse_unplanted(resolved.name, verdict)
+    _refuse_unstartable(resolved, record)
     service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
     service.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
@@ -1906,29 +1942,6 @@ def _invalidate_owner(name: str, references: list[str]) -> None:
                 touched = True
         if touched:
             registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
-
-
-def _commit(args) -> int:
-    """Option B: record the deployed sha after the build and gate have succeeded.
-
-    A failed build never reaches this verb, so the record never claims a sha
-    that did not run. A ref is a named snapshot, not a commit, and it carries
-    no sha the record can name.
-    """
-    config = config_mod.load()
-    resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    record = registry.load(resolved.name)
-    if record is None:
-        raise errors.GuardenError(
-            f"{resolved.name} has no registry entry, so there is nothing to commit",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
-    if args.sha and not resolved.escaped_ref:
-        with conf.lock(f"record-{resolved.name}", "registry"):
-            record = _record_for(resolved.name)
-            record.deployed_sha = args.sha
-            registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
-    return 0
 
 
 def _refuse_composed(record, key: str) -> None:
@@ -3509,7 +3522,6 @@ HANDLERS = {
     "weedr service stop": _stop,
     "weedr service restart": _restart,
     "weedr service build": _build,
-    "weedr service commit": _commit,
     "weedr service reprobe": _reprobe,
     "weedr service list": _list,
     "weedr service snapshot": _snapshot,
