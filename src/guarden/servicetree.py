@@ -213,11 +213,11 @@ def read(path: Path) -> bytes | None:
 def document(path: Path) -> bytes | None:
     """The bytes of a manifest or a unit source, or `None` when there is none.
 
-    One in a service's tree is read as everything there is, and what is there and is
-    no regular file is refused. One in a source tree or a render stage is not the
-    service's to change and is read as the reader's own account may.
+    One in a service's tree or in the staging area is read as everything there is, and
+    what is there and is no regular file is refused. One in another source tree or a
+    render stage is root's own and is read as the reader's account may.
     """
-    if paths.SERVICES not in path.parents:
+    if not {paths.SERVICES, paths.STAGING} & {*path.parents}:
         try:
             return path.read_bytes()
         except FileNotFoundError:

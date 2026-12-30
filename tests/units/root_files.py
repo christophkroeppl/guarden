@@ -975,15 +975,17 @@ class BrokenFileTest(TempHost):
                     weedr._save_exposure(settings, shop, settings.track("staging"), destination)
                 self.assertEqual(registry.load(SHOP).exposure, "loopback")
 
-    def test_a_unit_source_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
-        path = self.put(paths.service_home(SHOP) / "compose.yaml")
-        path.unlink()
-        path.symlink_to(self.put(self.root / "elsewhere", "- [marker\n"))
-        for reader in (compose.document, unitsource.parse):
-            with self.subTest(reader=reader.__module__), \
-                 self.refused(errors.HOST_NOT_AS_ASSUMED, path, "symbolic link") as caught:
-                reader(path)
-            self.assertNotIn("marker", caught.message)
+    def test_what_a_home_or_the_staging_area_holds_is_read_only_as_a_regular_file(self) -> None:
+        elsewhere = self.put(self.root / "elsewhere", "- [marker\n")
+        for tree in (paths.service_home(SHOP), paths.STAGING / "shop" / "a1b2c3"):
+            path = self.put(tree / "compose.yaml")
+            path.unlink()
+            path.symlink_to(elsewhere)
+            for reader in (compose.document, unitsource.parse, manifest.read):
+                with self.subTest(tree=tree, reader=reader.__module__), \
+                     self.refused(errors.HOST_NOT_AS_ASSUMED, path, "symbolic link") as caught:
+                    reader(path)
+                self.assertNotIn("marker", caught.message)
 
     def test_a_deploy_does_not_take_an_older_verdict_for_a_gate_that_failed(self) -> None:
         self.answers = lambda _argv, _stdin: answer(code=1, stderr="error: web.container is a link")
