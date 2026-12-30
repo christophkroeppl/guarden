@@ -456,6 +456,29 @@ class SshWithdrawalTest(TempHost):
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
             ssh.disable(name=SHOP, scope="exec")
 
+    def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
+        entry = "container: web, user: alice, scope: "
+        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        for scope in ("exec", "tui"):
+            with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
+                self.expose(SHOP, entry + scope)
+                self.assertEqual(weedr._ssh_disable(disable), 0)
+                self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec")
+        self.declare(SHOP, entry + "exec", entry + "tui")
+        self.assertEqual(ssh.disable(name=SHOP), "disabled")
+        self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec", entry + "tui")
+        with self.refused(errors.REJECTED_INPUT, "--scope", "exec or tui"):
+            ssh.disable(name=SHOP)
+        self.assertEqual(len(self.access()), 2)
+        ssh.disable(name=SHOP, scope="tui")
+        self.assertEqual(self.access(), {(SHOP, "web", "exec")})
+        ssh.disable(name=SHOP)
+        self.declare(SHOP)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
+            ssh.disable(name=SHOP)
+
     def test_a_withdrawal_that_was_cut_off_is_finished_by_the_next(self) -> None:
         self.expose(SHOP, "container: web, user: alice, scope: exec")
         with mock.patch.object(ssh, "_remove_match_block", side_effect=OSError(28, "full")), \

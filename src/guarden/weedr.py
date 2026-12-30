@@ -531,6 +531,7 @@ def build_parser() -> argparse.ArgumentParser:
         verb_parser.add_argument(
             "--scope", metavar="SCOPE", default="tui", help="the ssh scope (tui or exec)"
         )
+    ssh_disable.set_defaults(scope=None)
     for verb_parser in (ssh_enable, ssh_disable, ssh_authorize, ssh_revoke):
         verb_parser.add_argument("--container", metavar="CONTAINER", help="the container")
         verb_parser.add_argument("--user", metavar="USER", help="the SSH user")
