@@ -825,11 +825,11 @@ def isolation(c):
     rc, out, err = exec_sh(["-u", "0"], "wget -qO- http://example.com/ | head -c 200")
     c.check("uid 0 in container resolves (stub accept)",
             rc == 0 and "Example Domain" in out, f"rc={rc} {ev(out, err)}")
-    uid = c.vm.run(["id", "-u", SHOP], timeout=30)[1].strip()
-    conf = cat(c, "/etc/guarden/firewall/50-services.conf")
-    c.check("stub resolver accepts udp+tcp rendered for shop uid above deny",
-            f"uid-owner {uid}" in conf and "127.0.0.53" in conf and "proto udp" in conf
-            and "proto tcp" in conf, f"uid={uid}")
+    for user in ("root", "_apt", "ubuntu", SHOP):
+        rc, out, err = c.vm.run(["runuser", "-u", user, "--", "getent", "ahostsv4",
+                                 "example.com"], timeout=60)
+        c.check(f"{user} resolves a name on the host", rc == 0 and out.strip(),
+                f"rc={rc} {ev(out, err)}")
     rc2, out2, err2 = c.vm.run(["runuser", "-u", SHOP, "--", "cat",
                                 f"{HOME}{TUN}/state/data/data/marker"], timeout=30)
     rc3, out3, err3 = c.vm.run(["runuser", "-u", SHOP, "--", "cat",

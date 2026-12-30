@@ -22,7 +22,6 @@ from no configuration, and no key anywhere adds one.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
 from dataclasses import dataclass
 
 from guarden import errors
@@ -33,7 +32,6 @@ RESOLVER_ADDRESS = "127.0.0.53"
 RESOLVER_PORT = 53
 RESOLVER_PROTOCOLS = ("udp", "tcp")
 
-ROOT_UID = 0
 
 GRANTABLE_CHAINS = (DEFAULT_CHAIN, "guarden-in")
 
@@ -156,61 +154,23 @@ class Request:
         return " ".join(words) + ";"
 
 
-def resolver_lines(uids: Iterable[int]) -> list[str]:
-    """The stub resolver's accepts, one line per uid and per protocol, and the
-    reply accepts beside them.
+def resolver_lines() -> list[str]:
+    """The accepts for the host's stub resolver, above the loopback default deny.
 
-    `podman pull` runs on the host as the service user, so its DNS query leaves
-    through `OUTPUT` and meets the default deny — pasta's exclusion from the
-    loopback mapping is about traffic from *inside* a container and says nothing
-    about this path (spec §7.6). One address, one port, both
-    protocols, owner-matched to service uids like every other accept and to root
-    beside them, and no key anywhere that adds another.
+    No owner match: what the deny keeps from its loopback is a container, whose traffic
+    leaves with its service's uid, and every service has to resolve names itself. A list
+    of users would only name the ones somebody remembered. apt downloads as `_apt`, and
+    `apt-get update` exits 0 when no name resolves, so a host left out of that list stops
+    getting updates without an error.
 
-    **The reply accept belongs here, in `OUTPUT`, and not in `INPUT`.** The
-    query is sent by the service uid, so it carries the owner match. The reply
-    is sent by systemd-resolved, not the service uid, so no owner match can
-    fire on it — and because both endpoints are local, the reply is locally
-    generated and traverses `OUTPUT` before it is ever delivered to `INPUT`,
-    where it meets the same default deny. An accept by source address alone is
-    the whole of it: only the resolver holds `127.0.0.53:53`, and a loopback
-    source cannot be forged from a service uid.
-
-    **Root is in the set, and it is the host's own fact rather than the
-    registry's**. The uid list this function takes is the service
-    uids; root is not one and never will be — the registry is a record of the
-    workloads, and root is not a workload. But a name lookup on a
-    systemd-resolved host goes to the stub at `127.0.0.53`, so refusing root's
-    query does not confine the damage to a workload: it breaks the box's own
-    tooling. Measured on a converged host, root's `getent hosts <name>` exits 2
-    with the deny's own counter moving, `curl <url>` exits 6, and
-    `apt-get update` reports "Temporary failure resolving archive.ubuntu.com"
-    — while the same lookup as the service uid answers. **And the refusal is
-    invisible where it costs the most:** `apt-get update` still exits 0, so a
-    host whose package index silently stopped refreshing looks like a host
-    whose mirror was merely unreachable.
-
-    So root's accepts are rendered here, from the host's own knowledge, beside the
-    service ones and not as one of them: the same address, the same port, the same two
-    protocols, and no key anywhere that adds another. **"Beside" is about the
-    reasoning and not about the file** — `sorted()` puts uid 0's two lines first, so
-    `50-services.conf` shows root's accepts above every service uid's. The order
-    carries no meaning: accepts are not ordered among themselves and every accept
-    precedes the deny.
+    The reply is sent by systemd-resolved and is generated locally, so it passes `OUTPUT`
+    too. Only the resolver holds `127.0.0.53:53`.
     """
-    every = sorted(set(uids) | {ROOT_UID})
-    lines = [
-        f"    mod owner uid-owner {uid} daddr {RESOLVER_ADDRESS} "
-        f"proto {protocol} dport {RESOLVER_PORT} jump ACCEPT;"
-        for uid in every
+    return [
+        f"    {address} {RESOLVER_ADDRESS} proto {protocol} {port} {RESOLVER_PORT} jump ACCEPT;"
+        for address, port in (("daddr", "dport"), ("saddr", "sport"))
         for protocol in RESOLVER_PROTOCOLS
     ]
-    lines += [
-        f"    saddr {RESOLVER_ADDRESS} "
-        f"proto {protocol} sport {RESOLVER_PORT} jump ACCEPT;"
-        for protocol in RESOLVER_PROTOCOLS
-    ]
-    return lines
 
 
 def validate_name(value: object, where: str) -> str:

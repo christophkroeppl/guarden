@@ -783,7 +783,7 @@ def render(config, grants: list[Grant], services, tcp_claims) -> tuple[str, dict
         *bind_policing_lines(services),
         "    mod conntrack ctstate (ESTABLISHED RELATED) jump ACCEPT;",
         f"    mod owner uid-owner 0 daddr {LOOPBACK} proto tcp jump ACCEPT;",
-        *rules.resolver_lines(service_uids(services)),
+        *rules.resolver_lines(),
         *(
             f"    jump {service_chain_name(loaded.record.service)};"
             for loaded in services

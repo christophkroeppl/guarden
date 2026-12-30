@@ -259,12 +259,11 @@ class EdgeRenderTest(unittest.TestCase):
         with self.subTest(protects="grant above deny, deny last"):
             self.assertLess(body.index("proto udp dport 51820 jump ACCEPT"), body.index(deny))
             self.assertEqual(body.rstrip().splitlines()[-2:], ["    " + deny, "}"])
-        with self.subTest(protects="resolver accepts above deny (svc+root)"):
-            self.assertLess(body.index("daddr 127.0.0.53 proto udp dport 53"), body.index(deny))
-            self.assertIn("mod owner uid-owner 1001 daddr 127.0.0.53", body)
-            self.assertIn("proto tcp dport 53", body)
-            self.assertIn("proto udp dport 53", body)
-            self.assertIn("mod owner uid-owner 0 daddr 127.0.0.53", body)
+        with self.subTest(protects="every user reaches the stub resolver, above deny"):
+            for protocol in ("udp", "tcp"):
+                accept = f"    daddr 127.0.0.53 proto {protocol} dport 53 jump ACCEPT;"
+                self.assertIn(accept, body.splitlines())
+                self.assertLess(body.index(accept), body.index(deny))
         with self.subTest(protects="no masquerade, no alias destination"):
             self.assertNotIn("MASQUERADE", body)
             self.assertNotIn("daddr 10.0.2.2", body)
