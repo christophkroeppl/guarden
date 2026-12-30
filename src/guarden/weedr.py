@@ -648,8 +648,9 @@ def _create(args, allow_default: bool, verb: str) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause}); "
-        f"the service was written but the host is not reporting success",
+        f"{resolved.name}: the service was written, but the route and /etc/hosts sync did "
+        f"not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return _emit(outcome, "created" if not outcome.converged else "converged")
@@ -1181,7 +1182,7 @@ def _removed(resolved, config, lines: list[str]) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name} is removed, but the route and /etc/hosts sync did not converge",
     ):
         return 1
     return 0
@@ -2063,14 +2064,11 @@ def _tcp_close(args) -> int:
     if rc == 0:
         firewall.print_diff(firewall.install(config_mod.load()))
         cause = _sync_routes()
-        if cause != ROUTE_SYNC_OK:
-            sys.stderr.write(
-                errors.warn(
-                    f"{args.name} {args.label}: the TCP claim was released but the route and "
-                    f"/etc/hosts sync did not converge ({cause})"
-                )
-                + "\n"
-            )
+        if _route_sync_failed(
+            cause,
+            f"{args.name} {args.label}: the TCP claim was released but the route and "
+            f"/etc/hosts sync did not converge",
+        ):
             return 1
     return rc
 
@@ -2123,7 +2121,8 @@ def _fork(args) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name}: the route and /etc/hosts sync did not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2145,7 +2144,8 @@ def _rollback(args) -> int:
     _sync_dashboard()
     if _route_sync_failed(
         cause,
-        f"{resolved.name}: the route and /etc/hosts sync did not converge ({cause})",
+        f"{resolved.name}: the route and /etc/hosts sync did not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2392,7 +2392,8 @@ def _install_module(module: modules.Module, config) -> int:
     if _route_sync_failed(
         cause,
         f"the module {module.name} is recorded but the route and /etc/hosts sync did "
-        f"not converge ({cause})",
+        f"not converge",
+        tolerated=ROUTE_SYNC_ROOTS_FAILED,
     ):
         return 1
     return 0
@@ -2569,11 +2570,41 @@ ROUTE_SYNC_ROOTS_FAILED = "roots_failed"
 ROUTE_SYNC_HOSTS_FAILED = "hosts_failed"
 
 
-def _route_sync_failed(cause: str, warning: str) -> bool:
-    if cause != ROUTE_SYNC_HOSTS_FAILED:
+ROUTE_SYNC_REPEAT = {
+    ROUTE_SYNC_ROOTS_FAILED: (
+        "the edge and the tunnel still carry the routes they had before; when the cause above "
+        "is gone, `runuser -u guarden -- roots sync` repeats the sync"
+    ),
+    ROUTE_SYNC_HOSTS_FAILED: (
+        "/etc/hosts is behind the routes; when the cause above is gone, `weedr hosts sync` "
+        "repeats the sync"
+    ),
+}
+
+
+def _route_sync_failed(cause: str, what: str, tolerated: str = ROUTE_SYNC_OK) -> bool:
+    """Whether a verb must answer 1 because the routes on the host are not what it asked for.
+
+    A verb that may take a route away tolerates nothing: a route that is still up is
+    access its caller believes is gone. A verb that only prepares or adds one tolerates
+    `roots_failed`, which `_sync_routes` has warned about. For an ingest that also keeps
+    the deploy going: it runs between the stop and the start, and `furrow` syncs the
+    routes after the start and fails there.
+    """
+    if cause in (ROUTE_SYNC_OK, tolerated):
         return False
-    sys.stderr.write(errors.warn(warning) + "\n")
+    sys.stderr.write(errors.warn(f"{what} ({cause}): {ROUTE_SYNC_REPEAT[cause]}") + "\n")
     return True
+
+
+def _serves_routes() -> bool:
+    for name in config_mod.load().modules:
+        try:
+            if modules.read(name).edge() is not None:
+                return True
+        except errors.GuardenError:
+            return True
+    return False
 
 
 STUB_RESOLVER = "127.0.0.53"
@@ -2864,10 +2895,16 @@ def _sync_hosts_locked() -> None:
 
 
 def _sync_routes() -> str:
-    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync."""
+    """`roots sync`, as `guarden`, followed by the root-side `/etc/hosts` fence sync.
+
+    `roots` refuses a host without an edge. That host serves no route, so there is none to
+    add or to take away.
+    """
     result = tool.call(tool.runuser_as(units.GUARDEN_USER, str(paths.BIN / "roots"), "sync"),
                        cwd="/tmp")
     if not result.ok:
+        if not _serves_routes():
+            return ROUTE_SYNC_OK
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
         sys.stderr.write(
             errors.warn(f"roots sync exited {result.returncode}: {detail}") + "\n"
@@ -2991,7 +3028,7 @@ def _module_remove(args) -> int:
     if _route_sync_failed(
         cause,
         f"the module {module.name} is removed but the route and /etc/hosts sync did "
-        f"not converge ({cause})",
+        f"not converge",
     ):
         return 1
     sys.stdout.write(f"removed the module {module.name}\n")
@@ -3172,7 +3209,7 @@ def _expose_set(args) -> int:
     if _route_sync_failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-        f"did not converge ({cause})",
+        f"did not converge",
     ):
         return 1
     sys.stdout.write(f"{record.service} exposure {args.value}\n")
@@ -3184,16 +3221,17 @@ def _expose_set(args) -> int:
 def _expose_unset(args) -> int:
     config = config_mod.load()
     record, track = _exposure_record(config, args.name)
-    if record.exposure is None:
-        sys.stdout.write(f"{record.service} is already at its default exposure\n")
-        return 0
-    cause = _write_exposure(config, record, track, None)
+    already = record.exposure is None
+    cause = _sync_routes() if already else _write_exposure(config, record, track, None)
     if _route_sync_failed(
         cause,
         f"{record.service}: exposure was recorded but the route and /etc/hosts sync "
-        f"did not converge ({cause})",
+        f"did not converge",
     ):
         return 1
+    if already:
+        sys.stdout.write(f"{record.service} is already at its default exposure\n")
+        return 0
     sys.stdout.write(f"{record.service} exposure default\n")
     return 0
 
@@ -3293,16 +3331,16 @@ def _basicauth_set(args, required: bool) -> int:
             granted.basicauth_required = required
             overrides.save(record.service, granted, (0, users.group_id(PROGRAM_GROUP)))
 
-    if already:
-        sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
-        return 0
     cause = _sync_routes()
     if _route_sync_failed(
         cause,
         f"{record.service}: basic-auth middleware setting is in {path}, but the route "
-        f"and /etc/hosts sync did not converge ({cause})",
+        f"and /etc/hosts sync did not converge",
     ):
         return 1
+    if already:
+        sys.stdout.write(f"{record.service} basic-auth middleware is already {posture}\n")
+        return 0
     sys.stdout.write(
         f"{record.service} basic-auth middleware {posture}; the setting is in {path}, and the "
         f"edge has been asked to re-sync\n"

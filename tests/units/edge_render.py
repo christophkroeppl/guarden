@@ -259,6 +259,30 @@ class EdgeRenderTest(unittest.TestCase):
                     service.check_hosts("app-production", doc2, track, dash_cfg, {dash: "tunnel"})
                 self.assertIn(dash, str(caught.exception))
 
+    def test_a_renamed_route_host_replaces_the_old_claim(self):
+        cfg = SimpleNamespace(tunnel_domain="", edge=SimpleNamespace(dashboard="off"))
+        track = SimpleNamespace(name="staging", host_prefix="staging.")
+        others = [SimpleNamespace(service="blog-staging", route_hosts={"blog": "staging.blog"})]
+
+        def ask(record, host):
+            route = manifest.Route(container="c0", port=3000, auth=False, host=host)
+            doc = manifest.Manifest(Path("s.yml"), "app", None, routes=[route])
+            return service.check_hosts(record.service, doc, track, cfg, {host: "edge"})
+
+        def claim(record, host):
+            service.claim_route_hosts(record, track, {host: "edge"}, config=cfg)
+
+        record = SimpleNamespace(service="app-staging", route_hosts={"old": "staging.old"})
+        with mock.patch.object(service, "_others", return_value=others):
+            for attempt in (ask, claim):
+                with self.assertRaisesRegex(errors.GuardenError, "blog-staging already holds it"):
+                    attempt(record, "blog")
+                self.assertEqual(record.route_hosts, {"old": "staging.old"})
+            checked = ask(record, "new")
+            claim(record, "new")
+        self.assertEqual(checked, {"new": "staging.new"})
+        self.assertEqual(record.route_hosts, checked)
+
     def render_firewall(self, services):
         c = SimpleNamespace(interface="e0", modules=(),
                             edge=SimpleNamespace(origin_allowlist="off"))
