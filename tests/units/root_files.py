@@ -833,6 +833,16 @@ class BrokenFileTest(TempHost):
             with self.refused(errors.HOST_NOT_AS_ASSUMED, "gate-traefik/module.toml"):
                 step()
 
+    def test_a_module_is_not_half_removed_beside_a_broken_one(self) -> None:
+        self.config("dash", "gate-traefik")
+        self.put(modules.manifest_path("dash"),
+                 'name = "dash"\n[[services]]\nservice = "dash-staging"\n')
+        self.put(modules.manifest_path("gate-traefik"), "name = \n")
+        registry.save(record("dash-staging", installed_by="dash"), ME)
+        self.replace(service, "remove", lambda *_: self.fail("a service was removed"))
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "gate-traefik/module.toml"):
+            weedr._module_remove(SimpleNamespace(name="dash"))
+
     def test_a_broken_manifest_is_named_before_the_deploy_is_queued(self) -> None:
         tree = self.root / "tree"
         self.put(tree / ".guarden/service.yml", "units: compose.yaml\nboguskey: 1\n")

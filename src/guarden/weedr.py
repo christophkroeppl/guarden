@@ -2981,12 +2981,19 @@ def _owned_by(module: modules.Module) -> list[modules.Service]:
     return out
 
 
+def _refuse_unreadable_modules(config) -> None:
+    """The routes and the firewall are written from every enabled module once the services
+    are gone, so one that cannot be read is found before the first is removed."""
+    modules.enabled_modules(config.modules)
+
+
 def _module_remove(args) -> int:
     config = config_mod.load()
     module = modules.read(args.name)
     if module.name not in config.modules:
         sys.stdout.write(f"{module.name} is not enabled; nothing to remove\n")
         return 0
+    _refuse_unreadable_modules(config)
     removed = _owned_by(module)
     now = _now()
     for entry in removed:
