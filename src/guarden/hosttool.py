@@ -43,6 +43,9 @@ MODE_CONFIG = 0o640
 MODE_SUDOERS = 0o440
 
 LOCK_GROUP = "guarden"
+PROGRAM_GROUP = "guarden"
+
+SYSTEMD_DIR = ("etc", "systemd", "system")
 
 LOCKED_WAIT = 600
 LOCKED_RETRY = 5

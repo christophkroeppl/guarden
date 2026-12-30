@@ -6,7 +6,7 @@ from contextlib import redirect_stderr
 from pathlib import Path
 from unittest import mock
 
-from guarden import cfranges, errors, hostprep, soil, swap, zram
+from guarden import cfranges, errors, hostprep, hoststorage, soil, swap, zram
 from guarden import config as config_mod
 from guarden import hosttool as h
 
@@ -140,8 +140,8 @@ class HostSizingTest(unittest.TestCase):
         ]
         for protects, names, wanted in rows:
             with self.subTest(protects=protects):
-                with mock.patch.object(hostprep.h, "run", return_value=subvolumes(*names)):
-                    self.assertEqual(hostprep._btrfs_layout_holds(), wanted)
+                with mock.patch.object(h, "run", return_value=subvolumes(*names)):
+                    self.assertEqual(hoststorage._btrfs_layout_holds(), wanted)
         head = "Config | Subvolume\n-------+----------\n"
         rows = [
             ("/tmp subvolume named", head + "root   | /\nscratch | /tmp\n", "scratch"),
@@ -150,11 +150,11 @@ class HostSizingTest(unittest.TestCase):
         for protects, listing, wanted in rows:
             with self.subTest(protects=protects):
                 result = h.Result(("snapper",), 0, listing, "")
-                with mock.patch.object(hostprep.h, "run", return_value=result):
-                    self.assertEqual(hostprep._tmp_configuration(), wanted)
+                with mock.patch.object(h, "run", return_value=result):
+                    self.assertEqual(hoststorage._tmp_configuration(), wanted)
 
     def test_the_cleanup_unit_waits_and_names_what_it_could_not_clean(self):
-        unit = hostprep._cleanup_unit()
+        unit = hoststorage._cleanup_unit()
         self.assertIn("TimeoutStartSec=2h", unit)
         line, = [one for one in unit.splitlines() if one.startswith("ExecStart=")]
         script = line.removeprefix("ExecStart=/bin/sh -c '").removesuffix("'").replace("$$", "$")

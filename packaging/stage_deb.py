@@ -13,7 +13,7 @@ os.environ["GUARDEN_REPO_DIR"] = str(root)
 
 sys.path.insert(0, str(root / "src"))
 
-from guarden import hostprep, hosttool
+from guarden import hosttool, installedtree
 
 real_run_or_die = hosttool.run_or_die
 
@@ -38,17 +38,17 @@ def fake_run_or_die(*argv, **kw):
     return real_run_or_die(*argv, **kw)
 
 
-hostprep.h.run_or_die = fake_run_or_die
+hosttool.run_or_die = fake_run_or_die
 
-hostprep._install_programs()
-hostprep._install_templates()
-hostprep._install_modules()
-hostprep._install_packagelist()
+installedtree._install_programs()
+installedtree._install_templates()
+installedtree._install_modules()
+installedtree._install_packagelist()
 # _link_programs() uses staging paths; create correct absolute links for the
 # final install location instead.
 usr_bin = pkgroot / "usr" / "bin"
 usr_bin.mkdir(parents=True, exist_ok=True)
-for program in hostprep._PROGRAMS:
+for program in installedtree._PROGRAMS:
     link = usr_bin / program
     if link.is_symlink() or link.exists():
         link.unlink()

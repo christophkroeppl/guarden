@@ -32,7 +32,7 @@ import re
 import sys
 from pathlib import Path
 
-from guarden import errors, hostprep, packagelist, swap, userdata
+from guarden import errors, hostpackages, hostprep, packagelist, swap, userdata
 from guarden.hostprep import PHASES
 from guarden.hosttool import Item, drift_line, error
 
@@ -318,7 +318,7 @@ def _prepare(phase: str, family: str | None) -> tuple[bool, int | None]:
         prepare = hostprep.prepare_for(phase, family)
         if prepare is not None:
             prepare()
-    except hostprep.IncompleteRecord as exc:
+    except hostpackages.IncompleteRecord as exc:
         return False, _reject(f"a pinned artefact is not installable: {exc}")
     except packagelist.UnknownFamily as exc:
         return False, _reject(str(exc))
@@ -388,11 +388,11 @@ def _apply(
             if ready:
                 try:
                     item.converge()
-                except hostprep.IncompleteRecord as exc:
+                except hostpackages.IncompleteRecord as exc:
                     return _reject(f"a pinned artefact is not installable: {exc}")
                 except packagelist.UnknownFamily as exc:
                     return _reject(str(exc))
-                except hostprep.IndexUnavailable as exc:
+                except hostpackages.IndexUnavailable as exc:
                     if exc.code == errors.REJECTED_INPUT:
                         return _reject(exc.message)
                     error(exc.message)
