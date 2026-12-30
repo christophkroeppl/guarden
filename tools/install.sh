@@ -162,11 +162,22 @@ fi
 exec 9>/run/guarden-install.lock
 flock 9
 
+# apt's own DPkg::Lock::Timeout covers two of its four locks, and not the index's.
+apt_waiting() {
+    local deadline=$((SECONDS + 600)) output
+    until output=$(LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get "$@" 2>&1); do
+        [[ "$output" == *"Could not get lock"* && $SECONDS -lt $deadline ]] \
+            || die "apt-get $*: $output"
+        sleep 5
+    done
+}
+
 if ! python3 -c "import yaml, jinja2" 2>/dev/null; then
     log "bootstrapping Python dependencies (yaml, jinja2)"
     if command -v apt-get &>/dev/null; then
-        apt-get update -qq
-        DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-yaml python3-jinja2
+        apt_waiting update -qq
+        apt_waiting -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold \
+            install -y -qq python3-yaml python3-jinja2
     elif command -v dnf &>/dev/null; then
         dnf install -y -q python3-pyyaml python3-jinja2
     elif command -v pacman &>/dev/null; then

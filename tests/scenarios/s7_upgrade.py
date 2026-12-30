@@ -32,6 +32,23 @@ SECRET = "s7-secret-1"
 PHASES = ("install", "packages", "storage", "sysctl", "firewall", "units")
 RETIRED = ("guarden-order.target.j2", "quadlet-order-dropin.j2")
 S = {}
+CONFFILE = "/etc/fail2ban/fail2ban.conf"
+# dpkg's record says the file came with an older package, so an install brings a new version.
+OLDER_CONFFILE = (r"sed -i '/^Package: fail2ban$/,/^$/s|^\( " + CONFFILE + r"\) [0-9a-f]*|\1 "
+                  + "0" * 32 + "|' /var/lib/dpkg/status")
+HOLD_APT = """
+import fcntl, os, subprocess, sys, time
+held = [open(path, "a") for path in ("/var/lib/dpkg/lock-frontend",
+                                     "/var/cache/apt/archives/lock", "/var/lib/apt/lists/lock")]
+for lock in held:
+    fcntl.lockf(lock, fcntl.LOCK_EX)
+subprocess.run(sys.argv[1], shell=True, check=True, env={**os.environ, "DPKG_FRONTEND_LOCKED": "1"})
+os.close(os.open("/run/s7-apt-held", os.O_CREAT))
+while held:
+    time.sleep(15)
+    held.pop().close()
+os.unlink("/run/s7-apt-held")
+"""
 
 def inst(c, argv, timeout=300):
     return c.vm.run("env -u PYTHONPATH -u GUARDEN_ROOT " + shlex.join(argv), timeout=timeout)
@@ -103,6 +120,18 @@ def intact(c, stage):
     marked = pin_marked(c, S.get("pin_number", ""))
     c.check(f"{stage}: pin mark still on snapshot", marked is True, str(marked))
 
+def hold_apt(c, remove):
+    """Another program holds apt's locks for 45 seconds, once it has removed something."""
+    c.vm.run("cat > /root/hold-apt.py", input=HOLD_APT, timeout=60)
+    rc, out, err = c.vm.run(["systemd-run", "--collect", "--unit=s7-hold-apt",
+                             "python3", "/root/hold-apt.py", remove], timeout=60)
+    c.must(rc == 0, f"systemd-run rc={rc}: {ev(out, err)}")
+    if not c.wait_for(lambda: c.vm.run(["test", "-e", "/run/s7-apt-held"], timeout=30)[0] == 0,
+                      timeout=600):
+        said = c.vm.run("journalctl -u s7-hold-apt -n 20 --no-pager; fuser -v /var/lib/dpkg/lock* "
+                        "/var/cache/apt/archives/lock /var/lib/apt/lists/lock 2>&1", timeout=60)
+        c.must(False, f"apt's locks were not taken: {said[1][-1500:]}")
+
 def old_install(c):
     listing = subprocess.run(["git", "-C", str(ROOT), "ls-tree", "-r", "--name-only", "v0.1.2"],
                              capture_output=True, text=True, timeout=60)
@@ -118,6 +147,9 @@ def old_install(c):
     rc, out, err = c.vm.run("mkdir -p /opt/guarden-old && tar -xf - -C /opt/guarden-old",
                             input=archive.stdout, timeout=300)
     c.must(rc == 0, f"extract old archive rc={rc}: {ev(out, err)}")
+    rc, out, err = c.vm.run("apt-get update -qq && apt-get install -y -qq --reinstall "
+                            "--download-only python3-jinja2 fail2ban", timeout=600)
+    c.must(rc == 0, f"packages the upgrade installs are in apt's cache rc={rc}: {ev(out, err)}")
     write_host_config(c)
     for phase in PHASES:
         base = (f"cd /opt/guarden-old && env PYTHONPATH=src GUARDEN_ROOT=/opt/guarden-old "
@@ -191,16 +223,20 @@ def upgrade(c):
                             "/etc/guarden/guarden.toml", timeout=60)
     c.check("swap cap the existing swapfile was sized by is in the config", rc == 0,
             f"rc={rc} {ev(out, err)}")
-    # soil never waits for apt's lock, and the image's own upgrades take it after a boot.
-    apt = c.wait_for(lambda: c.vm.run(["sh", "/home/ubuntu/guarden/tests/aptlock.sh", "probe"],
-                                      timeout=30)[1].strip() == "free", timeout=600, interval=5)
-    c.must(apt, "apt's locks never came free before the upgrade")
+    # install.sh itself asks apt for a missing jinja2, soil for a missing fail2ban.
+    hold_apt(c, "dpkg --force-depends --purge python3-jinja2")
     rc, out, err = c.vm.run("cd /usr/local/src/guarden && env -u PYTHONPATH -u GUARDEN_ROOT "
                             "GUARDEN_REPO_DIR=/usr/local/src/guarden GUARDEN_REPO_BRANCH=develop "
                             "bash tools/install.sh", timeout=1800)
     c.check("tools/install.sh road converges the upgrade", rc == 0,
             f"rc={rc} tail: {(out + err)[-1800:]}")
     c.must(rc == 0, "install.sh failed; host is neither old nor new")
+    hold_apt(c, f"dpkg --remove fail2ban && echo '# operator' >> {CONFFILE} && {OLDER_CONFFILE}")
+    rc, out, err = inst(c, ["soil", "packages", "--apply"], timeout=1200)
+    c.check("soil packages waits for apt's locks and installs", rc == 0, f"rc={rc} {ev(out, err)}")
+    kept = cat(c, CONFFILE)
+    c.check("a package's new version of a config file leaves the operator's in place",
+            kept.endswith("# operator\n"), ev(kept[-200:]))
     rc, out, err = inst(c, ["soil", "install", "--apply"], timeout=1200)
     c.check("soil install --apply after install.sh", rc == 0, f"rc={rc} {ev(out, err)}")
     c.must(rc == 0, "soil install --apply failed")
