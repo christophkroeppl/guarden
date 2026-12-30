@@ -2730,6 +2730,7 @@ def install_items(
             sudoers.rule_text(),
         ),
         *ssh.poke_items(),
+        ssh.leftover_item(),
     ]
     items += [
         Item("the host configuration exists", lambda: config_path.is_file(), _seed_config),

@@ -60,6 +60,7 @@ from guarden import (
     render,
     secretschema,
     servicetree,
+    ssh,
     tool,
     units,
     unitsource,
@@ -518,6 +519,8 @@ def _create(
         outcome.converged = True
         outcome.uid = existing.uid
         outcome.notes += _repair(existing, resolved)
+        if not resolved.escaped_ref:
+            outcome.notes += ssh.withdraw_undeclared(resolved.name, manifest.ssh)
         outcome.notes += _apply_volume_owners(
             manifest, resolved.name, granted, resolved.escaped_ref
         )
@@ -543,6 +546,9 @@ def _create(
         [],
     )
     outcome.warnings += label_warnings
+
+    if existing is None:
+        outcome.notes += ssh.withdraw_undeclared(resolved.name)
 
     ingest = uuid.uuid4().hex if source_hash else None
     if existing is not None:
@@ -649,8 +655,7 @@ def _create(
 
     def install() -> list[str]:
         notes = render_and_install() if source.kind != "module" else []
-        _withdraw(resolved, manifest, config, ingest)
-        return notes
+        return notes + _withdraw(resolved, manifest, config, ingest)
 
     def render_and_install() -> list[str]:
         with _render_source(
@@ -685,7 +690,7 @@ def _save_urls(record) -> None:
 
 
 def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
-              ingest: str | None) -> None:
+              ingest: str | None) -> list[str]:
     """Take the access the installed version no longer declares; an ingest that failed
     before this leaves it all. One that another ingest of the ref has overtaken leaves
     it to that one."""
@@ -694,10 +699,11 @@ def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
         record = registry.load(resolved.name)
         held = record.deployment(ref) if record is not None else None
         if held is None or held.ingest != ingest:
-            return
+            return []
         if edges.release(record, ref or "", manifest, config):
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
+        return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
 
 
 def require_template(template_name: str | None) -> Path:
@@ -3328,6 +3334,7 @@ def _drop_identity(record, printed: list[str]) -> None:
     """What a service has beside its volumes and its record. It can be run again after a
     run that was cut off: the uid's own files go while the uid is still the service's."""
     name = record.service
+    printed += ssh.withdraw_undeclared(name)
     if edges.release(record, ""):
         with conf.lock("registry"):
             registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
