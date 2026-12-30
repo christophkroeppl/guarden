@@ -978,8 +978,8 @@ def load_set() -> None:
         return
     detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
     raise errors.GuardenError(
-        f"{SERVICES_CONF} is written but {UNIT} did not load it: {detail or result.returncode}. "
-        f"`soil firewall --apply` installs the unit",
+        f"{UNIT} did not load the new rules, so the old ones stay: "
+        f"{detail or result.returncode}. Run `weedr firewall sync` once it can",
         errors.HOST_NOT_AS_ASSUMED,
     )
 
@@ -997,32 +997,48 @@ def _wanted(config) -> dict[Path, str]:
     }
 
 
+def _installed_files() -> dict[Path, str]:
+    return {
+        path: _read_file(path)
+        for path in (SERVICES_CONF, *SERVICES_DIR.glob("*.conf"))
+        if path.is_file()
+    }
+
+
+def _write_files(files: dict[Path, str]) -> None:
+    SERVICES_DIR.mkdir(parents=True, exist_ok=True)
+    before = _installed_files()
+    for path in before.keys() - files.keys():
+        path.unlink()
+    for path, body in files.items():
+        if before.get(path) != body:
+            conf.write_file(path, body, SERVICES_MODE, owner=owner())
+
+
 def matches_registry() -> bool:
     """Whether the installed files are what `sync` would write. An upgrade changes the
     render, and nothing else on a quiet host asks for one."""
     with conf.lock("firewall"):
-        files = [SERVICES_CONF, *SERVICES_DIR.glob("*.conf")]
-        return _wanted(config_mod.load()) == {
-            path: _read_file(path) for path in files if path.is_file()
-        }
+        return _wanted(config_mod.load()) == _installed_files()
 
 
 def install(config) -> str:
+    """Render, write and load the rules. The files are the loaded rules: a set that does
+    not load is taken back, so a boot loads the old one and the next sync tries again."""
     with conf.lock("firewall"):
-        wanted = _wanted(config)
-        SERVICES_DIR.mkdir(parents=True, exist_ok=True)
-        for path in SERVICES_DIR.glob("*.conf"):
-            if path not in wanted:
-                path.unlink()
-        diff = ""
-        for path, body in wanted.items():
-            before = _read_file(path)
-            if body != before:
-                conf.write_file(path, body, SERVICES_MODE, owner=owner())
-                diff += _diff(before, body, path)
-        if diff:
+        wanted, before = _wanted(config), _installed_files()
+        if wanted == before:
+            return ""
+        _write_files(wanted)
+        try:
             load_set()
-    return diff
+        except errors.GuardenError:
+            _write_files(before)
+            raise
+    return "".join(
+        _diff(before.get(path, ""), wanted.get(path, ""), path)
+        for path in sorted(before.keys() | wanted.keys())
+    )
 
 
 def _diff(before: str, after: str, path) -> str:

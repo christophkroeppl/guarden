@@ -778,7 +778,18 @@ def firewall(c):
         rc, out, err = c.vm.run(argv, timeout=300)
         c.check(f"firewall open refused rc={want} ({' '.join(argv[2:])})",
                 rc == want and needle in out + err, f"rc={rc} {ev(out, err)}")
-    R(c, ["weedr", "firewall", "open", SHOP, "wg-peer"], "open wg-peer shop", timeout=300)
+    unloadable = "/etc/guarden/firewall/40-s4.conf"
+    c.vm.run(["cp", "/dev/stdin", unloadable], input="no ferm rule;\n", timeout=30)
+    rules = cat(c, conf_path)
+    rc, out, err = c.vm.run(["weedr", "firewall", "open", SHOP, "wg-peer"], timeout=300)
+    c.check("rules that do not load are taken back",
+            rc == 1 and "did not load" in err and cat(c, conf_path) == rules,
+            f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["soil", "firewall", "--check"], timeout=300)
+    c.check("soil reports the rules that are not in force",
+            rc == 1 and "50-services.conf" in out + err, f"rc={rc} {ev(out, err)}")
+    R(c, ["rm", unloadable], "remove the file ferm cannot read", timeout=30)
+    R(c, ["soil", "firewall", "--apply"], "soil firewall --apply repairs the rules", timeout=300)
     R(c, ["weedr", "firewall", "open", TUN, "wg-peer2"], "open wg-peer2 tunapp", timeout=300)
     conf = cat(c, conf_path)
     lines = [ln for ln in conf.splitlines() if "51820" in ln and not ln.strip().startswith("#")]
