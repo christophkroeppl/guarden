@@ -24,19 +24,11 @@ declares. Discovery is by the file's location, never by a list at the project ro
 is a second declaration that goes stale and an app it forgets silently never deploys. Its name is
 the directory's last path component, and the app at the tree root carries the empty name. An app is
 not a container: its manifest names a quadlet directory, and that directory may hold two (`pgprov`
-runs a database and a vault). It is not a service either — how many services an app's containers
-become is `grouping`'s answer, not the app's.
+runs a database and a vault). It is not a service either: it is the source, and each app deploys
+as one service per track, with its own Linux user and its own pod.
 _Avoid_: service (when you mean the directory), container (when you mean the directory), project
 (when you mean one app of a multi-app project), module, sibling (a **sibling app** is another app
 of the same repository, dialled with `needs: app:`, and is not a `siblings:` entry)
-
-**grouping**:
-How a project's apps become services. A declaration, never a heuristic: nothing infers this from
-the directory layout. `one-service` puts every app's containers into one service — one Linux user,
-one home, one pod — which is what a monorepo whose apps are one deployment wants.
-`one-service-per-app` gives each app its own service, and so its own Linux user and its own pod,
-which buys per-app isolation at the price of a user per app.
-_Avoid_: mode, layout, topology, default (when you mean the grouping)
 
 **pod**:
 The one network namespace a service's containers share, named by the manifest's `[pod] name` and
