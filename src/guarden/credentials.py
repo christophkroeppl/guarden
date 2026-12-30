@@ -312,7 +312,7 @@ def store(service: str, key: str) -> bool:
         [*secret, "inspect", "--showsecret", "--format", "{{.SecretData}}", key],
         cwd=where, bounded=podman,
     )
-    if held.ok and held.stdout.rstrip("\n") == stored:
+    if held.ok and held.stdout.removesuffix("\n") == stored:
         return True
     tool.run([*secret, "create", "--replace", key, "-"], stdin=stored, cwd=where, bounded=podman)
     return True
