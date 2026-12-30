@@ -141,6 +141,18 @@ class RouteClaimTest(Host):
         self.assertEqual(slot.route_hosts, {})
 
 
+    def test_a_share_ends_for_a_host_its_service_gave_back(self) -> None:
+        registry.save(self.previews(), (0, 0))
+        held = self.ingest("one", "shop", "next")
+        issued = share.Issuance(id="a", service=NAME, ref="one", email="a@example.com", issued=0,
+                                deadline=9, hosts=list(held.route_hosts.values()))
+        self.assertEqual(share._still_held(issued), issued)
+        self.ingest("one", "shop")
+        self.assertEqual(share._still_held(issued).hosts, ["preview.shop"])
+        registry.delete(NAME)
+        self.assertEqual(share._still_held(issued).hosts, [])
+
+
 class PinTest(Host):
     def pin_file(self, ref: str) -> Path:
         return paths.admin_pod_dropin_dir(990, units.entry_stem("shop", ref)) / paths.KEEPID_DROPIN

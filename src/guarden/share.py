@@ -43,7 +43,7 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -421,6 +421,13 @@ def _applied() -> dict:
         return {}
 
 
+def _still_held(issuance: Issuance) -> Issuance:
+    """The issuance without the hosts its service gave back: another may hold them now."""
+    record = registry.load(issuance.service)
+    held = set(record.route_hosts.values()) if record is not None else set()
+    return replace(issuance, hosts=[host for host in issuance.hosts if host in held])
+
+
 def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
     """Recompute the projection from the record and copy it to the vendor.
 
@@ -432,7 +439,7 @@ def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
     """
     from guarden import vendor
 
-    issuances = load_all()
+    issuances = [_still_held(issuance) for issuance in load_all()]
     session_duration = durations.go(config.share.max_seconds)
     policies = projection(issuances, now, session_duration)
     body = render_projection(policies)
