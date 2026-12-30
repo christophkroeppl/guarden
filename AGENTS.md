@@ -14,7 +14,7 @@ The programs are Python modules under `src/guarden/`; there is no per-program di
 ```
 src/guarden/  the nine installed programs: soil, weedr, loom, roots, twig, furrow, hose,
               stakes, cfranges (pyproject.toml maps the eight operator programs to console
-              scripts `guarden.<name>:main`; hostprep installs all nine into `bin/`)
+              scripts `guarden.<name>:main`; installedtree installs all nine into `bin/`)
 tools/        golden-vm and vm, the throwaway-machine harness, vm-deploy, warp-e2e,
               warp-e2e-vm, check-deps, pre-commit, install.sh, render-user-data
 modules/      shipped module definitions, one directory per module

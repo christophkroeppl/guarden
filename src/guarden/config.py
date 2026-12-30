@@ -232,7 +232,7 @@ def float_value(table: dict, key: str, where: str) -> float:
     written itself (measured 2026-10-12).
 
     Public because there are two readers of the same row: this module's track
-    reader and `hostprep._retention_for`'s converge, and one house rule means
+    reader and `hoststorage._retention_for`'s converge, and one house rule means
     they cannot drift apart. `int_value` is its sibling for integer keys.
     """
     value = table.get(key, TRACK_DEFAULTS["free_limit"])

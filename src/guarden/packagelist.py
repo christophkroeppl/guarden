@@ -38,7 +38,7 @@ Neither probe runs a command, so answering "which family is this" cannot have a
 side effect.
 
 Nothing here fetches anything from PyPI and nothing fetches a wheel: the whole
-list is distribution packages, plus the pinned releases `hostprep` installs
+list is distribution packages, plus the pinned releases `hostpackages` installs
 separately, each under its own SHA256 check.
 """
 
