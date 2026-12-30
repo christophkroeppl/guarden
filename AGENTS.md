@@ -19,10 +19,12 @@ tools/        golden-vm and vm, the throwaway-machine harness, vm-deploy, warp-e
               warp-e2e-vm, check-deps, pre-commit, install.sh, render-user-data
 modules/      shipped module definitions, one directory per module
 packages/     packages.toml — the distribution packages per family
-tests/        scenarios/ (S1 to S8, each in a VM of its own), units/ (what a function
-              answers), lxc.sh (cuts and removes the VMs)
-fixtures/     projects/: two project trees with a database, which S5 deploys
-justfile      the task runner: `just test`, `just unit`, `just lint`, `just check`
+tests/        the one test seam: lxc.sh (the VM runner), lib.sh (helpers), suitecache.py
+fixtures/     guarden*.toml inputs and project manifests. `fixtures/bin/` and
+              `fixtures/lib/` were deleted with the fakes (ticket 35) and
+              stay deleted: a stand-in for a system tool is not added without being
+              asked for by name
+justfile      the task runner: `just test`, `just lint`, `just check`, `just golden-vm`
 pyproject.toml  build config, console script entry points, ruff config
 .env.schema   the tracked half of the varlock contract
 ```
@@ -142,8 +144,8 @@ version:
   rewrites the destination to the incoming interface's own address, and the edge listens only on
   loopback. **ferm is the only firewall. ufw is not installed.** guarden runs **ferm** and nothing
   else. `ufw` is **uninstalled** by installation and is **not** in any install list, on any family,
-  for any reason. If a change, a scenario or a golden image appears to need `ufw` present, the
-  change is wrong — fix the change. No `ufw` rule is ever written, read or reconciled on a guarden host,
+  for any reason. If a change, a suite or a golden image appears to need `ufw` present, the change
+  is wrong — fix the change. No `ufw` rule is ever written, read or reconciled on a guarden host,
   and the structural guarantee replaces the dead-man failsafe: SSH access is guaranteed by
   `00-ssh.conf` (root:root 0600, seed-once), its accept is the first rule of its own `guarden-ssh`
   chain, and `INPUT`'s first rule after conntrack and lo is `jump guarden-ssh;`. `soil firewall
@@ -188,8 +190,7 @@ version:
   shipped edge module, any key outside its per-section allowlist, an `Image=` that
   is not an image reference (quadlet places it bare in the `podman run` line), a
   whole-word `$NAME` in a container value (systemd drops it and the next value
-  slides into a podman option's place), a mount option outside `ro`/`rw`/`z`/`Z`/
-  `noexec`/`nosuid`/`nodev`,
+  slides into a podman option's place), a mount option outside `ro`/`rw`/`z`/`Z`,
   a `%`/`$` in a mount source, target or options, a bind below a declared volume's
   exact mount source, a bind anywhere outside the service's own volumes,
   `/etc/guarden` and `mounts.allow`, and a `config_files:` target at the top of
@@ -394,23 +395,49 @@ address**, not `127.0.0.1`, because `PREROUTING` DNAT rewrites the destination o
 
 ## Test seam
 
-**Eight scenarios, S1 to S8, test guarden as whole workflows on a real machine.** Each gets its
-own VM, cut from the golden. `just test` runs all of them, `just test-one sN` runs one. There are
-no fakes.
+**One harness, and it is a real machine: `just test` cuts a throwaway LXD VM from a golden
+snapshot and runs every suite in it with the real tools.** There is no fast tier, no fake, and no
+call log. `just test-one <pattern>` is the same thing for one file, and that is how
+you run the suite while you work on it.
 
-- A claim about a machine becomes a check in an existing scenario step. A claim about what a
-  function returns goes into `tests/units`. Do not add a new suite.
-- See the check fail before the fix and pass after it.
-- `defect=` marks a known open defect and names its issue. A marked check that passes fails the
-  run, so remove the mark with the fix.
-- `lxc.sh remove` refuses any machine this checkout did not create, including the golden.
-- A result counts only with its `TREE UNDER TEST:` line.
+**Each suite says in its own file whether it needs a machine of its own** — one line,
+`# machine: shared` or `# machine: fresh`, and **an absent line means `fresh`**. The declaration
+lives in the suite rather than in a list in `lxc.sh` so it travels with the suite, and the default
+is the safe answer because a suite that says nothing must never silently inherit another suite's
+system users, deleted snapshots or installed packages. `just test-fresh` cuts per file whatever
+any suite says and `just test-shared` cuts one machine for the run, so either flag wins over a
+declaration; `just test-reverse` runs the same suites in the opposite order, and both orders being
+green is the only honest proof that a shared suite does not contaminate the next. **`GUARDEN_PREFIX`
+is not what decides it** — it relocates guarden's own files and not `apt`, `systemctl`, `useradd`
+or `btrfs`, so what decides it is which verbs a suite drives.
+
+**A suite whose golden and tree are unchanged is inherited, and says so.** Its line is
+`inherit <suite> (green from the cache; not observed this run)` — never something that could be
+read as a pass — and the run's summary states how many ran and how many were inherited. **Only an
+observed pass is recorded**, so a failing suite is re-run rather than inherited, and the three
+non-determinisms this repository has paid for would otherwise be cached forever instead of fixed.
+The key is the golden's identity (a rebuilt golden invalidates everything), the suite's read set,
+and the machine it ran on: which shared group, and which order. **Nothing expires**, because an
+expiry would make a run's meaning depend on a clock. `--no-cache` / `just test-gate` runs every
+suite and inherits nothing, and is what a release gate uses; `just test-cache-clear` throws the
+results away. The cache is outside the repository and disposable.
+
+**`fixtures/` is retired. No fake is added, and `fixtures/bin` is never on `PATH`** — not in a
+test, not in a VM run, not in a shell. It existed until 2026-10-01, and it was worse than a
+second opinion: `tests/lib.sh` put it first on `PATH` unconditionally and the LXD runner never
+removed it, so the "real machine" tier was executing against the fakes in 29 of 34 suites. A
+fake that shadows a real tool is a tool that lies, and this repository has already paid for that
+twice — once with `git` returning empty success, and once with a `runuser` fake one careless line
+away from exec'ing the machine's real `podman`. If you find yourself wanting a fake, the answer
+is to assert the **state** the call would have produced: the unit exists, the mark is on the
+snapshot, the rule is in the file, the package was not installed. One command per shell
+invocation. No `&&`, no `|`, no `;`.
 
 Rules that hold for every test:
 
 - **The VM is the only place anything is executed.** Never run a guarden program, a test script,
   or anything you have written on the machine you are sitting at. No `python3 -m guarden.*` off
-  the VM, no `tests/*.sh` off the VM, no staged `/tmp` host, no `bash -n` on a script to "check" it.
+  the VM, no `tests/*.sh` off the VM, no staged `/tmp` host, no `bash -n` on a suite to "check" it.
   Reading code, `git diff` and reasoning are how you work; running is how you verify, and
   verification happens in a throwaway machine. A development checkout is not a target: the
   programs are root-only, the host layout is the host's, and the one thing a local run proves is
@@ -424,24 +451,29 @@ Rules that hold for every test:
   ELF and a dozen hand-built archives behind. All of it was unnecessary and all of it had to be
   deleted by hand.
 - **Never add a fixture, and never add a stand-in for a system tool, unless a ticket or the
-  operator asks for that specific file by name.** `fixtures/projects/` holds two project trees,
-  and that is the whole of it. `fixtures/bin/` and `fixtures/lib/` stay deleted. A stand-in for
+  operator asks for that specific file by name.** `fixtures/` holds `guarden*.toml`
+  configuration inputs, `fixtures/projects/*` manifests, and `fixtures/refused/`
+  refusal-test inputs, and that is the whole of it.
+  `fixtures/bin/` and `fixtures/lib/` were deleted deliberately and stay deleted. A stand-in for
   `podman`, for `snapper`, for `btrfs`, for a converter, for a payload — one per system binary is
   madness, and it is the shape this repository has already paid for twice. If a test seems to
   need one, it needs to use the real tool in the VM; if it needs a payload, it builds one inside
-  the VM from a file the machine already has. Where you want a fake, assert the **state** the
-  call would have produced: the unit exists, the mark is on the snapshot, the rule is in the file.
-- **Do not throw the golden away.** Each scenario's VM has a name of its own
-  (`scen-<worktree>-<hash>-<scenario>-<pid>-<time>`), so parallel worktrees do not collide.
+  the VM from a file the machine already has. Helpers that *read or build machine state* are not
+  fixtures and belong in `tests/` — `tests/pinarchive.py` is one, and is the right shape.
+- **Do not throw the golden away; test runners are per-invocation.** The runner gives each
+  invocation a unique name (`guarden-run-<worktree>-<pid>`) so parallel worktrees do not collide.
   `just provision`, `just deprovision` and `just golden-vm` rebuild or discard a
   machine that took an hour to build; do not run them to work around a problem. A snapshot that
   is genuinely contaminated (stale repo files, corrupted state) may be rebuilt by hand, but
   report why first. If a run wedges, report it with the
   guest's process state rather than hand-driving `lxc`.
-- A scenario tests external behaviour. Unit tests test functions directly and may import a
-  program's internals; that is what they are for.
+- VM suites test external behaviour on a real machine. Unit tests (`tests/test_*.py`)
+  test functions directly and may import a program's internals — that is what they are for.
 - One command per shell invocation. No `&&`, `|`, or `;`.
-- **A scenario that passes in the VM is evidence about a machine.** Isolation, name resolution,
+- New tests are new files under `tests/`. Do not restructure `tests/lib.sh`; append to it only
+  when a helper is genuinely shared.
+- A failing test first, then the fix. Several red-green cycles, not one big bang.
+- **A suite that passes in the VM is evidence about a machine.** Isolation, name resolution,
   clone recovery, an `iptables-save` that shows the rule you rendered — none of them is claimed
   on the strength of a stand-in, because there are no stand-ins left.
 
@@ -509,8 +541,9 @@ When implementing a ticket:
   namespace a service's own containers share is its pod, and the pod is the
   renderer's: no repository names one.
 - **Do not add a fake.** Not a stand-in for a system tool, not a shim, not a fixture directory,
-  and not a "harmless" call log. The harness is a real machine; a check that cannot say
-  what it wants from a real tool has a design problem, not a missing fixture. This has already been got wrong three times on this branch.
+  and not a "harmless" call log. `fixtures/` is configuration inputs and manifests; the harness
+  is a real machine; a suite that cannot say what it wants from a real tool has a design problem,
+  not a missing fixture. This has already been got wrong three times on this branch.
 - **Do not run guarden's programs or tests on the development machine, and do not download
   anything onto it.** Both belong in the throwaway VM, and both are in "Test seam" above for a
   reason that cost real cleanup time.
@@ -549,11 +582,11 @@ When implementing a ticket:
 - Do not reintroduce a ledger where a projection will do.
 - Do not rewrite the harness to make one test pass.
 - Do not commit secrets, generated credential material, or VM evidence tarballs.
-- **Commit freely, and merge into `develop` or a feature branch freely.** `tests/lxc.sh` pushes the
-  checkout into a cut, uncommitted work included. Merge a ticket branch into
-  `develop` once `just unit` and the scenarios it touches are green. **`main` is the operator's,
-  and so is history**: never merge into `main`, never rebase, amend, force-push or
-  otherwise rewrite what is already committed.
-- Never merge a harness change whose claim needs the golden rebuilt, and never merge a check
+- **Commit freely, and merge into `develop` or a feature branch freely.** A commit is how a change
+  reaches the golden VM — `tests/lxc.sh` pushes the checkout into a cut, so uncommitted work
+  cannot be tested on a real machine. Merge a ticket branch into `develop` once its suite is
+  green. **`main` is the operator's, and so is history**: never merge into `main`, never rebase,
+  amend, force-push or otherwise rewrite what is already committed.
+- Never merge a harness change whose claim needs the golden rebuilt, and never merge a suite
   asserting something the environment happens to satisfy — "green because the environment
   provides it" is the failure this repository keeps paying for.
