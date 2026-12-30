@@ -472,14 +472,12 @@ class SnapshotAllTest(unittest.TestCase):
                 raise errors.GuardenError(f"{name} is not valid", errors.HOST_NOT_AS_ASSUMED)
             return records[name]
 
-        def snapshot(record, now, into=None):
+        def snapshot(record, now, into):
             if record.service == "a-staging":
                 record.volumes["data"].snapshots = 7
                 raise errors.GuardenError(
                     "a-staging:data has no volume", errors.HOST_NOT_AS_ASSUMED)
-            if into is not None:
-                into.append("snapshotted b-staging:data@3")
-            return into or []
+            into.append("snapshotted b-staging:data@3")
 
         @contextlib.contextmanager
         def lock(*names):
@@ -487,15 +485,14 @@ class SnapshotAllTest(unittest.TestCase):
 
         err = io.StringIO()
         names = ["a-broken", "a-full", *records]
-        with mock.patch.object(lineage.registry, "names", return_value=names), \
-             mock.patch.object(lineage.registry, "load", side_effect=load), \
+        with mock.patch.object(lineage.registry, "load", side_effect=load), \
              mock.patch.object(lineage.conf, "lock", lock), \
              mock.patch.object(lineage, "snapshot", side_effect=snapshot), \
              mock.patch.object(
                  lineage, "_save",
                  side_effect=lambda record: saved.append(record.service)), \
              contextlib.redirect_stderr(err):
-            lines, failed = lineage.snapshot_all("2026-12-25T00:00:00Z")
+            lines, failed = lineage.snapshot_services(names, "2026-12-25T00:00:00Z")
         self.assertTrue(failed)
         self.assertEqual(saved, ["a-staging", "b-staging"])
         self.assertEqual(records["a-staging"].volumes["data"].snapshots, 7)

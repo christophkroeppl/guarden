@@ -100,47 +100,57 @@ def _save(record) -> None:
         registry.save(record, users.root_owner())
 
 
-def snapshot(record, now: str, into: list[str] | None = None) -> list[str]:
+def snapshot(record, now: str, lines: list[str]) -> None:
     """One **routine** snapshot per state volume, taken while the service runs.
 
     It does not stop the service: a btrfs subvolume snapshot is atomic, so each volume
     is consistent as of that instant and the service's engine recovers from the clone.
-    The `snapshots` lock is held for each, because snapper finds the volume by its path
+    Every volume is tried before the failures are raised as one: a volume is not kept
+    from its snapshot by another one's fault.
+    """
+    _refuse_half_swapped(record)
+    state = _state(record)
+    if not state:
+        lines.append(f"skipped {record.service}: no state volume")
+    failed = []
+    for volume in state:
+        try:
+            lines.append(_snapshot_volume(record, volume, now))
+        except (errors.GuardenError, OSError) as exc:
+            failed.append(errors.oneline(str(exc)))
+    for volume in _bulk(record):
+        lines.append(f"skipped the bulk volume {volume.name} of {record.service}")
+    if failed:
+        raise errors.GuardenError("; ".join(failed), errors.HOST_NOT_AS_ASSUMED)
+
+
+def _snapshot_volume(record, volume: registry.Volume, now: str) -> str:
+    """The `snapshots` lock is held, because snapper finds the volume by its path
     and the path is held in place meanwhile. A volume a purge removed is skipped; one
     that is missing while its configuration stays is an error. A routine snapshot is
     never marked, and the number it produced is recorded so an operator can ask
     `weedr service list --json` what the newest one is.
     """
-    lines: list[str] = [] if into is None else into
-    _refuse_half_swapped(record)
-    state = _state(record)
-    if not state:
-        lines.append(f"skipped {record.service}: no state volume")
-    for volume in state:
-        config = volume.config or paths.snapper_config(record.service, volume.name)
-        if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
-            if snapper.configuration_exists(config):
-                raise errors.GuardenError(
-                    f"{record.service}:{volume.name} has the snapper configuration {config} and "
-                    f"no volume, so nothing was snapshotted",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            lines.append(f"skipped the state volume {volume.name} of {record.service}: purged")
-            continue
-        with volumes.holding_volume(record.service, volume.name):
-            snapper.create(config, f"guarden routine {now}", ROUTINE)
-            number = snapper.newest_number(config, _present(record.service, volume.name))
-        if number is None:
+    config = volume.config or paths.snapper_config(record.service, volume.name)
+    if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
+        if snapper.configuration_exists(config):
             raise errors.GuardenError(
-                f"snapper took a snapshot of {config} and will not list it, so the number "
-                f"recorded for {record.service}:{volume.name} would be a guess",
+                f"{record.service}:{volume.name} has the snapper configuration {config} and "
+                f"no volume, so it was not snapshotted",
                 errors.HOST_NOT_AS_ASSUMED,
             )
-        record.volumes[volume.name].snapshots = number
-        lines.append(f"snapshotted {ids.format_id(record.service, volume.name, number)}")
-    for volume in _bulk(record):
-        lines.append(f"skipped the bulk volume {volume.name} of {record.service}")
-    return lines
+        return f"skipped the state volume {volume.name} of {record.service}: purged"
+    with volumes.holding_volume(record.service, volume.name):
+        snapper.create(config, f"guarden routine {now}", ROUTINE)
+        number = snapper.newest_number(config, _present(record.service, volume.name))
+    if number is None:
+        raise errors.GuardenError(
+            f"snapper took a snapshot of {config} and will not list it, so the number "
+            f"recorded for {record.service}:{volume.name} would be a guess",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    volume.snapshots = number
+    return f"snapshotted {ids.format_id(record.service, volume.name, number)}"
 
 
 def _refuse_half_swapped(record) -> None:
@@ -152,16 +162,11 @@ def _refuse_half_swapped(record) -> None:
         )
 
 
-def snapshot_all(now: str) -> tuple[list[str], bool]:
-    """Every service with a state volume, in name order, and what it skipped.
-
-    One command for the whole host, because the nightly timer is **one timer**
-    (spec 6.9): a per-service timer is a unit to install, a timer to re-arm and
-    something to forget to remove.
-    """
+def snapshot_services(services: list[str], now: str) -> tuple[list[str], bool]:
+    """A routine snapshot of each service, what it skipped, and whether one failed."""
     lines: list[str] = []
     failed = False
-    for name in registry.names():
+    for name in services:
         try:
             with conf.lock(f"record-{name}"):
                 record = registry.load(name)

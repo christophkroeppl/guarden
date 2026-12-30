@@ -435,27 +435,29 @@ def fork(c):
             and set(made) == {(s, v) for s in (PROD, STG) for v in ("data", "app-cache")}
             and all(made[k] > before_all[k] for k in made),
             f"rc={rc} made={made} before={before_all} {ev(out, err)}")
-    cache_before = max(e["number"] for e in snap_entries(c, f"{PROD}-app-cache"))
-    R(c, ["weedr", "service", "stop", PROD], "production stopped to break its data volume",
+    data_before = max(e["number"] for e in snap_entries(c, f"{PROD}-data"))
+    R(c, ["weedr", "service", "stop", PROD], "production stopped to break its first volume",
       timeout=300)
-    broken = vol_path(PROD, "data") + ".broken34"
-    c.vm.run(["mv", vol_path(PROD, "data"), broken], timeout=30)
+    broken = vol_path(PROD, "app-cache") + ".broken34"
+    c.vm.run(["mv", vol_path(PROD, "app-cache"), broken], timeout=30)
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", "--all"], timeout=600)
-    c.vm.run(["mv", broken, vol_path(PROD, "data")], timeout=30)
+    one = c.vm.run(["weedr", "service", "snapshot", PROD], timeout=300)
+    c.vm.run(["mv", broken, vol_path(PROD, "app-cache")], timeout=30)
     R(c, ["weedr", "service", "start", PROD], "production restarted after snapshot --all",
       timeout=300)
     made = {(s, v): int(n) for s, v, n in re.findall(r"snapshotted ([\w-]+):([\w-]+)@(\d+)", out)}
-    cache_rows = snap_entries(c, f"{PROD}-app-cache")
-    cache_new = max((e["number"] for e in cache_rows), default=0)
+    data_new = max((e["number"] for e in snap_entries(c, f"{PROD}-data")), default=0)
     errors_out = [ln for ln in (out + err).splitlines() if ln.startswith("error:")]
-    c.check("snapshot --all continues past a failing service, exits 1, and saves the "
-            "successful volume of the partly failing service",
-            rc == 1 and len(errors_out) == 1 and PROD in errors_out[0]
+    c.check("snapshot --all continues past a broken first volume, exits 1 and names it, and "
+            "the second volume gets its snapshot",
+            rc == 1 and len(errors_out) == 1 and f"{PROD}:app-cache" in errors_out[0]
             and (STG, "data") in made and (STG, "app-cache") in made
-            and (PROD, "data") not in made and made.get((PROD, "app-cache"), 0) > cache_before
-            and cache_new == made.get((PROD, "app-cache"))
-            and f"snapshots = {cache_new}" in reg(c, PROD),
+            and (PROD, "app-cache") not in made and made.get((PROD, "data"), 0) > data_before,
             f"rc={rc} made={made} errors={errors_out} {ev(out, err)}")
+    c.check("so does the snapshot of that one service, and the record has the number",
+            one[0] == 1 and f"{PROD}:app-cache" in one[2] and data_new == made[PROD, "data"] + 1
+            and f"snapshotted {PROD}:data@{data_new}" in one[1]
+            and f"snapshots = {data_new}" in reg(c, PROD), ev(*one[1:], reg(c, PROD)))
     failed_fork(c)
 
 

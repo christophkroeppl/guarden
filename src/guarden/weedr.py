@@ -2071,27 +2071,24 @@ def _snapshot(args) -> int:
             "every service, so naming one of them would be a service the caller has to "
             "believe was excluded"
         )
-    failed = False
     if args.all:
-        lines, failed = lineage.snapshot_all(now)
-    else:
-        if not args.name:
+        services = registry.names()
+    elif args.name:
+        resolved = names.resolve(
+            args.name, list(config_mod.load().tracks), allow_default=False
+        )
+        if registry.load(resolved.name) is None:
             raise errors.GuardenError(
-                "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
-                "`--all` and a script that means one service should name it"
+                f"{resolved.name} has no registry entry, so there is nothing to snapshot",
+                errors.HOST_NOT_AS_ASSUMED,
             )
-        config = config_mod.load()
-        resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-        with conf.lock(f"record-{resolved.name}"):
-            record = registry.load(resolved.name)
-            if record is None:
-                raise errors.GuardenError(
-                    f"{resolved.name} has no registry entry, so there is nothing to snapshot",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            lines = lineage.snapshot(record, now)
-            with conf.lock("registry"):
-                registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+        services = [resolved.name]
+    else:
+        raise errors.GuardenError(
+            "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
+            "`--all` and a script that means one service should name it"
+        )
+    lines, failed = lineage.snapshot_services(services, now)
     for line in lines:
         sys.stdout.write(f"{line}\n")
     return 1 if failed else 0
