@@ -451,8 +451,9 @@ def create(
             f"{errors.oneline(str(exc))}; {_after_refusal(stopping)}",
             getattr(exc, "code", errors.HOST_NOT_AS_ASSUMED),
         ) from exc
-    if ready is None:
-        outcome.notes += outcome.finish()
+    if ready:
+        return outcome
+    outcome.notes += outcome.finish()
     record = registry.load(resolved.name)
     if record is not None and _gate_blocked(record):
         autostart(resolved.name, resolved.escaped_ref, [])
