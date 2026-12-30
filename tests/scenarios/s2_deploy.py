@@ -705,7 +705,7 @@ def half_installed(c):
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     R(c, ["rm", odd], "take the odd unit file away", timeout=30)
     c.check("a deploy that succeeds shows what its install warned about (#79)",
-            rc == 0 and "warning: shop-staging: skipping the unit entry" in err, ev(out, err))
+            rc == 0 and "warning: skipping the unit entry '-odd.container'" in err, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=120)
     c.check("the last good tree is deployed again, not called unchanged",
             rc == 0 and "deployed shop-staging" in out and "version=v2" in text
