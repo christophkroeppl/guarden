@@ -537,9 +537,12 @@ def _create(
         names.path_slug(str(resolved.ref))
     if fresh and existing is not None:
         outcome.notes += previews.admit(resolved, existing, now)
-    outcome.fresh_volumes = (
-        fresh or (existing is None and resolved.track.kind == "slot")
-    ) and not _holds_volumes(resolved, manifest)
+    held = existing.deployment(resolved.escaped_ref) if existing is not None else None
+    outcome.fresh_volumes = bool(held and held.unseeded) or (
+        bool(resolved.track.fork_from)
+        and (fresh or (existing is None and resolved.track.kind == "slot"))
+        and not _holds_volumes(resolved, manifest)
+    )
 
     label, label_warnings = _source_label(source) if existing is None else (
         registry.SOURCE_MANUAL,
@@ -630,6 +633,11 @@ def _create(
             if edge.tunnelled and edge.auth != edges.AUTH_NONE
         )
         gate.mint_generated(record, gate.schema_for(resolved.name, app), now, external)
+
+    if outcome.fresh_volumes:
+        record.deployment(resolved.escaped_ref).unseeded = True
+        with conf.lock("registry"):
+            registry.save(record, root_owner)
 
     retention = volumes.retention_from(resolved.track, granted)
     for vol in manifest.state:
@@ -1279,7 +1287,8 @@ def _converged(
         return False
     if source_hash and _deployed_hash(record, resolved.escaped_ref) != source_hash:
         return False
-    if resolved.escaped_ref and resolved.escaped_ref not in record.instances:
+    held = record.deployment(resolved.escaped_ref)
+    if held is None or held.unseeded:
         return False
     if hosts is not None and dict(record.route_hosts) != hosts:
         return False
@@ -3074,6 +3083,20 @@ def half_swapped(name: str, escaped_ref: str | None = None) -> bool:
     return record is not None and record.half_swapped(escaped_ref)
 
 
+def refuse_unseeded(record, escaped_ref: str | None = None) -> None:
+    """Refuse volumes a creation left empty because it did not get to their seeding. No unit
+    has run on them, so the next deploy can still seed them."""
+    held = record.deployment(escaped_ref)
+    if held is None or not held.unseeded:
+        return
+    label = f"{record.service}/{held.ref}" if escaped_ref else record.service
+    raise errors.GuardenError(
+        f"{label} was not seeded when it was created, so its volumes are empty and nothing "
+        f"starts it; deploy it again to seed it",
+        errors.HOST_NOT_AS_ASSUMED,
+    )
+
+
 def _active_units(name: str) -> set[str] | None:
     """Every active unit name in this service's manager, or None when the
     manager could not be asked (reported, never guessed)."""
@@ -3183,7 +3206,10 @@ def start_units(
     the boot links as they are. Every unit is tried before the failures are raised as
     one: a unit is not kept down by another one's.
     """
-    if half_swapped(name, escaped_ref):
+    record = registry.load(name)
+    if record is not None:
+        refuse_unseeded(record, escaped_ref)
+    if record is not None and record.half_swapped(escaped_ref):
         raise errors.GuardenError(
             f"{name}: a fork or rollback was cut off, so its volumes may be of two different "
             f"times and nothing starts them; `weedr service start <name>[/<ref>]` takes it back",
