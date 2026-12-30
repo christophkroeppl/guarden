@@ -414,7 +414,7 @@ def refuse_foreign_project(
 
 def create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool = False,
-    ready: Callable[[Collection[Path], Outcome], None] | None = None,
+    ready: Callable[[dict[str, unitsource.Unit] | None, Outcome], None] | None = None,
 ) -> Outcome:
     """Create or converge a service, or answer `check` and change nothing.
 
@@ -424,17 +424,17 @@ def create(
     the render, the builds and the starts are outside it.
 
     `ready` is given by a deploy that starts the units next. It refuses what could not
-    start, told which unit files are leaving, and puts the new images in place; only then
-    are the units stopped: all that can refuse comes first, and what ran runs on. Such a
-    caller runs `finish` itself, because the start must follow whether that succeeds or not.
+    start, told the units that are about to be installed, or `None` when the installed ones
+    stay; only then are the new files written and the units stopped: all that can refuse
+    comes first, and what ran runs on. Such a caller runs `finish` itself, because the start
+    must follow whether that succeeds or not.
     """
     if check:
         return _create(resolved, source, config, now, check)[0]
     stopping = False
 
-    def stop(leaving: Collection[Path]) -> None:
+    def stop() -> None:
         nonlocal stopping
-        ready(leaving, outcome)
         stopping = True
         stop_units(resolved.name, resolved.escaped_ref)
         autostart(resolved.name, resolved.escaped_ref, [])
@@ -443,9 +443,12 @@ def create(
         with conf.lock(f"record-{resolved.name}"):
             outcome, install = _create(resolved, source, config, now, check)
         if install is not None:
-            install(stop if ready else None)
+            install(units.Deploy(
+                ready=lambda rendered: ready(_units_in(rendered), outcome), stop=stop,
+            ) if ready else None)
         elif ready:
-            stop(())
+            ready(None, outcome)
+            stop()
     except (errors.GuardenError, OSError) as exc:
         if ready is None:
             raise
@@ -468,10 +471,7 @@ def _after_refusal(stopping: bool) -> str:
             "the units were being stopped, so the service may be down, and its files are the "
             "new version's; repair this and deploy again to start it"
         )
-    return (
-        "nothing was stopped, so what ran still runs; repair this and deploy again, and do not "
-        "restart it before that: its files may already be the new version's"
-    )
+    return "nothing was stopped, so what ran still runs; repair this and deploy again"
 
 
 def _create(
@@ -513,11 +513,11 @@ def _create(
         else ""
     )
     outcome.source_hash = source_hash
+    built = images.built(directory, manifest, resolved.name)
     if source.kind == "poke":
-        built = {entry.image for entry in manifest.build} or _built_images(
-            directory, manifest, resolved.name
+        outcome.builds = frozenset(
+            images.deploy_tag(image, resolved.escaped_ref, source_hash) for image in built
         )
-        outcome.builds = frozenset(images.full(image) for image in built)
     granted = overrides_mod.load(resolved.name)
     _check_volume_owners(manifest, resolved.name, granted)
     converged = existing is not None and _converged(
@@ -525,7 +525,7 @@ def _create(
     ) and not edges.moved(
         existing, manifest, config, _installed_environment(resolved.name, resolved.escaped_ref),
         resolved.escaped_ref or "",
-    )
+    ) and not (outcome.builds and built & _named_images(resolved.name, resolved.escaped_ref))
     # A module's source is guarden's own and unhashed, so a module that grew or
     # dropped an entrypoint would otherwise answer `converged` and never move
     # its publications. The publication set is what the module declares: a
@@ -540,10 +540,7 @@ def _create(
         )
     if check:
         if converged and outcome.builds:
-            tags = images.held(resolved.name)
-            converged = outcome.builds <= set(tags) and not images.waiting(
-                tags, resolved.escaped_ref, source_hash
-            )
+            converged = outcome.builds <= set(images.held(resolved.name))
         if not converged and existing is not None and source.kind != "module":
             existing.project = project
             _allocate(resolved, existing, manifest, config, source, destinations)
@@ -553,7 +550,9 @@ def _create(
                 resolved.track.name,
                 [entry.source for entry in manifest.config_files],
             ) as staged:
-                out = units.render_units(staged, resolved.name, resolved.escaped_ref, existing)
+                out = units.render_units(
+                    staged, resolved.name, resolved.escaped_ref, existing, source_hash
+                )
                 units._refuse_collisions(
                     resolved.name,
                     resolved.escaped_ref,
@@ -563,12 +562,12 @@ def _create(
                 )
                 rendered = _units_in(out / "units")
             images_named = _images_of(resolved.name, rendered)
-            built = _built_images(directory, manifest, resolved.name)
             refuse_image_users(
                 resolved.name,
                 existing,
                 rendered,
-                {stem: image for stem, image in images_named.items() if image not in built},
+                {stem: image for stem, image in images_named.items()
+                 if images.declared(image) not in built},
             )
         outcome.converged = converged
         outcome.uid = existing.uid if existing is not None else 0
@@ -717,14 +716,14 @@ def _create(
     credentials_mod.materialise(resolved.name)
     _save_urls(record)
 
-    def install(stop: Callable[[Collection[Path]], None] | None) -> None:
+    def install(deploy: units.Deploy | None) -> None:
         if source.kind == "module":
             return
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
             outcome.notes += units.install(
-                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, stop
+                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, deploy
             )
 
     outcome.finish = lambda: _finish(resolved, manifest, config, ingest, source.sha)
@@ -2332,7 +2331,7 @@ def ensure_owner_line(name: str, escaped_ref: str | None = None) -> None:
             _record_owners(current, name, escaped_ref, probed)
             registry.save(current, (0, users.group_id(GUARDEN_GROUP)))
         record = current
-    unit_images = _installed_images(name, escaped_ref)
+    unit_images = installed_images(name, escaped_ref)
     pin = render.pin_of(
         [
             (stem, image, record.answer_for(stem, image))
@@ -2416,18 +2415,8 @@ def _images_of(name: str, declared: dict[str, unitsource.Unit]) -> dict[str, str
     }
 
 
-def _built_images(directory: Path, manifest: manifest_mod.Manifest, name: str) -> set[str]:
-    """The images this tree builds, which are not there to be read before the build."""
-    built = {entry.image for entry in manifest.build}
-    compose_file = directory / compose.COMPOSE_REL
-    if compose_file.is_file():
-        declared = compose.services(compose.document(compose_file), compose_file)
-        built |= {
-            images.declared_or_built(directory, name, stem)
-            for stem, body in declared.items()
-            if "build" in body
-        }
-    return built
+def _named_images(name: str, escaped_ref: str | None) -> set[str]:
+    return {images.full(image) for image in installed_images(name, escaped_ref).values()}
 
 
 def refuse_image_users(
@@ -2466,16 +2455,13 @@ def refuse_image_users(
     return pin
 
 
-def refuse_installed_users(
-    name: str, record, escaped_ref: str | None, waiting: dict[str, str]
-) -> None:
-    """`refuse_image_users` for the installed units and the images `waiting` for their start.
-    Every image is read again: the record's answer may be from the image a reference named
-    before."""
-    named = _installed_images(name, escaped_ref)
+def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
+    """`refuse_image_users` for the installed units. Every image is read again: the record's
+    answer may be from the image a reference named before."""
+    named = installed_images(name, escaped_ref)
     pin = refuse_image_users(
         name, record, _installed_units(name, escaped_ref), named,
-        {image: waiting.get(images.full(image), image) for image in named.values()},
+        {image: image for image in named.values()},
     )
     _refuse_no_pod(name, pods_of(name, escaped_ref), pin)
 
@@ -2485,7 +2471,7 @@ def _is_root_declaration(declared: str) -> bool:
     return declared.partition(":")[0] in ROOT_DECLARATIONS
 
 
-def _installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
+def installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
     """Every installed unit and the image it names, keyed by unit.
 
     The probe's question is per unit: two units of one service may
@@ -2506,7 +2492,7 @@ def _owner_plan(name: str, record, escaped_ref: str | None) -> list[str]:
     holds no entry for, or one whose `Image=` has changed since its pair was
     read from that image.
     """
-    unit_images = _installed_images(name, escaped_ref)
+    unit_images = installed_images(name, escaped_ref)
     if record.owner_uid is None or record.owner_gid is None:
         return sorted(set(unit_images.values())) or [images.reference_for(name)]
     return sorted(
@@ -2528,7 +2514,7 @@ def _record_owners(current, name: str, escaped_ref: str | None,
     grows `owner_units`, and its anchor stays the first unit's pair, so the
     single-number fields never disappear and never change meaning.
     """
-    unit_images = _installed_images(name, escaped_ref)
+    unit_images = installed_images(name, escaped_ref)
     pairs: dict[str, tuple[str, int, int]] = {}
     for stem, image in sorted(unit_images.items()):
         if image in probed:

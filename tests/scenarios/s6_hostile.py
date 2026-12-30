@@ -3,12 +3,12 @@ import shlex
 import tarfile
 
 from kit import (
-    IMAGE,
     R,
     cat,
     ev,
     forward_refusal,
     image_id,
+    image_ref,
     info,
     local_run,
     make_tree,
@@ -43,7 +43,7 @@ def quad(manifest_extra="", unit_extra="", manifest_old=None, manifest_new=None)
 def candidate_tags(c):
     rc, out, err = podman_as(c, "shop-staging", "images", "--format", "{{.Repository}}:{{.Tag}}")
     c.must(rc == 0 and "shop-web" in out, f"podman images rc={rc}: {ev(out, err)}")
-    return [tag for tag in out.split() if ":candidate-" in tag or ":deploy-" in tag]
+    return [tag for tag in out.split() if ":candidate-" in tag]
 
 
 def comp(service_extra="", volumes="      - data:/data\n", build_extra="", ports_line=""):
@@ -427,7 +427,8 @@ def abuse(c):
     before_image = image_id(c, "shop-staging")
     killed, reused, running = (f"localhost/shop-web:candidate-{process}"
                                for process in ("4194303-5", "1-999999999", "1"))
-    rc, out, err = podman_as(c, "shop-staging", "tag", IMAGE, killed, reused, running)
+    rc, out, err = podman_as(c, "shop-staging", "tag", image_ref(c, "shop-staging"), killed, reused,
+                            running)
     c.must(rc == 0, f"plant candidate tags rc={rc}: {ev(out, err)}")
     rc, out, err, _ = next_sha(c, "main", bad_user)
     c.check("a failed build leaves no candidate tag, takes a killed build's, keeps a running one's",
@@ -442,7 +443,7 @@ def abuse(c):
     rc, uid, said = ssh_login(c)
     c.check("a refused deploy leaves the ssh access its manifest no longer declares",
             rc == 0 and uid == "10001", f"rc={rc} {said}")
-    c.check("the refused build left the :latest image alone",
+    c.check("the refused build left the image that runs alone",
             image_id(c, "shop-staging") == before_image, ev(str(before_image)))
     recipe = "FROM docker.io/library/alpine:3.20\\nUSER nosuchuser\\n"
     context = f"{HOME}shop-staging/home/s6-prebuilt"
@@ -450,14 +451,14 @@ def abuse(c):
       "write a prebuilt image recipe", timeout=60)
     rc, out, err = podman_as(c, "shop-staging", "build", "-t", "localhost/s6-bad:1", context)
     c.must(rc == 0, f"prebuilt image rc={rc}: {ev(out, err)}")
-    podman_as(c, "shop-staging", "tag", "localhost/s6-bad:1", IMAGE)
+    podman_as(c, "shop-staging", "tag", "localhost/s6-bad:1", image_ref(c, "shop-staging"))
     rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-staging"], timeout=300)
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=60)
     c.check("restart onto an image with an unknown USER refused rc=2, service not stopped",
             rc == 2 and "nosuchuser" in out + err and "version=v1" in text
             and info(c, "shop-staging") == before,
             f"rc={rc} before={before} after={info(c, 'shop-staging')} {ev(out, err, text)}")
-    podman_as(c, "shop-staging", "tag", before_image[1], IMAGE)
+    podman_as(c, "shop-staging", "tag", before_image[1], image_ref(c, "shop-staging"))
     R(c, ["weedr", "service", "restart", "shop-staging"], "restart onto the good image",
       timeout=300)
     text = wait_body(c, "shop-staging", ["version=v1"], timeout=120)

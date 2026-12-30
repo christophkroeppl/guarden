@@ -579,7 +579,7 @@ class ParsersTest(unittest.TestCase):
                 refused(self, lambda: compose.document(two), "not valid YAML")
 
     def test_a_build_reads_a_compose_source_without_the_converter(self):
-        def build(user="", tag="localhost/app:1", entries=True):
+        def build(user="", tag="localhost/app:1", entries=True, installed=None):
             with tempfile.TemporaryDirectory() as directory:
                 home = Path(directory)
                 (home / ".guarden").mkdir()
@@ -588,6 +588,7 @@ class ParsersTest(unittest.TestCase):
                     + (f"build:\n  - container: web\n    image: {tag}\n" if entries else ""))
                 (home / "compose.yaml").write_text(
                     f"services:\n  web:\n    image: localhost/app:1\n{user}")
+                (home / "Dockerfile").touch()
 
                 def built(_tree, _home, _service, entries, accept, take, _ref):
                     images = {entry.image: f"{entry.image}-candidate" for entry in entries}
@@ -600,38 +601,38 @@ class ParsersTest(unittest.TestCase):
                      mock.patch.object(paths, "service_home", return_value=home), \
                      mock.patch.object(service, "probe_image", return_value=(10001, 10001)), \
                      mock.patch.object(weedr, "_build_declared", side_effect=built), \
-                     mock.patch.object(weedr, "_build_container",
-                                       return_value=["localhost/app:1"]), \
-                     mock.patch.object(weedr, "_took_effect") as took_effect, \
-                     mock.patch.object(weedr, "_adopt") as adopted, \
+                     mock.patch.object(paths, "LOCKS", home / "locks"), \
+                     mock.patch.object(service, "installed_images",
+                                       return_value=installed or {}), \
+                     mock.patch.object(weedr, "_invalidate_owner") as asked_again, \
+                     mock.patch.object(weedr, "_retag") as named, \
                      mock.patch.object(compose, "convert",
                                        side_effect=AssertionError("the converter ran")):
                     weedr._build(SimpleNamespace(name="app-staging", from_=None))
-                    if not entries:
-                        took_effect.assert_called_once_with(
-                            "app-staging", None, ["localhost/app:1"])
-                        return
-                    adopted.assert_called_once_with(
-                        "app-staging", None, {"localhost/app:1": "localhost/app:1-candidate"})
+                    name = (installed or {}).get("web", "localhost/app:1")
+                    named.assert_called_once_with(
+                        "app-staging", {name: "localhost/app:1-candidate"})
+                    asked_again.assert_called_once_with("app-staging", [name])
 
         with self.subTest(protects="a build needs the declared names, image and user only"):
             build()
-        with self.subTest(protects="a build without entries ends what waited for a start"):
-            build(entries=False)
+        with self.subTest(protects="a build by hand is what the installed unit runs"):
+            tag = images.deploy_tag("localhost/app:1", None, "1" * 64)
+            build(installed={"web": tag})
+            build(installed={"web": tag}, entries=False)
         with self.subTest(protects="a user of its own under a pinned image user is refused"):
             refused(self, lambda: build(user='    user: "0"\n'), "web.container", "User=")
         with self.subTest(protects="a build entry that tags another image is refused"):
             refused(self, lambda: build(tag="localhost/other:1"), "must agree")
 
-    def test_a_deploys_image_waits_under_the_name_of_its_ref_and_tree(self):
+    def test_a_deploys_image_has_the_name_of_its_ref_and_tree(self):
         web, worker = "localhost/shop:web", "localhost/shop:worker-1"
         tags = [images.deploy_tag(image, ref, tree) for image, ref, tree in (
             (web, "a", "1" * 64), (worker, "a", "1" * 64), (web, "a", "2" * 64),
             (web, None, "1" * 64))]
-        self.assertEqual(images.waiting([*tags, web, "<none>:<none>"], "a", "1" * 64),
-                         {web: tags[0], worker: tags[1]})
-        self.assertEqual(images.waiting(tags, "b", "1" * 64), {})
-        self.assertEqual(images.waiting(tags, "a", None), {})
+        self.assertEqual(len(set(tags)), 4)
+        self.assertEqual([images.declared(tag) for tag in (*tags, "shop")],
+                         [web, worker, web, web, "localhost/shop:latest"])
         for named, listed in (("shop", "localhost/shop:latest"),
                               ("me/shop:1", "localhost/me/shop:1"),
                               ("box:5000/shop", "box:5000/shop:latest"), (web, web)):

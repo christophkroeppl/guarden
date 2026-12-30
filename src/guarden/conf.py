@@ -38,6 +38,7 @@ LOCK_ORDER = (
     "projects",
     "render-*",
     "deploy-*",
+    "build-*",
     "record-*",
     "overrides",
     "registry",
@@ -67,18 +68,19 @@ def _rank(name: str) -> int:
         return LOCK_ORDER.index(name)
     if name.startswith("render-"):
         return LOCK_ORDER.index("render-*")
-    for family in ("deploy-", "record-"):
+    for family in ("deploy-", "build-", "record-"):
         if name.startswith(family):
             return LOCK_ORDER.index(f"{family}*")
     raise KeyError(f"unknown lock name: {name}")
 
 
 @contextmanager
-def lock(*names: str) -> Iterator[None]:
+def lock(*names: str, how: int = fcntl.LOCK_EX) -> Iterator[None]:
     """Take the named locks, left to right, and check the order as they are taken.
 
     Two locks of one family, the records of two services, are taken in the order of
     their names, so two verbs that name the same two services cannot each hold one.
+    `how` is `flock`'s: with `LOCK_NB` a lock somebody holds is a `BlockingIOError`.
     """
     keys = [(_rank(name), name) for name in names]
     if keys != sorted(set(keys)):
@@ -103,8 +105,8 @@ def lock(*names: str) -> Iterator[None]:
                 os.chmod(paths.lock_path(name), 0o664)
             except OSError:
                 pass
-            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
             handles.append(handle)
+            fcntl.flock(handle.fileno(), how)
         yield
     finally:
         for handle in handles:

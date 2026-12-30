@@ -5,7 +5,9 @@ carries. They are two halves of one contract and the spec states it as one
 sentence (§6.6 step 2): the build is tagged **with the image reference the
 manifest names**. A service's unit source is the source of truth for that
 reference — a Compose service's `image:`, a quadlet unit's `Image=` — so this
-module is what both halves read rather than the copy that drifts.
+module is what both halves read rather than the copy that drifts. An installed
+unit names its own deployment's image of that reference (`deploy_tag`), so the
+units and the image they run take effect in one step.
 
 **The reference is local (`localhost/`), and that is a property of the build,
 not of the reference.** A rootless `podman build` runs in the service user's own
@@ -78,8 +80,7 @@ def reference_for(service: str) -> str:
     """`localhost/<service>:<tag>`: the image one service builds for itself.
 
     The service name is the part that distinguishes two services, so two
-    services building the same base image never write one another's image, and
-    a redeploy overwrites the one it is replacing.
+    services building the same base image never write one another's image.
     """
     return f"{LOCAL_PREFIX}/{service}:{BUILD_TAG}"
 
@@ -147,9 +148,12 @@ def full(reference: str) -> str:
 
 def held(service: str) -> list[str]:
     """Every tagged image in the service's own store."""
+    return _listed(service, "images", "--format", "{{.Repository}}:{{.Tag}}")
+
+
+def _listed(service: str, *command: str) -> list[str]:
     result = tool.call(
-        tool.runuser_as(service, "podman", "images", "--format", "{{.Repository}}:{{.Tag}}"),
-        cwd=paths.service_home(service),
+        tool.runuser_as(service, "podman", *command), cwd=paths.service_home(service)
     )
     if not result.ok:
         detail = errors.oneline(result.stderr.strip() or result.stdout.strip())
@@ -164,18 +168,33 @@ def deployment_key(escaped_ref: str | None) -> str:
 
 
 def deploy_tag(reference: str, escaped_ref: str | None, source_hash: str) -> str:
-    """Where a deploy's build leaves its image: a reference names what a restart, a crash or
-    a boot starts, and that stays the old image until nothing can refuse the new one. The tag
-    names the deployment and its tree, so an image of a refused deploy matches no record."""
+    """The name an image built here has in the unit that runs it: the declared reference,
+    the deployment and its tree. No other deploy moves it, so a restart, a crash or a boot
+    starts the image its unit was rendered for."""
     name, _, tag = full(reference).rpartition(":")
     return f"{name}:deploy-{deployment_key(escaped_ref)}-{source_hash[:16]}-{tag}"
 
 
-def waiting(tags: list[str], escaped_ref: str | None, source_hash: str | None) -> dict[str, str]:
-    """The images built from this tree that have not taken effect: each reference and its tag."""
-    wanted = (deployment_key(escaped_ref), (source_hash or "")[:16])
-    return {
-        f"{found[1]}:{found[4]}": tag
-        for tag in tags
-        if (found := DEPLOY_TAG.match(tag)) and (found[2], found[3]) == wanted
-    }
+def declared(tag: str) -> str:
+    """The reference a deploy's tag stands for; any other name is its own."""
+    found = DEPLOY_TAG.match(tag)
+    return f"{found[1]}:{found[4]}" if found else full(tag)
+
+
+def built(directory: Path, manifest, service: str) -> set[str]:
+    """Every reference this tree builds, as podman lists it."""
+    references = {entry.image for entry in manifest.build}
+    compose_file = directory / COMPOSE_REL
+    if compose_file.is_file():
+        bodies = compose.services(compose.document(compose_file), compose_file)
+        references |= {
+            declared_or_built(directory, service, container)
+            for container, body in bodies.items()
+            if "build" in body
+        }
+    return {full(reference) for reference in references}
+
+
+def in_containers(service: str) -> list[str]:
+    """The image every container in the service's own store was made from, by its name."""
+    return _listed(service, "ps", "--all", "--format", "{{.Image}}")

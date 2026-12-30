@@ -24,6 +24,7 @@ from guarden import (
     firewall,
     furrow,
     gate,
+    images,
     lineage,
     manifest,
     modules,
@@ -811,6 +812,46 @@ class UnitTest(TempHost):
         self.unit("web-alpha")
         with self.refused(errors.REJECTED_INPUT, "web-alpha", "web.container"):
             units._refuse_collisions(SHOP, "alpha", registry.load(SHOP), {"web.container"}, set())
+
+    def test_an_install_that_cannot_write_every_file_changes_none(self) -> None:
+        out, home = self.root / "out", paths.service_home(SHOP)
+        for name, text in (("units/web.container", "new"), ("units/shop.pod", "new"),
+                           ("config/etc/app.conf", "new"), ("shared/routes.toml", "new"),
+                           (f"admin/shop.pod.d/{paths.KEEPID_DROPIN}", "new")):
+            self.put(out / name, text)
+        old = [self.put(units.unit_dir(SHOP) / "web.container", b"old\xff"),
+               self.put(home / "etc/app.conf", "old"),
+               self.put(paths.admin_dropin_dir(ME[0], "web") / paths.KEEPID_DROPIN, "old")]
+        fresh = [units.unit_dir(SHOP) / "shop.pod", paths.SHARED / SHOP / "routes.toml",
+                 paths.admin_pod_dropin_dir(ME[0], "shop") / paths.KEEPID_DROPIN]
+        before = [path.read_bytes() for path in old]
+        files = units._rendered_files(out, SHOP, None, registry.load(SHOP))
+        full = units._File(self.root / "full", "new", mock.Mock(side_effect=OSError("full")))
+        with self.assertRaisesRegex(OSError, "full"):
+            units._put_in_place([*files, full])
+        self.assertEqual([path.read_bytes() for path in old], before)
+        self.assertFalse([path for path in fresh if path.exists()])
+        units._put_in_place(files)
+        self.assertEqual([path.read_text() for path in (*old[:2], *fresh)], ["new"] * 5)
+        self.assertFalse(old[2].exists())
+
+    def test_a_build_takes_away_the_names_nothing_needs(self) -> None:
+        web = "localhost/shop:latest"
+        installed, waits, refused, other, gone = (
+            images.deploy_tag(web, ref, tree * 64)
+            for ref, tree in (("alpha", "1"), ("alpha", "2"), ("alpha", "3"), ("x-alpha", "4"),
+                              ("gone", "5")))
+        self.put(units.unit_dir(SHOP, "alpha") / "web.container",
+                 f"[Container]\nImage={installed}\n")
+        tags = [web, installed, waits, refused, other, gone, "localhost/mine:1"]
+        with mock.patch.object(images, "held", return_value=tags), \
+             mock.patch.object(images, "in_containers", return_value=[waits]), \
+             mock.patch.object(weedr, "_drop_candidates") as dropped:
+            weedr._drop_leftover_tags(SHOP, "alpha")
+            dropped.assert_called_once_with(SHOP, [web, refused, gone])
+            self.unit("web", "x-alpha").write_text(f"[Container]\nImage={web}\n")
+            weedr._drop_leftover_tags(SHOP, "alpha")
+            dropped.assert_called_with(SHOP, [refused, gone])
 
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
         self.unit("web", "alpha")
