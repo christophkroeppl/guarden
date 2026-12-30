@@ -561,7 +561,7 @@ def _content(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def _systemctl_user(service: str, *argv: str):
+def systemctl_user(service: str, *argv: str):
     return tool.call(
         ["systemctl", "--user", "--machine", f"{service}@", *argv],
         bounded=f"systemctl --user of {service}",
@@ -569,9 +569,9 @@ def _systemctl_user(service: str, *argv: str):
 
 
 def _stop_stale_unit(service: str, unit: str) -> bool:
-    result = _systemctl_user(service, "is-active", "--", unit)
+    result = systemctl_user(service, "is-active", "--", unit)
     was_active = result.ok and result.stdout.strip() == "active"
-    stop = _systemctl_user(service, "stop", "--", unit)
+    stop = systemctl_user(service, "stop", "--", unit)
     if stop.ok or stop.returncode == 5:
         return was_active
     stderr = stop.stderr.strip()
@@ -794,7 +794,7 @@ def _sweep_stale_units(
         if servicetree.remove(path):
             written.append(f"removed {path}")
 
-    reload_result = _systemctl_user(service, "daemon-reload")
+    reload_result = systemctl_user(service, "daemon-reload")
     if not reload_result.ok:
         detail = errors.oneline(reload_result.stderr.strip() or reload_result.stdout.strip())
         raise errors.GuardenError(
@@ -805,7 +805,7 @@ def _sweep_stale_units(
     for unit_name in [
         f"{stem}.service" for stem in container_stems
     ] + [f"{stem}-pod.service" for stem in pod_stems]:
-        state = _systemctl_user(
+        state = systemctl_user(
             service, "show", "--property=LoadState", "--value", "--", unit_name
         )
         if not state.ok or state.stdout.strip() != "not-found":

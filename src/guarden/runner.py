@@ -142,7 +142,7 @@ def refuse_unseeded(record, escaped_ref: str | None = None) -> None:
 def _active_units(name: str) -> set[str] | None:
     """Every active unit name in this service's manager, or None when the
     manager could not be asked (reported, never guessed)."""
-    result = units._systemctl_user(
+    result = units.systemctl_user(
         name, "list-units", "--state=active,activating,reloading", "--no-legend", "--plain",
         "--no-pager",
     )

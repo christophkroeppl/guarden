@@ -220,13 +220,14 @@ class ServiceTreeTest(TempHost):
             for name in (".dockerignore", ".containerignore"):
                 lines = (self.home / name).read_text().splitlines()
                 self.assertEqual(sorted(lines[:2]), ["!.local", "secret.txt"])
-                self.assertEqual(lines[2:], [sourcetree.BUILD_MARKER, *sourcetree.BUILD_EXCLUSIONS])
-        self.assertTrue([one for one in sourcetree.BUILD_EXCLUSIONS if ".local/share" in one])
+                self.assertEqual(
+                    lines[2:], [sourcetree._BUILD_MARKER, *sourcetree._BUILD_EXCLUSIONS])
+        self.assertTrue([one for one in sourcetree._BUILD_EXCLUSIONS if ".local/share" in one])
 
     def test_a_deploy_takes_the_ignore_file_a_build_wrote(self) -> None:
         def deploy(**files: str) -> None:
             tree = self.root / "tree"
-            for name in sourcetree.BUILD_IGNORE_NAMES:
+            for name in sourcetree._BUILD_IGNORE_NAMES:
                 (tree / name).unlink(missing_ok=True)
             for name, content in {"Containerfile": "FROM scratch\n", **files}.items():
                 self.put(tree / name, content)
@@ -234,11 +235,11 @@ class ServiceTreeTest(TempHost):
 
         def build() -> set[str]:
             sourcetree.write_build_exclusions(self.home, ME)
-            return {line for name in sourcetree.BUILD_IGNORE_NAMES
+            return {line for name in sourcetree._BUILD_IGNORE_NAMES
                     for line in (self.home / name).read_text().splitlines()}
 
-        always = {sourcetree.BUILD_MARKER, *sourcetree.BUILD_EXCLUSIONS}
-        for shipped in sourcetree.BUILD_IGNORE_NAMES:
+        always = {sourcetree._BUILD_MARKER, *sourcetree._BUILD_EXCLUSIONS}
+        for shipped in sourcetree._BUILD_IGNORE_NAMES:
             with self.subTest(shipped=shipped):
                 deploy(**{shipped: "old.txt\n"})
                 self.assertEqual(build(), {"old.txt", *always})

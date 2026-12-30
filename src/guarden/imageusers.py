@@ -133,7 +133,7 @@ def _module_render_needed(name: str, record, escaped_ref: str | None) -> bool:
     return record.source_hash != units.module_source_hash(shipped)
 
 
-ROOT_DECLARATIONS = frozenset({"", "0", "root"})
+_ROOT_DECLARATIONS = frozenset({"", "0", "root"})
 
 
 def _installed_units(name: str, escaped_ref: str | None) -> dict[str, unitsource.Unit]:
@@ -201,7 +201,7 @@ def refuse_installed_users(name: str, record, escaped_ref: str | None) -> None:
 
 def _is_root_declaration(declared: str) -> bool:
     """Whether `Config.User` declares container root, in any of its spellings."""
-    return declared.partition(":")[0] in ROOT_DECLARATIONS
+    return declared.partition(":")[0] in _ROOT_DECLARATIONS
 
 
 def installed_images(name: str, escaped_ref: str | None) -> dict[str, str]:
@@ -621,13 +621,13 @@ def _strlist(value) -> list[str]:
     return []
 
 
-HANDOFF_TARGET = r"(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+)(?::(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+))?"
+_HANDOFF_TARGET = r"(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+)(?::(?:[A-Za-z_][A-Za-z0-9_.\-]*|\d+))?"
 
-HANDOFF = re.compile(r"(?:^|[\s;|&])(?:gosu|su-exec)\s+(" + HANDOFF_TARGET + ")")
+_HANDOFF = re.compile(r"(?:^|[\s;|&])(?:gosu|su-exec)\s+(" + _HANDOFF_TARGET + ")")
 
-HANDOFF_COMMANDS = frozenset({"gosu", "su-exec"})
+_HANDOFF_COMMANDS = frozenset({"gosu", "su-exec"})
 
-HANDOFF_USER = re.compile(HANDOFF_TARGET)
+_HANDOFF_USER = re.compile(_HANDOFF_TARGET)
 
 
 def _entrypoint_user(name: str, reference: str, argv: list[str]) -> str | None:
@@ -653,11 +653,11 @@ def _entrypoint_user(name: str, reference: str, argv: list[str]) -> str | None:
     because that is the host failing to answer and not an answer of "nobody".
     """
     for index, word in enumerate(argv):
-        if word in HANDOFF_COMMANDS:
-            if index + 1 < len(argv) and HANDOFF_USER.fullmatch(argv[index + 1]):
+        if word in _HANDOFF_COMMANDS:
+            if index + 1 < len(argv) and _HANDOFF_USER.fullmatch(argv[index + 1]):
                 return argv[index + 1]
             continue
-        found = HANDOFF.search(word)
+        found = _HANDOFF.search(word)
         if found:
             return found.group(1)
     for word in argv:
@@ -666,13 +666,13 @@ def _entrypoint_user(name: str, reference: str, argv: list[str]) -> str | None:
         script = _image_file(name, reference, word)
         if script is None:
             raise _cannot_run(name, reference, word)
-        found = HANDOFF.search(script)
+        found = _HANDOFF.search(script)
         if found:
             return found.group(1)
     return None
 
 
-RESOLVE_THEN_CAT = """found=$(command -v "$1")
+_RESOLVE_THEN_CAT = """found=$(command -v "$1")
 if [ -n "$found" ]; then
     target=$found
 else
@@ -711,7 +711,7 @@ def _image_file(name: str, reference: str, path: str) -> str | None:
             "sh",
             reference,
             "-c",
-            RESOLVE_THEN_CAT,
+            _RESOLVE_THEN_CAT,
             "sh",
             path,
         )

@@ -33,20 +33,20 @@ def _in_podman_store(path: Path, root: Path) -> bool:
     return path == store or store in path.parents
 
 
-BUILD_INPUTS = (Path("Containerfile"), Path(".dockerignore"))
+_BUILD_INPUTS = (Path("Containerfile"), Path(".dockerignore"))
 
-BUILD_EXCLUSIONS = (
+_BUILD_EXCLUSIONS = (
     ".local/share/containers",
     ".config/containers",
 )
 
-BUILD_IGNORE_NAMES = (".containerignore", ".dockerignore")
+_BUILD_IGNORE_NAMES = (".containerignore", ".dockerignore")
 
-BUILD_MARKER = "# guarden: the podman store and the rendered units are never in the build context"
+_BUILD_MARKER = "# guarden: the podman store and the rendered units are never in the build context"
 
-IGNORE_MODE = 0o644
+_IGNORE_MODE = 0o644
 
-SOURCE_DIRECTORY_MODE = 0o755
+_SOURCE_DIRECTORY_MODE = 0o755
 
 
 def check_config_sources(
@@ -197,7 +197,7 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
         if servicetree.is_directory(quadlet):
             places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
-    held |= {Path(ignore) for ignore in BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
+    held |= {Path(ignore) for ignore in _BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
         servicetree.remove_file(home / relative, home)
@@ -246,7 +246,7 @@ def _copy_source(directory: Path, name: str, owner: tuple[int, int]) -> None:
         paths.service_home(name),
         owner,
         skip=_excluded_from_source,
-        directory_mode=SOURCE_DIRECTORY_MODE,
+        directory_mode=_SOURCE_DIRECTORY_MODE,
         from_anywhere=True,
     )
 
@@ -370,10 +370,10 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     which is the uid the build runs as. The home is `0700` to that user, so
     the mode that matters is the file's own.
     """
-    guarden_lines = [BUILD_MARKER, *BUILD_EXCLUSIONS]
+    guarden_lines = [_BUILD_MARKER, *_BUILD_EXCLUSIONS]
     source_lines: list[str] = []
     seen: set[str] = set()
-    for name in BUILD_IGNORE_NAMES:
+    for name in _BUILD_IGNORE_NAMES:
         content = servicetree.read(home / name)
         if content is None:
             continue
@@ -385,9 +385,9 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
             if line not in seen:
                 seen.add(line)
                 source_lines.append(line)
-    for name in BUILD_IGNORE_NAMES:
+    for name in _BUILD_IGNORE_NAMES:
         body = "\n".join([*source_lines, *guarden_lines]) + "\n"
-        servicetree.write(home / name, body, IGNORE_MODE, owner)
+        servicetree.write(home / name, body, _IGNORE_MODE, owner)
 
 
 def _wrote_ignore(path: Path) -> bool:
@@ -396,7 +396,7 @@ def _wrote_ignore(path: Path) -> bool:
         content = servicetree.read(path)
     except servicetree.Refused:
         return False
-    return content is not None and BUILD_MARKER.encode() in content
+    return content is not None and _BUILD_MARKER.encode() in content
 
 
 def _source_ignore_lines(body: str) -> list[str]:
@@ -409,7 +409,7 @@ def _source_ignore_lines(body: str) -> list[str]:
     """
     lines: list[str] = []
     for line in body.splitlines():
-        if line.strip() == BUILD_MARKER:
+        if line.strip() == _BUILD_MARKER:
             break
         lines.append(line)
     while lines and not lines[-1].strip():
@@ -670,7 +670,7 @@ def render_source(
     try:
         (stage / app_relative).mkdir(parents=True, exist_ok=True)
         present = servicetree.names(directory)
-        for relative_input in (".guarden", "compose.yaml", *map(str, BUILD_INPUTS)):
+        for relative_input in (".guarden", "compose.yaml", *map(str, _BUILD_INPUTS)):
             if relative_input in present:
                 servicetree.copy(
                     directory / relative_input, stage / app_relative / relative_input, (0, 0)

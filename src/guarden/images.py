@@ -169,13 +169,8 @@ def podman(name: str, *argv: str) -> tool.Result:
     The probe runs unprivileged as the service identity; the mutator's own hand
     stays on the unit write.
 
-    **`USER` and `LOGNAME` are named for the service, and that is measured
-    rather than decoration — but the reason is NOT the one this file used to
-    give.** The old text said "`runuser -u` swaps the uid but keeps the
-    caller's environment, and the caller is root — so podman saw `USER=root`".
-    **That was REFUTED by measurement on the golden VM** (util-linux 2.41.3,
-    podman 5.7.0), and the refutation is recorded in `tool.py` where the
-    scrub lives:
+    **`USER` and `LOGNAME` are named for the service.** Measured on the golden VM
+    (util-linux 2.41.3, podman 5.7.0):
 
     ```
     $ runuser -u probe-svc -- env | grep -E '^(HOME|USER|LOGNAME)='
@@ -185,13 +180,9 @@ def podman(name: str, *argv: str) -> tool.Result:
     ```
 
     **`runuser` SETS `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` for a
-    non-root target and inherits everything ELSE verbatim.** The measurement
-    that produced the refuted claim was `setpriv`, which genuinely keeps the caller's
-    environment — the comment named both tools and only the second behaved
-    that way.
+    non-root target and inherits everything ELSE verbatim.**
 
-    **The mechanism it described is still true**, and that is what the scrub is
-    for: podman's keep-id mapping reads the subid files keyed by `$USER`, and
+    Podman's keep-id mapping reads the subid files keyed by `$USER`, and
     forcing `USER=root` into podman answers `cannot find UID/GID for user
     root: no subuid ranges found for user "root" in /etc/subuid` — measured.
     With `USER` named for the service the map is complete — measured on the
