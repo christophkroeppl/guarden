@@ -764,12 +764,12 @@ class Check:
 def unit_active(name: str, unit: str) -> Check:
     """Check one: the unit is active in the service's own manager.
 
-    `systemctl --user --machine <name>@ is-active <unit>` — the service's own
+    `systemctl --user --machine <name>@ is-active -- <unit>` — the service's own
     user manager, reached through the machine's `@` form, which is how every
     other verb in this program talks to it.
     """
     result = tool.call(
-        ["systemctl", "--user", "--machine", f"{name}@", "is-active", unit]
+        ["systemctl", "--user", "--machine", f"{name}@", "is-active", "--", unit]
     )
     answer = (result.stdout or result.stderr).strip()
     ok = result.ok and answer == "active"

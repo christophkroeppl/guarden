@@ -927,7 +927,7 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
                     for stem in _unit_entry_stems(directory, suffix)
                 }
     own_dir = unit_dir(service, escaped_ref)
-    for name in servicetree.names(own_dir):
+    for name in unitsource.installed(own_dir, *QUADLET_KINDS):
         for kind in QUADLET_KINDS:
             if not name.endswith(kind):
                 continue
