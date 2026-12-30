@@ -732,6 +732,16 @@ def load(service: str) -> Registry | None:
         ) from exc
 
 
+def require(service: str) -> Registry:
+    record = load(service)
+    if record is None:
+        raise errors.GuardenError(
+            f"{service} has no registry entry, so there is nothing to ask about",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
+    return record
+
+
 def save(registry: Registry, owner: tuple[int, int]) -> None:
     conf.write_toml(path_for(registry.service), registry.to_document(), REGISTRY_MODE, owner)
 

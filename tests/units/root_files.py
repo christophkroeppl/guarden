@@ -15,6 +15,7 @@ from unittest import mock
 from temphost import ME, NOW, TempHost, answer, instance, record
 
 from guarden import (
+    builds,
     clone,
     compose,
     conf,
@@ -365,7 +366,7 @@ class VolumeTest(TempHost):
 
         with mock.patch.object(servicetree, "copy", copy_then_swap), \
              self.refused(errors.HOST_NOT_AS_ASSUMED, "symbolic link"):
-            weedr._build_declared(
+            builds._build_declared(
                 home, home, SHOP, [entry], lambda _built: None, lambda _built: None, None)
         self.assertEqual(os.listdir(outside / "app"), ["Containerfile"])
         self.assertFalse([one for one in self.commands if "build" in one])
@@ -874,14 +875,14 @@ class UnitTest(TempHost):
         tags = [web, installed, waits, refused, other, gone, "localhost/mine:1"]
         with mock.patch.object(images, "held", return_value=tags), \
              mock.patch.object(images, "in_containers", return_value=[waits]), \
-             mock.patch.object(weedr, "_drop_candidates") as dropped:
-            weedr._drop_leftover_tags(SHOP, None)
+             mock.patch.object(builds, "_drop_candidates") as dropped:
+            builds._drop_leftover_tags(SHOP, None)
             dropped.assert_called_once_with(SHOP, [web, gone])
             alpha = images.deployment_key("alpha")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [web, refused, gone])
             self.unit("web", "x-alpha").write_text(f"[Container]\nImage={web}\n")
-            weedr._drop_leftover_tags(SHOP, alpha)
+            builds._drop_leftover_tags(SHOP, alpha)
             dropped.assert_called_with(SHOP, [refused, gone])
 
     def test_a_refused_start_unlinks_what_the_gate_stops(self) -> None:
@@ -945,11 +946,11 @@ class UnitTest(TempHost):
                 (units.unit_dir(SHOP) / "web.container").unlink()
             else:
                 self.unit("web").write_text(f"[Container]\nImage={installed}\n")
-            for builds, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
+            for makes, held, wanted in (([], [], tree), ([made], [], tree), ([made], [made], two)):
                 with mock.patch.object(images, "held", return_value=held):
                     self.assertEqual(
-                        service._tree_of_images(resolved, built, frozenset(builds), two), wanted,
-                        (installed, builds, held))
+                        service._tree_of_images(resolved, built, frozenset(makes), two), wanted,
+                        (installed, makes, held))
 
     def test_a_removed_preview_takes_guardens_drop_in_and_not_the_admins(self) -> None:
         self.unit("web", "alpha")
