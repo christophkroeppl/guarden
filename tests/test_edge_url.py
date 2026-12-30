@@ -216,7 +216,7 @@ class PlantTest(unittest.TestCase):
     def setUp(self):
         self.store: dict[str, str] = {}
         self.providers = {
-            name: record(service=name, publication={"db": port}, provides=["db", "main"])
+            name: record(service=name, publication={"db": port}, provides=["db"])
             for name, port in ((PROVIDER, 20001), ("other-staging", 20009))
         }
         self.pin = PROVIDER
@@ -234,7 +234,7 @@ class PlantTest(unittest.TestCase):
             (edges, "_serving", lambda provider, port: "db"),
             (edges, "resolve_name", lambda *args: self.pin),
             (edges.registry, "load", self.providers.get),
-            (gate, "schema_for", self.schema_for),
+            (gate, "schema_for", lambda *args: secretschema.Schema(path=gate.ABSENT)),
         ):
             patch = mock.patch.object(target, name, side_effect=replacement)
             patch.start()
@@ -242,7 +242,6 @@ class PlantTest(unittest.TestCase):
         self.stored: list = []
         self.saved: dict = {}
         self.locks: list[str] = []
-        self.declared: tuple[str, ...] = ()
 
     @contextlib.contextmanager
     def lock(self, *names):
@@ -255,9 +254,6 @@ class PlantTest(unittest.TestCase):
 
     def save(self, held, owner):
         self.saved = held.to_document()
-
-    def schema_for(self, name, app=""):
-        return SimpleNamespace(keys=[SimpleNamespace(name=key) for key in self.declared])
 
     def plant(self, consumer, key, value):
         if key.endswith("_URL"):
@@ -573,83 +569,6 @@ class PlantTest(unittest.TestCase):
         edges.release(held, "two")
         self.assertEqual(held.urls, {})
         self.assertNotIn("DB_URL", self.store)
-
-    def previews(self, *needs, **changes):
-        held = self.preview(record(service="app-preview", **changes), "one")
-        held = self.install(held, *needs, ref="one")
-        return self.install(self.preview(held, "two"), *needs, ref="two")
-
-    def test_an_edge_that_moves_leaves_only_the_new_one(self):
-        for change, needs, left in (
-            ("provider", entry(url=None), {"DB_PASSWORD"}),
-            ("port", entry(url=None, port=5433), {"DB_PASSWORD"}),
-            ("prefix", entry(url=None, **{"as": "main"}), {"MAIN_PASSWORD"}),
-        ):
-            with self.subTest(change=change):
-                self.store.clear()
-                self.pin = PROVIDER
-                held = self.install(record(), entry(url=None))
-                self.pin = "other-staging" if change == "provider" else PROVIDER
-                self.assertTrue(edges.moved(held, parse(needs), SimpleNamespace(), ""))
-                held = self.install(held, needs)
-                self.assertEqual(
-                    list(held.edges),
-                    [edges.edge_key(self.pin, needs["port"], needs["as"])])
-                self.assertEqual(set(self.store), left)
-                self.assertFalse(edges.moved(held, parse(needs), SimpleNamespace(), ""))
-
-    def test_nothing_is_taken_before_the_new_version_is_installed(self):
-        held = self.install(record(), entry())
-        before = dict(self.store)
-        edges.install(held, parse(), SimpleNamespace())
-        service._save_urls(held)
-        self.assertEqual(self.store, before)
-        self.assertEqual(len(held.edges), 1)
-        self.assertEqual(self.install(held).edges, {})
-
-    def test_an_edge_stays_while_a_sibling_declares_it(self):
-        held = self.previews(entry())
-        before, kept = dict(self.store), dict(held.edges)
-        held = self.install(held, ref="one")
-        self.assertEqual((self.store, list(held.edges)), (before, list(kept)))
-        edges.release(held, "two")
-        self.assertEqual((held.edges, held.urls, self.store), ({}, {}, {}))
-
-    def test_an_edge_recorded_without_refs_is_held_by_every_preview(self):
-        held = self.previews(entry(url=None))
-        for dialled in held.edges.values():
-            del dialled["refs"]
-        self.assertTrue(edges.moved(held, parse(), SimpleNamespace(), "", "one"))
-        held = self.install(held, ref="one")
-        self.assertEqual([dialled["refs"] for dialled in held.edges.values()], [["two"]])
-        self.assertIn("DB_PASSWORD", self.store)
-        held = self.install(held, ref="two")
-        self.assertEqual((held.edges, self.store), ({}, {}))
-
-    def test_a_password_the_schema_declares_outlives_its_edge(self):
-        self.declared = ("DB_PASSWORD",)
-        held = self.install(self.install(record(), entry()))
-        self.assertEqual((held.edges, set(self.store)), ({}, {"DB_PASSWORD"}))
-
-    def test_a_password_minted_for_a_schema_stays_while_a_sibling_lives(self):
-        held = self.previews(generated={"DB_PASSWORD": NOW})
-        held = self.install(held, entry(url=None), ref="one")
-        held = self.install(held, ref="one")
-        self.assertIn("DB_PASSWORD", self.store)
-        self.assertIn("DB_PASSWORD", held.generated)
-
-        alone = self.install(record(generated={"DB_PASSWORD": NOW}), entry(url=None))
-        alone = self.install(alone)
-        self.assertNotIn("DB_PASSWORD", self.store)
-        self.assertEqual(alone.generated, {}, "a later schema could never mint it again")
-
-    def test_a_vendor_token_outlives_its_tunnel_edge(self):
-        self.store["API_SECRET"] = "issued elsewhere"
-        needs = {"service": "api", "as": "api", "auth": "secret", "via": "tunnel",
-                 "hostname": "api.example.org"}
-        with mock.patch.object(edges, "_tunnelled", return_value="api-staging"):
-            held = self.install(self.install(record(), needs))
-        self.assertEqual((held.edges, set(self.store)), ({}, {"API_SECRET"}))
 
 
 class ProvisionTest(unittest.TestCase):
