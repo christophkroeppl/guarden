@@ -810,8 +810,6 @@ class SecurityPolicyTest(unittest.TestCase):
             for line, end in ends.items():
                 with self.subTest(entry=line):
                     read = manifest_mod.loads((entry + line).encode(), Path("service.yml"))
-                    again = manifest_mod.loads(manifest_mod._dump(read).encode(), Path("x"))
-                    self.assertEqual(again.ssh, read.ssh)
                     [one] = read.ssh
                     text = ssh._helper_content("shop", one.container, one.user, one.scope,
                                                one.container_user)

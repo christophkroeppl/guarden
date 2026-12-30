@@ -1,6 +1,0 @@
-[Unit]
-Description=manifest build api
-
-[Container]
-Image=localhost/manifest-build-api:latest
-Exec=sleep infinity

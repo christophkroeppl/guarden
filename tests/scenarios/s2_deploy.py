@@ -188,13 +188,15 @@ def config_change(c):
     c.check("config re-rendered service-owned in home", rc == 0 and ok, ev(out, err))
     text = wait_body(c, "shop-staging", ["config=mode=cfg2"])
     c.check("container serves new config", "config=mode=cfg2" in text, ev(text))
-    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v2", cfg="cfg2",
-                                                    template_root=True))
+    files = make_tree("shop-staging", "v2", template_root=True)
+    files["templates/app.conf.j2"] = '{% include "templates/head.j2" %}domain={{ domain }}\n'
+    files["templates/head.j2"] = "mode=cfg2 "
+    rc, out, err, _ = next_sha(c, "main", files)
     c.check("config template at tree root renders at the deploy (#22)", rc == 0, ev(out, err))
     pin = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d/50-guarden-keepid.conf"
     R(c, f"rm {pin}", "take away what a start writes", timeout=30)
     R(c, ["weedr", "service", "restart", "shop-staging"],
-      "restart with the config template at the tree root (#22)", timeout=300)
+      "restart with an including config template at the tree root (#22)", timeout=300)
     text = wait_body(c, "shop-staging", ["config=mode=cfg2"], timeout=120)
     c.check("the restart wrote the keep-id line again and kept the config",
             cat(c, cfg).startswith("mode=cfg2") and "UserNS=keep-id" in cat(c, pin)
@@ -212,9 +214,23 @@ def compose_tree(version):
         "units: .guarden/quadlet/", "units: compose.yaml")
     files["compose.yaml"] = (f"services:\n  web:\n    image: {kit.IMAGE}\n    volumes:\n"
                              "      - data:/data\n      - chainstate:/bulk\n")
+    files["Containerfile"] += "COPY . /all\n"
+    files[".dockerignore"] = "old\n"
     files["extra/note.txt"] = "from the tree\n"
     files["old/deep/gone.txt"] = "from the tree\n"
     return files
+
+
+def built_from_home(c):
+    """The home holds the podman store beside the tree, a poke's staged tree does not."""
+    R(c, ["weedr", "service", "build", "shop-staging"], "build from the home", timeout=900)
+    rc, out, err = podman_as(c, "shop-staging", "run", "--rm", "--user", "root", kit.IMAGE,
+                             "find", "/all", "-maxdepth", "3")
+    built = set(out.split())
+    c.check("the image has the tree, without the podman store and what .dockerignore names",
+            rc == 0 and {"/all/Containerfile", "/all/extra/note.txt"} <= built
+            and not {"/all/old", "/all/.local/share/containers"} & built,
+            f"rc={rc} {ev(' '.join(sorted(built)), err)}")
 
 
 def source_switch(c):
@@ -225,6 +241,8 @@ def source_switch(c):
         c.check(f"switch {round_}: quadlet to compose starts at the first poke",
                 rc == 0 and "version=vcompose" in text and "marker=v1" in text,
                 f"rc={rc} {ev(out, err, text)}")
+        if round_ == 1:
+            built_from_home(c)
         outside = "/srv/s2-outside"
         rc, out, err = c.vm.run(
             f"install -d -m 0777 {outside} && echo keep > {outside}/note.txt && "
@@ -254,8 +272,16 @@ def source_switch(c):
 def plain_var(c):
     R(c, ["weedr", "secret", "set", "shop-staging", "API_TOKEN"], "plant staging token",
       input="tok-value-1\n", timeout=120)
-    rc, out, err, _ = next_sha(c, "main", staging_tree())
+    files = staging_tree()
+    files[".guarden/service.yml"] += "pod:\n  name: shop-two\n"
+    rc, out, err, _ = next_sha(c, "main", files)
     c.check("plain var poke rc", rc == 0, ev(out, err))
+    units = HOME + "shop-staging/home/.config/containers/systemd"
+    left = c.vm.run(["find", units, "-name", "*.pod", "-printf", "%f\n"], timeout=30)[1].split()
+    pods = podman_as(c, "shop-staging", "pod", "ps", "--format", "{{.Name}}")[1].split()
+    c.check("a renamed pod takes the old one's place",
+            left == ["shop-two.pod"] and pods == ["systemd-shop-two"],
+            f"units={left} pods={pods} {ev(out, err)}")
     text = wait_body(c, "shop-staging", ["plain=hello-1"])
     c.check("container plain var and exact token fingerprint",
             "plain=hello-1" in text and fp_line(text, "tokfp") == fingerprint("tok-value-1"),
@@ -344,6 +370,19 @@ def plant_start(c):
     boot_links(c)
 
 
+def self_links(c):
+    """An old guarden linked `web -> web`. Both services run, and production's gate is closed."""
+    wants = [f"{HOME}{svc}/home/.config/systemd/user/default.target.wants"
+             for svc in ("shop-staging", "shop-production")]
+    for directory in wants:
+        R(c, f"rm -f {directory}/web.service && ln -s web {directory}/web",
+          "plant an old boot link", timeout=30)
+    R(c, ["soil", "install", "--apply"], "soil install over old boot links", timeout=900)
+    left = [c.vm.run(["ls", directory], timeout=30)[1].split() for directory in wants]
+    c.check("an old boot link becomes a right one, and none behind a closed gate",
+            left == [["web.service"], []], str(left))
+
+
 def boot_links(c):
     svc = "shop-production"
     link = f"{HOME}{svc}/home/.config/systemd/user/default.target.wants/web.service"
@@ -364,6 +403,7 @@ def boot_links(c):
     state = user_systemctl(c, svc, "is-active", "web.service")
     c.check("a closed gate takes the boot link and leaves the running service",
             not linked() and state == "active", f"linked={linked()} web.service={state}")
+    self_links(c)
     state = web_after_boot(c, svc, "inactive")
     c.check("a boot does not start a service behind a closed gate", state == "inactive", state)
     plant("prod-secret-1")
@@ -438,13 +478,19 @@ def rotate(c):
 
 
 def admin_file(c):
-    return c.vm.run(f"stat -c '%i %Y %a %u' {S['admin']}; sha256sum {S['admin']}", timeout=30)[1]
+    files = shlex.join(S["admin"])
+    return c.vm.run(f"stat -c '%i %Y %a %u' {files}; sha256sum {files}", timeout=30)[1]
 
 
 def worker_add(c):
-    S["admin"] = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/web.container.d/90-admin.conf"
-    R(c, ["install", "-D", "-m", "0644", "/dev/stdin", S["admin"]], "the admin caps web",
-      input="[Service]\nMemoryMax=512M\n", timeout=30)
+    admin_units = ADMIN_UNITS + uid_of(c, "shop-staging")
+    pin = f"{admin_units}/shop.pod.d/50-guarden-keepid.conf"
+    pin_before = cat(c, pin)
+    S["admin"] = [f"{admin_units}/{unit}.d/90-admin.conf" for unit in ("web.container", "shop.pod")]
+    for path, text in zip(S["admin"], ("[Service]\nMemoryMax=512M\n",
+                                       "[Pod]\nUserNS=keep-id:uid=10001,gid=10002\n"), strict=True):
+        R(c, ["install", "-D", "-m", "0644", "/dev/stdin", path], f"the admin writes {path}",
+          input=text, timeout=30)
     S["admin_before"] = admin_file(c)
     rc, out, err, _ = next_sha(c, "main", staging_tree(worker=True))
     c.check("worker poke rc", rc == 0, ev(out, err))
@@ -468,21 +514,37 @@ def worker_add(c):
             f"last rc={rc2} {ev(out2, err2, text)}")
     cap = user_systemctl(c, "shop-staging", "show", "-P", "MemoryMax", "web.service")
     c.check("the admin's cap is in effect", cap == str(512 << 20), f"MemoryMax={cap}")
-    c.check("a redeploy leaves the admin's file alone", admin_file(c) == S["admin_before"])
+    pid = info(c, "shop-staging")[1].split()[0]
+    gid = c.vm.run(["id", "-g", "shop-staging"], timeout=30)[1].strip()
+    mapped = c.vm.run(["cat", f"/proc/{pid}/gid_map"], timeout=30)[1]
+    c.check("the admin's user namespace wins over guarden's pin",
+            ["10002", gid, "1"] in [line.split() for line in mapped.splitlines()],
+            f"gid={gid} {ev(mapped)}")
+    c.check("a redeploy leaves the admin's files and guarden's pin alone",
+            admin_file(c) == S["admin_before"] and cat(c, pin) == pin_before)
 
 
 def worker_remove(c):
+    units = HOME + "shop-staging/home/.config/containers/systemd"
+    R(c, ["install", "-o", "shop-staging", "-m", "0600", "/dev/stdin", f"{units}/stray.container"],
+      "a unit no manifest names", timeout=30,
+      input=f"[Container]\nImage={kit.IMAGE}\nContainerName=stray-own-name\nExec=sleep infinity\n")
+    user_systemctl(c, "shop-staging", "daemon-reload")
+    user_systemctl(c, "shop-staging", "start", "stray.service")
+    names = podman_as(c, "shop-staging", "ps", "--format", "{{.Names}}")[1].split()
+    c.must("stray-own-name" in names, f"the stray container does not run: {names}")
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     c.check("remove worker poke rc", rc == 0, ev(out, err))
-    units = HOME + "shop-staging/home/.config/containers/systemd"
-    rc1 = c.vm.run(["test", "!", "-e", f"{units}/worker.container"], timeout=30)[0]
+    rc1 = c.vm.run(f"test ! -e {units}/worker.container && test ! -e {units}/stray.container",
+                   timeout=30)[0]
     _, listing, _ = c.vm.run(["ls", units], timeout=30)
-    c.check("worker unit file gone", rc1 == 0,
+    c.check("worker and stray unit files gone", rc1 == 0,
             f"test_rc={rc1} units dir: {' '.join(listing.split())}")
     rc2, out, err = podman_as(c, "shop-staging", "ps", "-a", "--format", "{{.Names}}")
-    c.check("podman ps -a does not list the worker",
-            rc2 == 0 and "shop-staging-worker" not in out, ev(out, err))
-    c.check("removing a container leaves the admin's file alone",
+    c.check("podman ps -a lists neither the worker nor the stray container",
+            rc2 == 0 and "shop-staging-worker" not in out and "stray-own-name" not in out,
+            ev(out, err))
+    c.check("removing a container leaves the admin's files alone",
             admin_file(c) == S["admin_before"])
     text = wait_body(c, "shop-staging", ["version=v2"])
     c.check("web still serves after worker removal", "version=v2" in text, ev(text))
@@ -515,12 +577,42 @@ def broken(c):
             ok0 and ok1 and oki0 and oki1 and after_info == before_info
             and after_img == before_img,
             f"info ok={ok0}/{ok1} {before_info} -> {after_info}; image {before_img} -> {after_img}")
+    named_volume(c)
     half_installed(c)
+
+
+def named_volume(c):
+    """Data of a time before the manifest declared the volume."""
+    rc, out, err = podman_as(c, "shop-staging", "volume", "create", "legacy")
+    c.must(rc == 0, f"podman volume create rc={rc}: {ev(out, err)}")
+    kept = podman_as(c, "shop-staging", "volume", "inspect", "--format", "{{.Mountpoint}}",
+                     "legacy")[1].strip() + "/kept"
+    R(c, ["runuser", "-u", "shop-staging", "--", "tee", kept], "data in a podman volume",
+      input="legacy-data\n", timeout=30)
+    record = reg(c, "shop-staging")
+    files = staging_tree()
+    files[".guarden/service.yml"] = files[".guarden/service.yml"].replace(
+        "state:\n  - data\n", "state:\n  - data\n  - legacy\n")
+    files[".guarden/quadlet/web.container"] += "Volume=legacy:/legacy\n"
+    rc, out, err, _ = next_sha(c, "main", files)
+    c.check("a volume declared over a podman volume is refused, its data and the record kept",
+            rc == 2 and "podman volume rm legacy" in out + err and reg(c, "shop-staging") == record
+            and cat(c, kept) == "legacy-data\n", f"rc={rc} {ev(out, err)}")
+    podman_as(c, "shop-staging", "volume", "rm", "legacy")
 
 
 def half_installed(c):
     c.check("a finished deploy records its source hash",
             "source_hash = " in reg(c, "shop-staging"), reg(c, "shop-staging"))
+    blob = "/etc/guarden/creds/shop-staging/API_TOKEN.cred"
+    R(c, f"cp -p {blob} /root/s2-token && echo 'not a credential' > {blob}", "break a credential",
+      timeout=30)
+    rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vblob\n"})
+    record = reg(c, "shop-staging")
+    c.check("a credential that does not decrypt stops the deploy, named and not recorded as done",
+            rc == 1 and "API_TOKEN" in out + err and "source_hash" not in record,
+            f"rc={rc} {ev(out, err, record)}")
+    R(c, f"mv /root/s2-token {blob}", "put the credential back", timeout=30)
     dropins = f"{ADMIN_UNITS}{uid_of(c, 'shop-staging')}/shop.pod.d"
     R(c, ["chattr", "+i", dropins], "make the install fail after the tree is copied", timeout=30)
     rc, out, err, _ = next_sha(c, "main", {**staging_tree(), "src/version.txt": "vhalf\n"})
@@ -615,10 +707,11 @@ def remove_readd(c):
     c.check("no firewall rule is left for the uid", not left
             and c.vm.run(["test", "!", "-e", accepts], timeout=30)[0] == 0, "; ".join(left))
     _, kept, _ = c.vm.run(["find", ADMIN_UNITS + uid, "-type", "f"], timeout=30)
-    c.check("only the admin's file outlives the service",
-            admin_file(c) == S["admin_before"] and kept.split() == [S["admin"]], kept)
-    R(c, f"rm {S['admin']} && rmdir -p --ignore-fail-on-non-empty {Path(S['admin']).parent}",
-      "take the admin's file away", timeout=30)
+    c.check("only the admin's files outlive the service",
+            admin_file(c) == S["admin_before"] and sorted(kept.split()) == sorted(S["admin"]), kept)
+    parents = shlex.join(str(Path(path).parent) for path in S["admin"])
+    R(c, f"rm {shlex.join(S['admin'])} && rmdir -p --ignore-fail-on-non-empty {parents}",
+      "take the admin's files away", timeout=30)
     rc_id = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[0]
     rc_home = c.vm.run(["test", "!", "-e", HOME + "shop-staging"], timeout=30)[0]
     rc_reg = c.vm.run(["test", "!", "-e", "/var/lib/guarden/registry/shop-staging.toml"],
@@ -648,6 +741,16 @@ def remove_readd(c):
     c.must(numbers, "the snapshot of the new volume is not listed")
     marker = cat(c, f"{HOME}shop-staging/state/data/.snapshots/{numbers[-1]}/snapshot/data/marker")
     c.check("the snapshot holds the new volume's data", marker.strip() == "vprod", marker)
+    snapshots, aside = f"{HOME}shop-staging/state/data/.snapshots", "/var/lib/guarden/s2-aside"
+    R(c, ["mv", snapshots, aside], "a volume loses its snapshots directory", timeout=30)
+    rc, out, err, _ = next_sha(c, "main", staging_tree())
+    c.check("a poke of the same tree repairs the volume", rc == 0, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "service", "snapshot", "shop-staging"], "snapshot the repaired volume",
+      timeout=120)
+    again = c.vm.run(["find", snapshots, "-mindepth", "1", "-maxdepth", "1"], timeout=30)[1].split()
+    rc, out, err = c.vm.run(["cat", f"{aside}/{numbers[-1]}/snapshot/data/marker"], timeout=30)
+    c.check("the repaired volume has one new snapshot, and the moved ones are untouched",
+            len(again) == 1 and out.strip() == "vprod", f"new={again} {ev(out, err)}")
 
 
 def revoke(c):

@@ -440,18 +440,6 @@ def _enqueue(args) -> list[dict]:
             errors.HOST_NOT_AS_ASSUMED,
         )
 
-    grouping = shipped[0].grouping if shipped else manifest_mod.GROUPING_DEFAULT
-    one_service = len(shipped) > 1 and grouping == manifest_mod.GROUPING_ONE_SERVICE
-
-    if one_service:
-        build = any(_wants_build(app.root, config.domain) for app in shipped)
-        entries = [
-            _write_request(
-                resolved, project, sha, 0, build, bool(args.now)
-            )
-        ]
-        return entries
-
     entries: list[dict] = []
     for position, app in enumerate(_wanted(shipped, resolved, project, config.domain)):
         entry_resolved = _resolved_for(resolved, app, shipped, project, list(config.tracks))
@@ -1121,7 +1109,7 @@ def _busy() -> bool:
     two pokes of one sha collapse into one request, so the wait is on the claim
     and not on this process alone.
     """
-    return any(entry.get("state") in (QUEUED,) + RUNNING for entry in _entries())
+    return any(entry.get("state") in (QUEUED,) + RUNNING for entry in _entries_fresh())
 
 
 def _entries_fresh() -> list[dict]:
@@ -1137,9 +1125,10 @@ def _entries_fresh() -> list[dict]:
 
 def _settled(mine: str) -> int | None:
     """The caller's outcome: `0` deployed, `1` failed, `None` not yet."""
-    if not _path(mine).is_file():
-        return 0
-    entry = _read(mine)
+    with conf.lock("queue"):
+        if not _path(mine).is_file():
+            return 0
+        entry = _read(mine)
     if entry.get("state") != FAILED:
         return None
     sys.stderr.write(
