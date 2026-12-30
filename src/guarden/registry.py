@@ -132,6 +132,7 @@ class Instance:
     source_hash: str | None = None
     ingest: str | None = None
     swap: dict[str, str] = field(default_factory=dict)
+    unseeded: bool = False
 
     def to_document(self) -> dict[str, Any]:
         document: dict[str, Any] = {"ref": self.ref, "created": self.created}
@@ -145,6 +146,8 @@ class Instance:
             document["ingest"] = self.ingest
         if self.swap:
             document["swap"] = dict(self.swap)
+        if self.unseeded:
+            document["unseeded"] = True
         return document
 
     @classmethod
@@ -168,6 +171,7 @@ class Instance:
             source_hash=document.get("source_hash"),
             ingest=document.get("ingest"),
             swap=_swap(document),
+            unseeded=bool(document.get("unseeded")),
         )
 
 
@@ -397,6 +401,7 @@ class Registry:
     basicauth: bool = False
     exposure: str | None = None
     swap: dict[str, str] = field(default_factory=dict)
+    unseeded: bool = False
 
     def half_swapped(self, escaped_ref: str | None = None) -> bool:
         """Whether a fork or rollback of this service, or of one instance, was cut off
@@ -465,6 +470,8 @@ class Registry:
             document["source_hash"] = self.source_hash
         if self.ingest:
             document["ingest"] = self.ingest
+        if self.unseeded:
+            document["unseeded"] = True
         if self.owner_uid is not None:
             document["owner_uid"] = self.owner_uid
         if self.owner_gid is not None:
@@ -594,6 +601,7 @@ class Registry:
             basicauth=bool(document.get("basicauth")),
             exposure=_exposure(document.get("exposure")),
             swap=_swap(document),
+            unseeded=bool(document.get("unseeded")),
         )
 
 

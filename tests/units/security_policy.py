@@ -160,16 +160,23 @@ class SecurityPolicyTest(unittest.TestCase):
             ran.append(argv)
             return tool.Result((), errors.REJECTED_INPUT, "", "error: belongs elsewhere\n")
 
-        with mock.patch.object(furrow.registry, "load", return_value=SimpleNamespace(app="")), \
-             mock.patch.object(furrow.os, "geteuid", return_value=1000), \
-             mock.patch.object(furrow.tool, "call", call):
-            refused_with(
-                self, lambda: furrow._sequence(
-                    {"project": "foo", "sha": "9f2c1ab"},
-                    SimpleNamespace(name="foo-staging", escaped_ref=None), "foo-staging"),
-                errors.REJECTED_INPUT, "belongs elsewhere")
-        self.assertEqual(len(ran), 1)
-        self.assertIn("--check", ran[0])
+        record = furrow.registry.Registry(
+            service="foo-staging", workload="foo", project="foo", environment="staging",
+            uid=990, created="")
+        for record.unseeded in (False, True):
+            ran.clear()
+            with self.subTest(unseeded=record.unseeded), \
+                 mock.patch.object(furrow.registry, "load", return_value=record), \
+                 mock.patch.object(furrow.os, "geteuid", return_value=1000), \
+                 mock.patch.object(furrow.tool, "call", call):
+                refused_with(
+                    self, lambda: furrow._sequence(
+                        {"project": "foo", "sha": "9f2c1ab"},
+                        SimpleNamespace(name="foo-staging", escaped_ref=None), "foo-staging"),
+                    errors.REJECTED_INPUT, "belongs elsewhere")
+                self.assertEqual(len(ran), 1)
+                self.assertIn("ingest", ran[0])
+                self.assertEqual("--check" in ran[0], not record.unseeded)
 
     def test_poke_pair_binding_and_callers(self):
         pairs = [("../tmp/evil@9f2c1ab", "is not a name"), ("/tmp/evil@9f2c1ab", "is not a name"),

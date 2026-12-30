@@ -80,7 +80,7 @@ class PurgeTest(unittest.TestCase):
              mock.patch.object(
                  weedr.service, "purge", side_effect=purge) as deleted, \
              mock.patch.object(weedr.firewall, "install", return_value=[]), \
-             mock.patch.object(weedr, "_sync_routes", return_value=""), \
+             mock.patch.object(weedr, "_sync_routes", return_value=weedr.ROUTE_SYNC_OK), \
              mock.patch.object(weedr, "_sync_dashboard"), \
              mock.patch.object(
                  weedr.service, "_gated_refusal",
@@ -304,21 +304,25 @@ class RemapTreeTest(unittest.TestCase):
 
 
 class SeedNewTest(unittest.TestCase):
-    def seed(self, origin):
+    def seed(self, origin, fork_from="production", **swap):
+        self.target = record_with("data", "new")
+        self.target.unseeded = True
         resolved = SimpleNamespace(
             name=NAME, ref=None, escaped_ref=None,
-            track=SimpleNamespace(name="staging", fork_from="production", kind="slot"))
+            track=SimpleNamespace(name="staging", fork_from=fork_from, kind="slot"))
         with mock.patch.object(
                  lineage.conf, "lock", lambda *names: contextlib.nullcontext()), \
-             mock.patch.object(lineage, "_target_of", return_value=record_with("data", "new")), \
+             mock.patch.object(lineage, "_target_of", return_value=self.target), \
+             mock.patch.object(lineage, "_save"), \
              mock.patch.object(lineage.registry, "load", return_value=origin), \
              mock.patch.object(lineage, "_plan", return_value=[]), \
-             mock.patch.object(lineage, "_swap", return_value=[]) as swap:
+             mock.patch.object(lineage, "_swap", **(swap or {"return_value": []})) as swap:
             return lineage.seed_new(resolved, "2026-12-29T00:00:00Z"), swap.called
 
     def test_only_the_same_project_with_every_volume_seeds(self):
         self.assertEqual(
             self.seed(record_with("data", "new")), ([f"forked {NAME} from app-production"], True))
+        self.assertFalse(self.target.unseeded)
         foreign = record_with("data", "new")
         foreign.project = "other"
         for origin, why in ((None, "no registry entry"), (foreign, "another project"),
@@ -329,6 +333,40 @@ class SeedNewTest(unittest.TestCase):
                 self.assertEqual(len(said), 1)
                 self.assertIn(why, said[0])
                 self.assertIn("starts empty", said[0])
+                self.assertFalse(self.target.unseeded)
+
+    def test_a_track_that_lost_its_fork_source_starts_empty_and_says_so(self):
+        said, swapped = self.seed(record_with("data", "new"), fork_from="")
+        self.assertFalse(swapped)
+        self.assertIn("starts empty", said[0])
+        self.assertFalse(self.target.unseeded)
+
+    def test_a_service_that_was_not_seeded_waits_for_it_and_starts_nothing(self):
+        with self.assertRaises(errors.GuardenError):
+            self.seed(record_with("data", "new"), side_effect=errors.GuardenError("no space"))
+        self.target.instances["x"] = registry.Instance(
+            ref="b/x", escaped_ref="x", created="", unseeded=True)
+        read = registry.Registry.from_document(self.target.to_document())
+        for ref, label in ((None, NAME), ("x", f"{NAME}/b/x")):
+            with self.subTest(ref=ref), \
+                 mock.patch.object(service.registry, "load", return_value=read), \
+                 mock.patch.object(service.tool, "call") as call, \
+                 self.assertRaises(errors.GuardenError) as caught:
+                service.start_units(NAME, ref)
+            call.assert_not_called()
+            self.assertTrue(caught.exception.message.startswith(f"{label} was not seeded"))
+
+
+class IncompleteSetTest(unittest.TestCase):
+    def test_a_source_and_a_volume_with_a_dash_are_named_whole(self):
+        origin = record_with("other")
+        with mock.patch.object(lineage.registry, "load", return_value=origin):
+            plan = lineage._plan(
+                record_with("app-cache"), lineage.Source("app-production"),
+                [registry.Volume(name="app-cache", kind="state")], {}, "now")
+        with self.assertRaises(errors.GuardenError) as caught:
+            lineage._validate(plan, NAME)
+        self.assertIn("app-cache (not declared by 'app-production')", caught.exception.message)
 
 
 class Killed(BaseException):
@@ -363,13 +401,16 @@ class TakeBackTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 (cloning / "a" / key).mkdir(parents=True)
                 (cloning / "a" / key / "new").touch()
+                (cloning / "a" / key / ".snapshots").mkdir()
                 if self.SWAP[key]:
                     path.mkdir()
                     (path / "old").touch()
+                    (path / ".snapshots" / "1").mkdir(parents=True)
             ended = []
             with mock.patch.object(paths, "SERVICES", services), \
                  mock.patch.object(paths, "CLONING", cloning), \
                  mock.patch.object(volumes, "holding", lambda *_: contextlib.nullcontext()), \
+                 mock.patch.object(volumes, "refuse_planted_snapshots"), \
                  mock.patch.object(lineage.users, "service_owner", return_value=(1, 1)):
                 for shop, limit, act in (
                     ("a", killed_exchange,
@@ -383,19 +424,39 @@ class TakeBackTest(unittest.TestCase):
                         act(cloning / shop)
                         ended.append(shop)
             left = sorted(str(path.relative_to(services / NAME))
-                          for path in (services / NAME).glob("*/*/*"))
+                          for path in (services / NAME).glob("*/*/**/*")
+                          if path.name != ".snapshots")
             return ended, left
 
     def test_a_kill_at_any_rename_of_the_swap_or_of_its_undo_ends_with_the_old_volumes(self):
-        old = ["bulk/scratch/old", "state/cache/old", "state/data/old"]
+        old = [f"{volume}/{what}" for volume in ("bulk/scratch", "state/cache", "state/data")
+               for what in (".snapshots/1", "old")]
         undone = set()
-        for killed_exchange in range(8):
-            for killed_undo in range(8):
+        for killed_exchange in range(10):
+            for killed_undo in range(10):
                 with self.subTest(exchange=killed_exchange, undo=killed_undo):
                     ended, left = self.run_to(killed_exchange, killed_undo)
                     self.assertEqual(left, old)
                     undone.add(tuple(ended))
         self.assertEqual(undone, {("c",), ("b", "c"), ("a", "c"), ("a", "b", "c")})
+
+    def test_an_undo_destroys_no_snapshots_the_service_hid(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "SERVICES", pathlib.Path(directory)):
+            new, old = (pathlib.Path(directory) / NAME / "state" / name for name in "no")
+            (new / "hidden" / "1").mkdir(parents=True)
+            old.mkdir()
+            with self.assertRaises(errors.GuardenError) as caught:
+                lineage._hand_back_snapshots(new, old)
+            self.assertIn("neither", caught.exception.message)
+
+    def test_a_whole_swap_hands_the_snapshots_of_the_state_volumes_over(self):
+        with mock.patch.object(lineage, "_move_back"):
+            self.assertEqual(self.run_to(None, None)[1], sorted([
+                "bulk/new/new", "bulk/scratch/new", "bulk/scratch.replaced.1/old",
+                "bulk/scratch.replaced.1/.snapshots/1", "state/cache.replaced.1/old",
+                "state/cache/.snapshots/1", "state/cache/new", "state/data.replaced.1/old",
+                "state/data/.snapshots/1", "state/data/new"]))
 
     def test_a_cut_off_swap_is_in_the_record_and_starts_nothing(self):
         record = record_with("data")
@@ -472,14 +533,12 @@ class SnapshotAllTest(unittest.TestCase):
                 raise errors.GuardenError(f"{name} is not valid", errors.HOST_NOT_AS_ASSUMED)
             return records[name]
 
-        def snapshot(record, now, into=None):
+        def snapshot(record, now, into):
             if record.service == "a-staging":
                 record.volumes["data"].snapshots = 7
                 raise errors.GuardenError(
                     "a-staging:data has no volume", errors.HOST_NOT_AS_ASSUMED)
-            if into is not None:
-                into.append("snapshotted b-staging:data@3")
-            return into or []
+            into.append("snapshotted b-staging:data@3")
 
         @contextlib.contextmanager
         def lock(*names):
@@ -487,15 +546,14 @@ class SnapshotAllTest(unittest.TestCase):
 
         err = io.StringIO()
         names = ["a-broken", "a-full", *records]
-        with mock.patch.object(lineage.registry, "names", return_value=names), \
-             mock.patch.object(lineage.registry, "load", side_effect=load), \
+        with mock.patch.object(lineage.registry, "load", side_effect=load), \
              mock.patch.object(lineage.conf, "lock", lock), \
              mock.patch.object(lineage, "snapshot", side_effect=snapshot), \
              mock.patch.object(
                  lineage, "_save",
                  side_effect=lambda record: saved.append(record.service)), \
              contextlib.redirect_stderr(err):
-            lines, failed = lineage.snapshot_all("2026-12-25T00:00:00Z")
+            lines, failed = lineage.snapshot_services(names, "2026-12-25T00:00:00Z")
         self.assertTrue(failed)
         self.assertEqual(saved, ["a-staging", "b-staging"])
         self.assertEqual(records["a-staging"].volumes["data"].snapshots, 7)
@@ -508,21 +566,15 @@ class SnapshotAllTest(unittest.TestCase):
 
 
 class PinsTest(unittest.TestCase):
-    def test_exclusive_create_leaves_an_existing_pin_alone(self):
-        snapshot = ids.SnapshotId("app-staging", "data", 3)
-        with tempfile.TemporaryDirectory() as directory:
-            stakes = pathlib.Path(directory) / "stakes"
-            stakes.mkdir()
-            path = stakes / str(snapshot)
-            path.write_text("operator keep")
-            with mock.patch.object(paths, "STAKES", stakes), \
-                 mock.patch.object(pins, "_numbers", return_value=[3, 4, 5]):
-                self.assertFalse(pins.write_new(snapshot, "held for a fork of app-preview"))
-                self.assertEqual(path.read_text(), "operator keep")
-                other = ids.SnapshotId("app-staging", "data", 4)
-                self.assertTrue(pins.write_new(other, "held for a fork"))
-                self.assertFalse(pins.write_new(other, "overwritten"))
-                self.assertEqual((stakes / str(other)).read_text(), "held for a fork")
+    def test_a_pin_that_only_root_can_read_is_listed_with_the_command_that_repairs_it(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.object(paths, "STAKES", pathlib.Path(directory)), \
+             mock.patch.object(pins.os, "open", side_effect=PermissionError(13, "denied")):
+            (paths.STAKES / "app-staging:data@3").write_text("kept")
+            found, stray = pins.stored()
+        self.assertEqual(stray, [])
+        self.assertIn("`stakes pin app-staging:data@3 <note>` as root",
+                      found[ids.SnapshotId("app-staging", "data", 3)])
 
     def test_a_link_or_directory_in_a_pins_place_is_refused(self):
         snapshot = ids.SnapshotId("app-staging", "data", 3)
@@ -538,8 +590,6 @@ class PinsTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError) as caught:
                     pins.write(snapshot, "note")
                 self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
-                with self.assertRaises(errors.GuardenError):
-                    pins.write_new(snapshot, "note")
                 in_the_way = ids.SnapshotId("app-staging", "data", 4)
                 (stakes / str(in_the_way)).mkdir()
                 with self.assertRaises(errors.GuardenError):

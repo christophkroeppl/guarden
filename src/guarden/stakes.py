@@ -20,10 +20,9 @@ program and is not asked for here. The per-volume figures come from
 `weedr service list --json` as a root read, and that division is deliberate.
 
 A pin may name any snapshot the host holds, and the id's `<service>` is the
-service that **holds** it — not the service that wants it. `weedr service
-fork` pins a source for the duration by creating this file and removing it
-afterwards, which is why the file has no notion of a holder, a refcount or a
-release order: a name in the directory is the whole of the state.
+service that **holds** it — not the service that wants it. The file has no notion
+of a holder, a refcount or a release order: a name in the directory is the whole
+of the state.
 """
 
 from __future__ import annotations

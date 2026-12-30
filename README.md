@@ -531,8 +531,11 @@ a fresh deployment and after a fork.
 time: the clone is copy-on-write, the source is never written to, and the target's own engine
 recovers it on start. Forks and rollbacks are the same operation, and both address the snapshot as
 a complete set of per-volume numbers — if one volume is missing its number, nothing is changed.
-A fork holds the source snapshot pinned for the duration and releases it whether it succeeded or
-not.
+The volume that was replaced stays beside the new one as `<volume>.replaced.<time>` until the
+service is removed or purged. Its snapshots move to the new volume with their numbers, so a later
+rollback, a pin and the ladder still reach them.
+A preview is forked the same way, from the same track as at its creation unless `--from` names
+another service.
 
 A snapshot is identified by `<service>:<volume>@<number>` and by nothing else, and it is marked
 as protected while any service was forked from it. That is derived from the service registries,

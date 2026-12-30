@@ -14,6 +14,7 @@ from guarden import (
     manifest,
     modules,
     overrides,
+    paths,
     previews,
     publications,
     registry,
@@ -258,6 +259,74 @@ class EdgeRenderTest(unittest.TestCase):
                 with self.assertRaises(errors.GuardenError) as caught:
                     service.check_hosts("app-production", doc2, track, dash_cfg, {dash: "tunnel"})
                 self.assertIn(dash, str(caught.exception))
+
+    def test_a_rename_never_makes_a_private_route_public(self):
+        def deploy(routes, held, over, expose, protocol="http"):
+            record = None if held is None else SimpleNamespace(
+                route_hosts=dict.fromkeys(held, "h"), route_destinations=held, exposure=None)
+            doc = manifest.Manifest(Path("s.yml"), "app", None, routes=[
+                manifest.Route(container="c0", port=3000, auth=False, host=host, protocol=protocol)
+                for host in routes])
+            with mock.patch.object(overrides, "load", return_value=overrides.Overrides(**over)):
+                return service._destinations(
+                    record, SimpleNamespace(expose=expose), doc,
+                    SimpleNamespace(modules=["cloudflared"]), "app-staging")
+
+        tunnel, only = {"expose_tunnel": ["old"]}, {"expose_tunnel_only": ["old"]}
+        for protects, *case in [
+            ("stale [expose] tunnel", ["new"], {"old": "tunnel"}, tunnel, "edge"),
+            ("stale [expose] tunnel_only", ["new"], {"old": "edge"}, only, "edge"),
+            ("a first deploy", ["new"], None, tunnel, "edge"),
+            ("private by the record alone", ["new"], {"old": "tunnel"}, {}, "edge"),
+            ("loopback by the record alone", ["new"], {"old": "loopback"}, {}, "edge"),
+            ("beside a route that stays", ["web", "new"], {"web": "edge", "old": "tunnel"},
+             tunnel, "edge"),
+        ]:
+            with self.subTest(refused=protects):
+                with self.assertRaises(errors.GuardenError) as caught:
+                    deploy(*case)
+                self.assertEqual(caught.exception.code, errors.HOST_NOT_AS_ASSUMED)
+                for named in ("'old'", "'new'", str(paths.overrides("app-staging"))):
+                    self.assertIn(named, str(caught.exception))
+        for protects, wanted, *case in [
+            ("the new name is in the file", {"new": "tunnel"},
+             ["new"], {"old": "tunnel"}, {"expose_tunnel": ["new"]}, "edge"),
+            ("the new route is private anyway", {"new": "tunnel"},
+             ["new"], {"old": "tunnel"}, tunnel, "tunnel"),
+            ("a public route renamed", {"new": "edge"}, ["new"], {"old": "edge"}, {}, "edge"),
+            ("a stale name and no new route", {"web": "edge"},
+             ["web"], {"web": "edge"}, tunnel, "edge"),
+            ("a new route beside the private one", {"old": "tunnel", "new": "edge"},
+             ["old", "new"], {"old": "tunnel"}, tunnel, "edge"),
+            ("a TCP route waits for its slot", {"new": "edge"},
+             ["new"], {"old": "tunnel"}, tunnel, "edge", "tcp"),
+        ]:
+            with self.subTest(deploys=protects):
+                self.assertEqual(deploy(*case), wanted)
+
+    def test_a_renamed_route_host_replaces_the_old_claim(self):
+        cfg = SimpleNamespace(tunnel_domain="", edge=SimpleNamespace(dashboard="off"))
+        track = SimpleNamespace(name="staging", host_prefix="staging.")
+        others = [SimpleNamespace(service="blog-staging", route_hosts={"blog": "staging.blog"})]
+
+        def ask(record, host):
+            route = manifest.Route(container="c0", port=3000, auth=False, host=host)
+            doc = manifest.Manifest(Path("s.yml"), "app", None, routes=[route])
+            return service.check_hosts(record.service, doc, track, cfg, {host: "edge"})
+
+        def claim(record, host):
+            service.claim_route_hosts(record, track, {host: "edge"}, config=cfg)
+
+        record = SimpleNamespace(service="app-staging", route_hosts={"old": "staging.old"})
+        with mock.patch.object(service, "_others", return_value=others):
+            for attempt in (ask, claim):
+                with self.assertRaisesRegex(errors.GuardenError, "blog-staging already holds it"):
+                    attempt(record, "blog")
+                self.assertEqual(record.route_hosts, {"old": "staging.old"})
+            checked = ask(record, "new")
+            claim(record, "new")
+        self.assertEqual(checked, {"new": "staging.new"})
+        self.assertEqual(record.route_hosts, checked)
 
     def render_firewall(self, services):
         c = SimpleNamespace(interface="e0", modules=(),

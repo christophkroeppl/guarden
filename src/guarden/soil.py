@@ -51,11 +51,10 @@ phases, in order: {", ".join(PHASES)}
   soil list                 the phases and what each owns
 
 GUARDEN_PREFIX moves every host path soil touches under one directory. It is a
-test seam: the fast harness points it at a scratch directory, and on a host it
-is unset, so every path is the absolute one in spec 2. It is an environment
-variable and not a flag because a flag on a phase is part of the interface the
-spec and the sudoers lines both name, and a prefix can only narrow what a run
-touches.
+test seam: on a host it is unset, so every path is the absolute one in spec 2.
+It is an environment variable and not a flag because a flag on a phase is part
+of the interface the spec and the sudoers lines both name, and a prefix can only
+narrow what a run touches.
 """
 
 

@@ -6,8 +6,8 @@ lock, write a file by the protocol in spec 3.5, read the host configuration, and
 say what is wrong in one line.
 
 **`GUARDEN_PREFIX` is a test seam and nothing else.** Every host path goes
-through `hostpath()`, so the fast harness can point soil at a scratch
-directory and assert on the files it wrote. It is an environment variable and
+through `hostpath()`, so a test can point soil at a scratch directory
+and assert on the files it wrote. It is an environment variable and
 not a flag for two reasons: a flag on a phase is part of the interface the
 spec and the sudoers lines both name, and a prefix only ever narrows what a run
 can touch, so it can never widen authority. On a real host it is unset and every

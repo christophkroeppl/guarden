@@ -24,7 +24,7 @@ workload and volume names may both contain `-`.
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -134,7 +134,7 @@ def create_state(
         _give_back(target, owner)
         create_subvolume(target, owner)
         if servicetree.is_directory(target / paths.SNAPSHOTS):
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
         if not snapper.configuration_exists(config):
             with servicetree.sealed(target):
                 tool.run(["snapper", "--config", config, "create-config", str(target)])
@@ -242,7 +242,7 @@ def refuse_planted(name: str, record, escaped_ref: str | None = None) -> None:
     for volume in record.volume_list():
         target = paths.volume(name, volume.kind, volume.name, escaped_ref)
         if servicetree.is_directory(target) and volume.kind == SUBVOLUME:
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
 
 
 def _planted_snapshots(target) -> bool:
@@ -257,7 +257,7 @@ def snapshots_planted(name: str, vol: str, escaped_ref: str | None = None) -> bo
     return _planted_snapshots(paths.volume(name, SUBVOLUME, vol, escaped_ref))
 
 
-def _refuse_planted_snapshots(target) -> None:
+def refuse_planted_snapshots(target) -> None:
     """Refuse a `.snapshots` that is not the directory snapper made in a volume.
 
     The volume is the service's, so it can rename that directory and put a link, or
@@ -336,8 +336,26 @@ def holding_volume(name: str, vol: str) -> Iterator[None]:
     """A service's state volume, and snapper's own directory in it, held in place."""
     target = paths.volume(name, SUBVOLUME, vol)
     with holding(users.service_owner(name), target):
-        _refuse_planted_snapshots(target)
+        refuse_planted_snapshots(target)
         yield
+
+
+def taken_of_live(name: str, vol: str) -> Callable[[int], bool]:
+    """Whether a snapshot is one of the subvolume that is in the volume's place now, and
+    not of one that a fork or rollback replaced. The caller holds the volume."""
+    live = _identity(paths.volume(name, SUBVOLUME, vol))["UUID"]
+
+    def taken(number: int) -> bool:
+        snapshot = paths.snapshot(name, vol, number)
+        return servicetree.is_directory(snapshot) and _identity(snapshot)["Parent UUID"] == live
+
+    return taken
+
+
+def _identity(subvolume: Path) -> dict[str, str]:
+    shown = tool.run(["btrfs", "subvolume", "show", str(subvolume)]).stdout
+    pairs = (line.partition(":") for line in shown.splitlines())
+    return {key.strip(): value.strip() for key, _, value in pairs}
 
 
 @contextmanager
@@ -381,7 +399,7 @@ def destroy(path: Path, owner: tuple[int, int]) -> None:
     A snapshot is a read-only subvolume, which only btrfs can delete.
     """
     with holding(owner, path):
-        _refuse_planted_snapshots(path)
+        refuse_planted_snapshots(path)
         for number in servicetree.names(path / paths.SNAPSHOTS):
             snapshot = path / paths.SNAPSHOTS / number / "snapshot"
             if servicetree.is_directory(snapshot):
@@ -424,7 +442,7 @@ def delete_config(
         if not snapper.configuration_exists(config):
             return
         with servicetree.sealed(target):
-            _refuse_planted_snapshots(target)
+            refuse_planted_snapshots(target)
             if not servicetree.is_directory(target / paths.SNAPSHOTS):
                 servicetree.create_subvolume(
                     target / paths.SNAPSHOTS, (0, 0), snapper.SNAPSHOTS_MODE

@@ -659,11 +659,12 @@ def _weedr_drop(resolved: names.Resolved) -> None:
     with conf.lock(resolved.deploy_lock):
         try:
             _weedr("remove", target, f"dropping the preview instance {target}")
-        except errors.GuardenError:
+        except errors.GuardenError as failure:
             record = registry.load(resolved.name)
             if record is not None and resolved.escaped_ref in record.instances:
                 raise
-            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} was already gone\n")
+            sys.stdout.write(f"the instance {resolved.ref} of {resolved.name} is gone "
+                             f"({failure.message})\n")
             return
     sys.stdout.write(f"dropped the instance {resolved.ref} of {resolved.name}\n")
 
@@ -933,16 +934,18 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
     The render is the mutator's: its `ingest` renders a new app, and its
     `ingest --check` renders a changed one and answers with what refused it.
 
+    A creation that never seeded its volumes is done again from the first step: the
+    build pulls through the filter set, which the creation renders only at its end.
+
     An app already at this tree is not stopped: the convergence question is
     asked before the stop, not after it (§6.6 step 0), so a poke of an unchanged
     tree restarts nothing. The install still runs, because that is where a
     converged create repairs the tree, and the start is idempotent.
     """
     existing = registry.load(resolved.name)
-    missing = existing is None or (
-        resolved.escaped_ref is not None and resolved.escaped_ref not in existing.instances
-    )
-    if missing:
+    held = existing.deployment(resolved.escaped_ref) if existing is not None else None
+    created = held is not None and not held.unseeded
+    if not created:
         _weedr(
             "ingest", target, f"{resolved.name} could not be created from its staged tree",
             *_ingest_argv(entry),
@@ -958,7 +961,7 @@ def _sequence(entry: dict, resolved: names.Resolved, target: str) -> int:
 
     label = apps.label(target, app)
     _step("ensure", f"{label}: " + (
-        "weedr service ingest --from poke" if missing else "the registry already has an entry"
+        "the registry already has an entry" if created else "weedr service ingest --from poke"
     ))
     if unchanged:
         _step("render", f"{label}: nothing changed, so nothing to render")

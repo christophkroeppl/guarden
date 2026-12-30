@@ -351,6 +351,153 @@ class SshTest(TempHost):
         self.assertEqual(self.commands[1], ["passwd", "--lock", "alice"])
 
 
+class SshWithdrawalTest(TempHost):
+    """What is on the host decides what is taken away, and a manifest what may stay."""
+
+    KEY = "ssh-ed25519 AAAA"
+    OWN = "ssh-ed25519 BBBB the-operator"
+    OTHER = "blog-staging"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.replace(ssh, "validate_key", lambda key: tuple(key.split()))
+        for name in (SHOP, self.OTHER):
+            registry.save(record(name, source_hash="built"), ME)
+        self.replace(users, "passwd_entries", lambda: dict.fromkeys(
+            (SHOP, self.OTHER, "alice", "bob"), ME))
+
+    def declare(self, name: str, *entries: str) -> list[manifest.SshExposure]:
+        text = "project: shop\n" + ("ssh:\n" if entries else "") + "".join(
+            f"  - {{{entry}, key: SSH_KEY}}\n" for entry in entries)
+        self.put(paths.manifest_in_home(name), text)
+        return ssh.entries(name)
+
+    def expose(self, name: str, *entries: str) -> None:
+        for entry in self.declare(name, *entries):
+            where = {"name": name, "container": entry.container, "user": entry.user,
+                     "scope": entry.scope}
+            ssh.enable(**where)
+            ssh.authorize(**where, key=self.KEY)
+
+    def access(self, user: str = "alice") -> set[tuple[str, str, str]]:
+        """The exposures a key of this user still reaches, in every file that carries one."""
+        keys = ssh._user_file(user).read_text()
+        allow = ssh._ssh_allow_path(user).read_text()
+        found = set()
+        for one in ssh._installed():
+            places = [str(one.helper) in keys, str(one.helper) in allow, one.sudoers.exists()]
+            self.assertEqual(len(set(places)), 1, places)
+            if one.user == user and places[0]:
+                found.add((one.service, one.container, one.scope))
+        self.assertEqual(keys.count("guarden-ssh-"), len(found))
+        self.assertEqual(allow.count("guarden-ssh-"), len(found))
+        config = ssh._sshd_config_path().read_text()
+        self.assertEqual(f"Match User {user}" in config, bool(found))
+        return found
+
+    def test_only_what_the_manifest_no_longer_declares_goes(self) -> None:
+        first = "container: web, user: alice, scope: exec"
+        for changed in ("container: api, user: alice, scope: exec",
+                        "container: web, user: bob, scope: exec",
+                        "container: web, user: alice, scope: tui",
+                        "container: web, user: alice, scope: exec, container_user: app"):
+            with self.subTest(changed=changed):
+                self.expose(SHOP, first)
+                self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+                self.assertEqual(self.access(), {(SHOP, "web", "exec")})
+                said = ssh.withdraw_undeclared(SHOP, self.declare(SHOP, changed))
+                self.assertEqual(len(said), 1)
+                self.assertIn("alice", said[0])
+                self.assertEqual(self.access(), set())
+
+    def test_a_shared_user_keeps_the_other_service_and_the_operators_line(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        self.expose(SHOP, entry)
+        self.expose(self.OTHER, entry)
+        keys = ssh._user_file("alice")
+        self.put(keys, keys.read_text() + self.OWN + "\n")
+        poke = self.put(ssh._user_file(ssh.HOSE_USER), ssh.forced_command("shop") + " " + self.KEY)
+        before = poke.read_text()
+        ssh.withdraw_undeclared(SHOP)
+        self.assertEqual(self.access(), {(self.OTHER, "web", "exec")})
+        ssh.withdraw_undeclared(self.OTHER)
+        self.assertEqual(self.access(), set())
+        self.assertEqual(keys.read_text(), self.OWN + "\n")
+        self.assertEqual(poke.read_text(), before)
+
+    def test_files_of_an_older_version_are_found(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: tui")
+        old = ssh._legacy_tui_helper_path(SHOP, "alice", "web")
+        new = ssh._helper_path(SHOP, "alice", "web", "tui")
+        for path in (ssh._user_file("alice"), ssh._ssh_allow_path("alice")):
+            path.chmod(0o640)
+            path.write_text(path.read_text().replace(str(new), str(old)))
+        new.rename(old)
+        ssh._sudoers_path(SHOP, "alice", "web", "tui").rename(
+            ssh._legacy_tui_sudoers_path(SHOP, "alice", "web"))
+        self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertEqual(self.access(), set())
+        hermes = "container: web, user: alice, scope: exec, container_user: app"
+        self.expose(SHOP, hermes)
+        helper = ssh._helper_path(SHOP, "alice", "web", "exec")
+        helper.write_text(
+            f"#!/bin/sh\ncmd=$1\nexec env -i PATH=/bin runuser -u {SHOP} -- env PATH=/bin podman "
+            f"exec --user hermes -e HOME=/opt/data -w /opt/data -i {SHOP}-web bash -c \"$cmd\"\n")
+        self.assertEqual(ssh.withdraw_undeclared(SHOP, ssh.entries(SHOP)), [])
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+
+    def test_an_operator_withdraws_whatever_the_manifest_says(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        for broken in ("project: shop\n", "ssh: [", None):
+            with self.subTest(manifest=broken):
+                self.expose(SHOP, entry)
+                path = paths.manifest_in_home(SHOP)
+                path.unlink() if broken is None else path.write_text(broken)
+                self.assertEqual(ssh.revoke(name=SHOP, scope="exec", key=self.KEY), "revoked")
+                self.assertNotIn(self.KEY, ssh._user_file("alice").read_text())
+                self.assertEqual(ssh.disable(name=SHOP, scope="exec"), "disabled")
+                self.assertEqual(self.access(), set())
+        self.declare(SHOP)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
+            ssh.disable(name=SHOP, scope="exec")
+
+    def test_a_withdrawal_that_was_cut_off_is_finished_by_the_next(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: exec")
+        with mock.patch.object(ssh, "_remove_match_block", side_effect=OSError(28, "full")), \
+             self.assertRaises(OSError):
+            ssh.withdraw_undeclared(SHOP)
+        self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertEqual(self.access(), set())
+
+    def test_an_install_takes_what_a_removed_service_left(self) -> None:
+        entry = "container: web, user: alice, scope: exec"
+        self.expose(SHOP, entry)
+        self.expose(self.OTHER, entry)
+        item = ssh.leftover_item()
+        self.assertTrue(item.holds())
+        registry.save(record(self.OTHER, source_hash=None), ME)
+        self.declare(self.OTHER)
+        self.assertTrue(item.holds(), "an ingest that did not finish decides nothing")
+        registry.delete(SHOP)
+        self.assertIn(SHOP, item.what)
+        with contextlib.redirect_stdout(io.StringIO()) as said:
+            item.converge()
+        self.assertIn(f"withdrew the ssh access of alice to the container web of {SHOP}",
+                      said.getvalue())
+        self.assertTrue(item.holds())
+        self.assertEqual(self.access(), {(self.OTHER, "web", "exec")})
+
+    def test_an_sshd_that_refuses_a_reload_fails_no_deploy(self) -> None:
+        self.expose(SHOP, "container: web, user: alice, scope: exec")
+        refused = mock.patch.object(
+            ssh, "_reload_if", side_effect=errors.GuardenError("sshd refused"))
+        with refused, contextlib.redirect_stderr(io.StringIO()) as said:
+            self.assertEqual(len(ssh.withdraw_undeclared(SHOP)), 1)
+        self.assertIn("sshd refused", said.getvalue())
+        self.assertEqual(self.access(), set())
+
+
 class StagingTest(TempHost):
     def test_a_staging_directory_is_made_right_and_a_link_is_not(self) -> None:
         self.put(paths.PROJECTS_TOML,
