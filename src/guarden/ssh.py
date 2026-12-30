@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from guarden import conf, errors, names, paths, registry, servicetree, tool, users
+from guarden import conf, errors, names, paths, registry, tool, users
 from guarden import hosttool as h
 from guarden import manifest as manifest_mod
 
@@ -182,9 +182,8 @@ KEY_TYPES = ("ssh-", "ecdsa-", "sk-")
 def entries(name: str, escaped_ref=None):
     """Every `ssh:` entry in a service's installed manifest."""
     record = registry.load(name)
-    path = paths.app_home(name, record.app if record else "") / manifest_mod.MANIFEST_REL
-    raw = servicetree.read(path)
-    return [] if raw is None else _list(manifest_mod.loads(raw, path).ssh)
+    document = manifest_mod.installed(name, record.app if record else "")
+    return [] if document is None else _list(document.ssh)
 
 
 @dataclass(frozen=True)
@@ -365,11 +364,12 @@ def _leftovers() -> _list[_Grant]:
     for name in {grant.service for grant in grants}:
         try:
             record = registry.load(name)
-            path = paths.app_home(name, record.app if record else "") / manifest_mod.MANIFEST_REL
             if record is None:
                 declared[name] = []
-            elif record.source_hash and servicetree.read(path) is not None:
-                declared[name] = entries(name)
+            elif record.source_hash:
+                document = manifest_mod.installed(name, record.app)
+                if document is not None:
+                    declared[name] = _list(document.ssh)
         except (errors.GuardenError, OSError) as exc:
             h.warn(f"the ssh entries of {name} could not be read: {errors.oneline(str(exc))}")
     return [one for one in grants

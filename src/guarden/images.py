@@ -35,9 +35,9 @@ BUILD_TAG = "latest"
 QUADLET_DIR = Path(".guarden") / "quadlet"
 COMPOSE_REL = Path("compose.yaml")
 
-REFERENCE = re.compile(rf"^{re.escape(LOCAL_PREFIX)}/([a-z0-9][a-z0-9._-]*):([^/\s]+)$")
+REFERENCE = re.compile(rf"^{re.escape(LOCAL_PREFIX)}/([a-z0-9][a-z0-9._-]*):([^/\s]+)\Z")
 
-DEPLOY_TAG = re.compile(r"^(.+):deploy-([0-9a-f]{12})-([0-9a-f]{16})-(.+)$")
+DEPLOY_TAG = re.compile(r"^(.+):deploy-([0-9a-f]{12})-([0-9a-f]{16})-(.+)\Z")
 
 REFERENCE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._\-/:@]*")
 

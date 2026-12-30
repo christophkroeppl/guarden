@@ -25,7 +25,7 @@ from guarden.manifest import VOLUME_RE
 SEPARATOR = ":"
 AT = "@"
 
-_NUMBER = re.compile(r"^[0-9]+$")
+_NUMBER = re.compile(r"^[0-9]+\Z")
 
 
 @dataclass(frozen=True)

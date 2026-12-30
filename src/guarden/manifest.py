@@ -32,7 +32,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from guarden import credentials, errors, images, names, paths, rules
+from guarden import credentials, errors, images, names, paths, rules, servicetree
 
 MANIFEST_REL = Path(".guarden") / "service.yml"
 
@@ -122,14 +122,14 @@ REFUSED_KEYS = {
                   "configuration, never a manifest's",
 }
 
-VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+VOLUME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\Z")
 AS_RE = re.compile(r"^[a-z][a-z0-9_]*\Z")
-DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+DB_NAME_RE = re.compile(r"^[a-z_][a-z0-9_]*\Z")
 HOST_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
 DOMAIN_PLACEHOLDER = "${domain}"
-LOCAL_IMAGE_RE = re.compile(r"^localhost/[a-z0-9][a-z0-9._-]*:[^/@\s]+$")
-CONFIG_TARGET_RE = re.compile(r"^/[^/]+(/[^/]+)*$")
+LOCAL_IMAGE_RE = re.compile(r"^localhost/[a-z0-9][a-z0-9._-]*:[^/@\s]+\Z")
+CONFIG_TARGET_RE = re.compile(r"^/[^/\n]+(/[^/\n]+)*\Z")
 PROVIDES_KINDS = ("db", "secret", "bitcoin", "nbxplorer", "btcpay", "nostr", "http")
 AUTH_KINDS = ("database", "secret", "none")
 ROUTE_PROTOCOLS = ("http", "tcp")
@@ -574,12 +574,22 @@ def read(path: Path, domain: str = "") -> Manifest:
     installed service.
     """
     try:
-        raw = path.read_bytes()
-    except FileNotFoundError:
-        raise errors.GuardenError(f"the manifest {path} does not exist") from None
+        raw = servicetree.document(path)
     except OSError as exc:
         raise errors.GuardenError(f"the manifest {path} could not be read: {exc.strerror}") from exc
+    if raw is None:
+        raise errors.GuardenError(f"the manifest {path} does not exist")
     return loads(raw, path, domain)
+
+
+def installed(service: str, app: str = "") -> Manifest | None:
+    """The manifest in an installed service's home, or `None` when there is none.
+
+    One that is there and cannot be read is refused, which is not the same answer.
+    """
+    path = paths.manifest_in_home(service, app)
+    raw = servicetree.document(path)
+    return None if raw is None else loads(raw, path)
 
 
 def loads(raw: bytes, path: Path, domain: str = "") -> Manifest:

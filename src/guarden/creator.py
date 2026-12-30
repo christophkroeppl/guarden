@@ -57,9 +57,9 @@ from guarden import manifest as manifest_mod
 NAME_RE = names.NAME_RE
 VOLUME_RE = manifest_mod.VOLUME_RE
 KEY_RE = credentials.KEY_RE
-CONTAINER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
-IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*$")
-TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*$")
+CONTAINER_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*\Z")
+IMAGE_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._/:@-]*\Z")
+TAG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]*\Z")
 
 PORT_MIN = manifest_mod.PORT_MIN
 PORT_MAX = manifest_mod.PORT_MAX
@@ -68,7 +68,7 @@ PROVIDES_KINDS = manifest_mod.PROVIDES_KINDS
 
 NETWORK_BACKEND = "pasta"
 
-_PLAIN_SCALAR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*$")
+_PLAIN_SCALAR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/\-]*\Z")
 
 MANIFEST_REL = manifest_mod.MANIFEST_REL
 QUADLET_REL = manifest_mod.MANIFEST_REL.parent / "quadlet"
@@ -229,9 +229,9 @@ def validate_provides(value: str) -> str:
 def validate_firewall_name(value: str) -> str:
     """A firewall entry's name — what a grant names, so it is a name."""
     value = value.strip()
-    if not re.match(r"^[a-z0-9][a-z0-9._-]*$", value):
+    if not re.match(r"^[a-z0-9][a-z0-9._-]*\Z", value):
         raise errors.GuardenError(
-            f"the firewall rule name {value!r} must match ^[a-z0-9][a-z0-9._-]*$"
+            f"the firewall rule name {value!r} must match ^[a-z0-9][a-z0-9._-]*\\Z"
         )
     return value
 
@@ -764,12 +764,12 @@ class Check:
 def unit_active(name: str, unit: str) -> Check:
     """Check one: the unit is active in the service's own manager.
 
-    `systemctl --user --machine <name>@ is-active <unit>` — the service's own
+    `systemctl --user --machine <name>@ is-active -- <unit>` — the service's own
     user manager, reached through the machine's `@` form, which is how every
     other verb in this program talks to it.
     """
     result = tool.call(
-        ["systemctl", "--user", "--machine", f"{name}@", "is-active", unit]
+        ["systemctl", "--user", "--machine", f"{name}@", "is-active", "--", unit]
     )
     answer = (result.stdout or result.stderr).strip()
     ok = result.ok and answer == "active"

@@ -24,7 +24,7 @@ from guarden import conf, errors, names, paths, registry, unitsource, users
 ARGUMENT = re.compile(r"^--entrypoints\.(?P<name>[A-Za-z0-9_-]+)\.(?P<rest>.+)$")
 
 MISSPELLED = re.compile(r"^--entryPoints\.")
-ADDRESS = re.compile(r"^:(?P<port>\d+)$")
+ADDRESS = re.compile(r"^:(?P<port>\d+)\Z")
 
 API_ENTRYPOINT = "traefik"
 

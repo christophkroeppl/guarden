@@ -247,6 +247,31 @@ def built_from_home(c):
             f"rc={rc} {ev(' '.join(sorted(built)), err)}")
 
 
+def linked_manifest(c):
+    manifest, elsewhere = HOME + "shop-staging/home/.guarden/service.yml", "/root/s2-elsewhere.yml"
+    R(c, f"install -m 0600 /dev/null {elsewhere} && echo '- [s2-marker' > {elsewhere} && "
+         f"runuser -u shop-staging -- sh -c 'mv {manifest} {manifest}.kept && "
+         f"ln -s {elsewhere} {manifest}'", "the service puts a link in place of its manifest",
+      timeout=30)
+    for verb in (["service", "gate"], ["secret", "list"], ["service", "build"]):
+        rc, out, err = c.vm.run(["weedr", *verb, "shop-staging"], timeout=120)
+        c.check(f"weedr {' '.join(verb)} reads no manifest through a link",
+                rc == 1 and f"{manifest} is a symbolic link" in err
+                and "s2-marker" not in out + err, f"rc={rc} {ev(out, err)}")
+    R(c, f"mv -T {manifest}.kept {manifest} && rm {elsewhere}", "put the manifest back",
+      timeout=30)
+    planted = HOME + "shop-staging/home/.config/containers/systemd/-Hnowhere.container"
+    R(c, ["runuser", "-u", "shop-staging", "--", "touch", planted],
+      "the service puts a file of another name beside its units", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-staging"], timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v2"], timeout=120)
+    c.check("a restart passes over a file whose name is no unit's, says so and leaves it",
+            rc == 0 and "version=v2" in text and err.count("'-Hnowhere.container'") == 1
+            and c.vm.run(["test", "-e", planted], timeout=30)[0] == 0,
+            f"rc={rc} {ev(out, err, text)}")
+    R(c, ["rm", planted], "take the file away", timeout=30)
+
+
 def source_switch(c):
     home = HOME + "shop-staging/home"
     for round_ in (1, 2):
@@ -719,7 +744,7 @@ def half_installed(c):
     rc, out, err, _ = next_sha(c, "main", staging_tree())
     R(c, ["rm", odd], "take the odd unit file away", timeout=30)
     c.check("a deploy that succeeds shows what its install warned about (#79)",
-            rc == 0 and "warning: shop-staging: skipping the unit entry" in err, ev(out, err))
+            rc == 0 and "warning: skipping the unit entry '-odd.container'" in err, ev(out, err))
     text = wait_body(c, "shop-staging", ["version=v2", "marker=v1"], timeout=120)
     c.check("the last good tree is deployed again, not called unchanged",
             rc == 0 and "deployed shop-staging" in out and "version=v2" in text
@@ -924,6 +949,7 @@ STEPS = [
     ("2.3 concurrent pokes one waits", concurrent),
     ("2.4 code change serves v2", code_change),
     ("2.4 config change rendered and served", config_change),
+    ("2.4 manifest that is a link", linked_manifest),
     ("2.4 switch between quadlet and compose", source_switch),
     ("2.5 plain variable and staging secret", plain_var),
     ("2.5 remove plain variable and token", plain_remove),

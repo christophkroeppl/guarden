@@ -36,6 +36,8 @@ from guarden import errors, paths, tool
 Owner = tuple[int, int]
 Skip = Callable[[Path], bool]
 
+MAX_READ = 1024 * 1024
+
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 _FILE = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
 _ENTRY = os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC
@@ -200,9 +202,30 @@ def link(path: Path, points_at: str, owner: Owner) -> None:
 
 @_one_line
 def read(path: Path) -> bytes | None:
-    """A regular file's bytes, or `None` when there is no regular file there."""
+    """A small regular file's bytes, or `None` when there is no regular file there."""
     with reading(path) as stream:
-        return stream.read() if stream is not None else None
+        body = stream.read(MAX_READ + 1) if stream is not None else None
+    if body is not None and len(body) > MAX_READ:
+        raise Refused(f"{path} is larger than {MAX_READ} bytes, so root does not read it")
+    return body
+
+
+def document(path: Path) -> bytes | None:
+    """The bytes of a manifest or a unit source, or `None` when there is none.
+
+    One in a service's tree or in the staging area is read as everything there is, and
+    what is there and is no regular file is refused. One in another source tree or a
+    render stage is root's own and is read as the reader's account may.
+    """
+    if not {paths.SERVICES, paths.STAGING} & {*path.parents}:
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+    body = read(path)
+    if body is None and path.name in names(path.parent):
+        raise Refused(f"{path} is not a regular file, so root does not read it")
+    return body
 
 
 @contextmanager

@@ -352,16 +352,14 @@ def _refuse_collisions(
             directory = unit_dir(service, ref)
             if paths.service_home(service) not in directory.parents or ".." in directory.parts:
                 continue
-            for stem in _unit_entry_stems(directory, suffix, service):
+            for stem in _unit_entry_stems(directory, suffix):
                 owners[entry_stem(stem, ref)] = f"preview {ref}'s unit {stem}{suffix}"
         if escaped_ref:
             own_previous = {
                 entry_stem(stem, escaped_ref)
-                for stem in _unit_entry_stems(
-                    unit_dir(service, escaped_ref), suffix, service
-                )
+                for stem in _unit_entry_stems(unit_dir(service, escaped_ref), suffix)
             }
-            for stem in _unit_entry_stems(service_dir, suffix, service):
+            for stem in _unit_entry_stems(service_dir, suffix):
                 if stem not in owners and stem not in own_previous:
                     owners[stem] = f"the base service's unit {stem}{suffix}"
             for stem in sorted(rendered_stems):
@@ -498,9 +496,9 @@ def _systemctl_user(service: str, *argv: str):
 
 
 def _stop_stale_unit(service: str, unit: str) -> bool:
-    result = _systemctl_user(service, "is-active", unit)
+    result = _systemctl_user(service, "is-active", "--", unit)
     was_active = result.ok and result.stdout.strip() == "active"
-    stop = _systemctl_user(service, "stop", unit)
+    stop = _systemctl_user(service, "stop", "--", unit)
     if stop.ok or stop.returncode == 5:
         return was_active
     stderr = stop.stderr.strip()
@@ -521,24 +519,12 @@ def _remove_guarden_dropin(directory: Path) -> None:
             servicetree.remove(directory)
 
 
-def _unit_entry_stems(directory: Path, suffix: str, service: str) -> list[str]:
-    stems: list[str] = []
-    for name in servicetree.names(directory):
-        if not name.endswith(suffix):
-            continue
-        local = name[: -len(suffix)]
-        if not local or local.startswith("-") or "\n" in name:
-            sys.stderr.write(
-                errors.warn(
-                    f"{service}: skipping the unit entry {name!r} in {directory}, "
-                    f"whose name guarden could not have written"
-                )
-                + "\n"
-            )
-            continue
-        if servicetree.is_regular(directory / name):
-            stems.append(local)
-    return stems
+def _unit_entry_stems(directory: Path, suffix: str) -> list[str]:
+    return [
+        name.removesuffix(suffix)
+        for name in unitsource.installed(directory, suffix)
+        if servicetree.is_regular(directory / name)
+    ]
 
 
 def _labelled_ids(service: str, unit: str) -> list[str]:
@@ -629,13 +615,13 @@ def _stale_units(
                 continue
             stems = {
                 entry_stem(stem, ref)
-                for stem in _unit_entry_stems(directory, suffix, service)
+                for stem in _unit_entry_stems(directory, suffix)
             }
             expected |= stems
             if ref != escaped_ref:
                 others |= stems
         found: dict[str, None] = {}
-        for local in _unit_entry_stems(target_dir, suffix, service):
+        for local in _unit_entry_stems(target_dir, suffix):
             if f"{local}{suffix}" in rendered:
                 continue
             stem = entry_stem(local, escaped_ref)
@@ -654,7 +640,7 @@ def _stale_units(
         )
         for home in homes:
             quadlet = home / ".guarden" / "quadlet"
-            for local in _unit_entry_stems(quadlet, suffix, service):
+            for local in _unit_entry_stems(quadlet, suffix):
                 if f"{local}{suffix}" in rendered:
                     continue
                 stem = entry_stem(local, escaped_ref)
@@ -747,7 +733,7 @@ def _sweep_stale_units(
         f"{stem}.service" for stem in container_stems
     ] + [f"{stem}-pod.service" for stem in pod_stems]:
         state = _systemctl_user(
-            service, "show", unit_name, "--property=LoadState", "--value"
+            service, "show", "--property=LoadState", "--value", "--", unit_name
         )
         if not state.ok or state.stdout.strip() != "not-found":
             detail = errors.oneline(state.stderr.strip() or state.stdout.strip())
@@ -969,10 +955,10 @@ def drop_instance_entries(service: str, escaped_ref: str) -> None:
             for suffix in (".container", ".pod"):
                 protected |= {
                     f"{entry_stem(stem, other)}{suffix}"
-                    for stem in _unit_entry_stems(directory, suffix, service)
+                    for stem in _unit_entry_stems(directory, suffix)
                 }
     own_dir = unit_dir(service, escaped_ref)
-    for name in servicetree.names(own_dir):
+    for name in unitsource.installed(own_dir, *QUADLET_KINDS):
         for kind in QUADLET_KINDS:
             if not name.endswith(kind):
                 continue
@@ -1010,7 +996,7 @@ def _drop_instance_admin_dropins(service: str, escaped_ref: str) -> None:
         (".container", paths.admin_dropin_dir),
         (".pod", paths.admin_pod_dropin_dir),
     ):
-        for stem in _unit_entry_stems(unit_dir(service, escaped_ref), suffix, service):
+        for stem in _unit_entry_stems(unit_dir(service, escaped_ref), suffix):
             _remove_guarden_dropin(
                 directory_for(record.uid, entry_stem(stem, escaped_ref))
             )

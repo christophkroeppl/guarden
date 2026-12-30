@@ -85,11 +85,9 @@ def _load_services(manifests: bool = True, warn: bool = True) -> list[_Service]:
         manifest = None
         manifest_fault = False
         if manifests:
-            path = paths.manifest_in_home(record.service, getattr(record, "app", ""))
             # The service user owns this file; any fault in it costs only its route and grant rules.
             try:
-                if path.is_file():
-                    manifest = manifest_mod.read(path)
+                manifest = manifest_mod.installed(record.service, record.app)
             except Exception as failure:
                 manifest_fault = True
                 if warn:

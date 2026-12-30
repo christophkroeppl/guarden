@@ -18,7 +18,7 @@ from __future__ import annotations
 import json
 import sys
 
-from guarden import conf, errors, firewall, names, overrides, paths, registry, tcpslots
+from guarden import conf, errors, firewall, names, overrides, registry, tcpslots
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
@@ -30,13 +30,12 @@ def _manifest_route(service: str, label: str):
             f"{service} has no registry entry, so it has no TCP route to claim",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    path = paths.manifest_in_home(service, record.app)
-    if not path.is_file():
+    document = manifest_mod.installed(service, record.app)
+    if document is None:
         raise errors.GuardenError(
-            f"{service} has no manifest in its home at {path}, so its routes cannot be read",
+            f"{service} has no manifest in its home, so it has no TCP route to claim",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    document = manifest_mod.read(path)
     matches = [
         entry for entry in document.routes if entry.host == label and entry.protocol == "tcp"
     ]

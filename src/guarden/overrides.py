@@ -85,7 +85,7 @@ TCP_KEYS = {"routes"}
 WEEKLY = 4
 MONTHLY = 6
 QUARTERLY = 2
-TCP_ENTRYPOINT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
+TCP_ENTRYPOINT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*\Z")
 
 
 @dataclass
