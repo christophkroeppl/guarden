@@ -2849,12 +2849,13 @@ def load_manifest(
     return manifest_mod.accept(path, domain=domain)
 
 
-def resolve_context(service: str, instance: str | None) -> Context:
-    """The host's half of a `render`: the registry, the configuration, the
+def resolve_context(
+    service: str, instance: str | None, record: registry.Registry | None
+) -> Context:
+    """The host's half of a `render`: the service's record, the configuration, the
     overrides and the track. A file that will not parse is the host, so it is
     exit `1` (spec 1.2)."""
     names.validate(service)
-    record = registry.load(service)
     if record is None:
         raise errors.GuardenError(
             f"there is no registry entry for {service}, so there is nothing to render its "

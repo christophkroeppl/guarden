@@ -1331,7 +1331,16 @@ def _gate(args) -> int:
 
 def _start_verdict(resolved, record, now: str) -> gate.Verdict:
     """The gate's answer for a start, asked again once a missing URL is composed: the
-    record and the planted password are all that takes."""
+    record and the planted password are all that takes.
+
+    Every blob the units ask for goes into the service's podman store first, so the
+    containers of this start are created with the values the gate has judged, however a
+    blob got there. A blob no unit asks for cannot stop the start.
+    """
+    for key in gate.unit_requests(resolved.name):
+        with conf.lock("creds"):
+            credentials.store(resolved.name, key)
+
     def ask() -> gate.Verdict:
         return gate.evaluate(
             resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,

@@ -2833,14 +2833,14 @@ def install_items(
             hostpath(*CREDS_DIR), 0o700, "root", "root",
         ),
         Item(
-            "the credential materialiser's path unit is enabled, or a rotated value "
-            "would sit in a blob until the next boot",
+            "the credential materialiser's path unit is enabled, or a restored "
+            "credential directory would sit there until the service starts",
             lambda: h.run("systemctl", "is-enabled", "guarden-creds.path").line == "enabled",
             lambda: h.run("systemctl", "enable", "guarden-creds.path"),
         ),
         Item(
-            "the credential materialiser's path unit is running, or a blob written "
-            "outside the mutator is materialised at the next boot and not before",
+            "the credential materialiser's path unit is running, or a restored "
+            "credential directory is materialised when the service starts and not before",
             lambda: h.run("systemctl", "is-active", "guarden-creds.path").line == "active",
             lambda: h.run("systemctl", "start", "guarden-creds.path"),
         ),
