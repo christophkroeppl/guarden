@@ -398,10 +398,7 @@ class Context:
         return instance.ref if instance is not None else ""
 
     def unit_dir(self) -> Path:
-        home = paths.service_home(self.service)
-        if self.instance:
-            home = paths.instance_home(self.service, self.instance)
-        return home / paths.QUADLET
+        return units.unit_dir(self.service, self.instance)
 
     def volume_path(self, kind: str, volume: str) -> Path:
         """The host path a declared volume is mounted from.
@@ -2839,13 +2836,7 @@ def load_manifest(
     a preview's unit source is `service.preview.yml`, and rendering the base
     file would allocate one host set and render another.
     """
-    guarden = directory / manifest_mod.MANIFEST_REL.parent
-    if environment:
-        for candidate in (f"service.{environment}.yml", f"{environment}.service.yml"):
-            path = guarden / candidate
-            if path.is_file():
-                return manifest_mod.accept(path, domain=domain)
-    path = directory / manifest_mod.MANIFEST_REL
+    path = manifest_mod.in_tree(directory, environment)
     if not path.is_file():
         raise errors.GuardenError(
             f"the manifest {path} does not exist; a project's manifest is "

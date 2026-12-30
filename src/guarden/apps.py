@@ -81,7 +81,7 @@ def _host_owned(relative: Path) -> bool:
     and an image may ship a `.guarden/service.yml` of its own — so a discovery
     that walked the store would deploy an app out of an image somebody built.
     The build's render staging and the snapper subtree are the other two, and
-    `service._excluded_from_source` states the same set for the copy and the
+    `sourcetree._excluded_from_source` states the same set for the copy and the
     hash.
     """
     parts = relative.parts

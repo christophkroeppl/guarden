@@ -40,6 +40,7 @@ from guarden import (
     firewallrules,
     gate,
     hostfence,
+    imageusers,
     lineage,
     modules,
     names,
@@ -53,10 +54,12 @@ from guarden import (
     registry,
     render,
     report,
+    runner,
     service,
     servicetree,
     snapper,
     snapshotid,
+    sourcetree,
     ssh,
     sudoers,
     tcproute,
@@ -1143,15 +1146,15 @@ def _start_guided(name: str) -> None:
             f"there is no registry entry for {name}, so there is nothing to start",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    units_of = service.units_of(name)
+    units_of = units.units_of(name)
     if not units_of:
         raise errors.GuardenError(
             f"{name} has no unit to start: its quadlet directory declares no container",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    service.ensure_owner_line(name)
+    imageusers.ensure_owner_line(name)
     service.ensure_firewall_convergence(name)
-    service.start_units(name)
+    runner.start_units(name)
     sys.stdout.write(f"started {name}\n")
     unit = units_of[0]
     container = f"{name}-{units_of[0]}"
@@ -1434,7 +1437,7 @@ def _refuse_unstartable(resolved, record, requests: list[str] | None = None) -> 
         unfinished = held is not None and held.ingest and not held.source_hash
         installed = gate.unit_requests(resolved.name, resolved.escaped_ref)
         if not unfinished or {*verdict.unsatisfied, *verdict.uncomposed} & set(installed):
-            service.autostart(resolved.name, resolved.escaped_ref, [])
+            runner.autostart(resolved.name, resolved.escaped_ref, [])
         raise errors.GuardenError(
             f"{resolved.name} cannot start: {verdict.reason}"
             f"{_plant_tail(resolved.name, verdict)}",
@@ -1450,11 +1453,11 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_slot_start(resolved, record)
     _refuse_unstartable(resolved, record)
-    if not service.units_of(resolved.name, resolved.escaped_ref):
-        directory = service.units_dir(resolved.name, resolved.escaped_ref)
+    if not units.units_of(resolved.name, resolved.escaped_ref):
+        directory = units.unit_dir(resolved.name, resolved.escaped_ref)
         raise errors.GuardenError(
             f"{resolved.name} has no unit to start: {directory} declares no container, so "
             "nothing was installed for it and there is nothing that could be running",
@@ -1468,11 +1471,11 @@ def _start(args) -> int:
         service.ensure_volumes(resolved.name, current, resolved.track, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     service.ensure_firewall_convergence(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     _prune_images(resolved.name)
     sys.stdout.write(f"started {resolved.name}\n")
     return 0
@@ -1547,16 +1550,16 @@ def _restart(args) -> int:
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
-    service.refuse_unseeded(record, resolved.escaped_ref)
+    runner.refuse_unseeded(record, resolved.escaped_ref)
     _refuse_unstartable(resolved, record)
-    service.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
-    service.stop_units(resolved.name, resolved.escaped_ref)
+    imageusers.refuse_installed_users(resolved.name, record, resolved.escaped_ref)
+    runner.stop_units(resolved.name, resolved.escaped_ref)
     for warning in service.converge_edges(resolved.name, resolved.escaped_ref):
         sys.stderr.write(f"{warning}\n")
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     if record.owner_image:
-        service.warn_root_magic(resolved.name, record, record.owner_image)
-    service.start_units(resolved.name, resolved.escaped_ref)
+        imageusers.warn_root_magic(resolved.name, record.owner_image)
+    runner.start_units(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"restarted {resolved.name}\n")
     return 0
 
@@ -1578,8 +1581,8 @@ def _stop(args) -> int:
     record = registry.load(resolved.name)
     if record is not None:
         _refuse_slot_start(resolved, record, "stop")
-    service.stop_units(resolved.name, resolved.escaped_ref)
-    service.autostart(resolved.name, resolved.escaped_ref, [])
+    runner.stop_units(resolved.name, resolved.escaped_ref)
+    runner.autostart(resolved.name, resolved.escaped_ref, [])
     sys.stdout.write(f"stopped {resolved.name}\n")
     return 0
 
@@ -1660,10 +1663,8 @@ def _build(args) -> int:
         # The path as root names it, so that every level under STAGING is opened as itself.
         tree = paths.STAGING / tree.relative_to(root)
 
-    from guarden import service as _service_mod
-
     base = tree.joinpath(*record.app.split("/")) if record.app else tree
-    manifest_path = _service_mod._manifest_in(base, record.environment)
+    manifest_path = manifest_mod.in_tree(base, record.environment)
     manifest = manifest_mod.read(manifest_path, domain=config.domain)
     source = render.declared_source(base, manifest)
     render.check_containers(manifest, source)
@@ -1675,15 +1676,15 @@ def _build(args) -> int:
     }
 
     def accept(candidates: dict[str, str]) -> None:
-        _service_mod.refuse_image_users(resolved.name, record, source.units, named, candidates)
+        imageusers.refuse_image_users(resolved.name, record, source.units, named, candidates)
 
     def take(candidates: dict[str, str]) -> None:
         if from_arg:
-            built_from = _service_mod._source_hash(tree, tuple(manifest.config_files))
+            built_from = sourcetree.source_hash(tree)
             names_of = {images_mod.full(image): images_mod.deploy_tag(image, ref, built_from)
                         for image in candidates}
         else:
-            installed = _service_mod.installed_images(resolved.name, ref)
+            installed = imageusers.installed_images(resolved.name, ref)
             names_of = {images_mod.declared(name): name for name in installed.values()}
         tags = {names_of.get(images_mod.full(image), image): tag
                 for image, tag in candidates.items()}
@@ -1745,7 +1746,7 @@ def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
     refs = [None, *_record_for(service_name).instances]
     installed = {
         images_mod.full(image)
-        for ref in refs for image in service.installed_images(service_name, ref).values()
+        for ref in refs for image in imageusers.installed_images(service_name, ref).values()
     }
     used = installed | set(images_mod.in_containers(service_name))
     replaced = {images_mod.declared(image) for image in installed}
@@ -1814,8 +1815,6 @@ def _build_declared(
     `accept` is given each image and its candidate, and raises to keep the old images.
     `take` is given the same next: the candidate tags go when it returns.
     """
-    from guarden import service as _service_mod
-
     scratch = home / f".build-context-{os.getpid()}"
 
     def host_owned(relative: Path) -> bool:
@@ -1866,7 +1865,7 @@ def _build_declared(
                     f"{entry.context!r}",
                     errors.HOST_NOT_AS_ASSUMED,
                 )
-            _service_mod.write_build_exclusions(context, (0, 0))
+            sourcetree.write_build_exclusions(context, (0, 0))
             candidate = _candidate(entry.image)
             argv = ["build", "--tag", candidate, "-f", str(dockerfile)]
             for key, value in sorted(entry.args.items()):
@@ -1955,7 +1954,7 @@ def _invalidate_owner(name: str, references: list[str]) -> None:
                 del record.owner_units[stem]
                 touched = True
         if touched:
-            registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+            registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
 
 
 def _refuse_composed(record, key: str) -> None:
@@ -3484,9 +3483,9 @@ def _reprobe(args) -> int:
             f"{resolved.name} has no registry entry, so there is nothing to reprobe",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    images = list(service.installed_images(resolved.name, resolved.escaped_ref).values())
+    images = list(imageusers.installed_images(resolved.name, resolved.escaped_ref).values())
     _invalidate_owner(resolved.name, list(dict.fromkeys(images)))
-    service.ensure_owner_line(resolved.name, resolved.escaped_ref)
+    imageusers.ensure_owner_line(resolved.name, resolved.escaped_ref)
     sys.stdout.write(f"reprobed {resolved.name}\n")
     return 0
 

@@ -74,6 +74,20 @@ def user_unit_dir(service: str, escaped_ref: str | None = None) -> Path:
     return home / ".config" / "systemd" / "user"
 
 
+def units_of(service: str, escaped_ref: str | None = None) -> list[str]:
+    return _installed_stems(service, escaped_ref, ".container")
+
+
+def pods_of(service: str, escaped_ref: str | None = None) -> list[str]:
+    """The pod units this service's own directory declares."""
+    return _installed_stems(service, escaped_ref, ".pod")
+
+
+def _installed_stems(service: str, escaped_ref: str | None, suffix: str) -> list[str]:
+    found = unitsource.installed(unit_dir(service, escaped_ref), suffix)
+    return sorted(name.removesuffix(suffix) for name in found)
+
+
 def _module_source(source: Path, service: str) -> bool:
     try:
         relative = source.resolve().relative_to(paths.MODULES.resolve())
@@ -228,7 +242,7 @@ def owner_of(record) -> tuple[int, int]:
     """The uid and gid a service's TREE carries.
 
     **The pair the tree walk uses, and not the pair the installer writes
-    files with.** `service._make_tree` owns the tree with the service user's
+    files with.** `sourcetree.make_tree` owns the tree with the service user's
     PRIMARY gid — the one in the host's own passwd database — and the repair
     is about the tree, so the repair asks the same database.
 
@@ -283,7 +297,7 @@ def repair_unit_dirs(
     directory, the levels above it, and the drop-in directory under it — and
     it made them by `conf.write_file`'s `mkdir(parents=True)`, so they carry
     the mutator's umask and root's ownership. Every other directory in the
-    tree was made by `_make_tree`'s walk, which owns it, and the walk runs on
+    tree was made by `sourcetree.make_tree`'s walk, which owns it, and the walk runs on
     every create that is not converged.
 
     **The FILES are not repaired, and that is deliberate.** A unit file's mode
@@ -547,7 +561,7 @@ def _content(path: Path) -> bytes | None:
     return path.read_bytes() if path.is_file() else None
 
 
-def _systemctl_user(service: str, *argv: str):
+def systemctl_user(service: str, *argv: str):
     return tool.call(
         ["systemctl", "--user", "--machine", f"{service}@", *argv],
         bounded=f"systemctl --user of {service}",
@@ -555,9 +569,9 @@ def _systemctl_user(service: str, *argv: str):
 
 
 def _stop_stale_unit(service: str, unit: str) -> bool:
-    result = _systemctl_user(service, "is-active", "--", unit)
+    result = systemctl_user(service, "is-active", "--", unit)
     was_active = result.ok and result.stdout.strip() == "active"
-    stop = _systemctl_user(service, "stop", "--", unit)
+    stop = systemctl_user(service, "stop", "--", unit)
     if stop.ok or stop.returncode == 5:
         return was_active
     stderr = stop.stderr.strip()
@@ -780,7 +794,7 @@ def _sweep_stale_units(
         if servicetree.remove(path):
             written.append(f"removed {path}")
 
-    reload_result = _systemctl_user(service, "daemon-reload")
+    reload_result = systemctl_user(service, "daemon-reload")
     if not reload_result.ok:
         detail = errors.oneline(reload_result.stderr.strip() or reload_result.stdout.strip())
         raise errors.GuardenError(
@@ -791,7 +805,7 @@ def _sweep_stale_units(
     for unit_name in [
         f"{stem}.service" for stem in container_stems
     ] + [f"{stem}-pod.service" for stem in pod_stems]:
-        state = _systemctl_user(
+        state = systemctl_user(
             service, "show", "--property=LoadState", "--value", "--", unit_name
         )
         if not state.ok or state.stdout.strip() != "not-found":
@@ -814,7 +828,7 @@ def _admin_dropins(out: Path, record, escaped_ref: str | None) -> list[_File]:
 
     A pod the render gives no pin keeps the file it has: the record cannot answer for an
     image it has not seen, and the start reads that image and writes or removes the pin
-    (`service._pin_pods`). A container's own file is an older guarden's, and goes.
+    (`imageusers._pin_pods`). A container's own file is an older guarden's, and goes.
 
     An instance's drop-in is named for its entry in the service's own quadlet directory
     (`entry_stem`), the name the generator reads. The mode is `0644` and the owner root,

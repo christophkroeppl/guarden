@@ -19,6 +19,7 @@ from guarden import (
     errors,
     hostfence,
     images,
+    imageusers,
     manifest,
     names,
     overrides,
@@ -30,6 +31,7 @@ from guarden import (
     secretschema,
     service,
     snapshotid,
+    sourcetree,
     unitsource,
     weedr,
 )
@@ -599,10 +601,10 @@ class ParsersTest(unittest.TestCase):
                 with mock.patch.object(config_mod, "load", return_value=make_context().config), \
                      mock.patch.object(registry, "load", return_value=make_context().record), \
                      mock.patch.object(paths, "service_home", return_value=home), \
-                     mock.patch.object(service, "probe_image", return_value=(10001, 10001)), \
+                     mock.patch.object(imageusers, "_probe_image", return_value=(10001, 10001)), \
                      mock.patch.object(weedr, "_build_declared", side_effect=built), \
                      mock.patch.object(paths, "LOCKS", home / "locks"), \
-                     mock.patch.object(service, "installed_images",
+                     mock.patch.object(imageusers, "installed_images",
                                        return_value=installed or {}), \
                      mock.patch.object(weedr, "_invalidate_owner") as asked_again, \
                      mock.patch.object(weedr, "_retag") as named, \
@@ -779,7 +781,7 @@ class ParsersTest(unittest.TestCase):
             (root / ".config" / "app.conf.j2").write_text("x")
             doc = target("/etc/app/app.conf", ".config/app.conf.j2")
             with self.subTest(protects="a source the copy into the home leaves out"):
-                refused(self, lambda: service._check_config_sources(root, doc, root),
+                refused(self, lambda: sourcetree.check_config_sources(root, doc, root),
                         ".config/app.conf.j2")
 
     def test_a_widget_file_is_read_inside_the_tree_alone(self):
