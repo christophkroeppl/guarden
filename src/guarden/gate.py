@@ -90,9 +90,16 @@ def unit_requests(service: str) -> list[str]:
     directory = paths.unit_dir(service)
     for name in servicetree.names(directory):
         path = directory / name
-        body = servicetree.read(path) if path.suffix == ".container" else None
-        if body is None:
+        if path.suffix != ".container":
             continue
+        body = servicetree.read(path)
+        if body is None:
+            if name not in servicetree.names(directory):
+                continue
+            raise errors.GuardenError(
+                f"the unit source {path} could not be read: it is not a regular file",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         unit = unitsource.decode(body, path)
         for value in unit.get("Container", "Secret"):
             key = value.split(",", 1)[0].strip()

@@ -663,6 +663,10 @@ class BrokenFileTest(TempHost):
             gate.unit_requests(SHOP)
         self.assertNotIn("hash", caught.message)
         linked.unlink()
+        linked.mkdir()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            gate.unit_requests(SHOP)
+        linked.rmdir()
         self.assertEqual(gate.unit_requests(SHOP), [])
 
     def test_a_deploy_does_not_take_an_older_verdict_for_a_gate_that_failed(self) -> None:
