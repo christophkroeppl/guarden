@@ -26,7 +26,7 @@ edge plants nothing on either track for the same reason.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -61,7 +61,7 @@ class Verdict:
     uncomposed: tuple[str, ...] = ()
 
 
-def unit_requests(service: str) -> list[str]:
+def unit_requests(service: str, leaving: Collection[Path] = ()) -> list[str]:
     """Every credential the service's own units ask podman for.
 
     **The unit is the request, and the schema is not the only thing that can
@@ -84,12 +84,15 @@ def unit_requests(service: str) -> list[str]:
 
     A unit that cannot be read is an error that names it: which credentials it
     asks for is unknown, and unknown is not none. A unit that another preview's
-    drop took away meanwhile asks for nothing.
+    drop took away meanwhile asks for nothing, and so does one in `leaving`, the
+    files a running deploy is about to remove.
     """
     wanted: list[str] = []
     directory = paths.unit_dir(service)
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
+        if path in leaving:
+            continue
         body = servicetree.read(path)
         if body is None:
             if name not in servicetree.names(directory):
@@ -110,7 +113,8 @@ def unit_requests(service: str) -> list[str]:
 
 
 def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str,
-             derived: Mapping[str, str] | None = None) -> Verdict:
+             derived: Mapping[str, str] | None = None,
+             leaving: Collection[Path] = ()) -> Verdict:
     """The verdict for one service, and the lines a caller should print for it.
 
     `derived` maps each credential guarden composes to the key it is composed from
@@ -123,7 +127,7 @@ def evaluate(service: str, schema: secretschema.Schema, gated: bool, now: str,
     declared = {key.name: key for key in schema.keys}
     asked: list[str] = []
     requested: set[str] = set()
-    for key in unit_requests(service):
+    for key in unit_requests(service, leaving):
         requested.add(key)
         if key not in asked:
             asked.append(key)

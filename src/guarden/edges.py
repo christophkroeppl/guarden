@@ -137,15 +137,6 @@ def _wanted_edges(record: registry.Registry, document: manifest_mod.Manifest,
     }
 
 
-def _holders(record: registry.Registry, entry: dict) -> list[str]:
-    """The refs that declare a recorded edge.
-
-    An older guarden wrote none. Every ref the service has counts then, and each
-    takes itself off at its own next ingest or removal.
-    """
-    return entry.get("refs") or sorted(record.instances) or [""]
-
-
 def _edge_credentials(entries: Iterable[dict]) -> set[str]:
     """The credentials guarden planted for these edges; a tunnel's is the vendor's."""
     return {
@@ -514,7 +505,7 @@ def record(entry: registry.Registry, document: manifest_mod.Manifest,
     wanted: dict[str, dict[str, str]] = {}
 
     def claim_edge(key: str, dialled: dict) -> None:
-        held = _holders(entry, entry.edges[key]) if key in entry.edges else []
+        held = entry.holders(entry.edges[key].get("refs")) if key in entry.edges else []
         entry.edges[key] = {**dialled, "refs": sorted({*held, ref})}
 
     for edge in document.needs:
@@ -572,7 +563,7 @@ def release(record: registry.Registry, ref: str,
     unclaimed = {}
     for key in sorted(set(record.edges) - kept):
         entry = record.edges[key]
-        holders = _holders(record, entry)
+        holders = record.holders(entry.get("refs"))
         if ref not in holders:
             continue
         entry["refs"] = [held for held in holders if held != ref]
@@ -672,7 +663,7 @@ def moved(record: registry.Registry, document: manifest_mod.Manifest,
     if any(ref in claim["refs"] for key, claim in record.urls.items() if key not in asked):
         return True
     declared = _wanted_edges(record, document, config)
-    if any(ref in _holders(record, entry)
+    if any(ref in record.holders(entry.get("refs"))
            for key, entry in record.edges.items() if key not in declared):
         return True
     lines = set(installed.splitlines())

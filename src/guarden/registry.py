@@ -22,6 +22,7 @@ name.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -388,6 +389,7 @@ class Registry:
     provides: list[str] = field(default_factory=list)
     route_hosts: dict[str, str] = field(default_factory=dict)
     route_destinations: dict[str, str] = field(default_factory=dict)
+    route_refs: dict[str, list[str]] = field(default_factory=dict)
     ports_requested: list[int] = field(default_factory=list)
     ports_granted: list[int] = field(default_factory=list)
     firewall_requested: list[RuleEntry] = field(default_factory=list)
@@ -413,6 +415,39 @@ class Registry:
         """What an ingest of this ref records about itself: `ingest` names the last one
         that began, and `source_hash` the tree of the last one that finished."""
         return self.instances.get(escaped_ref) if escaped_ref else self
+
+    def holders(self, refs: list[str] | None) -> list[str]:
+        """The refs that hold one recorded claim: an edge or a route host.
+
+        An older guarden wrote none. Every ref the service has counts then, and each
+        takes itself off at its own next ingest or removal.
+        """
+        return refs or sorted(self.instances) or [""]
+
+    def hosts_of(self, ref: str) -> dict[str, str]:
+        """The route hosts one ref holds; `route_hosts` is what all of them hold."""
+        return {
+            label: host for label, host in self.route_hosts.items()
+            if ref in self.holders(self.route_refs.get(label))
+        }
+
+    def hold_routes(self, ref: str, labels: Iterable[str]) -> None:
+        for label in labels:
+            held = self.holders(self.route_refs.get(label)) if label in self.route_hosts else []
+            self.route_refs[label] = sorted({*held, ref})
+
+    def release_routes(self, ref: str, kept: Iterable[str] = ()) -> bool:
+        """Take one ref off every route host but `kept`; a host nobody holds is free.
+        Whether the record changed."""
+        going = self.hosts_of(ref).keys() - set(kept)
+        for label in going:
+            left = [one for one in self.holders(self.route_refs.get(label)) if one != ref]
+            if left:
+                self.route_refs[label] = left
+                continue
+            for table in (self.route_hosts, self.route_destinations, self.route_refs):
+                table.pop(label, None)
+        return bool(going)
 
     def volume_list(self) -> list[Volume]:
         """`state` before `bulk`, then by name: a fixed order, so a regenerated
@@ -494,6 +529,8 @@ class Registry:
             document["route_hosts"] = dict(self.route_hosts)
         if self.route_destinations:
             document["route_destinations"] = dict(self.route_destinations)
+        if self.route_refs:
+            document["route_refs"] = dict(self.route_refs)
         if self.ports_requested or self.ports_granted:
             document["ports"] = {
                 "requested": list(self.ports_requested),
@@ -588,6 +625,9 @@ class Registry:
             provides=list(provides),
             route_hosts=dict(document.get("route_hosts") or {}),
             route_destinations=dict(document.get("route_destinations") or {}),
+            route_refs={
+                label: list(refs) for label, refs in (document.get("route_refs") or {}).items()
+            },
             ports_requested=list(ports.get("requested") or []),
             ports_granted=list(ports.get("granted") or []),
             firewall_requested=_rule_entries(firewall.get("requested")),

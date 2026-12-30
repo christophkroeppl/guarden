@@ -151,6 +151,7 @@ class Outcome:
     fresh_volumes: bool = False
     warnings: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    finish: Callable[[], list[str]] = list
 
 
 def parse_from(values: list[str], verb: str) -> Source:
@@ -410,7 +411,8 @@ def refuse_foreign_project(
 
 
 def create(
-    resolved: names.Resolved, source: Source, config, now: str, check: bool = False
+    resolved: names.Resolved, source: Source, config, now: str, check: bool = False,
+    ready: Callable[[Collection[Path]], None] | None = None,
 ) -> Outcome:
     """Create or converge a service, or answer `check` and change nothing.
 
@@ -418,22 +420,61 @@ def create(
     each deploys under a lock of its own. `record-<service>` is what keeps one from
     saving over another's record: it is held from the read to the last save, and
     the render, the builds and the starts are outside it.
+
+    `ready` is given by a deploy that starts the units next. It refuses what could not
+    start, told which unit files are leaving, and only then are the units stopped: all
+    that can refuse comes first, and what ran runs on. Such a caller runs `finish` itself,
+    because the start must follow whether that succeeds or not.
     """
     if check:
         return _create(resolved, source, config, now, check)[0]
-    with conf.lock(f"record-{resolved.name}"):
-        outcome, install = _create(resolved, source, config, now, check)
-    if install is not None:
-        outcome.notes += install()
+    stopping = False
+
+    def stop(leaving: Collection[Path]) -> None:
+        nonlocal stopping
+        ready(leaving)
+        stopping = True
+        stop_units(resolved.name, resolved.escaped_ref)
+        autostart(resolved.name, resolved.escaped_ref, [])
+
+    try:
+        with conf.lock(f"record-{resolved.name}"):
+            outcome, install = _create(resolved, source, config, now, check)
+        if install is not None:
+            install(stop if ready else None)
+        elif ready:
+            stop(())
+    except (errors.GuardenError, OSError) as exc:
+        if ready is None:
+            raise
+        raise errors.GuardenError(
+            f"{errors.oneline(str(exc))}; {_after_refusal(stopping)}",
+            getattr(exc, "code", errors.HOST_NOT_AS_ASSUMED),
+        ) from exc
+    if ready:
+        return outcome
+    outcome.notes += outcome.finish()
     record = registry.load(resolved.name)
     if record is not None and _gate_blocked(record):
         autostart(resolved.name, resolved.escaped_ref, [])
     return outcome
 
 
+def _after_refusal(stopping: bool) -> str:
+    if stopping:
+        return (
+            "the units were being stopped, so the service may be down, and its files are the "
+            "new version's; repair this and deploy again to start it"
+        )
+    return (
+        "nothing was stopped, so what ran still runs; repair this and deploy again, and do not "
+        "restart it before that: its files and images may already be the new version's"
+    )
+
+
 def _create(
     resolved: names.Resolved, source: Source, config, now: str, check: bool
-) -> tuple[Outcome, Callable[[], list[str]] | None]:
+) -> tuple[Outcome, Callable[..., None] | None]:
     existing = registry.load(resolved.name)
     tree = _deploy_tree(source, resolved.name)
     _refuse_symlinked_manifests(tree)
@@ -461,7 +502,8 @@ def _create(
     _check_url_names(manifest, directory, resolved.track.name)
     if existing is not None:
         edges.check_claims(existing, manifest, config, resolved.escaped_ref or "")
-    destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
+    destinations = _destinations(
+        existing, resolved.track, manifest, config, resolved.name, resolved.escaped_ref)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
@@ -603,8 +645,6 @@ def _create(
     record.environment = resolved.track.name
     record.uid = identity.uid
     record.app = app
-    if source.kind == "poke" and source.sha and not resolved.escaped_ref:
-        record.deployed_sha = source.sha
     record.provides = list(manifest.provides)
     record.ports_requested = [entry.port for entry in manifest.ports]
     record.firewall_requested = [
@@ -664,18 +704,17 @@ def _create(
     credentials_mod.materialise(resolved.name)
     _save_urls(record)
 
-    def install() -> list[str]:
-        notes = render_and_install() if source.kind != "module" else []
-        return notes + _withdraw(resolved, manifest, config, ingest)
-
-    def render_and_install() -> list[str]:
+    def install(stop: Callable[[Collection[Path]], None] | None) -> None:
+        if source.kind == "module":
+            return
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
-            return units.install(
-                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest
+            outcome.notes += units.install(
+                staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest, stop
             )
 
+    outcome.finish = lambda: _finish(resolved, manifest, config, ingest, source.sha)
     return outcome, install
 
 
@@ -700,18 +739,22 @@ def _save_urls(record) -> None:
     edges.compose_urls(record)
 
 
-def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
-              ingest: str | None) -> list[str]:
-    """Take the access the installed version no longer declares; an ingest that failed
-    before this leaves it all. One that another ingest of the ref has overtaken leaves
-    it to that one."""
+def _finish(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
+            ingest: str | None, sha: str | None = None) -> list[str]:
+    """Record the commit that is installed now and take the access it no longer declares;
+    an ingest that failed before this leaves it all. One that another ingest of the ref
+    has overtaken leaves it to that one."""
     ref = resolved.escaped_ref
     with conf.lock(f"record-{resolved.name}"):
         record = registry.load(resolved.name)
         held = record.deployment(ref) if record is not None else None
         if held is None or held.ingest != ingest:
             return []
-        if edges.release(record, ref or "", manifest, config):
+        edges_gone = edges.release(record, ref or "", manifest, config)
+        routes_gone = record.release_routes(ref or "", [route.host for route in manifest.routes])
+        deployed = sha if sha and not ref else record.deployed_sha
+        if edges_gone or routes_gone or deployed != record.deployed_sha:
+            record.deployed_sha = deployed
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
         return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
@@ -1003,12 +1046,12 @@ def _allocate(resolved, record, manifest, config, source: Source,
     record.publication = publications.allocate(
         wanted, record.publication, taken, config.publication_range, record.service,
     )
+    record.hold_routes(resolved.escaped_ref or "", destinations)
     claim_route_hosts(
         record, resolved.track, destinations,
         holders=publications.host_holders(records, config),
         config=config,
     )
-    record.route_destinations = dict(destinations)
 
     if resolved.escaped_ref:
         instance = record.instances.get(resolved.escaped_ref)
@@ -1045,7 +1088,7 @@ def _instance_publications(record) -> set[int]:
 
 
 def _destinations(
-    record, track, manifest: manifest_mod.Manifest, config, name: str
+    record, track, manifest: manifest_mod.Manifest, config, name: str, ref: str | None = None
 ) -> dict[str, str]:
     """Every route label's destination, resolved once, by the resolver.
 
@@ -1059,6 +1102,9 @@ def _destinations(
     carries keeps the destination it was created under, so installing a module
     or editing a track re-postures services that do not exist yet and never a
     running fleet.
+
+    A preview that is on record is asked about the private routes it held itself; a new one
+    about every private route of the service, whose branch it may have renamed.
     """
     granted = overrides_mod.load(name)
     resolved = exposure.destinations(
@@ -1069,13 +1115,15 @@ def _destinations(
         [route.host for route in manifest.routes],
     )
     recorded = getattr(record, "route_destinations", None) or {}
+    on_record = record is not None and bool(ref) and ref in record.instances
+    held = record.hosts_of(ref) if on_record else recorded
     known = {*recorded, *(record.route_hosts if record is not None else ())}
     _refuse_public_rename(
         name,
         gone={
             *granted.expose_tunnel,
             *granted.expose_tunnel_only,
-            *(host for host, destination in recorded.items() if destination != exposure.EDGE),
+            *(host for host in held if recorded.get(host, exposure.EDGE) != exposure.EDGE),
         } - resolved.keys(),
         public={
             route.host
@@ -1170,7 +1218,7 @@ def claim_route_hosts(
     record, track, destinations: dict[str, str], holders: dict[str, str] | None = None,
     *, config,
 ) -> None:
-    """Allocate every route host the record's routes imply, in place.
+    """Allocate the route host of every label in `destinations`, in place.
 
     **One writer for the name.** The record is the authority (spec 3.4): it is
     what `roots` renders, what `weedr share issue` grants, what `weedr service
@@ -1178,18 +1226,16 @@ def claim_route_hosts(
     be a second answer, and a grant could name a hostname the tunnel does not
     serve.
 
-    The table is REPLACED rather than merged, because `destinations` is keyed to
-    the manifest's routes: a base host the manifest dropped stops being claimed
-    and stops being carried, so the record, the expose verbs and the drift item
-    compute over one host set rather than an accumulating one (tickets
-    293/294).
+    What the record holds beside them stays: another preview may serve it, and the
+    version that is running uses it until the new one is installed. The ref that no
+    longer declares a host gives it back then (`_finish`).
 
     `weedr expose set` calls this too, so a destination change and any host
     recalculation stay in one act.
     """
     if holders is None:
         holders = publications.host_holders(_others(record.service), config)
-    record.route_hosts = {
+    record.route_hosts |= {
         label: publications.claim_host(
             label,
             track.host_prefix,
@@ -1198,6 +1244,7 @@ def claim_route_hosts(
         )
         for label in destinations
     }
+    record.route_destinations |= destinations
 
 
 def _project_from(source: Source) -> str:
@@ -1328,7 +1375,7 @@ def _converged(
     held = record.deployment(resolved.escaped_ref)
     if held is None or held.unseeded:
         return False
-    if hosts is not None and dict(record.route_hosts) != hosts:
+    if hosts is not None and record.hosts_of(resolved.escaped_ref or "") != hosts:
         return False
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
@@ -1577,7 +1624,8 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
 
     What was copied is read from the root-owned list beside the registry entry, so a
     file the service wrote itself stays. A home without a list was last deployed by a
-    guarden that kept none: there, only the unit source and the manifests count.
+    guarden that kept none: there, only the unit source and the manifests count. An
+    ignore file a build wrote goes too: it repeats the patterns of an earlier tree.
     """
     home = paths.service_home(name)
     held = registry.load_source(name)
@@ -1588,6 +1636,7 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
         if servicetree.is_directory(quadlet):
             places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
+    held |= {Path(ignore) for ignore in BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
         servicetree.remove_file(home / relative, home)
@@ -1781,6 +1830,15 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     for name in BUILD_IGNORE_NAMES:
         body = "\n".join([*source_lines, *guarden_lines]) + "\n"
         servicetree.write(home / name, body, IGNORE_MODE, owner)
+
+
+def _wrote_ignore(path: Path) -> bool:
+    """Whether a build wrote this ignore file (`write_build_exclusions`)."""
+    try:
+        content = servicetree.read(path)
+    except servicetree.Refused:
+        return False
+    return content is not None and BUILD_MARKER.encode() in content
 
 
 def _source_ignore_lines(body: str) -> list[str]:
@@ -2296,7 +2354,7 @@ def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
         entry = units.entry_stem(pod, escaped_ref)
         target = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
         if pin is None:
-            target.unlink(missing_ok=True)
+            units.remove_admin_dropin(target)
         else:
             units.write_admin_dropin(target, render.pin_dropin(name, pin))
 

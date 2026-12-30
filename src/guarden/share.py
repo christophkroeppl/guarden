@@ -43,11 +43,11 @@ import hashlib
 import json
 import re
 import secrets
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from guarden import conf, durations, errors, paths, registry, users
+from guarden import conf, durations, errors, names, paths, registry, users
 from guarden import manifest as manifest_mod
 
 LIVE = "live"
@@ -220,9 +220,10 @@ def new_id() -> str:
     return secrets.token_hex(8)
 
 
-def destinations(record) -> list[tuple[str, str]]:
-    """`(label, destination)` per route the service declares, in manifest order."""
-    return [(label, record.route_destinations.get(label, "")) for label in record.route_hosts]
+def destinations(record, ref: str | None = None) -> list[tuple[str, str]]:
+    """`(label, destination)` per route the service, or one instance of it, declares."""
+    hosts = record.hosts_of(ref) if ref else record.route_hosts
+    return [(label, record.route_destinations.get(label, "")) for label in hosts]
 
 
 def route_hosts(record) -> list[str]:
@@ -254,8 +255,6 @@ def issue(service_argument: str, email: str, until: str, config, now: int) -> Is
     operator believes is closed and is not, so nothing is stored until the input
     is one the host would honour.
     """
-    from guarden import names
-
     _validate_email(email)
     seconds = durations.parse(until, "--until")
     if seconds > config.share.max_seconds:
@@ -273,7 +272,7 @@ def issue(service_argument: str, email: str, until: str, config, now: int) -> Is
             f"{resolved.name} has no registry entry, so it has no route to share",
             errors.HOST_NOT_AS_ASSUMED,
         )
-    declared = destinations(record)
+    declared = destinations(record, resolved.escaped_ref)
     if not declared:
         raise errors.GuardenError(
             f"{resolved.name} declares no route, and a grant is a grant to reach a route; "
@@ -414,6 +413,16 @@ def _applied() -> dict:
         return {}
 
 
+def _still_held(issuance: Issuance) -> Issuance:
+    """The issuance without the hosts its service, or its preview, gave back: another may
+    hold them now."""
+    record = registry.load(issuance.service)
+    ref = names.systemd_escape(issuance.ref)
+    hosts = {} if record is None else record.hosts_of(ref) if ref else record.route_hosts
+    held = set(hosts.values())
+    return replace(issuance, hosts=[host for host in issuance.hosts if host in held])
+
+
 def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
     """Recompute the projection from the record and copy it to the vendor.
 
@@ -425,7 +434,7 @@ def reconcile(config, now: int) -> tuple[int, list[str], list[str]]:
     """
     from guarden import vendor
 
-    issuances = load_all()
+    issuances = [_still_held(issuance) for issuance in load_all()]
     session_duration = durations.go(config.share.max_seconds)
     policies = projection(issuances, now, session_duration)
     body = render_projection(policies)

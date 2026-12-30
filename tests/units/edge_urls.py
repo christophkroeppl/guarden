@@ -94,7 +94,7 @@ class UrlHost(TempHost):
         self.warnings = edges.install(held, document, self.settings, ref)
         service._save_urls(held)
         if not fails:
-            service._withdraw(SimpleNamespace(name=name, escaped_ref=ref or None), document,
+            service._finish(SimpleNamespace(name=name, escaped_ref=ref or None), document,
                               self.settings, None)
 
     def moved(self, name: str, *wanted: str, installed: str = "", ref: str = "") -> bool:
