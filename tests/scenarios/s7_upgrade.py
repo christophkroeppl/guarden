@@ -148,7 +148,8 @@ def old_install(c):
                             input=archive.stdout, timeout=300)
     c.must(rc == 0, f"extract old archive rc={rc}: {ev(out, err)}")
     rc, out, err = c.vm.run("apt-get update -qq && apt-get install -y -qq --reinstall "
-                            "-o DPkg::Lock::Timeout=300 --download-only python3-jinja2 fail2ban", timeout=600)
+                            "-o DPkg::Lock::Timeout=300 --download-only "
+                            "python3-jinja2 fail2ban", timeout=600)
     c.must(rc == 0, f"packages the upgrade installs are in apt's cache rc={rc}: {ev(out, err)}")
     write_host_config(c)
     for phase in PHASES:
