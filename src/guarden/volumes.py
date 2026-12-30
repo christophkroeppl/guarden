@@ -24,7 +24,7 @@ workload and volume names may both contain `-`.
 from __future__ import annotations
 
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -338,6 +338,24 @@ def holding_volume(name: str, vol: str) -> Iterator[None]:
     with holding(users.service_owner(name), target):
         _refuse_planted_snapshots(target)
         yield
+
+
+def taken_of_live(name: str, vol: str) -> Callable[[int], bool]:
+    """Whether a snapshot is one of the subvolume that is in the volume's place now, and
+    not of one that a fork or rollback replaced. The caller holds the volume."""
+    live = _identity(paths.volume(name, SUBVOLUME, vol))["UUID"]
+
+    def taken(number: int) -> bool:
+        snapshot = paths.snapshot(name, vol, number)
+        return servicetree.is_directory(snapshot) and _identity(snapshot)["Parent UUID"] == live
+
+    return taken
+
+
+def _identity(subvolume: Path) -> dict[str, str]:
+    shown = tool.run(["btrfs", "subvolume", "show", str(subvolume)]).stdout
+    pairs = (line.partition(":") for line in shown.splitlines())
+    return {key.strip(): value.strip() for key, _, value in pairs}
 
 
 @contextmanager

@@ -159,9 +159,8 @@ def newest_number(config: str, present: Callable[[int], bool] = _anything) -> in
     snapperd keeps the list it once read, so after a volume was replaced it goes on
     naming the snapshots of the old one. `present` is asked whether a number is there.
     """
-    entries = entries_of(config) or []
-    numbers = [entry["number"] for entry in entries if present(entry["number"])]
-    return max(numbers) if numbers else None
+    numbers = sorted((entry["number"] for entry in entries_of(config) or []), reverse=True)
+    return next((number for number in numbers if present(number)), None)
 
 
 def entries_of(config: str) -> list[dict] | None:

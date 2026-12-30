@@ -363,9 +363,11 @@ class TakeBackTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 (cloning / "a" / key).mkdir(parents=True)
                 (cloning / "a" / key / "new").touch()
+                (cloning / "a" / key / ".snapshots").mkdir()
                 if self.SWAP[key]:
                     path.mkdir()
                     (path / "old").touch()
+                    (path / ".snapshots" / "1").mkdir(parents=True)
             ended = []
             with mock.patch.object(paths, "SERVICES", services), \
                  mock.patch.object(paths, "CLONING", cloning), \
@@ -383,19 +385,29 @@ class TakeBackTest(unittest.TestCase):
                         act(cloning / shop)
                         ended.append(shop)
             left = sorted(str(path.relative_to(services / NAME))
-                          for path in (services / NAME).glob("*/*/*"))
+                          for path in (services / NAME).glob("*/*/**/*")
+                          if path.name != ".snapshots")
             return ended, left
 
     def test_a_kill_at_any_rename_of_the_swap_or_of_its_undo_ends_with_the_old_volumes(self):
-        old = ["bulk/scratch/old", "state/cache/old", "state/data/old"]
+        old = [f"{volume}/{what}" for volume in ("bulk/scratch", "state/cache", "state/data")
+               for what in (".snapshots/1", "old")]
         undone = set()
-        for killed_exchange in range(8):
-            for killed_undo in range(8):
+        for killed_exchange in range(10):
+            for killed_undo in range(10):
                 with self.subTest(exchange=killed_exchange, undo=killed_undo):
                     ended, left = self.run_to(killed_exchange, killed_undo)
                     self.assertEqual(left, old)
                     undone.add(tuple(ended))
         self.assertEqual(undone, {("c",), ("b", "c"), ("a", "c"), ("a", "b", "c")})
+
+    def test_a_whole_swap_hands_the_snapshots_of_the_state_volumes_over(self):
+        with mock.patch.object(lineage, "_move_back"):
+            self.assertEqual(self.run_to(None, None)[1], sorted([
+                "bulk/new/new", "bulk/scratch/new", "bulk/scratch.replaced.1/old",
+                "bulk/scratch.replaced.1/.snapshots/1", "state/cache.replaced.1/old",
+                "state/cache/.snapshots/1", "state/cache/new", "state/data.replaced.1/old",
+                "state/data/.snapshots/1", "state/data/new"]))
 
     def test_a_cut_off_swap_is_in_the_record_and_starts_nothing(self):
         record = record_with("data")

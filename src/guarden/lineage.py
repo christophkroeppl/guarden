@@ -400,13 +400,15 @@ def _plan(
             continue
         entry.source_service = source.service
         recorded = seed.get(volume.name)
-        present = _present(source.service, volume.name)
         with volumes.holding_volume(source.service, volume.name):
             if source.when is not None:
-                entry.number = snapper.newest_at_or_before(config, moment, present)
+                entry.number = snapper.newest_at_or_before(
+                    config, moment, _present(source.service, volume.name)
+                )
             else:
                 entry.number = _newest_or_take(
-                    config, recorded, source.service, volume.name, now, present
+                    config, recorded, source.service, volume.name, now,
+                    volumes.taken_of_live(source.service, volume.name),
                 )
         plan.append(entry)
     return plan
@@ -430,6 +432,9 @@ def _newest_or_take(
     The comparison is only made against a seed of the **same** source and volume:
     a recorded seed names a snapshot in somebody else's configuration, and its
     number there says nothing about how fresh this one is.
+
+    `present` leaves out what was taken before the source was last forked or rolled
+    back: that is the data the source was made to give up.
     """
     newest = snapper.newest_number(config, present)
     stale = (
@@ -576,13 +581,31 @@ def _exchange(shop: Path, live: dict[str, Path], swap: dict[str, str]) -> None:
 
     Moving them all aside **before** placing anything is what makes the failure path a
     restore rather than a merge: at no point are two different instants live under the
-    same names.
+    same names. The snapshots follow last, and never pass through the shop, which is
+    emptied by the next run.
     """
     for key, path in live.items():
         if swap[key]:
             servicetree.move(path, path.with_name(swap[key]))
     for key, path in live.items():
         servicetree.move(shop / key, path)
+    for key, path in live.items():
+        if swap[key] and _is_state(key):
+            _hand_over_snapshots(path.with_name(swap[key]), path)
+
+
+def _is_state(key: str) -> bool:
+    return key.startswith(f"{paths.STATE}.")
+
+
+def _hand_over_snapshots(old: Path, new: Path) -> None:
+    """The snapshots of a volume, moved to the one that is in its place now.
+
+    btrfs renames no subvolume over another one, so the clone's own empty one goes first.
+    """
+    if servicetree.is_directory(old / paths.SNAPSHOTS):
+        servicetree.remove(new / paths.SNAPSHOTS)
+        servicetree.move(old / paths.SNAPSHOTS, new / paths.SNAPSHOTS)
 
 
 def _move_back(resolved, target, shop: Path) -> None:
@@ -591,7 +614,8 @@ def _move_back(resolved, target, shop: Path) -> None:
     It can be cut off and run again. A volume that is still aside was moved, so what is
     in its place is the clone, or an empty one a later command made; a volume that is not
     aside was never moved or is back already. One that had nothing in its place before
-    has nothing to come back.
+    has nothing to come back. The snapshots go back first: what is moved to the shop is
+    destroyed.
     """
     escaped = resolved.escaped_ref
     swap = {}
@@ -608,6 +632,9 @@ def _move_back(resolved, target, shop: Path) -> None:
                         f"neither {path} nor {back} is there", errors.HOST_NOT_AS_ASSUMED
                     )
                 continue
+            if back is not None and _is_state(key):
+                if not servicetree.is_directory(back / paths.SNAPSHOTS):
+                    servicetree.move(path / paths.SNAPSHOTS, back / paths.SNAPSHOTS)
             servicetree.move(path, shop / key)
             if back is not None:
                 servicetree.move(back, path)
