@@ -1,8 +1,14 @@
+import contextlib
+import io
+import stat
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from guarden import errors, hostfence, weedr
+from temphost import ME, TempHost, answer, record
+
+from guarden import conf, errors, firewall, furrow, hostfence, overrides, paths, registry, weedr
 
 BEGIN = hostfence.FENCE_BEGIN.encode()
 END = hostfence.FENCE_END.encode()
@@ -111,3 +117,122 @@ class HostsFenceTest(unittest.TestCase):
                         self.assertIn("reserved", str(caught.exception))
 
 
+class HostsSyncTest(TempHost):
+    """The whole sync on a real file; only the resolver's answers are given here."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.config()
+        self.before = b"127.0.0.1 localhost\noutside\n"
+        self.hosts = self.put(paths.HOSTS, self.before)
+        self.wanted = self.put(paths.TUNNEL_HOSTS, f"{ALIAS} web.example\n")
+        self.put(paths.RESOLV_CONF, "nameserver 127.0.0.53\n")
+        self.resolves = True
+        self.replace(weedr, "HOSTS_VERIFY_TIMEOUT", 0.0)
+        self.replace(hostfence, "probe_name", self.probe)
+
+    def probe(self, _name, expected=None, **_options) -> None:
+        if expected is not None and not self.resolves:
+            raise hostfence.HostsError("wrong answer")
+
+    def test_the_fence_follows_its_list_and_keeps_the_files_mode(self) -> None:
+        self.hosts.chmod(0o640)
+        weedr._sync_hosts()
+        self.assertEqual(hostfence.parse_fence(self.hosts.read_bytes()), [(ALIAS, "web.example")])
+        self.assertTrue(self.hosts.read_bytes().startswith(self.before))
+        self.assertEqual(stat.S_IMODE(self.hosts.stat().st_mode), 0o640)
+        written = self.hosts.stat()
+        weedr._sync_hosts()
+        self.assertEqual(self.hosts.stat().st_ino, written.st_ino)
+        for protects, act in (("an empty list", lambda: self.wanted.write_text("# none\n")),
+                              ("no list", self.wanted.unlink)):
+            with self.subTest(protects=protects):
+                paths.RESOLV_CONF.unlink(missing_ok=True)
+                act()
+                weedr._sync_hosts()
+                self.assertEqual(self.hosts.read_bytes(), self.before)
+
+    def test_a_sync_that_cannot_be_right_leaves_the_file_as_it_was(self) -> None:
+        def unanswered() -> None:
+            self.resolves = False
+
+        for protects, act, word in (
+            ("another address", lambda: self.wanted.write_text("192.0.2.9 web.example\n"),
+             "192.0.2.9"),
+            ("a name of the host itself", lambda: self.wanted.write_text(f"{ALIAS} localhost\n"),
+             "reserved"),
+            ("the fence does not resolve", unanswered, "restored the previous"),
+            ("another resolver", lambda: paths.RESOLV_CONF.write_text("nameserver 9.9.9.9\n"),
+             "127.0.0.53"),
+        ):
+            with self.subTest(protects=protects):
+                self.wanted.write_text(f"{ALIAS} web.example\n")
+                act()
+                with self.refused(errors.HOST_NOT_AS_ASSUMED, word):
+                    weedr._sync_hosts()
+                self.assertEqual(self.hosts.read_bytes(), self.before)
+
+    def test_a_restore_that_failed_is_not_called_a_restore(self) -> None:
+        self.resolves = False
+        real, writes = conf.write_file, []
+
+        def full_disk_at_the_second(*args) -> None:
+            writes.append(args)
+            if len(writes) == 2:
+                raise OSError(28, "No space left on device")
+            real(*args)
+
+        with mock.patch.object(conf, "write_file", full_disk_at_the_second), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "restoring the previous", "No space"):
+            weedr._sync_hosts()
+
+    def test_a_link_or_a_directory_in_its_place_is_not_written(self) -> None:
+        target = self.hosts.rename(self.root / "target")
+        self.hosts.symlink_to(target)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "symlink"):
+            weedr._sync_hosts()
+        self.assertEqual(target.read_bytes(), self.before)
+        self.hosts.unlink()
+        self.hosts.mkdir()
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "not a regular file"):
+            weedr._sync_hosts()
+
+    def test_a_route_sync_tells_a_stale_fence_from_a_failed_render(self) -> None:
+        self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
+        self.wanted.write_text("192.0.2.9 web.example\n")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_HOSTS_FAILED)
+            with mock.patch.object(self, "answers", return_value=answer(code=1)):
+                self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_ROOTS_FAILED)
+
+    def test_a_deploy_ends_only_when_the_host_knows_its_names(self) -> None:
+        entries = [(ALIAS, "new.example")]
+        self.replace(furrow, "HOSTS_FENCE_TIMEOUT", 0.0)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "did not converge"):
+            furrow._await_hosts_fence(entries)
+        self.wanted.write_text(f"{ALIAS} new.example\n")
+        weedr._sync_hosts()
+        furrow._await_hosts_fence(entries)
+
+    def test_a_tcp_grant_is_taken_back_only_when_its_route_was_not_written(self) -> None:
+        registry.save(record("app-production"), ME)
+        asked = SimpleNamespace(name="app-production", label="socks", entrypoint="tcp0")
+
+        def grant(*_args) -> int:
+            overrides.save(asked.name, overrides.Overrides(tcp_routes={"socks": "tcp0"}), ME)
+            return 0
+
+        for cause, kept in ((weedr.ROUTE_SYNC_ROOTS_FAILED, {}),
+                            (weedr.ROUTE_SYNC_HOSTS_FAILED, {"socks": "tcp0"})):
+            with self.subTest(cause=cause), \
+                 contextlib.redirect_stderr(io.StringIO()), \
+                 mock.patch.object(weedr.tcproute, "open_route", grant), \
+                 mock.patch.object(weedr, "_sync_routes", return_value=cause), \
+                 mock.patch.object(firewall, "install", return_value=""):
+                self.assertEqual(weedr._tcp_open(asked), 1)
+                self.assertEqual(overrides.load(asked.name).tcp_routes, kept)
+                overrides.save(asked.name, overrides.Overrides(), ME)
+
+
+if __name__ == "__main__":
+    unittest.main()
