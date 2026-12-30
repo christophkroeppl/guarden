@@ -113,6 +113,25 @@ class RouteClaimTest(Host):
         self.assertEqual(twig._addresses(held), ["preview.next/one", "preview.shop/two"])
         self.assertEqual(share.destinations(held, "one"), [("next", "tunnel")])
 
+    def test_a_preview_is_not_asked_about_a_private_route_only_another_holds(self) -> None:
+        registry.save(self.previews(), (0, 0))
+        self.ingest("one", "old")
+        held = self.ingest("two")
+        document = manifest.Manifest(Path("s.yml"), "shop", None, routes=[
+            manifest.Route(container="web", port=80, auth=False, host="new")])
+        track = SimpleNamespace(expose="edge")
+
+        def ask(ref: str) -> dict[str, str]:
+            with mock.patch.object(service.overrides_mod, "load",
+                                   return_value=service.overrides_mod.Overrides()):
+                return service._destinations(
+                    held, track, document, SimpleNamespace(modules=["cloudflared"]), NAME, ref)
+
+        self.assertEqual(ask("two"), {"new": "edge"})
+        for ref in ("one", "fresh"):
+            with self.subTest(ref=ref), self.assertRaisesRegex(errors.GuardenError, "'old'"):
+                ask(ref)
+
     def test_a_host_is_free_once_no_preview_holds_it(self) -> None:
         registry.save(self.previews(), (0, 0))
         self.ingest("one", "shop")

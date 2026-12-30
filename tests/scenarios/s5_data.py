@@ -40,6 +40,14 @@ sys.argv = ["weedr", *sys.argv[2:]]
 raise SystemExit(weedr.main())
 """
 
+KILL_BEFORE_SEED = """
+import os, signal, sys
+from guarden import lineage, weedr
+lineage.seed_new = lambda *_: os.kill(os.getpid(), signal.SIGKILL)
+sys.argv = ["weedr", *sys.argv[1:]]
+raise SystemExit(weedr.main())
+"""
+
 
 def data_tree(version):
     man = ("project: dataapp\nunits: .guarden/quadlet/\nstate:\n  - data\n  - app-cache\n"
@@ -435,31 +443,47 @@ def fork(c):
             and set(made) == {(s, v) for s in (PROD, STG) for v in ("data", "app-cache")}
             and all(made[k] > before_all[k] for k in made),
             f"rc={rc} made={made} before={before_all} {ev(out, err)}")
-    cache_before = max(e["number"] for e in snap_entries(c, f"{PROD}-app-cache"))
-    R(c, ["weedr", "service", "stop", PROD], "production stopped to break its data volume",
+    data_before = max(e["number"] for e in snap_entries(c, f"{PROD}-data"))
+    R(c, ["weedr", "service", "stop", PROD], "production stopped to break its first volume",
       timeout=300)
-    broken = vol_path(PROD, "data") + ".broken34"
-    c.vm.run(["mv", vol_path(PROD, "data"), broken], timeout=30)
+    broken = vol_path(PROD, "app-cache") + ".broken34"
+    c.vm.run(["mv", vol_path(PROD, "app-cache"), broken], timeout=30)
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", "--all"], timeout=600)
-    c.vm.run(["mv", broken, vol_path(PROD, "data")], timeout=30)
+    one = c.vm.run(["weedr", "service", "snapshot", PROD], timeout=300)
+    c.vm.run(["mv", broken, vol_path(PROD, "app-cache")], timeout=30)
     R(c, ["weedr", "service", "start", PROD], "production restarted after snapshot --all",
       timeout=300)
     made = {(s, v): int(n) for s, v, n in re.findall(r"snapshotted ([\w-]+):([\w-]+)@(\d+)", out)}
-    cache_rows = snap_entries(c, f"{PROD}-app-cache")
-    cache_new = max((e["number"] for e in cache_rows), default=0)
+    data_new = max((e["number"] for e in snap_entries(c, f"{PROD}-data")), default=0)
     errors_out = [ln for ln in (out + err).splitlines() if ln.startswith("error:")]
-    c.check("snapshot --all continues past a failing service, exits 1, and saves the "
-            "successful volume of the partly failing service",
-            rc == 1 and len(errors_out) == 1 and PROD in errors_out[0]
+    c.check("snapshot --all continues past a broken first volume, exits 1 and names it, and "
+            "the second volume gets its snapshot",
+            rc == 1 and len(errors_out) == 1 and f"{PROD}:app-cache" in errors_out[0]
             and (STG, "data") in made and (STG, "app-cache") in made
-            and (PROD, "data") not in made and made.get((PROD, "app-cache"), 0) > cache_before
-            and cache_new == made.get((PROD, "app-cache"))
-            and f"snapshots = {cache_new}" in reg(c, PROD),
+            and (PROD, "app-cache") not in made and made.get((PROD, "data"), 0) > data_before,
             f"rc={rc} made={made} errors={errors_out} {ev(out, err)}")
+    c.check("so does the snapshot of that one service, and the record has the number",
+            one[0] == 1 and f"{PROD}:app-cache" in one[2] and data_new == made[PROD, "data"] + 1
+            and f"snapshotted {PROD}:data@{data_new}" in one[1]
+            and f"snapshots = {data_new}" in reg(c, PROD), ev(*one[1:], reg(c, PROD)))
     failed_fork(c)
 
 
+def numbers(c, svc):
+    return {vol: [e["number"] for e in snap_entries(c, f"{svc}-{vol}")]
+            for vol in ("data", "app-cache")}
+
+
+def on_disk(c, svc):
+    return {vol: sorted(int(n) for n in c.vm.run(["ls", vol_path(svc, vol) + "/.snapshots"],
+                                                 timeout=30)[1].split())
+            for vol in ("data", "app-cache")}
+
+
 def rollback(c):
+    first = snapshot_moment(c)
+    time.sleep(1)
+    exec_write(c, STG, "v2", "v2", "bulk-v2")
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
     c.must(rc == 0, f"staging snapshot rc={rc}: {ev(out, err)}")
     data_snaps = snap_entries(c, f"{STG}-data")
@@ -469,22 +493,20 @@ def rollback(c):
     s1, s2 = data_snaps[-1], cache_snaps[-1]
     when, number = max(str(s1["date"]), str(s2["date"])).strip(), s1["number"]
     exec_write(c, STG, "v3", "v3", "bulk-v3")
+    before = numbers(c, STG)
     rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", "41"], timeout=120)
     c.check("rollback --to a number refused rc=2 naming time",
             rc == 2 and "time" in out + err, f"rc={rc} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", when], timeout=600)
-    S["said"] = out
     got = {v: host_read(c, vol_path(STG, v) + "/data/marker") for v in ("data", "app-cache")}
     bulk = host_read(c, vol_path(STG, "chainstate") + "/bulkmarker")
-    c.check("rollback restores state volumes to v1",
+    c.check("rollback restores state volumes to v2",
             rc == 0 and f"rolled {STG} back to" in out and f"data@{number}" in out
-            and got == {"data": "v1", "app-cache": "v1"},
+            and got == {"data": "v2", "app-cache": "v2"},
             f"rc={rc} got={got} {ev(out, err)}")
-    listed = {e["number"] for e in snap_entries(c, f"{STG}-data")}
-    there = {int(n) for n in c.vm.run(["ls", vol_path(STG, "data") + "/.snapshots"],
-                                      timeout=30)[1].split()}
-    c.check("snapper lists the snapshots of the volume that is there now",
-            listed == there, f"listed={sorted(listed)} there={sorted(there)}")
+    c.check("the snapshots are those of before the rollback, listed and on the disk",
+            numbers(c, STG) == before == on_disk(c, STG),
+            f"before={before} listed={numbers(c, STG)} there={on_disk(c, STG)}")
     c.check("bulk marker still bulk-v3 after rollback (bulk untouched)",
             bulk == "bulk-v3", f"bulk={bulk}")
     rc, out, err = c.vm.run(["weedr", "service", "rollback", PROD, "--to", when], timeout=120)
@@ -492,10 +514,11 @@ def rollback(c):
             rc == 1 and "gated" in out + err
             and host_read(c, vol_path(PROD, "data") + "/data/marker") == "v1",
             f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "rollback", STG, "--to", first], timeout=600)
     text = wait_body(c, STG, ["data=v1", "bulk=bulk-v3"], timeout=120)
-    c.check("staging ran before the rollback and serves rolled-back data after it",
-            "data=v1" in text and "cache=v1" in text and f"started {STG} again" in S["said"],
-            ev(text, S["said"]))
+    c.check("a second rollback reaches a snapshot older than the first one, and staging serves it",
+            rc == 0 and "data=v1" in text and "cache=v1" in text
+            and f"started {STG} again" in out, f"rc={rc} {ev(out, err, text)}")
 
 
 def running(c):
@@ -550,12 +573,14 @@ def undone(c):
 def killed(c):
     when = snapshot_moment(c)
     back = ["weedr", "service", "rollback", STG, "--to", when]
-    for renames in (1, 2, 3, 4):
-        now = f"k{renames}"
+    for renames in range(1, 7):
+        now, verb = f"k{renames}", ["service", "fork", STG] if renames == 1 else back[1:]
         exec_write(c, STG, now, now, f"bulk-{now}")
-        rc, out, err = c.vm.run(["python3", "-c", KILL_AFTER, str(renames), *back[1:]],
-                                timeout=600)
-        c.check(f"rollback killed after rename {renames}: the swap is on record, nothing runs",
+        before, pinned = numbers(c, STG), as_guarden(c, "list")[1].count("a pin file")
+        rc, out, err = c.vm.run(["python3", "-c", KILL_AFTER, str(renames), *verb], timeout=600)
+        c.check(f"a {verb[1]} that is killed leaves no pin",
+                as_guarden(c, "list")[1].count("a pin file") == pinned, as_guarden(c, "list")[1])
+        c.check(f"{verb[1]} killed after rename {renames}: the swap is on record, nothing runs",
                 rc == 137 and "[swap]" in reg(c, STG) and running(c) == [],
                 f"rc={rc} {ev(out, err, reg(c, STG))} {running(c)}")
         want = [f"data={now}", f"cache={now}", f"bulk=bulk-{now}"]
@@ -563,9 +588,9 @@ def killed(c):
             rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
             c.check("a half-swapped service is not snapshotted",
                     rc == 1 and "cut off" in err, f"rc={rc} {ev(out, err)}")
-            before = kit.boot_id(c)
+            boot = kit.boot_id(c)
             c.vm.run("nohup systemctl reboot >/dev/null 2>&1 & echo rebooting", timeout=30)
-            kit.wait_new_boot(c, before)
+            kit.wait_new_boot(c, boot)
             c.must(c.vm.wait_ready(deadline=600), "VM never came back after reboot")
             text = wait_body(c, PROD, ["data=v1"], timeout=300)
             c.check("a reboot starts production and not the half-swapped staging",
@@ -588,6 +613,9 @@ def killed(c):
         c.check(f"killed after rename {renames}: one command brings back data of one time",
                 rc == 0 and all(m in text for m in want) and "[swap]" not in reg(c, STG),
                 f"rc={rc} want={want} {ev(out, err, text)}")
+        c.check(f"killed after rename {renames}: and every snapshot is there",
+                numbers(c, STG) == before == on_disk(c, STG),
+                f"before={before} listed={numbers(c, STG)} there={on_disk(c, STG)}")
     wants = f"{HOME}{STG}/home/.config/systemd/user/default.target.wants"
     c.check("and staging starts at boot again",
             "web.service" in c.vm.run(["ls", wants], timeout=30)[1],
@@ -606,7 +634,7 @@ def missing(c):
     got = {v: host_read(c, vol_path(STG, v) + "/data/marker") for v in ("data", "app-cache")}
     c.check("fork to time with cache snapshots deleted refused naming cache, nothing moved",
             rc == 1 and "app-cache" in out + err and snap_entries(c, f"{PROD}-app-cache") == []
-            and got == {"data": "v1", "app-cache": "v1"} and after == before,
+            and got == {"data": "k6", "app-cache": "k6"} and after == before,
             f"rc={rc} got={got} {ev(out, err)}")
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
     c.must(rc == 0, f"staging snapshot for rollback refusal rc={rc}: {ev(out, err)}")
@@ -652,8 +680,13 @@ def named_volume(c):
 
 def preview(c):
     named_volume(c)
-    rc, out, err = c.vm.run(["weedr", "service", "snapshot", STG], timeout=300)
-    c.must(rc == 0, f"staging snapshot before preview rc={rc}: {ev(out, err)}")
+    name = "dataapp-preview/feature/x"
+    rc, out, err = c.vm.run(["python3", "-c", KILL_BEFORE_SEED, "service", "add", name,
+                             "--from", STG], timeout=600)
+    c.must(rc == 137, f"the creation was not killed before its seeding: rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "start", name], timeout=300)
+    c.check("a preview whose creation was killed before its seeding does not start empty",
+            rc == 1 and "was not seeded" in err, f"rc={rc} {ev(out, err)}")
     stg_bulk = host_read(c, vol_path(STG, "chainstate") + "/bulkmarker")
     rc, out, err, _ = next_poke(c, "feature/x", data_tree("vprev"))
     c.must(rc == 0, f"preview poke rc={rc}: {ev(out, err)}")
@@ -663,19 +696,26 @@ def preview(c):
     got = {v: host_read(c, f"{inst}/state/{v}/data/marker") for v in ("data", "app-cache")}
     rc_b, _, _ = c.vm.run(["btrfs", "subvolume", "show", inst + "/bulk/chainstate"], timeout=60)
     bulk = host_read(c, inst + "/bulk/chainstate/bulkmarker")
-    c.check("preview seeded from staging live v1; bulk empty subvolume, preview-owned",
+    c.check("the next deploy seeds it from what staging holds since its rollback; "
+            "bulk empty subvolume, preview-owned",
             len(names) == 1 and got == {"data": "v1", "app-cache": "v1"} and rc_b == 0
             and bulk == "bulk-vprev" and bulk != stg_bulk
             and owner_of(c, inst + "/state/data") == "dataapp-preview",
             f"names={names} got={got} bulk={bulk} stg_bulk={stg_bulk} rc_b={rc_b}")
-    rc, out, err = c.vm.run(["weedr", "service", "rollback", "dataapp-preview/feature/x", "--to",
+    rc, out, err = c.vm.run(["weedr", "service", "rollback", name, "--to",
                              "2099-01-01T00:00:00Z"], timeout=120)
     kept = {v: host_read(c, f"{inst}/state/{v}/data/marker") for v in ("data", "app-cache")}
     c.check("rollback of a preview refused rc=2, nothing moved",
             rc == 2 and "not snapshotted" in err and kept == got
             and ".replaced." not in c.vm.run(["ls", inst + "/state"], timeout=30)[1],
             f"rc={rc} kept={kept} {ev(out, err)}")
-    rc, out, err = c.vm.run(["weedr", "service", "remove", "dataapp-preview/feature/x"],
+    for source, extra, want in ((PROD, ["--from", PROD], "shared"), (STG, [], "shared\nmore")):
+        rc, out, err = c.vm.run(["weedr", "service", "fork", name, *extra], timeout=600)
+        shared = host_read(c, f"{inst}/state/data/data/shared.txt")
+        c.check(f"fork of a preview {' '.join(extra)} takes the data of {source}",
+                rc == 0 and f"forked {name} from {source}" in out and shared == want,
+                f"rc={rc} shared={shared!r} {ev(out, err)}")
+    rc, out, err = c.vm.run(["weedr", "service", "remove", name],
                             timeout=300)
     gone = c.vm.run(["test", "!", "-e", inst], timeout=30)[0]
     text = wait_body(c, STG, ["data=v1"], timeout=90)
@@ -940,8 +980,8 @@ STEPS = [
     ("5.3c units run, unreadable state costs no mark", unreadable),
     ("5.3d soil storage restores the ladder", ladder),
     ("5.4 fork staging from production", fork),
-    ("5.4 preview instance seeded from staging", preview),
     ("5.5 rollback staging to snapshot time", rollback),
+    ("5.5b preview instance seeded from staging", preview),
     ("5.5 rollback undone, and of a stopped service", undone),
     ("5.5 rollback killed at every rename", killed),
     ("5.6 fork with missing volume snapshot refused", missing),

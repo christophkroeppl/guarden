@@ -618,6 +618,20 @@ def _emit(outcome: service.Outcome, verb: str) -> int:
     return 0
 
 
+def _create_seeded(resolved, source, config, now: str) -> service.Outcome:
+    outcome = service.create(resolved, source, config, now)
+    if outcome.fresh_volumes:
+        try:
+            outcome.notes += lineage.seed_new(resolved, now)
+        except errors.GuardenError as exc:
+            raise errors.GuardenError(
+                f"{exc.message}; {resolved.name} was created and not seeded, so it does not "
+                f"start until a deploy seeds it",
+                exc.code,
+            ) from exc
+    return outcome
+
+
 def _create(args, allow_default: bool, verb: str) -> int:
     config = config_mod.load()
     source = service.parse_from(args.source, verb)
@@ -626,18 +640,9 @@ def _create(args, allow_default: bool, verb: str) -> int:
     check = bool(getattr(args, "check", False))
     if not check:
         lineage.take_back(resolved)
-    outcome = service.create(resolved, source, config, now, check=check)
     if check:
-        return _checked(outcome)
-    if outcome.fresh_volumes:
-        try:
-            outcome.notes += lineage.seed_new(resolved, now)
-        except errors.GuardenError as exc:
-            raise errors.GuardenError(
-                f"{exc.message}; {args.name} was created with empty volumes, and the next "
-                f"deploy starts it on them",
-                exc.code,
-            ) from exc
+        return _checked(service.create(resolved, source, config, now, check=True))
+    outcome = _create_seeded(resolved, source, config, now)
     _filter_set(resolved.name)
     _edge_units(resolved.name)
     cause = _sync_routes()
@@ -1068,13 +1073,22 @@ def _create_guided_root(args) -> int:
         )
         for env in envs
     ]
+    forking = [entry.name for entry in resolved if entry.track.fork_from]
+    if forking and _caller_is_narrowed():
+        raise errors.GuardenError(
+            f"the {sudoers.GUARDEN_USER} account may not create {', '.join(forking)} from a tree: "
+            f"its track forks another service's data, and a fork is root's; run this as root",
+            errors.REJECTED_INPUT,
+        )
     service.refuse_existing([entry.name for entry in resolved])
     now = _now()
     stage = creator.stage_tree(tree)
     try:
         source = service.Source(kind="tree", tree=stage)
         for entry in resolved:
-            outcome = service.create(entry, source, config, now)
+            outcome = _create_seeded(entry, source, config, now)
+            for note in outcome.notes:
+                sys.stdout.write(f"{note}\n")
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
 
@@ -1376,6 +1390,7 @@ def _start(args) -> int:
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -1484,6 +1499,7 @@ def _restart(args) -> int:
     lineage.take_back(resolved)
     record = _record_for(resolved.name)
     _refuse_slot_start(resolved, record, "restart")
+    service.refuse_unseeded(record, resolved.escaped_ref)
     now = _now()
     verdict = _start_verdict(resolved, record, now)
     gate.write(record, verdict, now)
@@ -2070,27 +2086,24 @@ def _snapshot(args) -> int:
             "every service, so naming one of them would be a service the caller has to "
             "believe was excluded"
         )
-    failed = False
     if args.all:
-        lines, failed = lineage.snapshot_all(now)
-    else:
-        if not args.name:
+        services = registry.names()
+    elif args.name:
+        resolved = names.resolve(
+            args.name, list(config_mod.load().tracks), allow_default=False
+        )
+        if registry.load(resolved.name) is None:
             raise errors.GuardenError(
-                "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
-                "`--all` and a script that means one service should name it"
+                f"{resolved.name} has no registry entry, so there is nothing to snapshot",
+                errors.HOST_NOT_AS_ASSUMED,
             )
-        config = config_mod.load()
-        resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-        with conf.lock(f"record-{resolved.name}"):
-            record = registry.load(resolved.name)
-            if record is None:
-                raise errors.GuardenError(
-                    f"{resolved.name} has no registry entry, so there is nothing to snapshot",
-                    errors.HOST_NOT_AS_ASSUMED,
-                )
-            lines = lineage.snapshot(record, now)
-            with conf.lock("registry"):
-                registry.save(record, (0, users.group_id(service.GUARDEN_GROUP)))
+        services = [resolved.name]
+    else:
+        raise errors.GuardenError(
+            "`weedr service snapshot` takes a service or `--all`; the nightly timer uses "
+            "`--all` and a script that means one service should name it"
+        )
+    lines, failed = lineage.snapshot_services(services, now)
     for line in lines:
         sys.stdout.write(f"{line}\n")
     return 1 if failed else 0
@@ -2099,9 +2112,7 @@ def _snapshot(args) -> int:
 def _fork(args) -> int:
     config = config_mod.load()
     resolved = names.resolve(args.name, list(config.tracks), allow_default=False)
-    if resolved.ref:
-        source = lineage.Source(service=resolved.name)
-    elif args.from_service:
+    if args.from_service:
         source = lineage.parse_source(args.from_service)
     else:
         source = lineage.lineage_of(resolved)
@@ -2348,7 +2359,7 @@ def _install_module(module: modules.Module, config) -> int:
             found[entry.name] = edgeconf.of_source(source, entry.name)
             modules.check_entrypoints(module, entry.name, found[entry.name])
         resolved = names.resolve(entry.name, list(config.tracks), allow_default=False)
-        outcome = service.create(
+        outcome = _create_seeded(
             resolved,
             service.Source(kind="module", module=module.name, service=entry.name),
             config,

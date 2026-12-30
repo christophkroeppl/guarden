@@ -3017,6 +3017,13 @@ def _write_derived_alias() -> None:
 
 
 
+def _start_pin_watch() -> None:
+    """Reloads first: on an upgrade the unit is enabled already, so nothing has made systemd
+    read the file this phase just replaced."""
+    _reload_system_manager()
+    h.run_or_die("systemctl", "start", "guarden-pins.path")
+
+
 def units_items() -> list[Item]:
     items = [
         h.text_item(f"/{unit} is installed", hostpath(*SYSTEMD_DIR, unit), _template(unit), 0o644)
@@ -3032,7 +3039,7 @@ def units_items() -> list[Item]:
         Item(
             "the pin path unit is running, or a changed pin waits for the hourly timer",
             lambda: h.run("systemctl", "is-active", "guarden-pins.path").line == "active",
-            lambda: h.run_or_die("systemctl", "start", "guarden-pins.path"),
+            _start_pin_watch,
         ),
     ]
     items += [

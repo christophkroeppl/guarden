@@ -57,7 +57,7 @@ taken away again the moment the host has converged.
 The **branch is set once**: the repository's own default branch, or the one you name with
 `--branch`, and the same branch is used for the run after the first reboot.
 
-There are two paths to the same state, and they converge on the same host. The command line, the
+There are three paths to the same state, and they converge on the same host. The command line, the
 exit codes and the word `drift` do not change with the path taken.
 
 **From cloud-init** — for a machine that boots a user-data document. `tools/render-user-data
@@ -95,6 +95,29 @@ document's `runcmd` is `once-per-instance`, and cloud-init writes that marker *b
 runs — so the failed boot still counts as the instance's one, the next boot reports the step as
 *previously ran*, and **`cloud-init status` reads `done` while the host is still unconverged**. A
 green cloud-init status is not a converged host; `soil --check` is the answer to that question.
+
+**From a release file** — for a host that should run a released version instead of a branch. Every
+GitHub release carries `guarden_<version>_all.deb` and `guarden_<version>_all.deb.sha256`. Download
+both into one directory, check the package, and install it:
+
+```sh
+sha256sum --check guarden_*_all.deb.sha256   # guarden_<version>_all.deb: OK
+sudo apt install ./guarden_*_all.deb
+```
+
+That puts the programs on `PATH`; it does not converge the host. Then run the phases of the next
+section as root, starting with `soil install --apply`.
+
+A host installed with `tools/install.sh` keeps a checkout in `/usr/local/src/guarden`, and
+`soil install` prefers a checkout to the installed package. Remove that directory before the first
+`soil install --apply` from a release file, or the host goes back to the checkout's version.
+
+To upgrade, check and install the newer file the same way, then converge the host:
+
+```sh
+sudo soil install --apply
+sudo soil --check                            # names any other phase the new version changes
+```
 
 **From the scripts** — for a host without cloud-init, which is most of them. The one-shot
 installer above, or the same phases run by hand — with `install` first, because it is what seeds the file `packages` resolves its fetch against and puts the programs on `PATH`:
@@ -138,7 +161,7 @@ After that it is `weedr module add` that changes it, and a later `soil install -
 what it appended alone — three writers share that file and two of them share that key, so every one
 of them takes the `modules` lock.
 
-There is no PyPI and no wheel on either path. Every package is a distribution package, and the one
+There is no PyPI and no wheel on any path. Every package is a distribution package, and the one
 thing fetched from outside a distribution repository is a pinned `podlet` release whose SHA256 is
 recorded in this repository.
 
@@ -531,8 +554,11 @@ a fresh deployment and after a fork.
 time: the clone is copy-on-write, the source is never written to, and the target's own engine
 recovers it on start. Forks and rollbacks are the same operation, and both address the snapshot as
 a complete set of per-volume numbers — if one volume is missing its number, nothing is changed.
-A fork holds the source snapshot pinned for the duration and releases it whether it succeeded or
-not.
+The volume that was replaced stays beside the new one as `<volume>.replaced.<time>` until the
+service is removed or purged. Its snapshots move to the new volume with their numbers, so a later
+rollback, a pin and the ladder still reach them.
+A preview is forked the same way, from the same track as at its creation unless `--from` names
+another service.
 
 A snapshot is identified by `<service>:<volume>@<number>` and by nothing else, and it is marked
 as protected while any service was forked from it. That is derived from the service registries,
