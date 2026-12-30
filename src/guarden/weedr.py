@@ -1376,7 +1376,7 @@ def _gate(args) -> int:
     record = _record_for(resolved.name)
     now = _now()
     verdict = gate.evaluate(
-        resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated, now,
+        resolved.name, gate.schema_for(record), resolved.track.gated, now,
         edges.url_keys(record),
     )
     gate.write(record, verdict, now)
@@ -1410,7 +1410,7 @@ def _start_verdict(
 
     def ask() -> gate.Verdict:
         return gate.evaluate(
-            resolved.name, gate.schema_for(resolved.name, record.app), resolved.track.gated,
+            resolved.name, gate.schema_for(record), resolved.track.gated,
             now, edges.url_keys(record), requests,
         )
 
@@ -1996,7 +1996,7 @@ def _secret_list(args) -> int:
     """Names and booleans, and never a value (spec 1.2, 6.2)."""
     names.validate(args.name)
     record = _record_for(args.name)
-    schema = gate.schema_for(args.name, record.app)
+    schema = gate.schema_for(record)
     declared = {key.name: key for key in schema.keys}
     derived = edges.url_keys(record)
     wanted = list(dict.fromkeys([*declared, *credentials.keys(args.name)]))
@@ -3155,7 +3155,7 @@ def _exposure_record(config, name: str):
 
 
 def _tcp_route_labels(record) -> set[str]:
-    document = manifest_mod.installed(record.service, record.app)
+    document = manifest_mod.installed(record)
     if document is None:
         return set()
     return {route.host for route in document.routes if route.protocol == "tcp"}

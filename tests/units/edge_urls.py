@@ -21,6 +21,7 @@ from guarden import (
     gate,
     imageusers,
     lineage,
+    manifest,
     names,
     paths,
     registry,
@@ -57,7 +58,7 @@ class UrlHost(TempHost):
         self.secrets: set[tuple[str, str]] = set()
         for name, port in (("pg-staging", 20001), (MOVED, 20009)):
             registry.save(record(name, provides=["db", "db2"], publication={"db": port}), ME)
-            self.put(paths.manifest_in_home(name),
+            self.put(paths.service_home(name) / manifest.MANIFEST_REL,
                      "project: pg\nports:\n  - {container: db, port: 5432}\n")
 
     def answers(self, argv, stdin):
@@ -300,7 +301,8 @@ class WithdrawTest(UrlHost):
                 self.assertEqual(self.access(PREVIEW), ([], []))
 
     def test_a_password_the_schema_declares_stays(self) -> None:
-        self.put(paths.manifest_in_home(SLOT), text(schema=".guarden/.env.schema"))
+        self.put(paths.service_home(SLOT) / manifest.MANIFEST_REL,
+                 text(schema=".guarden/.env.schema"))
         self.put(paths.service_home(SLOT) / ".guarden/.env.schema", "# ---\nDB_PASSWORD=\n")
         self.ingest(SLOT, needs())
         self.ingest(SLOT)
@@ -421,7 +423,7 @@ class StartTest(UrlHost):
         self.assertIn(":20002/", self.value(SLOT, "DB_URL"))
 
     def test_a_start_grants_nothing_the_home_asks_for(self) -> None:
-        self.put(paths.manifest_in_home(SLOT), text(
+        self.put(paths.service_home(SLOT) / manifest.MANIFEST_REL, text(
             needs("OTHER_URL", databases="stolen"), needs("EXTRA_URL", "extra", MOVED)))
         before = [path.read_text() for path in (paths.registry(SLOT), self.environment)]
         blobs = credentials.keys(SLOT)

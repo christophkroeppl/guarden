@@ -252,6 +252,34 @@ class ServiceTreeTest(TempHost):
         deploy()
         self.assertEqual((self.home / ".containerignore").read_text(), "the service's own\n")
 
+    def test_the_manifest_of_a_track_is_the_installed_one_of_its_app(self) -> None:
+        for app in ("", "apps/web"):
+            with self.subTest(app=app):
+                own = paths.app_root(self.home, app) / ".guarden"
+                self.put(own / "service.yml", "project: shop\nstate: [base]\n")
+                self.put(own / "service.production.yml", "project: shop\nstate: [other]\n")
+                shop = record(SHOP, app=app)
+                self.assertEqual(manifest.installed(shop).state, ["base"])
+                for name in ("staging.service.yml", "service.staging.yml"):
+                    self.put(own / name, f"project: shop\nstate: [{name[:7]}]\n")
+                    self.assertEqual(manifest.installed(shop).state, [name[:7]])
+
+    def test_a_home_holds_no_manifest_its_source_does_not_ship(self) -> None:
+        tree, shipped = self.root / "tree", "apps/web/.guarden/staging.service.yml"
+        self.put(tree / shipped, "project: shop\n")
+        for listed in (None, set(), {manifest.MANIFEST_REL}):
+            with self.subTest(listed=listed):
+                paths.registry_source(SHOP).unlink(missing_ok=True)
+                if listed is not None:
+                    registry.save_source(SHOP, listed)
+                for name in (".guarden/service.yml", "apps/web/.guarden/service.staging.yml",
+                             "apps/web/.guarden/service.yml"):
+                    self.put(self.home / name, "project: shop\nstate: [other]\n")
+                sourcetree.copy_into_home(tree, SHOP, ME, was_app="apps/web")
+                self.assertEqual(
+                    [str(path.relative_to(self.home)) for path in self.home.rglob("*.yml")],
+                    [shipped])
+
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
         taken.mkdir()
@@ -342,7 +370,7 @@ class VolumeTest(TempHost):
         self.assertFalse([one for one in self.commands if "delete-config" in one])
 
     def test_a_volume_made_at_a_start_is_the_service_users(self) -> None:
-        self.put(paths.manifest_in_home(SHOP), "project: shop\nbulk: [cache]\n")
+        self.put(paths.service_home(SHOP) / manifest.MANIFEST_REL, "project: shop\nbulk: [cache]\n")
         held = registry.load(SHOP)
         held.owner_uid = held.owner_gid = 10001
         with mock.patch.object(volumes, "create_bulk") as made, \
@@ -411,7 +439,7 @@ class SshWithdrawalTest(TempHost):
     def declare(self, name: str, *entries: str) -> list[manifest.SshExposure]:
         text = "project: shop\n" + ("ssh:\n" if entries else "") + "".join(
             f"  - {{{entry}, key: SSH_KEY}}\n" for entry in entries)
-        self.put(paths.manifest_in_home(name), text)
+        self.put(paths.service_home(name) / manifest.MANIFEST_REL, text)
         return ssh.entries(name)
 
     def expose(self, name: str, *entries: str) -> None:
@@ -494,7 +522,7 @@ class SshWithdrawalTest(TempHost):
         for broken in ("project: shop\n", "ssh: [", None):
             with self.subTest(manifest=broken):
                 self.expose(SHOP, entry)
-                path = paths.manifest_in_home(SHOP)
+                path = paths.service_home(SHOP) / manifest.MANIFEST_REL
                 path.unlink() if broken is None else path.write_text(broken)
                 self.assertEqual(ssh.revoke(name=SHOP, scope="exec", key=self.KEY), "revoked")
                 self.assertNotIn(self.KEY, ssh._user_file("alice").read_text())
@@ -1007,11 +1035,11 @@ class BrokenFileTest(TempHost):
                       route_destinations={"web": "edge"}, source_hash="x",
                       publication={"web": 20000})
         registry.save(shop, ME)
-        path = paths.manifest_in_home(SHOP)
+        path = paths.service_home(SHOP) / manifest.MANIFEST_REL
         path.parent.mkdir(parents=True)
         elsewhere = self.put(self.root / "elsewhere", "- [marker\n")
         readers = {
-            "gate": lambda: gate.schema_for(SHOP),
+            "gate": lambda: gate.schema_for(shop),
             "edge": lambda: edges._serving(shop, 8080),
             "ports": lambda: ports.open_port(SHOP, "8080/tcp"),
             "tcp": lambda: tcproute._manifest_route(SHOP, "web"),
@@ -1049,14 +1077,14 @@ class BrokenFileTest(TempHost):
         everyone_refuses(errors.REJECTED_INPUT, "not valid YAML")
 
         path.unlink()
-        self.assertIsNone(manifest.installed(SHOP))
-        self.assertEqual(gate.schema_for(SHOP).keys, ())
+        self.assertIsNone(manifest.installed(shop))
+        self.assertEqual(gate.schema_for(shop).keys, ())
         self.assertEqual(ssh.entries(SHOP), [])
         self.assertFalse(firewall._load_services()[0].manifest_fault)
 
     def test_a_manifest_that_cannot_be_read_does_not_keep_a_service_public(self) -> None:
         settings = self.config(ingress='tunnel_domain = "example.com"')
-        path = paths.manifest_in_home(SHOP)
+        path = paths.service_home(SHOP) / manifest.MANIFEST_REL
         self.put(path.with_name("elsewhere"))
         path.symlink_to("elsewhere")
         self.replace(service, "claim_route_hosts",

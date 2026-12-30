@@ -142,7 +142,9 @@ def twoapp_tree(needs_unshipped=False, failing_build=False):
             "Volume=pgdata:/var/lib/postgresql/data\n"
             "Environment=PGDATA=/var/lib/postgresql/data/pgdata\n"
             "Environment=POSTGRES_PASSWORD=pg-super-fixture\n"),
-        "apps/web/.guarden/service.yml": web_manifest,
+        "apps/web/.guarden/service.staging.yml": web_manifest,
+        "apps/web/.guarden/service.yml": web_manifest.replace(
+            "state:\n", "state:\n  - basedata\n"),
         "apps/web/Containerfile.api": APIFILE,
         "apps/web/.guarden/quadlet/web.container": (
             "[Container]\nImage=localhost/shop2-web:latest\nVolume=data:/data\n"
@@ -632,6 +634,16 @@ def two_apps(c):
             roles == "shop-web-staging" and owners.split() == [
                 "shop-web-staging-btcpay:shop-web-staging",
                 "shop-web-staging-odoo:shop-web-staging"], f"roles={roles} owners={owners}")
+
+    for verb in ("stop", "start"):
+        R(c, ["weedr", "service", verb, "shop-web-staging"], f"{verb} the web app", timeout=600)
+    rc, out, err = c.vm.run(
+        ["sh", "-c", "cd /var/lib/guarden/services/shop-web-staging && "
+         "ls state && find home -path 'home/.guarden/*.yml'"], timeout=30)
+    c.check("an app below the root is held to its track's own manifest, not to its base one",
+            rc == 0 and out.split() == ["data"], f"rc={rc} {ev(out, err)}")
+    ok = c.wait_for(lambda: web_sees() == [*logins, "first"], timeout=300)
+    c.must(ok, f"web after its restart: {seen}")
 
     running = [info(c, "shop-db-staging", "db"), info(c, "shop-web-staging")]
     c.must(all(ok for ok, _ in running), f"inspect both apps: {running}")

@@ -164,11 +164,6 @@ def app_home(name: str, app: str = "") -> Path:
     return app_root(service_home(name), app)
 
 
-def manifest_in_home(name: str, app: str = "") -> Path:
-    """The service's own copy of its manifest, which is where it lives (spec 6.6)."""
-    return app_home(name, app) / ".guarden" / "service.yml"
-
-
 def instance_home(name: str, escaped_ref: str) -> Path:
     return service_home(name) / escaped_ref
 

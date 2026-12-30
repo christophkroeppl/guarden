@@ -264,6 +264,18 @@ class ParsersTest(unittest.TestCase):
                 if len(files) > 1:
                     root = base / "myapp"
                     self.assertEqual(render.load_manifest(root, env).project, "envproj")
+        with self.subTest(protects="apps are ordered by the manifests of the track"):
+            needs = "project: shop\nneeds:\n  - {app: web, as: web, port: 80, auth: none}\n"
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name, body in (("api/.guarden/service.staging.yml", needs),
+                                   ("web/.guarden/service.yml", "project: shop\n")):
+                    (root / name).parent.mkdir(parents=True)
+                    (root / name).write_text(body)
+                shipped = apps.discover(root, "staging")
+                self.assertEqual([app.name for app in apps.order(shipped, "staging")],
+                                 ["web", "api"])
+                self.assertEqual(apps.resolve(root, shipped, "api").root, root / "api")
         with self.subTest(protects="track manifest loaded"):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)

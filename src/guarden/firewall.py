@@ -86,7 +86,7 @@ def _load_services(manifests: bool = True, warn: bool = True) -> list[_Service]:
         if manifests:
             # The service user owns this file; any fault in it costs only its route and grant rules.
             try:
-                manifest = manifest_mod.installed(record.service, record.app)
+                manifest = manifest_mod.installed(record)
             except Exception as failure:
                 manifest_fault = True
                 if warn:
