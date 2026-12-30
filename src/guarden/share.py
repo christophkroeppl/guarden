@@ -47,7 +47,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
-from guarden import conf, durations, errors, paths, registry, users
+from guarden import conf, durations, errors, names, paths, registry, users
 from guarden import manifest as manifest_mod
 
 LIVE = "live"
@@ -255,8 +255,6 @@ def issue(service_argument: str, email: str, until: str, config, now: int) -> Is
     operator believes is closed and is not, so nothing is stored until the input
     is one the host would honour.
     """
-    from guarden import names
-
     _validate_email(email)
     seconds = durations.parse(until, "--until")
     if seconds > config.share.max_seconds:
@@ -422,9 +420,12 @@ def _applied() -> dict:
 
 
 def _still_held(issuance: Issuance) -> Issuance:
-    """The issuance without the hosts its service gave back: another may hold them now."""
+    """The issuance without the hosts its service, or its preview, gave back: another may
+    hold them now."""
     record = registry.load(issuance.service)
-    held = set(record.route_hosts.values()) if record is not None else set()
+    ref = names.systemd_escape(issuance.ref)
+    hosts = {} if record is None else record.hosts_of(ref) if ref else record.route_hosts
+    held = set(hosts.values())
     return replace(issuance, hosts=[host for host in issuance.hosts if host in held])
 
 

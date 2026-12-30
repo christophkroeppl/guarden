@@ -147,6 +147,7 @@ class RouteClaimTest(Host):
         issued = share.Issuance(id="a", service=NAME, ref="one", email="a@example.com", issued=0,
                                 deadline=9, hosts=list(held.route_hosts.values()))
         self.assertEqual(share._still_held(issued), issued)
+        self.ingest("two", "next")
         self.ingest("one", "shop")
         self.assertEqual(share._still_held(issued).hosts, ["preview.shop"])
         registry.delete(NAME)
