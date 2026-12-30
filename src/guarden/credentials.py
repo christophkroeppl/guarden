@@ -17,19 +17,19 @@ describes, and nothing at the time would say so. There is no configuration key
 for the mode here because none of the documents names one — `ENCRYPT_WITH` is
 the one place the answer is written.
 
-**Reading a value back is what the gate needs and podman cannot do it.** `podman
-secret ls` answers with names and no verb answers with a value, so a gate that
-refuses a value still equal to its example has to read the blob root-side. That is
-the same decryption the materialiser does, on the same `0700 root` directory, and
-it is why the gate is a mutator verb rather than something an unprivileged program
-evaluates. Nothing here ever returns a value to a caller: the caller is handed a
-boolean, or the comparison it asked for.
+**The gate reads the blob and not the podman store.** The store holds what was
+materialised last, so a gate that refuses a value still equal to its example has to
+read what is planted, root-side. That is the same decryption the materialiser does, on
+the same `0700 root` directory, and it is why the gate is a mutator verb rather than
+something an unprivileged program evaluates. Nothing here ever returns a value to a
+caller: the caller is handed a boolean, or the comparison it asked for.
 
 `materialise` is the only thing that decrypts a blob into a podman store —
 `credentials.value()` also decrypts, in-process, for the gate, the edge, and
 `weedr secret list` —
-and there is one program for it: a path unit on `/etc/guarden/creds/` and one
-boot-time oneshot (spec 6.9) rather than a pair of units per service.
+and every start asks it for the service's own blobs. A path unit on
+`/etc/guarden/creds/` and one boot-time oneshot (spec 6.9) ask it for all of them,
+rather than a pair of units per service.
 """
 
 from __future__ import annotations
@@ -298,18 +298,24 @@ def drop(service: str, key: str) -> None:
 
 
 def store(service: str, key: str) -> bool:
-    """Carry one blob into the service's podman store. The caller holds `creds`."""
+    """Carry one blob into the service's podman store. The caller holds `creds`.
+
+    `--replace` swaps the value under podman's own lock, so a container that is being
+    created always finds one. A value that is already right is left alone: podman's
+    swap deletes before it writes, and a disk that is full in between loses the secret.
+    """
     stored = value(service, key)
     if stored is None:
         return False
     where, podman = _service_cwd(service), f"podman of {service}"
-    tool.call(tool.runuser_as(service, "podman", "secret", "rm", key), cwd=where, bounded=podman)
-    tool.run(
-        tool.runuser_as(service, "podman", "secret", "create", key, "-"),
-        stdin=stored,
-        cwd=where,
-        bounded=podman,
+    secret = tool.runuser_as(service, "podman", "secret")
+    held = tool.call(
+        [*secret, "inspect", "--showsecret", "--format", "{{.SecretData}}", key],
+        cwd=where, bounded=podman,
     )
+    if held.ok and held.stdout.rstrip("\n") == stored:
+        return True
+    tool.run([*secret, "create", "--replace", key, "-"], stdin=stored, cwd=where, bounded=podman)
     return True
 
 

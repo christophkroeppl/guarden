@@ -18,6 +18,7 @@ from kit import (
 S = {"n": 0}
 PG_KEY = "pg_key"
 ROTATED = "rotated'pw\\8:@"
+SHOP_CREDS = "/etc/guarden/creds/shop-staging"
 HELD_BLOB = "/root/held-db-password.cred"
 ROOT_SCHEMA = """# @defaultSensitive=false
 # @defaultRequired=false
@@ -302,8 +303,38 @@ def shop_first(c):
     c.check("create marker table in staging db", rc == 0, f"rc={rc} {ev(out, err)}")
 
 
+def starts_while_materialised(c):
+    blob, flag, unit = f"{SHOP_CREDS}/ADMIN_TOKEN.cred", "/run/s8-materialising", "s8-materialising"
+    turns = []
+    for value in ("admin-other-8", "admin-token-8"):
+        held = f"/root/s8-{value}.cred"
+        R(c, ["weedr", "secret", "set", "shop-staging", "ADMIN_TOKEN"], f"plant {value}",
+          input=value + "\n", timeout=120)
+        R(c, ["cp", "-p", blob, held], f"hold the blob of {value}", timeout=30)
+        turns.append(f"cp -p {held} {blob}.new && mv {blob}.new {blob} && "
+                     "/usr/lib/guarden/bin/weedr secret materialise shop-staging || exit 1")
+    loop = f"while [ -e {flag} ]; do {'; '.join(turns)}; done"
+    R(c, ["touch", flag], "hold the materialise loop open", timeout=30)
+    R(c, ["systemd-run", f"--unit={unit}", "sh", "-c", loop], "materialise in a loop", timeout=30)
+    uid = c.vm.run(["id", "-u", "shop-staging"], timeout=30)[1].strip()
+    for turn in (1, 2, 3):
+        since = c.vm.run(["date", "+%s"], timeout=30)[1].strip()
+        rc, out, err = c.vm.run(["weedr", "service", "restart", "shop-staging"], timeout=600)
+        missed = c.vm.run(["journalctl", "--no-pager", "-o", "cat", "--since", f"@{since}",
+                           f"_UID={uid}", "-g", "no secret with name or id"], timeout=120)[1]
+        c.check(f"restart {turn} while the credentials are materialised over and over",
+                rc == 0 and "no secret with" not in missed, f"rc={rc} {ev(out, err, missed)}")
+    looping = c.vm.run(["systemctl", "is-active", unit], timeout=30)[1].strip()
+    R(c, ["rm", flag], "end the materialise loop", timeout=30)
+    ended = c.wait_for(lambda: c.vm.run(["systemctl", "is-active", unit], timeout=30)[1].strip()
+                       == "inactive", timeout=120)
+    c.check("the credentials were materialised all the while and never failed",
+            looping == "active" and ended,
+            f"during={looping} {ev(c.vm.run(['journalctl', '-u', unit, '-n', '8'])[1])}")
+
+
 def rotation(c):
-    blob = "/etc/guarden/creds/shop-staging/DB_PASSWORD.cred"
+    blob = f"{SHOP_CREDS}/DB_PASSWORD.cred"
     rc, out, err = c.vm.run(["cp", "-p", blob, HELD_BLOB], timeout=30)
     c.must(rc == 0, f"hold the minted password blob rc={rc}: {ev(out, err)}")
     R(c, ["weedr", "secret", "set", "shop-staging", "DB_PASSWORD"], "rotate DB password",
@@ -577,6 +608,7 @@ STEPS = [
     ("setup grants shop+pg", setup),
     ("3.2 provider staging up", provider),
     ("3.1 shop first poke, plant, start, assert four", shop_first),
+    ("3.1 restart while the credentials are materialised", starts_while_materialised),
     ("3.2 rotate db password and redeploy", rotation),
     ("3.3 production empty + own secrets", production),
     ("3.7 missing schema key refused", missing_key),
