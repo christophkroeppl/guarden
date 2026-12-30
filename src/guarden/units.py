@@ -76,20 +76,17 @@ def module_source_hash(source: Path) -> str:
     return digest.hexdigest()
 
 
-def _record_source_hash(service: str, escaped_ref: str | None, digest: str | None) -> None:
+def _record_source_hash(
+    service: str, escaped_ref: str | None, digest: str | None, ingest: str | None = None
+) -> None:
+    """A hash is recorded only while no other ingest has begun: the home holds the files
+    of the one that began last."""
     with conf.lock(f"record-{service}"):
         record = registry.load(service)
-        if record is None:
+        held = record.deployment(escaped_ref) if record is not None else None
+        if held is None or held.source_hash == digest or (digest and held.ingest != ingest):
             return
-        if escaped_ref:
-            instance = record.instances.get(escaped_ref)
-            if instance is None or instance.source_hash == digest:
-                return
-            instance.source_hash = digest
-        else:
-            if record.source_hash == digest:
-                return
-            record.source_hash = digest
+        held.source_hash = digest
         registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
 
 
@@ -335,9 +332,10 @@ def install(
     service: str,
     escaped_ref: str | None = None,
     source_hash: str | None = None,
+    ingest: str | None = None,
 ) -> list[str]:
     with conf.lock(f"render-{service}"):
-        return _install(source, service, escaped_ref, source_hash)
+        return _install(source, service, escaped_ref, source_hash, ingest)
 
 
 def _refuse_collisions(
@@ -396,6 +394,7 @@ def _install(
     service: str,
     escaped_ref: str | None,
     source_hash: str | None,
+    ingest: str | None,
 ) -> list[str]:
     out = render_units(source, service, escaped_ref)
     record = registry.load(service)
@@ -487,7 +486,7 @@ def _install(
 
     reload_system()
     if digest:
-        _record_source_hash(service, escaped_ref, digest)
+        _record_source_hash(service, escaped_ref, digest, ingest)
     return written
 
 
@@ -804,9 +803,6 @@ def _install_admin_dropins(
         for path in sorted(_files(admin))
         if path.relative_to(admin).parts[0].endswith(".pod.d")
     }
-    for parent in paths.admin_parents():
-        parent.mkdir(parents=True, exist_ok=True)
-        os.chmod(parent, ADMIN_DIR_MODE)
     for path in sorted(_files(admin)):
         relative = path.relative_to(admin)
         stem = relative.parts[0]
@@ -822,13 +818,18 @@ def _install_admin_dropins(
             directory = paths.admin_pod_dropin_dir(record.uid, unit)
         else:
             continue
-        directory.mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, ADMIN_DIR_MODE)
         target = directory / path.name
-        conf.write_file(target, path.read_text(encoding="utf-8"), ADMIN_DROPIN_MODE)
+        write_admin_dropin(target, path.read_text(encoding="utf-8"))
         written.append(str(target))
     _drop_stale_admin_dropins(record.uid, rendered, escaped_ref, pinned, ".container")
     _drop_stale_admin_dropins(record.uid, rendered_pods, escaped_ref, pinned_pods, ".pod")
+
+
+def write_admin_dropin(target: Path, text: str) -> None:
+    for parent in [*paths.admin_parents(), target.parent]:
+        parent.mkdir(parents=True, exist_ok=True)
+        os.chmod(parent, ADMIN_DIR_MODE)
+    conf.write_file(target, text, ADMIN_DROPIN_MODE)
 
 
 def _drop_stale_admin_dropins(

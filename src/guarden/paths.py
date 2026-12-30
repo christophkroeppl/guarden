@@ -159,12 +159,6 @@ def app_root(home: Path, app: str = "") -> Path:
     so an app's root is a path inside it and not a copy of it. `app` is the root
     as the tree spells it (`apps/web`), and the empty string is the tree root,
     which is the shape every single-app repository has.
-
-    **One definition, because a reader that spelled this itself got it wrong.**
-    `_unit_source` looked for `<home>/.guarden/service.yml` and nothing else, so a
-    multi-app service — manifest at `home/apps/web/.guarden/service.yml` — had no
-    unit source at all, and its first `start` failed in `ensure_owner_line` with
-    "no manifest in <home> and no module source".
     """
     return home.joinpath(*app.split("/")) if app else home
 

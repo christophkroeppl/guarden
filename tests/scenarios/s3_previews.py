@@ -1,9 +1,12 @@
+import contextlib
 import json
 import re
 import tomllib
 
+from driver import tree
 from kit import (
     HOST_TOML,
+    IMAGE,
     R,
     cat,
     ev,
@@ -397,9 +400,23 @@ def cap(c):
         c.check(f"preview {ref} still serves {ver}", f"version={ver}" in text, ev(text))
 
 
+@contextlib.contextmanager
+def held_lock(c, name):
+    """One of guarden's locks, held by another process until the block ends."""
+    lock, unit = f"/run/guarden/locks/{name}.lock", "guarden-s3-lockholder"
+    rc, out, err = c.vm.run(["systemd-run", f"--unit={unit}", "--collect", "--uid=guarden",
+                             "/usr/bin/flock", lock, "sleep", "900"], timeout=60)
+    c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
+    try:
+        c.must(c.wait_for(lambda: c.vm.run(["flock", "-n", lock, "true"], timeout=30)[0] == 1,
+                          timeout=60), f"{lock} never held")
+        yield
+    finally:
+        c.vm.run(["systemctl", "stop", unit], timeout=60)
+
+
 def queue_order(c):
     """One build lane, held by a deploy of preview c that waits on its deploy lock."""
-    lock, unit = "/run/guarden/locks/deploy-shop-preview-c.lock", "guarden-s3-lockholder"
     furrow = ["runuser", "-u", "guarden", "--", "/usr/lib/guarden/bin/furrow"]
     pokes, threads, seen = {}, [], {}
 
@@ -415,12 +432,7 @@ def queue_order(c):
         sha = pokes[service] = new_sha()
         threads.append((f"{ref} poke", *spawn(lambda: poke(c, ref, files, sha))))
 
-    rc, out, err = c.vm.run(["systemd-run", f"--unit={unit}", "--collect",
-                             "/usr/bin/flock", lock, "sleep", "900"], timeout=60)
-    c.must(rc == 0, f"lock holder start rc={rc}: {ev(out, err)}")
-    try:
-        c.must(c.wait_for(lambda: c.vm.run(["flock", "-n", lock, "true"], timeout=30)[0] == 1,
-                          timeout=60), f"{lock} never held")
+    with held_lock(c, "deploy-shop-preview-c"):
         send("lane", "c", make_tree("shop-preview", "vc", config=False))
         c.must(c.wait_for(lambda: any(r["sha"] == pokes["lane"] and r["state"] == "building"
                                       for r in requests()), timeout=120),
@@ -441,8 +453,6 @@ def queue_order(c):
         want = ["shop-preview", "shop-production", "shop-staging"]
         c.check("--now moves one request first and no other",
                 bool(c.wait_for(lambda: waiting() == want, timeout=60)), f"want={want} {seen}")
-    finally:
-        c.vm.run(["systemctl", "stop", unit], timeout=60)
     for what, thread, box in threads:
         rc, out, err, *_ = finish_thread(c, thread, box, 900, what)
         c.check(f"{what} finishes once the lane is free", rc == 0, f"rc={rc} {ev(out, err)}")
@@ -491,6 +501,130 @@ def drop(c):
             ev(text))
 
 
+def prebuilt(files, image):
+    """The tree without its `build:`, so its deploy takes no lane."""
+    files = dict(files)
+    manifest = files[".guarden/service.yml"]
+    start, stop = manifest.index("build:"), manifest.index("ports:")
+    files[".guarden/service.yml"] = manifest[:start] + manifest[stop:]
+    unit = files[".guarden/quadlet/web.container"]
+    files[".guarden/quadlet/web.container"] = unit.replace(IMAGE, image)
+    return files
+
+
+def at_one_time(c, what, trees):
+    """One poke for each (ref, files), all at once."""
+    threads = [(ref, *spawn(lambda ref=ref, files=files, sha=sha: poke(c, ref, files, sha)))
+               for ref, files, sha in [(*one, new_sha()) for one in trees]]
+    for ref, thread, box in threads:
+        rc, out, err, *_ = finish_thread(c, thread, box, 1800, f"{ref} poke")
+        c.check(f"{what}: poke {ref} rc", rc == 0, f"rc={rc} {ev(out, err)}")
+
+
+def same_time(c):
+    """Two previews and the base, deployed at once with content of their own. A preview
+    whose image the record does not know is the one whose start changes its units."""
+    for n in range(1, 4):
+        trees = [("main", make_tree("shop-staging", "v1", plain=f"base{n}"))]
+        for ref in ("p", "q"):
+            image = f"localhost/shop-race-{ref}:{n}"
+            rc, out, err = podman_as(c, "shop-preview", "tag", IMAGE, image)
+            c.must(rc == 0, f"tag {image} rc={rc}: {ev(out, err)}")
+            trees.append((ref, prebuilt(
+                make_tree("shop-preview", "vrace", plain=f"{ref}{n}", config=False), image)))
+        at_one_time(c, f"round {n}", trees)
+        for ref in ("p", "q"):
+            text = wait_inst(c, ref, [f"plain={ref}{n}"], timeout=60)
+            c.check(f"round {n}: preview {ref} answers with its own content",
+                    f"plain={ref}{n}\n" in text and "uid=10001" in text, ev(text))
+        text = wait_body(c, "shop-staging", [f"plain=base{n}"], timeout=60)
+        c.check(f"round {n}: staging answers with its own content", f"plain=base{n}\n" in text,
+                ev(text))
+    toml = "/etc/guarden/guarden.toml"
+    R(c, ["sed", "-i", "s/^lanes = 1$/lanes = 2/", toml], "two build lanes", timeout=30)
+    at_one_time(c, "two lanes", [
+        ("main", make_tree("shop-staging", "v1")),
+        *((ref, make_tree("shop-preview", f"built-{ref}", config=False)) for ref in ("p", "q"))])
+    R(c, ["sed", "-i", "s/^lanes = 2$/lanes = 1/", toml], "one build lane again", timeout=30)
+    for ref in ("p", "q"):
+        text = wait_inst(c, ref, [f"version=built-{ref}"], timeout=60)
+        c.check(f"two lanes: preview {ref} runs the image of its own build",
+                f"version=built-{ref}\n" in text, ev(text))
+    text = inst_body(c, "c")
+    c.check("preview c is untouched by the deploys beside it", "version=vc" in text, ev(text))
+    for ref in ("p", "q"):
+        rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", f"drop {ref}"),
+                                 timeout=300)
+        c.check(f"drop {ref}", rc == 0, f"rc={rc} {ev(out, err)}")
+
+
+def drop_running(c):
+    """The branch is deleted while its first deploy runs: nothing is on record yet."""
+    ref, seen = "late", {}
+    drop_argv = c.vm.ssh_argv(c.vm.workdir / "poke_key", f"drop {ref}")
+
+    def running():
+        rc, out, err = c.vm.run(["furrow", "queue", "list", "--json"], timeout=60)
+        seen["last"] = f"rc={rc} {ev(out, err)}"
+        return rc == 0 and any(r["ref"] == ref and r["state"] == "building"
+                               for r in json.loads(out)["requests"])
+
+    with held_lock(c, f"deploy-shop-preview-{ref}"):
+        files = make_tree("shop-preview", "vlate", config=False)
+        deploy = spawn(lambda: poke(c, ref, files, new_sha()))
+        c.must(c.wait_for(running, timeout=120),
+               f"the deploy of {ref} never ran: {seen} {deploy[1]}")
+        gone = spawn(lambda: local_run(drop_argv, timeout=900))
+        c.wait_for(lambda: not gone[0].is_alive(), timeout=10, interval=1)
+        c.check("a drop waits for the deploy that runs", gone[0].is_alive(),
+                f"{gone[1].get('value')}")
+    rc, out, err, *_ = finish_thread(c, *deploy, 900, "late poke")
+    c.check("the deploy ends as if nobody waited", rc == 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = finish_thread(c, *gone, 900, "late drop")
+    c.check("the drop takes the preview and is green", rc == 0 and inst_refs(c) == ["c"],
+            f"rc={rc} refs={inst_refs(c)} {ev(out, err)}")
+
+
+def ingest_over_deploy(c):
+    """Two ingests of one service overlap, and the one that began last is killed."""
+    home = "/var/lib/guarden/services/shop-staging/home/src/version.txt"
+    ingest = ["weedr", "service", "ingest", "shop-staging", "--from", "poke"]
+    shas = {version: new_sha() for version in ("vfirst", "vsecond")}
+    for version, sha in shas.items():
+        staged = f"/var/lib/guarden/staging/shop/{sha}"
+        rc, out, err = c.vm.run(f"mkdir -m 0755 {staged} && tar -x -C {staged}",
+                                input=tree(make_tree("shop-staging", version)), timeout=60)
+        c.must(rc == 0, f"stage {version} rc={rc}: {ev(out, err)}")
+
+    def start(version):
+        box = spawn(lambda: c.vm.run([*ingest, f"shop@{shas[version]}"], timeout=900))
+        c.must(c.wait_for(lambda: cat(c, home).strip() == version, timeout=120, interval=1),
+               f"{version} never reached the home: {box[1]}")
+        return box
+
+    with held_lock(c, "render-shop-staging"):
+        first = start("vfirst")
+        second = start("vsecond")
+        R(c, ["pkill", "-KILL", "-f", f"shop@{shas['vsecond']}"], "kill the second ingest")
+        finish_thread(c, *second, 60, "second ingest")
+    rc, out, err = finish_thread(c, *first, 600, "first ingest")
+    c.check("the first ingest ends", rc == 0, f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run([*ingest, f"shop@{shas['vfirst']}", "--check"], timeout=300)
+    c.check("the files of the second are never called converged as the first",
+            cat(c, home).strip() == "vsecond" and rc == 1 and "would deploy" in out,
+            f"rc={rc} home={cat(c, home)!r} {ev(out, err)}")
+    for expected in ("deployed", "unchanged"):
+        rc, out, err = c.vm.run(["furrow", "deploy", "shop-staging", "--from", "poke",
+                                 f"shop@{shas['vfirst']}"], timeout=900)
+        c.check(f"a deploy of the first answers {expected}", rc == 0 and expected in out
+                and cat(c, home).strip() == "vfirst", f"rc={rc} {ev(out, err)}")
+    R(c, ["rm", "-r", *(f"/var/lib/guarden/staging/shop/{sha}" for sha in shas.values())],
+      "remove the staged trees", timeout=60)
+    rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
+    text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
+    c.check("staging is back at v1", rc == 0 and "version=v1" in text, ev(out, err, text))
+
+
 HANG = """
 from guarden import conf, errors, tool
 try:
@@ -520,6 +654,9 @@ STEPS = [
     ("3.5 cap evicts oldest preview", cap),
     ("3.5 queue goes by track weight", queue_order),
     ("3.6 drop previews over ssh", drop),
+    ("3.6 deploys at the same time keep their own content", same_time),
+    ("3.6 drop of a branch whose deploy runs", drop_running),
+    ("3.6 an ingest by hand over another one", ingest_over_deploy),
     ("3.5 pin A survives cleanup", pin_cleanup),
     ("3.5 rollback staging to snapshot A", rollback),
     ("3.7 a hanging command frees its lock", hang),
