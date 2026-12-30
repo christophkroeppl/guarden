@@ -506,6 +506,7 @@ def _create(
             converged = False
     if check:
         if not converged and existing is not None:
+            _allocate(resolved, existing, manifest, config, source, destinations)
             with conf.lock(f"render-{resolved.name}"), _render_source(
                 directory,
                 resolved.track.name,
@@ -515,7 +516,7 @@ def _create(
                     _flatten_one_service(
                         staged, tree, shipped, resolved.track.name, domain=config.domain
                     )
-                out = units.render_units(staged, resolved.name, resolved.escaped_ref)
+                out = units.render_units(staged, resolved.name, resolved.escaped_ref, existing)
                 units._refuse_collisions(
                     resolved.name,
                     resolved.escaped_ref,
