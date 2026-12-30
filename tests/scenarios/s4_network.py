@@ -495,6 +495,15 @@ def tunnel(c):
             and cat(c, f"/var/lib/guarden/registry/{SHOP}.toml") == shop_reg,
             f"rc={rc} {ev(out, err)}")
     edge_uid = c.vm.run(["id", "-u", EDGE], timeout=30)[1].strip()
+    provider = "/etc/guarden/edge/auth-provider"
+    marker = cat(c, provider)
+    R(c, f"echo nosuchservice-production > {provider}", "the route sync fails", timeout=30)
+    rc, out, err = c.vm.run(["weedr", "expose", "set", TUN, "loopback"], timeout=300)
+    c.check("a withdrawal that did not reach the router says so, names the repeat and fails",
+            rc == 1 and "still" in err and "roots sync" in err and "exposure loopback" not in out
+            and 'hostname: "staging.tun"' in cat(c, "/var/lib/guarden/tunnel/config.yml"),
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["tee", provider], "the route sync works again", input=marker, timeout=30)
     R(c, ["weedr", "expose", "set", TUN, "loopback"], "expose tunnel service loopback",
       timeout=300)
     roots_sync(c, "roots sync after loopback demotion")

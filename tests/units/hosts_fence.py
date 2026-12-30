@@ -8,7 +8,18 @@ from unittest import mock
 
 from temphost import ME, TempHost, answer, record
 
-from guarden import conf, errors, firewall, furrow, hostfence, overrides, paths, registry, weedr
+from guarden import (
+    conf,
+    errors,
+    firewall,
+    furrow,
+    hostfence,
+    names,
+    overrides,
+    paths,
+    registry,
+    weedr,
+)
 
 BEGIN = hostfence.FENCE_BEGIN.encode()
 END = hostfence.FENCE_END.encode()
@@ -252,7 +263,36 @@ class HostsSyncTest(TempHost):
         with contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_HOSTS_FAILED)
             with mock.patch.object(self, "answers", return_value=answer(code=1)):
-                self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_ROOTS_FAILED)
+                self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_OK)
+                with mock.patch.object(weedr, "_serves_routes", return_value=True):
+                    self.assertEqual(weedr._sync_routes(), weedr.ROUTE_SYNC_ROOTS_FAILED)
+
+    def test_a_route_that_may_still_be_up_is_never_reported_as_taken_away(self) -> None:
+        name = "app-production"
+        held = record(name, basicauth=True, exposure="tunnel")
+        registry.save(held, ME)
+        settings = self.config()
+        service = names.resolve(name, list(settings.tracks), allow_default=False)
+        self.replace(weedr, "_sync_routes", lambda: weedr.ROUTE_SYNC_ROOTS_FAILED)
+        self.replace(weedr, "_sync_dashboard", lambda: None)
+        self.replace(firewall, "install", lambda _config: "")
+        self.replace(firewall, "load_set", lambda: None)
+        asked = SimpleNamespace(name=name, value="loopback")
+        for verb in (
+            lambda: weedr._expose_set(asked),
+            lambda: weedr._expose_unset(asked),
+            lambda: weedr._expose_unset(asked),
+            lambda: weedr._basicauth_set(asked, False),
+            lambda: weedr._basicauth_set(asked, True),
+            lambda: weedr._basicauth_set(asked, True),
+            lambda: weedr._removed(service, settings, []),
+        ):
+            with contextlib.redirect_stderr(io.StringIO()) as said, \
+                 contextlib.redirect_stdout(io.StringIO()) as done:
+                self.assertEqual(verb(), 1)
+            self.assertIn("still carry the routes", said.getvalue())
+            self.assertIn("roots sync", said.getvalue())
+            self.assertEqual(done.getvalue(), "")
 
     def test_a_deploy_ends_only_when_the_host_knows_its_names(self) -> None:
         entries = [(ALIAS, "new.example")]
