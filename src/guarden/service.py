@@ -461,7 +461,8 @@ def _create(
     _check_url_names(manifest, directory, resolved.track.name)
     if existing is not None:
         edges.check_claims(existing, manifest, config, resolved.escaped_ref or "")
-    destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
+    destinations = _destinations(
+        existing, resolved.track, manifest, config, resolved.name, resolved.escaped_ref)
     hosts = check_hosts(resolved.name, manifest, resolved.track, config, destinations)
     source_hash = (
         _source_hash(tree, tuple(manifest.config_files))
@@ -711,7 +712,9 @@ def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
         held = record.deployment(ref) if record is not None else None
         if held is None or held.ingest != ingest:
             return []
-        if edges.release(record, ref or "", manifest, config):
+        edges_gone = edges.release(record, ref or "", manifest, config)
+        routes_gone = record.release_routes(ref or "", [route.host for route in manifest.routes])
+        if edges_gone or routes_gone:
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
         return [] if ref else ssh.withdraw_undeclared(resolved.name, manifest.ssh)
@@ -1003,12 +1006,12 @@ def _allocate(resolved, record, manifest, config, source: Source,
     record.publication = publications.allocate(
         wanted, record.publication, taken, config.publication_range, record.service,
     )
+    record.hold_routes(resolved.escaped_ref or "", destinations)
     claim_route_hosts(
         record, resolved.track, destinations,
         holders=publications.host_holders(records, config),
         config=config,
     )
-    record.route_destinations = dict(destinations)
 
     if resolved.escaped_ref:
         instance = record.instances.get(resolved.escaped_ref)
@@ -1045,7 +1048,7 @@ def _instance_publications(record) -> set[int]:
 
 
 def _destinations(
-    record, track, manifest: manifest_mod.Manifest, config, name: str
+    record, track, manifest: manifest_mod.Manifest, config, name: str, ref: str | None = None
 ) -> dict[str, str]:
     """Every route label's destination, resolved once, by the resolver.
 
@@ -1059,6 +1062,9 @@ def _destinations(
     carries keeps the destination it was created under, so installing a module
     or editing a track re-postures services that do not exist yet and never a
     running fleet.
+
+    A preview that is on record is asked about the private routes it held itself; a new one
+    about every private route of the service, whose branch it may have renamed.
     """
     granted = overrides_mod.load(name)
     resolved = exposure.destinations(
@@ -1069,13 +1075,15 @@ def _destinations(
         [route.host for route in manifest.routes],
     )
     recorded = getattr(record, "route_destinations", None) or {}
+    on_record = record is not None and bool(ref) and ref in record.instances
+    held = record.hosts_of(ref) if on_record else recorded
     known = {*recorded, *(record.route_hosts if record is not None else ())}
     _refuse_public_rename(
         name,
         gone={
             *granted.expose_tunnel,
             *granted.expose_tunnel_only,
-            *(host for host, destination in recorded.items() if destination != exposure.EDGE),
+            *(host for host in held if recorded.get(host, exposure.EDGE) != exposure.EDGE),
         } - resolved.keys(),
         public={
             route.host
@@ -1170,7 +1178,7 @@ def claim_route_hosts(
     record, track, destinations: dict[str, str], holders: dict[str, str] | None = None,
     *, config,
 ) -> None:
-    """Allocate every route host the record's routes imply, in place.
+    """Allocate the route host of every label in `destinations`, in place.
 
     **One writer for the name.** The record is the authority (spec 3.4): it is
     what `roots` renders, what `weedr share issue` grants, what `weedr service
@@ -1178,18 +1186,16 @@ def claim_route_hosts(
     be a second answer, and a grant could name a hostname the tunnel does not
     serve.
 
-    The table is REPLACED rather than merged, because `destinations` is keyed to
-    the manifest's routes: a base host the manifest dropped stops being claimed
-    and stops being carried, so the record, the expose verbs and the drift item
-    compute over one host set rather than an accumulating one (tickets
-    293/294).
+    What the record holds beside them stays: another preview may serve it, and the
+    version that is running uses it until the new one is installed. The ref that no
+    longer declares a host gives it back then (`_withdraw`).
 
     `weedr expose set` calls this too, so a destination change and any host
     recalculation stay in one act.
     """
     if holders is None:
         holders = publications.host_holders(_others(record.service), config)
-    record.route_hosts = {
+    record.route_hosts |= {
         label: publications.claim_host(
             label,
             track.host_prefix,
@@ -1198,6 +1204,7 @@ def claim_route_hosts(
         )
         for label in destinations
     }
+    record.route_destinations |= destinations
 
 
 def _project_from(source: Source) -> str:
@@ -1328,7 +1335,7 @@ def _converged(
     held = record.deployment(resolved.escaped_ref)
     if held is None or held.unseeded:
         return False
-    if hosts is not None and dict(record.route_hosts) != hosts:
+    if hosts is not None and record.hosts_of(resolved.escaped_ref or "") != hosts:
         return False
     declared = dict.fromkeys(manifest.state, "state")
     declared.update(dict.fromkeys(manifest.bulk, "bulk"))
@@ -1577,7 +1584,8 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
 
     What was copied is read from the root-owned list beside the registry entry, so a
     file the service wrote itself stays. A home without a list was last deployed by a
-    guarden that kept none: there, only the unit source and the manifests count.
+    guarden that kept none: there, only the unit source and the manifests count. An
+    ignore file a build wrote goes too: it repeats the patterns of an earlier tree.
     """
     home = paths.service_home(name)
     held = registry.load_source(name)
@@ -1588,6 +1596,7 @@ def _drop_stale_source(name: str, app: str, copied: set[Path]) -> None:
         if servicetree.is_directory(quadlet):
             places |= {quadlet / relative for relative in servicetree.files(quadlet)}
         held = {place.relative_to(home) for place in places}
+    held |= {Path(ignore) for ignore in BUILD_IGNORE_NAMES if _wrote_ignore(home / ignore)}
     registry.save_source(name, held | copied)
     for relative in sorted(held - copied):
         servicetree.remove_file(home / relative, home)
@@ -1781,6 +1790,15 @@ def write_build_exclusions(home: Path, owner: tuple[int, int]) -> None:
     for name in BUILD_IGNORE_NAMES:
         body = "\n".join([*source_lines, *guarden_lines]) + "\n"
         servicetree.write(home / name, body, IGNORE_MODE, owner)
+
+
+def _wrote_ignore(path: Path) -> bool:
+    """Whether a build wrote this ignore file (`write_build_exclusions`)."""
+    try:
+        content = servicetree.read(path)
+    except servicetree.Refused:
+        return False
+    return content is not None and BUILD_MARKER.encode() in content
 
 
 def _source_ignore_lines(body: str) -> list[str]:
@@ -2309,7 +2327,7 @@ def _pin_pods(record, escaped_ref: str | None, pin: str | None) -> None:
         entry = units.entry_stem(pod, escaped_ref)
         target = paths.admin_pod_dropin_dir(record.uid, entry) / paths.KEEPID_DROPIN
         if pin is None:
-            target.unlink(missing_ok=True)
+            units.remove_admin_dropin(target)
         else:
             units.write_admin_dropin(target, render.pin_dropin(name, pin))
 

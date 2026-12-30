@@ -211,6 +211,37 @@ class ServiceTreeTest(TempHost):
                 self.assertEqual(lines[2:], [service.BUILD_MARKER, *service.BUILD_EXCLUSIONS])
         self.assertTrue([one for one in service.BUILD_EXCLUSIONS if ".local/share" in one])
 
+    def test_a_deploy_takes_the_ignore_file_a_build_wrote(self) -> None:
+        def deploy(**files: str) -> None:
+            tree = self.root / "tree"
+            for name in service.BUILD_IGNORE_NAMES:
+                (tree / name).unlink(missing_ok=True)
+            for name, content in {"Containerfile": "FROM scratch\n", **files}.items():
+                self.put(tree / name, content)
+            copied = servicetree.files(tree)
+            service._drop_stale_source(SHOP, "", copied)
+            service._copy_source(tree, SHOP, ME)
+            registry.save_source(SHOP, copied)
+
+        def build() -> set[str]:
+            service.write_build_exclusions(self.home, ME)
+            return {line for name in service.BUILD_IGNORE_NAMES
+                    for line in (self.home / name).read_text().splitlines()}
+
+        always = {service.BUILD_MARKER, *service.BUILD_EXCLUSIONS}
+        for shipped in service.BUILD_IGNORE_NAMES:
+            with self.subTest(shipped=shipped):
+                deploy(**{shipped: "old.txt\n"})
+                self.assertEqual(build(), {"old.txt", *always})
+                deploy(**{shipped: "new.txt\n"})
+                self.assertEqual(build(), {"new.txt", *always})
+                deploy()
+                self.assertEqual(build(), always)
+        deploy()
+        self.put(self.home / ".containerignore", "the service's own\n")
+        deploy()
+        self.assertEqual((self.home / ".containerignore").read_text(), "the service's own\n")
+
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
         taken.mkdir()
@@ -461,6 +492,29 @@ class SshWithdrawalTest(TempHost):
         self.declare(SHOP)
         with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
             ssh.disable(name=SHOP, scope="exec")
+
+    def test_disable_without_a_scope_takes_the_one_exposure_there_is(self) -> None:
+        entry = "container: web, user: alice, scope: "
+        disable = weedr.build_parser().parse_args(["ssh", "disable", "--name", SHOP])
+        for scope in ("exec", "tui"):
+            with self.subTest(scope=scope), contextlib.redirect_stdout(io.StringIO()):
+                self.expose(SHOP, entry + scope)
+                self.assertEqual(weedr._ssh_disable(disable), 0)
+                self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec")
+        self.declare(SHOP, entry + "exec", entry + "tui")
+        self.assertEqual(ssh.disable(name=SHOP), "disabled")
+        self.assertEqual(self.access(), set())
+        self.expose(SHOP, entry + "exec", entry + "tui")
+        with self.refused(errors.REJECTED_INPUT, "--scope", "exec or tui"):
+            ssh.disable(name=SHOP)
+        self.assertEqual(len(self.access()), 2)
+        ssh.disable(name=SHOP, scope="tui")
+        self.assertEqual(self.access(), {(SHOP, "web", "exec")})
+        ssh.disable(name=SHOP)
+        self.declare(SHOP)
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "no ssh exposure"):
+            ssh.disable(name=SHOP)
 
     def test_a_withdrawal_that_was_cut_off_is_finished_by_the_next(self) -> None:
         self.expose(SHOP, "container: web, user: alice, scope: exec")
