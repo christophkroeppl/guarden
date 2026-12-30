@@ -161,7 +161,7 @@ def _service_object(record, invariants: list[str]) -> dict:
 def _volume_object(record, volume, escaped_ref: str | None = None) -> dict:
     moved = _removed_path(record.service, volume.name)
     config_name = volume.config
-    if config_name is None and escaped_ref:
+    if config_name is None and escaped_ref and volume.kind == paths.STATE:
         config_name = paths.snapper_config(record.service, volume.name, escaped_ref)
     counts = snapper.read(config_name) if config_name else None
     return {
@@ -241,6 +241,8 @@ def _service_text(entry: dict, generated: dict[str, str]) -> str:
             if limits:
                 line += f"  NUMBER_LIMIT {limits.get('NUMBER_LIMIT', '-')}"
                 line += f", NUMBER_LIMIT_IMPORTANT {limits.get('NUMBER_LIMIT_IMPORTANT', '-')}"
+        elif volume["config"]:
+            line += "  could not be read, so its snapshots are unknown"
         if volume["removed"]:
             line += f"  moved to {volume['removed']}"
         lines.append(line)
