@@ -312,12 +312,7 @@ def _fetch_artefact(name: str, fetched: Path, version: str, pin: dict[str, str])
     **The transient half of that is retried, bounded and narrow.** A resolver
     that fails one lookup and answers the next is the ordinary weather of
     networks, and a host converging a whole phase should not lose it to a single
-    blip. Measured, 2026-10-12: a single `curl: (6) Could not resolve host:
-    github.com` failed one suite of a full gate where every other fetch through
-    this function resolved -- one guest's moment, not a record's defect.
-    `tests/t20-podlet.sh` drives both sides of this: its `file://` miss asserts
-    the first-ask failure, and its `.invalid` block asserts the three asks and
-    the line's `, after 3 attempts`. A network that is genuinely down still
+    blip. A network that is genuinely down still
     fails, after the attempts, with the same single line it always had; the line
     grows `, after N attempts` only when there was more than one, so a flaky
     mirror reads differently in the journal from a dead one.
@@ -718,11 +713,10 @@ class IndexUnavailable(Exception):
     A dedicated type and not a bare `GuardenError`, because `soil`'s apply loop
     must catch exactly this and nothing broader: the firewall phase's apply-time
     verification raises a `GuardenError` from an item that is not correctable,
-    and that raise is the item's only channel to fail the run (t150's four
-    scenarios read its exit 1). A blanket `except GuardenError` around
-    `item.converge()` swallowed it into a green exit 0. Carries the same
-    message and code a `GuardenError` would, so the catcher's classification is
-    unchanged.
+    and that raise is the item's only channel to fail the run. A blanket
+    `except GuardenError` around `item.converge()` swallowed it into a green
+    exit 0. Carries the same message and code a `GuardenError` would, so the
+    catcher's classification is unchanged.
     """
 
     def __init__(self, message: str, code: int) -> None:
@@ -743,8 +737,7 @@ def _ensure_index(row: dict | None) -> None:
 
     It ran as the phase's own step until 2026-10-12, before the phase's items
     were even evaluated: every apply with one unmet item paid a full refresh,
-    and four of the five applies `tests/t20-packages.sh` drives were paying it
-    to change nothing about any package. The once-guard is a process-global
+    most of them to change nothing about any package. The once-guard is a process-global
     because a run is a process and a process converges one family; `soil`'s
     apply loop catches both failures from the `converge` that triggered this
     with the same classification the step's old caller used.

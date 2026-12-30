@@ -19,7 +19,7 @@ directory sits beside `dynamic/` rather than under `/etc/guarden/edge` for one
 measured reason: the bind source has to be traversable by the edge's own uid,
 and `/etc/guarden/edge` is `0750 root:guarden` (the auth-provider marker's own
 directory rule) — a path that uid cannot enter is a container that fails to
-start, which is exactly how this was found (t50-slice: `systemctl start` exit 1).
+start.
 The `edge` group is what the edge's own user holds (`GroupAdd=keep-groups`), so the
 file is readable by the container and by nobody else.
 
