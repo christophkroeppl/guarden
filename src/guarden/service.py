@@ -669,9 +669,14 @@ def _create(
 
     outcome.warnings += edges.install(record, manifest, config, resolved.escaped_ref or "")
     credentials_mod.materialise(resolved.name)
-    _save_urls(record, manifest, resolved.escaped_ref or "")
+    _save_urls(record)
 
     def install() -> list[str]:
+        notes = render_and_install() if source.kind != "module" else []
+        _withdraw(resolved, manifest, config, ingest)
+        return notes
+
+    def render_and_install() -> list[str]:
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
@@ -683,7 +688,7 @@ def _create(
                 staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest
             )
 
-    return outcome, install if source.kind != "module" else None
+    return outcome, install
 
 
 def _holds_volumes(resolved: names.Resolved, manifest: manifest_mod.Manifest) -> bool:
@@ -700,15 +705,27 @@ def _begin(record, escaped_ref: str | None, ingest: str | None) -> None:
     held.source_hash, held.ingest = None, ingest
 
 
-def _save_urls(record, manifest: manifest_mod.Manifest, ref: str) -> None:
+def _save_urls(record) -> None:
     """Save the record, then make its URL credentials what it claims (`edges.install`)."""
-    owner = (0, users.group_id(GUARDEN_GROUP))
     with conf.lock("registry"):
-        registry.save(record, owner)
+        registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
     edges.compose_urls(record)
-    if edges.release_urls(record, ref, edges.wanted_urls(record.service, manifest)):
-        with conf.lock("registry"):
-            registry.save(record, owner)
+
+
+def _withdraw(resolved: names.Resolved, manifest: manifest_mod.Manifest, config,
+              ingest: str | None) -> None:
+    """Take the access the installed version no longer declares; an ingest that failed
+    before this leaves it all. One that another ingest of the ref has overtaken leaves
+    it to that one."""
+    ref = resolved.escaped_ref
+    with conf.lock(f"record-{resolved.name}"):
+        record = registry.load(resolved.name)
+        held = record.deployment(ref) if record is not None else None
+        if held is None or held.ingest != ingest:
+            return
+        if edges.release(record, ref or "", manifest, config):
+            with conf.lock("registry"):
+                registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
 
 
 def require_template(template_name: str | None) -> Path:
@@ -3399,7 +3416,9 @@ def _drop_identity(record, printed: list[str]) -> None:
     """What a service has beside its volumes and its record. It can be run again after a
     run that was cut off: the uid's own files go while the uid is still the service's."""
     name = record.service
-    edges.release_urls(record, "")
+    if edges.release(record, ""):
+        with conf.lock("registry"):
+            registry.save(record, (0, users.group_id(GUARDEN_GROUP)))
     if name in users.passwd_entries():
         _drop_admin_units(record.uid, printed)
         users.destroy(name, record.uid)
