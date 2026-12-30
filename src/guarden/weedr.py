@@ -1071,6 +1071,13 @@ def _create_guided_root(args) -> int:
         )
         for env in envs
     ]
+    forking = [entry.name for entry in resolved if entry.track.fork_from]
+    if forking and _caller_is_narrowed():
+        raise errors.GuardenError(
+            f"the {sudoers.GUARDEN_USER} account may not create {', '.join(forking)} from a tree: "
+            f"its track forks another service's data, and a fork is root's; run this as root",
+            errors.REJECTED_INPUT,
+        )
     service.refuse_existing([entry.name for entry in resolved])
     now = _now()
     stage = creator.stage_tree(tree)

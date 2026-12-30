@@ -370,6 +370,14 @@ def guided(c):
                          timeout=30)[0] == 0,
             ev(manifest, owner[1], user[1], owner[2], user[2]))
     rc, out, err = c.vm.run(
+        ["sudo", "-n", "-u", "guarden", "sudo", "-n", "/usr/lib/guarden/bin/weedr", "service",
+         "create", "guidedfork", "--env", "staging", "--guided", "--start", "--tree", tree],
+        input="", timeout=120)
+    c.check("guarden may not create a service whose track forks another one's data",
+            rc == 2 and "a fork is root's" in err
+            and c.vm.run(["id", "guidedfork-staging"], timeout=30)[0] != 0,
+            f"rc={rc} {ev(out, err)}")
+    rc, out, err = c.vm.run(
         ["weedr", "service", "create", "t2", "--env", "staging", "--template", "../x"],
         timeout=120)
     c.check("--template ../x refused rc=2, no user or registry created",
