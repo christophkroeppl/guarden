@@ -187,6 +187,26 @@ def refusals(c):
             f"rc={rc} {ev(out, err)}")
 
 
+def ssh_disabled(c, ssh_argv):
+    rule = c.vm.run(["grep", "-rl", "^shop-exec ", "/etc/sudoers.d"], timeout=30)[1].strip()
+    c.must(rule, "no sudoers rule for shop-exec")
+    helper, keys = cat(c, rule).split()[-1], "/etc/ssh/authorized_keys.d/shop-exec"
+    config = "/etc/ssh/sshd_config.d/50-guarden-ssh.conf"
+    exposed = (f"test -f {helper} && test -f {rule} && test -s {keys} && "
+               f"grep -q 'Match User shop-exec' {config}")
+    c.must(c.vm.run(exposed, timeout=30)[0] == 0, f"not exposed as assumed: {helper} {rule}")
+    R(c, ["weedr", "ssh", "disable", "--name", "shop-staging", "--scope", "exec"],
+      "ssh disable", timeout=120)
+    rc, out, err = c.vm.run(
+        f"test ! -e {helper} && test ! -e {rule} && ! grep -q . {keys} && "
+        f"! grep -q shop-exec {config}", timeout=30)
+    c.check("ssh disable takes the helper, the sudoers rule, the keys and the Match block",
+            rc == 0, ev(c.vm.run(f"ls -l {helper} {rule} {keys}; cat {config}", timeout=30)[1]))
+    rc, out, err = c.vm.run([*ssh_argv, "id", "-u"], timeout=60)
+    c.check("the key logs in no longer", rc == 255 and "Permission denied" in err,
+            f"rc={rc} {ev(out, err)}")
+
+
 def abuse(c):
     rc_tt, out_tt, err_tt = ssh_hose(c, opts=("-tt",))
     rc_sftp, out_sftp, err_sftp = ssh_hose(c, "sftp", opts=("-s",))
@@ -352,6 +372,7 @@ def abuse(c):
         timeout=120)
     c.check("ssh exec key asking -L refused (administratively prohibited)",
             "administratively prohibited" in out_l + err_l, ev(out_l, err_l))
+    ssh_disabled(c, ssh_argv)
     bad_user = make_tree("shop-staging", "v3")
     bad_user["Containerfile"] = bad_user["Containerfile"].replace("USER 10001",
                                                                    "USER nosuchuser")

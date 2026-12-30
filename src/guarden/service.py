@@ -257,14 +257,9 @@ def _app_name(source: Source, resolved, tree: Path, domain: str = "") -> str:
     app root, and the new name must carry the same app: a name that did not
     would be a service whose own later `ingest` resolves an app it does not
     hold.
-
-    **A `one-service` repository ships every app in one service**, so the
-    service name carries no app segment and the app is the tree root.
     """
     shipped = apps_mod.discover(tree, domain=domain)
     if len(shipped) == 1 and not shipped[0].name:
-        return apps_mod.ROOT_APP
-    if len(shipped) > 1 and shipped[0].grouping == manifest_mod.GROUPING_ONE_SERVICE:
         return apps_mod.ROOT_APP
     if source.kind == "service":
         origin = registry.load(str(source.service))
@@ -447,23 +442,9 @@ def _create(
     shipped = apps_mod.discover(tree, resolved.track.name, config.domain)
     if not app or len(shipped) <= 1:
         apps_mod.order(shipped, domain=config.domain)
-    one_service = len(shipped) > 1 and shipped[0].grouping == manifest_mod.GROUPING_ONE_SERVICE
     manifest_path = _manifest_in(directory, resolved.track.name)
-    if one_service:
-        documents = [
-            manifest_mod.read(
-                _manifest_in(app.root, resolved.track.name), domain=config.domain
-            )
-            for app in shipped
-        ]
-        manifest = manifest_mod.combine(documents, tree)
-    else:
-        manifest = manifest_mod.accept(manifest_path, held=held, domain=config.domain)
-    apps_mod.check(
-        manifest,
-        shipped,
-        manifest_path if not one_service else manifest.source,
-    )
+    manifest = manifest_mod.accept(manifest_path, held=held, domain=config.domain)
+    apps_mod.check(manifest, shipped, manifest_path)
     _check_config_sources(directory, manifest, tree)
     project = manifest.project or _project_from(source)
     refuse_foreign_project(
@@ -476,8 +457,7 @@ def _create(
     outcome = Outcome(resolved=resolved, app=app)
 
     edges.check(resolved.name, manifest, resolved.track.name, config, project)
-    _check_url_names(manifest, [one.root for one in shipped] if one_service else [directory],
-                     documents if one_service else [manifest], resolved.track.name)
+    _check_url_names(manifest, directory, resolved.track.name)
     if existing is not None:
         edges.check_claims(existing, manifest, config, resolved.escaped_ref or "")
     destinations = _destinations(existing, resolved.track, manifest, config, resolved.name)
@@ -517,10 +497,6 @@ def _create(
                 resolved.track.name,
                 [entry.source for entry in manifest.config_files],
             ) as staged:
-                if one_service:
-                    _flatten_one_service(
-                        staged, tree, shipped, resolved.track.name, domain=config.domain
-                    )
                 out = units.render_units(staged, resolved.name, resolved.escaped_ref, existing)
                 units._refuse_collisions(
                     resolved.name,
@@ -683,10 +659,6 @@ def _create(
         with _render_source(
             directory, resolved.track.name, [entry.source for entry in manifest.config_files]
         ) as staged:
-            if one_service:
-                _flatten_one_service(
-                    staged, tree, shipped, resolved.track.name, domain=config.domain
-                )
             return units.install(
                 staged, resolved.name, resolved.escaped_ref, source_hash or None, ingest
             )
@@ -746,7 +718,7 @@ def require_template(template_name: str | None) -> Path:
     that does not match `names.NAME_RE` — `^[a-z0-9][a-z0-9._-]*$`, the whole
     of "a template name" — is not a template name at all and is §1.2's row
     "a name that breaks a rule"; it is `2` whatever the host holds, the same
-    answer the same-shaped `add --from /tmp` gives (pinned by t250). An answer
+    answer the same-shaped `add --from /tmp` gives. An answer
     that names nothing where the installed set offered a choice is input too,
     so it is `2` as well.
 
@@ -1202,27 +1174,23 @@ def _project_from(source: Source) -> str:
     return record.project
 
 
-def _check_url_names(manifest: manifest_mod.Manifest, roots: list[Path],
-                     documents: list[manifest_mod.Manifest], environment: str) -> None:
+def _check_url_names(manifest: manifest_mod.Manifest, root: Path, environment: str) -> None:
     """The render's refusal of a taken `url:` name, made before anything is created."""
     if not any(edge.url for edge in manifest.needs):
         return
     schema: set[str] = set()
-    variables: dict[str, set[str]] = {}
-    for root, document in zip(roots, documents, strict=True):
-        with _render_source(
-            root, environment, [entry.source for entry in document.config_files]
-        ) as staged:
-            inputs = [staged / ".guarden", staged / "compose.yaml"]
-            inputs += [staged / document.schema] if document.schema else []
-            for source in inputs:
-                within = [parent for parent in source.parents if staged in parent.parents]
-                _refuse_links([*within, source])
-                _refuse_links(source.rglob("*"))
-            if document.schema:
-                schema |= {key.name for key in secretschema.read(staged / document.schema).keys}
-            for container, declared in render.declared_environment(staged).items():
-                variables.setdefault(container, set()).update(declared)
+    with _render_source(
+        root, environment, [entry.source for entry in manifest.config_files]
+    ) as staged:
+        inputs = [staged / ".guarden", staged / "compose.yaml"]
+        inputs += [staged / manifest.schema] if manifest.schema else []
+        for source in inputs:
+            within = [parent for parent in source.parents if staged in parent.parents]
+            _refuse_links([*within, source])
+            _refuse_links(source.rglob("*"))
+        if manifest.schema:
+            schema = {key.name for key in secretschema.read(staged / manifest.schema).keys}
+        variables = render.declared_environment(staged)
     edges.check_urls(manifest, schema, variables)
 
 
@@ -1935,61 +1903,6 @@ def _resolve_home_manifests(home: Path, domain: str) -> None:
             )
 
 
-def _flatten_one_service(
-    staged: Path,
-    tree: Path,
-    shipped: list[apps_mod.App],
-    environment: str | None = None,
-    domain: str = "",
-) -> None:
-    """Flatten all apps' containers into the root quadlet dir and write the combined manifest.
-
-    A `one-service` tree ships each app's containers in its own `.guarden/quadlet/`
-    and its own manifest in its own `.guarden/service.yml`. The renderer reads
-    one manifest and one quadlet directory, so this function copies every
-    `.container` and `.pod` file from every app into the root's `.guarden/quadlet/`
-    and writes a combined manifest at the root's `.guarden/service.yml`.
-    """
-    quadlet = staged / ".guarden" / "quadlet"
-    quadlet.mkdir(parents=True, exist_ok=True)
-    seen: dict[str, Path] = {}
-    for app in shipped:
-        app_quadlet = tree / app.root.relative_to(tree) / ".guarden" / "quadlet"
-        if not app_quadlet.is_dir():
-            continue
-        for src in sorted(app_quadlet.glob("*.container")):
-            dst = quadlet / src.name
-            if dst.name in seen and seen[dst.name] != src:
-                raise errors.GuardenError(
-                    f"the apps {apps_mod._app_or_root(app.name)} and "
-                    f"{apps_mod._app_or_root(seen[dst.name].parent.parent.name)} "
-                    f"both ship a container called {src.name!r}, and a container name "
-                    f"must be unique within a service",
-                    errors.REJECTED_INPUT,
-                )
-            seen[dst.name] = app.root
-            shutil.copy2(src, dst, follow_symlinks=False)
-        for src in sorted(app_quadlet.glob("*.pod")):
-            dst = quadlet / src.name
-            if dst.name in seen and seen[dst.name] != src:
-                raise errors.GuardenError(
-                    f"the apps {apps_mod._app_or_root(app.name)} and "
-                    f"{apps_mod._app_or_root(seen[dst.name].parent.parent.name)} "
-                    f"both ship a pod unit called {src.name!r}",
-                    errors.REJECTED_INPUT,
-                )
-            seen[dst.name] = app.root
-            shutil.copy2(src, dst, follow_symlinks=False)
-    documents = [
-        manifest_mod.read(_manifest_in(app.root, environment), domain=domain)
-        for app in shipped
-    ]
-    combined = manifest_mod.combine(documents, staged)
-    manifest_path = staged / manifest_mod.MANIFEST_REL
-    manifest_path.parent.mkdir(parents=True, exist_ok=True)
-    manifest_path.write_text(manifest_mod._dump(combined), encoding="utf-8")
-
-
 def _refuse_links(paths_read: Iterable[Path]) -> None:
     """Refuse a render input that is not a file or a directory of the source's own.
 
@@ -2666,7 +2579,7 @@ def _row_field(name: str, reference: str, row: list[str], index: int, field: str
     database and the field, exit `2` (spec 1.2). The difference is only that
     the missing one was an `IndexError` out of the probe — a traceback where
     the spec promises one line — while the other was already refused
-    (measured, t352: `app:x:1000` came back as `IndexError: list index out of
+    (measured: `app:x:1000` came back as `IndexError: list index out of
     range` from `entry[3]`).
     """
     if len(row) > index:
@@ -2708,7 +2621,7 @@ def _is_number(value: str) -> bool:
     it lets a field through the guard and kills it in the conversion, which is
     what an image-controlled field did: a passwd uid of `²` walked out of
     `weedr service start` as a traceback instead of the refusal it is
-    (measured, t352).
+    (measured).
     """
     return value.isdecimal()
 
@@ -2742,7 +2655,7 @@ def _named(document: str, name: str) -> list[str] | None:
     `app:x:1000` names a user and a uid and stops: the gid the container
     would run with is a field of that row which the row does not carry, and
     the caller read it out of the row unguarded — so the short row came back
-    as an `IndexError` out of `weedr service start` (measured, t352), a
+    as an `IndexError` out of `weedr service start` (measured), a
     traceback where spec 1.2 promises one line.
 
     A missing field is the same class of the image's own declaration as a
@@ -2949,8 +2862,7 @@ def _podman(name: str, record, *argv: str):
 
     **`runuser` SETS `HOME`, `USER`, `LOGNAME`, `SHELL` and `PATH` for a
     non-root target and inherits everything ELSE verbatim.** The measurement
-    that produced the refuted claim was `setpriv`, which this repository's own
-    `tests/t350-keepid.sh` uses and which genuinely keeps the caller's
+    that produced the refuted claim was `setpriv`, which genuinely keeps the caller's
     environment — the comment named both tools and only the second behaved
     that way.
 

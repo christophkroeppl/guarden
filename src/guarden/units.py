@@ -263,9 +263,8 @@ def repair_unit_dirs(
     every create that is not converged.
 
     **The FILES are not repaired, and that is deliberate.** A unit file's mode
-    is ticket 320's question — two writers disagree about it and suites pin
-    the answer it has not yet been given. A repair that re-moded the files
-    would settle that question by side effect, and this is not that ticket.
+    is ticket 320's question — two writers disagree about it. A repair that
+    re-moded the files would settle that question by side effect, and this is not that ticket.
 
     **A path that climbs out of the tree is passed over, and a planted link is
     refused** (`servicetree`).

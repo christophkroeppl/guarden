@@ -77,10 +77,7 @@ BLOCK_KEYS = {
 
 POD_KEYS = {"name"}
 
-GROUPING_ONE_SERVICE_PER_APP = "one-service-per-app"
-GROUPING_ONE_SERVICE = "one-service"
-GROUPING_VALUES = (GROUPING_ONE_SERVICE_PER_APP, GROUPING_ONE_SERVICE)
-GROUPING_DEFAULT = GROUPING_ONE_SERVICE_PER_APP
+GROUPING = "one-service-per-app"
 
 SCRUB_TABLE_KEYS = {"name"}
 SCRUB_KEYS = {"table", "column", "prefix", "equals"}
@@ -421,7 +418,6 @@ class Manifest:
     source: Path
     project: str | None
     units: str | None
-    grouping: str = GROUPING_DEFAULT
     pod_name: str | None = None
     state: list[str] = field(default_factory=list)
     bulk: list[str] = field(default_factory=list)
@@ -614,6 +610,7 @@ def _document(document, path, domain):
             f"the keys are: {', '.join(sorted(TOP_LEVEL_KEYS))}"
         )
     _check_blocks(document, path)
+    _check_grouping(document.get("grouping"), path)
 
     state = _volumes(document.get("state", []), "state", path)
     bulk = _volumes(document.get("bulk", []), "bulk", path)
@@ -632,7 +629,6 @@ def _document(document, path, domain):
         source=path,
         project=_project(document.get("project"), path),
         units=_units(document.get("units"), path),
-        grouping=_grouping(document.get("grouping"), path),
         pod_name=_pod(document.get("pod"), path),
         state=state,
         bulk=bulk,
@@ -936,30 +932,13 @@ def _units(value: Any, path: Path) -> str | None:
     return value
 
 
-def _grouping(value: Any, path: Path) -> str:
-    """How this app's containers become services.
-
-    `one-service-per-app` is the default: each app deploys as its own service,
-    user, home and pod. `one-service` puts every app of the repository into one
-    service and one pod, and it is accepted here — the cross-app check (same
-    grouping for every app, one pod name for a one-service repo) lives in
-    `apps.order`, which is the one place that holds every manifest at once.
-    """
-    if value is None:
-        return GROUPING_DEFAULT
-    if value == GROUPING_ONE_SERVICE:
+def _check_grouping(value: Any, path: Path) -> None:
+    """The key says what every repository gets, so nothing reads it after this."""
+    if value is not None and value != GROUPING:
         raise errors.GuardenError(
-            f"the manifest {path}: grouping {value!r} is not implemented; the "
-            f"only value built is {GROUPING_ONE_SERVICE_PER_APP!r} "
-            f"(one-service-per-app), and accepting {value!r} and then rendering "
-            f"the default would be a key that silently does nothing"
+            f"the manifest {path}: grouping {value!r} is not implemented; the only value is "
+            f"{GROUPING!r}, which makes each app a service of its own"
         )
-    if not isinstance(value, str) or value not in GROUPING_VALUES:
-        raise errors.GuardenError(
-            f"the manifest {path}: grouping {value!r} is not one of "
-            f"{', '.join(GROUPING_VALUES)}"
-        )
-    return value
 
 
 def _pod(value: Any, path: Path) -> str | None:
@@ -1503,12 +1482,7 @@ def _warn_retired_cloudflare(path: Path) -> None:
 
 
 def _check_route_set(routes: list[Route], path: Path) -> None:
-    """Hosts are unique and no container mixes HTTP and TCP.
-
-    Run from the manifest reader and again from `combine`, because a
-    one-service deploy concatenates several apps' routes and each app's file
-    can be valid on its own while the merged set is not.
-    """
+    """Hosts are unique and no container mixes HTTP and TCP."""
     tcp_hosts = [route.host for route in routes if route.protocol == "tcp"]
     duplicated = sorted({host for host in tcp_hosts if tcp_hosts.count(host) > 1})
     if duplicated:
@@ -1872,141 +1846,3 @@ def _port(value: Any, where: str, path: Path) -> int:
             f"{PORT_MIN}-{PORT_MAX}"
         )
     return value
-
-
-def combine(documents: list[Manifest], root: Path) -> Manifest:
-    """Merge several app manifests into one, for a `one-service` render.
-
-    Every list-typed block is concatenated in manifest order. `project` and
-    `units` come from the first manifest (they are the same for every app),
-    `grouping` is set to `one-service`, and `pod_name` must already have been
-    checked for agreement by the caller.
-    """
-    if not documents:
-        raise errors.GuardenError("combine needs at least one manifest")
-    first = documents[0]
-    schema_path = None
-    for doc in documents:
-        if doc.schema:
-            schema_path = doc.schema
-    routes = [entry for doc in documents for entry in doc.routes]
-    _check_route_set(routes, root / MANIFEST_REL)
-    builds = [entry for doc in documents for entry in doc.build]
-    containers = [entry.container for entry in builds]
-    images = [entry.image for entry in builds]
-    for values, what in ((containers, "container"), (images, "image")):
-        repeated = sorted({value for value in values if values.count(value) > 1})
-        if repeated:
-            raise errors.GuardenError(
-                f"the combined manifest {root / MANIFEST_REL} declares the build {what} "
-                f"{repeated[0]!r} twice"
-            )
-    return Manifest(
-        source=root / MANIFEST_REL,
-        project=first.project,
-        units=first.units,
-        grouping=GROUPING_ONE_SERVICE,
-        pod_name=first.pod_name,
-        state=sorted({v for doc in documents for v in doc.state}),
-        bulk=sorted({v for doc in documents for v in doc.bulk}),
-        provides=sorted({v for doc in documents for v in doc.provides}),
-        needs=[edge for doc in documents for edge in doc.needs],
-        ports=[entry for doc in documents for entry in doc.ports],
-        routes=[entry for doc in documents for entry in doc.routes],
-        build=[entry for doc in documents for entry in doc.build],
-        siblings=[entry for doc in documents for entry in doc.siblings],
-        widgets=[entry for doc in documents for entry in doc.widgets],
-        ssh=[entry for doc in documents for entry in doc.ssh],
-        firewall=[entry for doc in documents for entry in doc.firewall],
-        env=list(dict.fromkeys(name for doc in documents for name in doc.env)),
-        schema=schema_path,
-        scrub=Scrub(),
-    )
-
-
-def _dump(document: Manifest) -> str:
-    """Serialize a Manifest back to YAML text."""
-    yaml = _yaml()
-    out: dict[str, Any] = {}
-    if document.project:
-        out["project"] = document.project
-    if document.units:
-        out["units"] = document.units
-    out["grouping"] = document.grouping
-    if document.pod_name:
-        out["pod"] = {"name": document.pod_name}
-    if document.state:
-        out["state"] = document.state
-    if document.bulk:
-        out["bulk"] = document.bulk
-    if document.provides:
-        out["provides"] = document.provides
-    if document.needs:
-        out["needs"] = [
-            {
-                **({"service": edge.service} if edge.service else {"app": edge.app}),
-                "as": edge.prefix,
-                "port": edge.port,
-                "auth": edge.auth,
-                **({"databases": list(edge.databases)} if edge.databases else {}),
-                **({"url": list(edge.url)} if edge.url else {}),
-                **({"via": edge.via} if edge.via != VIA_PASTA else {}),
-                **({"hostname": edge.hostname} if edge.hostname else {}),
-            }
-            for edge in document.needs
-        ]
-    if document.ports:
-        out["ports"] = [
-            {"container": entry.container, "port": entry.port} for entry in document.ports
-        ]
-    if document.build:
-        out["build"] = [
-            {
-                "container": entry.container,
-                "dockerfile": entry.dockerfile,
-                "context": entry.context,
-                "image": entry.image,
-                **({"args": dict(entry.args)} if entry.args else {}),
-            }
-            for entry in document.build
-        ]
-    if document.routes:
-        out["routes"] = [
-            {
-                "container": entry.container,
-                "port": entry.port,
-                "host": entry.host,
-                "auth": entry.auth,
-                **({"protocol": entry.protocol} if entry.protocol != "http" else {}),
-            }
-            for entry in document.routes
-        ]
-    if document.siblings:
-        out["siblings"] = [
-            {"container": entry.container, "port": entry.port} for entry in document.siblings
-        ]
-    if document.widgets:
-        out["widgets"] = [
-            {"container": entry.container, "file": entry.file} for entry in document.widgets
-        ]
-    if document.ssh:
-        out["ssh"] = [
-            {
-                "container": entry.container,
-                "user": entry.user,
-                "key": entry.key,
-                "scope": entry.scope,
-                **({"container_user": entry.container_user} if entry.container_user else {}),
-            }
-            for entry in document.ssh
-        ]
-    if document.firewall:
-        out["firewall"] = [
-            {"name": entry.name, "chain": entry.chain, "rule": entry.rule}
-            for entry in document.firewall
-        ]
-    if document.env:
-        out["env"] = list(document.env)
-    if document.schema:
-        out["schema"] = document.schema
-    return yaml.safe_dump(out, default_flow_style=False, sort_keys=False)

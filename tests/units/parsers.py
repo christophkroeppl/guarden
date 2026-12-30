@@ -240,6 +240,13 @@ class ParsersTest(unittest.TestCase):
                     path = root / ".guarden" / f"service{suffix}.yml"
                     path.write_text(f"project: {project}\nunits: compose.yaml\n")
                 self.assertEqual(render.load_manifest(root, "preview").project, "preview")
+        with self.subTest(protects="grouping has one value, and no other is taken for it"):
+            for line in ("", "grouping:\n", "grouping: one-service-per-app\n"):
+                self.assertEqual(read_manifest(f"project: shop\n{line}").project, "shop")
+            for value in ("one-service", "two-services", "[one-service-per-app]", "true"):
+                refused_with(self, lambda v=value: read_manifest(f"grouping: {v}\n"),
+                             errors.REJECTED_INPUT, "is not implemented; the only value is "
+                             "'one-service-per-app'")
         with self.subTest(protects="volume names refused, both-lists refused"):
             volume_rows = [
                 ("state:\n  - ../escape\n", "matching"),
@@ -927,7 +934,7 @@ class ParsersTest(unittest.TestCase):
                         "    auth: database\n    url: [DATABASE_URL]\n")
                 doc = read_manifest(text)
                 caught = refused_with(
-                    self, lambda: service._check_url_names(doc, [root], [doc], "staging"),
+                    self, lambda: service._check_url_names(doc, root, "staging"),
                     errors.REJECTED_INPUT, "web.container", "symlink")
                 self.assertNotIn("root-only-canary", caught.message)
 

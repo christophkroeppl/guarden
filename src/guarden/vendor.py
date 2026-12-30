@@ -8,7 +8,7 @@ The document it renders is the one `share.reconcile` wrote to
 operator reads would be a second, quieter opinion.
 
 Three rules are load-bearing and none is observable without a real account, so
-they are stated here rather than only in a suite:
+they are stated here:
 
 - **Adds before removes.** Every live hostname's policy is upserted first, and
   only then are the policies of hostnames that no longer have a live issuance
@@ -23,7 +23,7 @@ they are stated here rather than only in a suite:
   are in `guarden.toml`'s `[share]` table, where an operator audits what a leaked
   one would reach.
 
-**This path is the ticket's operator acceptance step and nothing here fakes it.**
+**This path is the ticket's operator acceptance step.**
 The endpoints, the ids and the request shape are read from the vendor's own
 reference; whether `session_duration` is accepted on a create or only set in the
 dashboard is the one open question the reference does not settle, and it is

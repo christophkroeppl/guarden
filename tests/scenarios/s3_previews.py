@@ -146,7 +146,8 @@ def staging(c):
 
 def preview_x(c):
     ref = "feat/x-y"
-    rc, out, err, _ = next_sha(c, ref, routed(echo_tree("shop-preview", "vx", config=False)))
+    rc, out, err, _ = next_sha(c, ref, routed(echo_tree("shop-preview", "vx", config=False,
+                                                       worker=True)))
     c.check("preview x poke rc", rc == 0, ev(out, err))
     text = wait_inst(c, ref, ["version=vx", "marker=v1"])
     c.check("preview x serves vx on forked staging data (marker=v1)",
@@ -279,6 +280,11 @@ def preview_y(c):
         return ""
     xname = find_web("feat\\x2fx\\x2dy")
     c.check("preview x container discovered", rc == 0 and bool(xname), ev(out, err))
+    mirror = ("/var/lib/guarden/services/shop-preview/home/.config/containers/systemd/"
+              "worker-feat\\x2fx\\x2dy.container")
+    c.check("a container only preview x has outlives the deploy of y",
+            xname.replace("-web-", "-worker-") in out.split()
+            and c.vm.run(["test", "-f", mirror], timeout=30)[0] == 0, ev(out))
     rc, out, err = podman_as(c, "shop-preview", "exec", xname, "sh", "-c",
                              "printf only-x > /data/only-x")
     xdir, ydir = inst_dir(c, "feat\\x2fx\\x2dy"), inst_dir(c, "feature\\x2fy")
@@ -472,12 +478,22 @@ def drop(c):
     c.check("remove service with live instances refused naming them, instances intact",
             rc == 1 and "feature" in out + err and refs_now == ["b", "c", "feature/y"],
             f"rc={rc} refs={refs_now} {ev(out, err)}")
+    uid = c.vm.run(["id", "-u", "shop-preview"], timeout=30)[1].strip()
+    dropins = f"/etc/containers/systemd/users/{uid}/shop-b.pod.d"
+    admin_text = "[Unit]\nDescription=the admin's\n"
+    R(c, ["install", "-m", "0644", "/dev/stdin", f"{dropins}/90-admin.conf"],
+      "the admin's file for preview b", input=admin_text, timeout=30)
+    cat(c, f"{dropins}/50-guarden-keepid.conf")
     rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop b"), timeout=300)
     c.check("hose drop b (deleted branch) over ssh rc=0", rc == 0, f"rc={rc} {ev(out, err)}")
     refs = inst_refs(c)
     c.check("refs after drop b are exactly c,feature/y", refs == ["c", "feature/y"], str(refs))
     bdir = inst_dir(c, "b")
     c.check("dropped b instance dir gone", bdir == "", f"bdir={bdir!r}")
+    left = c.vm.run(["ls", dropins], timeout=30)[1].split()
+    c.check("the drop takes guarden's drop-in of b and leaves the admin's",
+            left == ["90-admin.conf"] and cat(c, f"{dropins}/90-admin.conf") == admin_text,
+            str(left))
     name_as_before_59(c)
     R(c, ["soil", "storage", "--apply"], "soil storage gives an old configuration its new name",
       timeout=600)

@@ -532,7 +532,7 @@ def _refuse_templated_ports(body: dict[str, Any], container: str, path: Path) ->
     reader is sent to the wrong line. The bare form is the same rule and was not
     covered: `127.0.0.1:$PORT:8069` reached the converter and died in it with
     "error parsing `$PORT` as an integer: invalid digit found in string"
-    (measured, t431). So the rule is one line and holds for the whole dollar: a
+    (measured). So the rule is one line and holds for the whole dollar: a
     port entry carries no `$`, neither `${NAME}` nor `$NAME` nor the `$$` escape
     that becomes a literal one, because every one of them lands in a field that
     has to be a number. Guarden answers instead, naming the construct, and it

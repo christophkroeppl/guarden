@@ -1,8 +1,8 @@
 """Running the external tools, in one place.
 
 Every call out of guarden goes through here, so the argv a program built is the
-argv that ran and there is exactly one place to look when a fake's call log says
-something unexpected.
+argv that ran and there is exactly one place to look when a call does something
+unexpected.
 
 The mutator runs these as root and the unprivileged programs run their own; a
 non-zero exit is the host not being in the state the request assumed, so it is
@@ -238,15 +238,13 @@ def _home_for(account: str) -> Path:
     `/var/lib/guarden/services`: it is one of the two program users `soil
     install` creates, and `useradd --system --no-create-home` gives it the
     passwd home `/home/guarden` — **which is never created** (measured on the
-    golden VM: `ls -ld /home/guarden` answers "No such file or directory",
-    and `tests/t20-install.sh:92` asserts the absence).
+    golden VM: `ls -ld /home/guarden` answers "No such file or directory").
 
     **So the passwd home is NOT used here, and the reason is measured rather
     than tidy.** A `HOME` naming a directory that is not there is a `HOME`
     that a program can create: Python's `os.makedirs(os.path.expanduser("~/x"))`
     under `HOME=/home/guarden` answers "makedirs ok" — it CREATES the
-    directory the install phase deliberately does not have, and the absence
-    `t20-install.sh` asserts stops being true. A `HOME` that exists is
+    directory the install phase deliberately does not have. A `HOME` that exists is
     therefore the honest answer, and the one that exists and belongs to the
     account is **`/var/lib/guarden/render`** (`0770 guarden:guarden`, spec
     2.1's table, created by the install phase) — the tree the mutator hands
@@ -348,7 +346,7 @@ def runuser_as(account: str, *argv: str) -> list[str]:
     **This builds the argv and nothing else.** The working directory belongs
     to the CALL — `tool.call(argv, cwd=...)` — because a rootless podman
     enters the working directory as the service's uid and is refused before it
-    does any work, and the suite's own `0700` root tree is not a directory any
+    does any work, and a `0700` root directory is not one any
     service uid can enter.
     """
     home = _home_for(account)
