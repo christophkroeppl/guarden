@@ -364,6 +364,21 @@ def ladder(c):
     R(c, "snapper -c foreign delete-config && btrfs subvolume delete /srv/foreign", "it is gone")
 
 
+def failed_fork(c):
+    registry = "/var/lib/guarden/registry"
+    for stopped in (True, False):
+        R(c, ["weedr", "service", "stop" if stopped else "start", STG], "staging before the fork",
+          timeout=300)
+        before = info(c, STG)
+        R(c, ["chattr", "+i", registry], "no record can be written")
+        rc, out, err = c.vm.run(["weedr", "service", "fork", STG], timeout=600)
+        R(c, ["chattr", "-i", registry], "records can be written")
+        after = info(c, STG)
+        c.check(f"a fork that fails leaves a {'stopped' if stopped else 'running'} service so",
+                rc == 1 and (running(c) == [] if stopped else after[0] and after != before),
+                f"rc={rc} {before} {after} {running(c)} {ev(out, err)}")
+
+
 def fork(c):
     rc, out, err = podman_as(c, PROD, "exec", f"{PROD}-web", "sh", "-c",
                              "printf 'shared\\n' > /data/shared.txt")
@@ -441,6 +456,7 @@ def fork(c):
             and cache_new == made.get((PROD, "app-cache"))
             and f"snapshots = {cache_new}" in reg(c, PROD),
             f"rc={rc} made={made} errors={errors_out} {ev(out, err)}")
+    failed_fork(c)
 
 
 def rollback(c):
