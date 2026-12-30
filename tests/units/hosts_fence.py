@@ -128,10 +128,12 @@ class HostsSyncTest(TempHost):
         self.wanted = self.put(paths.TUNNEL_HOSTS, f"{ALIAS} web.example\n")
         self.put(paths.RESOLV_CONF, "nameserver 127.0.0.53\n")
         self.resolves = True
+        self.probed: list[str] = []
         self.replace(weedr, "HOSTS_VERIFY_TIMEOUT", 0.0)
         self.replace(hostfence, "probe_name", self.probe)
 
-    def probe(self, _name, expected=None, **_options) -> None:
+    def probe(self, name, expected=None, **_options) -> None:
+        self.probed.append(name)
         if expected is not None and not self.resolves:
             raise hostfence.HostsError("wrong answer")
 
@@ -162,15 +164,62 @@ class HostsSyncTest(TempHost):
             ("a name of the host itself", lambda: self.wanted.write_text(f"{ALIAS} localhost\n"),
              "reserved"),
             ("the fence does not resolve", unanswered, "restored the previous"),
-            ("another resolver", lambda: paths.RESOLV_CONF.write_text("nameserver 9.9.9.9\n"),
-             "127.0.0.53"),
+            ("another resolver before it", lambda: paths.RESOLV_CONF.write_text(
+                "nameserver 9.9.9.9\nnameserver 127.0.0.53\n"), "9.9.9.9"),
         ):
             with self.subTest(protects=protects):
                 self.wanted.write_text(f"{ALIAS} web.example\n")
+                self.resolves = True
                 act()
                 with self.refused(errors.HOST_NOT_AS_ASSUMED, word):
                     weedr._sync_hosts()
                 self.assertEqual(self.hosts.read_bytes(), self.before)
+
+    def test_the_resolver_is_first_asked_for_a_name_the_file_already_has(self) -> None:
+        for lines, asked in (("127.0.0.1 localhost\n127.0.1.1 myhost\n", ["myhost"]),
+                             ("192.0.2.7 other.example\n127.0.0.1 localhost\n", ["localhost"]),
+                             ("192.0.2.7 other.example\n", ["other.example"]),
+                             ("# no name\n", [])):
+            with self.subTest(lines=lines), \
+                 mock.patch.object(weedr.socket, "gethostname", return_value="myhost"):
+                self.hosts.write_text(lines)
+                self.probed.clear()
+                weedr._sync_hosts()
+                self.assertEqual(self.probed, [*asked, "web.example"])
+
+    def test_a_missing_file_is_made_and_taken_back_and_a_second_entry_is_said(self) -> None:
+        self.hosts.unlink()
+        self.replace(conf.os, "fchown", lambda *_args: None)
+        self.resolves = False
+        with self.refused(errors.HOST_NOT_AS_ASSUMED, "restored the previous"):
+            weedr._sync_hosts()
+        self.assertFalse(self.hosts.exists())
+        self.resolves = True
+        weedr._sync_hosts()
+        self.assertEqual(stat.S_IMODE(self.hosts.stat().st_mode), 0o644)
+        self.hosts.write_text("192.0.2.7 web.example\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            weedr._sync_hosts()
+        self.assertRegex(said.getvalue(), "warning: operator entry .*'web.example'")
+        self.assertTrue(self.hosts.read_text().startswith("192.0.2.7 web.example\n"))
+
+    def test_the_file_is_read_and_written_under_one_lock(self) -> None:
+        held = []
+        real = weedr._read_hosts_file
+
+        def read(path):
+            held.append(self.locked("hosts"))
+            return real(path)
+
+        def write(*args):
+            held.append(self.locked("hosts"))
+            real_write(*args)
+
+        real_write = conf.write_file
+        with mock.patch.object(weedr, "_read_hosts_file", read), \
+             mock.patch.object(conf, "write_file", write):
+            weedr._sync_hosts()
+        self.assertEqual(held, [True, True])
 
     def test_a_restore_that_failed_is_not_called_a_restore(self) -> None:
         self.resolves = False

@@ -161,6 +161,7 @@ class SecurityPolicyTest(unittest.TestCase):
             return tool.Result((), errors.REJECTED_INPUT, "", "error: belongs elsewhere\n")
 
         with mock.patch.object(furrow.registry, "load", return_value=SimpleNamespace(app="")), \
+             mock.patch.object(furrow.os, "geteuid", return_value=1000), \
              mock.patch.object(furrow.tool, "call", call):
             refused_with(
                 self, lambda: furrow._sequence(
@@ -605,6 +606,29 @@ class SecurityPolicyTest(unittest.TestCase):
                 out.addfile(info, io.BytesIO(body))
             return stream.getvalue()
 
+        real_chmod = os.chmod
+
+        def full_at_the_member(path, *args, **kwargs):
+            if Path(path).name == "a":
+                raise OSError(28, "No space left")
+            real_chmod(path, *args, **kwargs)
+
+        def header(kind, size=4):
+            return SimpleNamespace(type=kind, size=size, name="x")
+
+        for protects, headers in (
+            ("a negative size", [header(tarfile.REGTYPE, -1)]),
+            ("a second global header", [header(tarfile.XGLTYPE)] * 2),
+            ("a fourth extended header in a row", [header(tarfile.XHDTYPE)] * 4),
+        ):
+            with self.subTest(protects=protects), mock.patch.multiple(
+                    hose._StrictTarInfo, extended_headers=0, global_headers=0,
+                    consecutive_extended=0):
+                for one in headers[:-1]:
+                    hose._StrictTarInfo._check_header(one)
+                refused_with(self, lambda last=headers[-1]: hose._StrictTarInfo._check_header(last),
+                             errors.REJECTED_INPUT)
+
         two = tar(("a", b"x" * 512, {}), ("b", b"y" * 512, {}), fmt=tarfile.USTAR_FORMAT)
         for protects, data, limits, word in (
             ("directories a name implies count", tar(("x/y/z/f", b"", {}), ("p/q/f", b"", {})),
@@ -628,7 +652,7 @@ class SecurityPolicyTest(unittest.TestCase):
                     errors.REJECTED_INPUT, word)
         with self.subTest(protects="a full disk is the host's fault, not the client's"), \
              tempfile.TemporaryDirectory() as held, \
-             mock.patch.object(os, "chmod", side_effect=OSError(28, "No space left")):
+             mock.patch.object(os, "chmod", full_at_the_member):
             refused_with(
                 self, lambda: hose.unpack(io.BytesIO(tar(("a", b"x", {}))), Path(held) / "tree"),
                 errors.HOST_NOT_AS_ASSUMED)

@@ -136,6 +136,11 @@ class NameTest(UrlHost):
         document = self.manifest(text(needs()))
         with self.refused(errors.REJECTED_INPUT, "'web'"):
             service._check_url_names(document, roots, [document, document], "staging")
+        for form in ("{DATABASE_URL: x}", "[DATABASE_URL=x]", "[DATABASE_URL]"):
+            root = self.put(self.root / str(len(form)) / "compose.yaml",
+                            f"services:\n  api:\n    image: x\n    environment: {form}\n").parent
+            with self.subTest(form=form), self.refused(errors.REJECTED_INPUT, "'api'"):
+                service._check_url_names(document, [root], [document], "staging")
 
     def test_a_link_in_the_unit_source_is_refused_and_not_quoted(self) -> None:
         canary = self.put(self.root / "target/web.container", "root-only-canary\n")
@@ -204,16 +209,23 @@ class ClaimTest(UrlHost):
 
     def test_a_check_would_deploy_what_an_ingest_would_change(self) -> None:
         self.ingest(SLOT, needs())
-        installed = "DB_HOST=pg-staging\nDB_PORT=20001\n"
+        tree = self.root / "tree"
+        self.put(tree / ".guarden/service.yml", text(needs()))
+        self.put(tree / ".guarden/quadlet/web.container", "[Container]\nImage=x\n")
+        self.put(service.units_dir(SLOT) / render.ENV_FILE, "DB_HOST=pg-staging\nDB_PORT=20001\n")
         minted = self.value(SLOT, "DB_PASSWORD")
+        slot = names.resolve(SLOT, list(self.settings.tracks), allow_default=False)
+        before = paths.registry(SLOT).read_text()
+        self.replace(service, "_converged", lambda *_args: True)
+        self.replace(service.units, "render_units", lambda *_args: self.root / "rendered")
 
         def check() -> int:
-            outcome = service.Outcome(
-                resolved=SimpleNamespace(name=SLOT),
-                converged=not self.moved(SLOT, needs(), installed=installed))
+            outcome = service.create(
+                slot, service.Source(kind="tree", tree=tree), self.settings, NOW, check=True)
             with contextlib.redirect_stdout(io.StringIO()) as said:
                 code = weedr._checked(outcome)
             self.assertEqual(said.getvalue(), f"{SLOT} would deploy\n" if code else "converged\n")
+            self.assertEqual(paths.registry(SLOT).read_text(), before)
             return code
 
         self.assertEqual(check(), 0)
@@ -436,6 +448,17 @@ class RecordLockTest(UrlHost):
              mock.patch.object(service, "refuse_legacy_volumes"), \
              mock.patch.object(service, "ensure_volumes", side_effect=make_volumes):
             weedr._start(SimpleNamespace(name=f"{PREVIEW}/{ref}" if ref else SLOT))
+
+    def test_a_missing_url_is_composed_before_the_gate_answers(self) -> None:
+        self.ingest(SLOT, needs())
+        self.put(service.units_dir(SLOT) / "web.container",
+                 "[Container]\nImage=x\nSecret=DB_PASSWORD,type=env\nSecret=DB_URL,type=env\n")
+        url = self.value(SLOT, "DB_URL")
+        paths.cred_blob(SLOT, "DB_URL").unlink()
+        gated = SimpleNamespace(name=SLOT, track=SimpleNamespace(gated=True))
+        verdict = weedr._start_verdict(gated, registry.load(SLOT), NOW)
+        self.assertNotEqual(verdict.state, gate.BLOCKED, verdict.reason)
+        self.assertEqual(self.value(SLOT, "DB_URL"), url)
 
     def test_a_start_makes_its_volumes_while_the_record_is_held(self) -> None:
         def make(*_args) -> None:

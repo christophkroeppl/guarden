@@ -6,23 +6,20 @@ Only commands are answered here; each test says what they answer.
 from __future__ import annotations
 
 import fcntl
+import importlib
 import os
+import pkgutil
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from guarden import (
-    config,
-    edgeconf,
-    errors,
-    firewall,
-    manifest,
-    paths,
-    registry,
-    tool,
-    users,
-)
+import guarden
+from guarden import config, errors, manifest, paths, registry, tool, users
+
+MODULES = [importlib.import_module(f"guarden.{found.name}")
+           for found in pkgutil.iter_modules(guarden.__path__)]
+SHIPPED = Path(__file__).resolve().parents[2]
 
 ME = (os.getuid(), os.getgid())
 ADMIN = 1777
@@ -49,12 +46,12 @@ class TempHost(unittest.TestCase):
         held = tempfile.TemporaryDirectory()
         self.addCleanup(held.cleanup)
         self.root = Path(held.name).resolve()
-        for module in (paths, edgeconf, firewall):
+        for module in MODULES:
             for name, value in list(vars(module).items()):
-                if isinstance(value, Path) and value.is_absolute() \
-                        and value.is_relative_to(paths.PREFIX) and name != "PREFIX":
-                    self.replace(module, name, self.root / value.relative_to(paths.PREFIX))
-        self.replace(paths, "PREFIX", self.root)
+                if isinstance(value, Path):
+                    self.replace(module, name, self.inside(value))
+                elif isinstance(value, tuple) and any(isinstance(one, Path) for one in value):
+                    self.replace(module, name, tuple(map(self.inside, value)))
         self.replace(users, "group_id", lambda _name: ME[1])
         self.replace(users, "passwd_entries", lambda: {
             "operator": (ADMIN, ADMIN), **dict.fromkeys(registry.names(), ME)})
@@ -64,6 +61,11 @@ class TempHost(unittest.TestCase):
         self.commands: list[list[str]] = []
         for path in (paths.REGISTRY, paths.SERVICES, paths.ETC_GUARDEN):
             path.mkdir(parents=True)
+
+    def inside(self, path: Path) -> Path:
+        if not path.is_absolute() or path.is_relative_to(SHIPPED):
+            return path
+        return self.root / path.relative_to("/")
 
     def replace(self, target, name: str, value) -> None:
         self.enterContext(mock.patch.object(target, name, value))

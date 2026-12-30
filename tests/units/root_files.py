@@ -157,6 +157,10 @@ class ServiceTreeTest(TempHost):
         with mock.patch.object(servicetree, "_give") as give:
             servicetree.own_tree(planted.parent, FOREIGN)
         self.assertEqual(give.call_count, 3)
+        os.link(self.put(planted.parent / "skipped" / "two", "ours"), planted.parent / "three")
+        with mock.patch.object(servicetree, "_give") as give:
+            servicetree.own_tree(planted.parent, FOREIGN, skip=lambda path: path.name == "skipped")
+        self.assertEqual(give.call_count, 4)
 
     def test_a_copy_keeps_links_and_drops_setuid_and_devices(self) -> None:
         self.put(self.source / "docs" / "v1" / "page", "page")
@@ -175,12 +179,42 @@ class ServiceTreeTest(TempHost):
             self.assertEqual(os.readlink(copied / "docs" / "latest"), "v1")
             self.assertEqual(os.readlink(copied / "dangling"), "/nowhere")
 
+    def test_a_home_is_read_without_its_store_its_snapshots_and_its_logins(self) -> None:
+        for name in (".local/share/containers/storage/secrets/data", ".config/systemd/user/x",
+                     ".ssh/id", ".bashrc", ".docker/config.json", "state/.snapshots/1/file"):
+            self.put(self.home / name, "theirs")
+        for name in ("compose.yaml", "app/.bashrc", ".docker/build"):
+            self.put(self.home / name, "ours")
+        self.assertEqual(
+            sorted(str(path.relative_to(self.home)) for path in service._tree_paths(self.home)
+                   if path.is_file()), [".docker/build", "app/.bashrc", "compose.yaml"])
+        before = service._source_hash(self.home)
+        self.put(self.home / "state/.snapshots/2/file", "newer")
+        self.assertEqual(service._source_hash(self.home), before)
+        self.put(self.home / "compose.yaml", "changed")
+        self.assertNotEqual(service._source_hash(self.home), before)
+
     def test_a_failed_write_leaves_no_temporary_file(self) -> None:
         taken = self.home / "taken"
         taken.mkdir()
         with self.refused(errors.HOST_NOT_AS_ASSUMED, taken):
             servicetree.write(taken, "text", 0o600, ME)
         self.assertEqual(os.listdir(self.home), ["taken"])
+
+    def test_a_sealed_path_is_roots_until_the_block_ends(self) -> None:
+        volume = self.home / "state"
+        volume.mkdir()
+        levels = [paths.service_tree(SHOP), self.home, volume]
+        given = []
+
+        def chown(handle: int, uid: int, _gid: int) -> None:
+            given.append((os.path.realpath(f"/proc/self/fd/{handle}"), uid))
+
+        with mock.patch.object(os, "geteuid", lambda: 0), \
+             mock.patch.object(os, "fchown", chown), servicetree.sealed(volume):
+            self.assertEqual(given, [(str(level), 0) for level in levels])
+            given.clear()
+        self.assertEqual(given, [(str(level), ME[0]) for level in reversed(levels)])
 
     def test_a_seal_that_cannot_be_undone_everywhere_is_undone_elsewhere(self) -> None:
         volume = self.home / "state"
@@ -305,7 +339,6 @@ class StagingTest(TempHost):
         self.put(paths.PROJECTS_TOML,
                  '[projects.shop]\nrepository = "example/shop"\n'
                  '[projects.shop.environments]\n"refs/heads/main" = ["production"]\n')
-        self.replace(projects, "PROJECTS_D", self.root / "projects.d")
         self.replace(projects, "_staging_ids", lambda: ME)
         self.config()
         staging = projects.staging("shop")
@@ -395,6 +428,23 @@ class SchemaTest(TempHost):
 
         with mock.patch.object(secretschema, "sources", then_swapped):
             self.assertEqual(self.staged(), ["B", "A"])
+
+    def test_a_dead_runs_staging_is_taken_and_a_live_ones_is_not(self) -> None:
+        parent = self.root / "render-source"
+        mine, alive, other = (f"{pid}-x" for pid in (os.getpid(), 4242, 4243))
+        for name in (mine, alive, other, "4244-x", f"{10 ** 30}-x", "old-layout"):
+            self.put(parent / name / "file")
+        self.put(parent / "stray")
+
+        def kill(pid: int, _signal: int) -> None:
+            if pid == 4243:
+                raise PermissionError
+            if pid != 4242:
+                raise OverflowError if pid > 2 ** 31 else ProcessLookupError
+
+        with mock.patch.object(service.os, "kill", kill):
+            service._reap_staging(parent)
+        self.assertEqual(sorted(os.listdir(parent)), sorted([mine, alive, other]))
 
     def test_root_reads_no_import_that_is_not_a_small_file_of_the_tree(self) -> None:
         self.put(self.home / "real" / ".env.base", "B=\n")
