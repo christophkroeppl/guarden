@@ -119,8 +119,37 @@ class ToolTest(unittest.TestCase):
                 )
                 children = pids(named)
                 guarden.send_signal(number)
+                guarden.send_signal(number)
                 self.assertEqual(guarden.wait(timeout=20), 128 + number)
                 self.assertEqual([pid for pid in children if not gone(pid)], [])
+
+
+    def test_a_command_that_is_just_starting_is_ended_too(self):
+        for number, code in ((signal.SIGTERM, 128 + signal.SIGTERM),
+                             (signal.SIGHUP, 128 + signal.SIGHUP),
+                             (signal.SIGINT, -signal.SIGINT)):
+            with self.subTest(signal=number.name):
+                named = self.root / f"starting-{number.name}"
+                guarden = subprocess.run(
+                    [sys.executable, "-c",
+                     "import os, subprocess, sys, time\n"
+                     "from guarden import tool\n"
+                     "tool.KILL_AFTER, start = 0.5, subprocess.Popen\n"
+                     "named = sys.argv[2]\n"
+                     "def told_meanwhile(*args, **kwargs):\n"
+                     "    process = start(*args, **kwargs)\n"
+                     "    while not (os.path.exists(named) and os.path.getsize(named)):\n"
+                     "        time.sleep(0.01)\n"
+                     "    os.kill(os.getpid(), int(sys.argv[3]))\n"
+                     "    return process\n"
+                     "subprocess.Popen = told_meanwhile\n"
+                     "tool.run(['sh', '-c', sys.argv[1], sys.argv[2]])",
+                     STUBBORN, str(named), str(int(number))],
+                    env={**os.environ, "PYTHONPATH": str(SRC)},
+                    timeout=60, check=False, capture_output=True,
+                )
+                self.assertEqual(guarden.returncode, code)
+                self.assertEqual([pid for pid in pids(named) if not gone(pid)], [])
 
 
 class LockedToolTest(unittest.TestCase):
