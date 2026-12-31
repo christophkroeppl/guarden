@@ -345,7 +345,8 @@ def _routes(loaded) -> list[_Route]:
         held = record.hosts_of(ref)
         found += [
             _Route(row["label"], row["container"], row.get("protocol", "http"))
-            for section in ("traefik", "cloudflared") for row in rendered.get(section, [])
+            for section in ("traefik", "cloudflared", "loopback")
+            for row in rendered.get(section, [])
             if row.get("label") in held and row.get("container")
         ]
     return found

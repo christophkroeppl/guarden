@@ -345,10 +345,10 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
     record = registry.load(service)
     if record is None:
         return []
-    existing: dict[str, set[str]] = {}
+    existing: dict[tuple[str, str], set[str]] = {}
     for route in routes:
-        label = route.get("label", "")
-        existing.setdefault(label, set()).update(_route_destinations(route))
+        own = (route.get("ref", ""), route.get("label", ""))
+        existing.setdefault(own, set()).update(_route_destinations(route))
     out = []
     for route in routes:
         label = route.get("label", "")
@@ -356,7 +356,7 @@ def _recorded(service: str, routes: list[dict]) -> list[dict]:
         if not host:
             continue
         destination = record.route_destinations.get(label)
-        if destination and len(existing[label]) <= 1:
+        if destination and len(existing[route.get("ref", ""), label]) <= 1:
             if "destinations" in route:
                 route = {**route, "destinations": [destination]}
             else:

@@ -521,6 +521,29 @@ def tunnel(c):
             and accept_gone and code_after == "404",
             f"edge_file_gone={edge_file_gone} accept_gone={accept_gone} "
             f"code={code_after} {ev(tconf_after, svc_conf)}")
+    private_deploy(c)
+
+
+def private_deploy(c):
+    uid = c.vm.run(["id", "-u", TUN], timeout=30)[1].strip()
+    dropin = f"/etc/containers/systemd/users/{uid}/web.container.d/90-admin.conf"
+    R(c, ["install", "-D", "-m", "0644", "/dev/stdin", dropin], "admin drop-in for tunapp",
+      input="[Container]\nEnvironment=FROM_ADMIN=1\n", timeout=30)
+    files = app_tree("tunapp", "vtun2", routes=[{"host": "tun"}], firewall=["wg-peer2"])
+    files[".guarden/quadlet/web.container"] += "Environment=FROM_APP=1\nEnvironment=ALSO_APP=1\n"
+    rc, out, err, _ = next_poke(c, "main", files, key=S["keys"]["tunapp"])
+    c.must(rc == 0, f"deploy tunapp on loopback rc={rc}: {ev(out, err)}")
+    env = kit.podman_as(c, TUN, "exec", f"{TUN}-web", "env")[1].split()
+    c.check("an admin's drop-in adds to the environment of the app",
+            {"FROM_ADMIN=1", "FROM_APP=1", "ALSO_APP=1"} <= set(env), ev("\n".join(env)))
+    R(c, ["weedr", "expose", "set", TUN, "tunnel"], "expose tunapp again", timeout=300)
+    reached = c.wait_for(lambda: c.vm.run(
+        ["runuser", "-u", "cloudflared-production", "--", "curl", "-sk", "-m", "10",
+         "--resolve", "staging.tun:443:127.0.0.1", "https://staging.tun/"],
+        timeout=30)[1].find("version=vtun2") >= 0, timeout=90)
+    c.check("a service deployed on loopback is reached as soon as it is exposed", bool(reached))
+    R(c, ["rm", "-r", str(Path(dropin).parent)], "remove the drop-in", timeout=30)
+    R(c, ["weedr", "expose", "set", TUN, "loopback"], "tunapp back to loopback", timeout=300)
 
 
 def failed_rotation(c):

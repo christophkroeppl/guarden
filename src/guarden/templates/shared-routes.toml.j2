@@ -25,8 +25,7 @@ port = {{ rows[0].port if rows else 0 }}
 publication = {{ rows[0].publication if rows else 0 }}
 
 {% for route in rows %}
-{% if route.destination == "edge" %}
-[[traefik]]
+[[{{ {"edge": "traefik", "tunnel": "cloudflared"}.get(route.destination, "loopback") }}]]
 host = "{{ route.host }}"
 label = "{{ route.label }}"
 auth = {{ "true" if route.auth else "false" }}
@@ -42,29 +41,4 @@ protocol = "tcp"
 ref = "{{ route.ref }}"
 {% endif %}
 
-{% elif route.destination == "tunnel" %}
-[[cloudflared]]
-host = "{{ route.host }}"
-label = "{{ route.label }}"
-auth = {{ "true" if route.auth else "false" }}
-target = "{{ route.target }}"
-container = "{{ route.container }}"
-port = {{ route.port }}
-publication = {{ route.publication }}
-destination = "{{ route.destination }}"
-{% if route.protocol|default("http") == "tcp" %}
-protocol = "tcp"
-{% endif %}
-{% if route.ref %}
-ref = "{{ route.ref }}"
-{% endif %}
-
-{% else %}
-[[loopback]]
-destination = "{{ route.destination }}"
-{% if route.protocol|default("http") == "tcp" %}
-protocol = "tcp"
-{% endif %}
-
-{% endif %}
 {% endfor %}

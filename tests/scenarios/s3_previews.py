@@ -268,17 +268,44 @@ def preview_x(c):
             "warpsecure" in dyn and "Path(`/feat-x-y`)" in dyn
             and "PathPrefix(`/feat-x-y/`)" in dyn and "/feat/x-y" not in dyn,
             ev(dyn))
-    rc, out = x_over_tunnel(c)
+    rc, out = over_tunnel(c, "feat-x-y")
     c.check("dashed preview works via warpsecure with X-Forwarded-Prefix",
             rc == 0 and "version=vx" in out and "prefix=/feat-x-y" in out,
             f"rc={rc} {ev(out)}")
+    private_preview(c)
 
 
-def x_over_tunnel(c):
+def private_preview(c):
+    dynamic = "/var/lib/guarden/edge/dynamic/shop-preview.yml"
+    R(c, ["weedr", "expose", "set", "shop-preview", "loopback"], "previews go private",
+      timeout=300)
+    rc, out, err, _ = next_sha(c, "late",
+                               routed(echo_tree("shop-preview", "vlate", config=False)))
+    c.check("a preview is deployed while its service is private", rc == 0, ev(out, err))
+    c.check("no preview keeps its route when another one is deployed in private",
+            c.vm.run(["test", "!", "-e", dynamic], timeout=30)[0] == 0)
+    rc, out, err, _ = next_sha(c, "feat/x-y", routed(
+        echo_tree("shop-preview", "vx", config=False, worker=True)))
+    c.must(rc == 0, f"deploy preview x in private rc={rc}: {ev(out, err)}")
+    R(c, ["weedr", "expose", "set", "shop-preview", "tunnel"], "previews are exposed again",
+      timeout=300)
+    answers = {}
+
+    def both():
+        answers.update({path: over_tunnel(c, path)[1] for path in ("feat-x-y", "late")})
+        return "version=vx" in answers["feat-x-y"] and "version=vlate" in answers["late"]
+
+    c.check("a preview deployed in private is reached as soon as it is exposed",
+            bool(c.wait_for(both, timeout=120)), ev(str(answers)))
+    rc, out, err = local_run(c.vm.ssh_argv(c.vm.workdir / "poke_key", "drop late"), timeout=300)
+    c.must(rc == 0, f"drop late rc={rc}: {ev(out, err)}")
+
+
+def over_tunnel(c, path):
     warp = re.search(r"^warpsecure = (\d+)$", reg(c, "traefik-production"), re.M)
     c.must(warp, f"edge registry has no warpsecure publication: {ev(reg(c, 'traefik-production'))}")
     rc, out, err = c.vm.run(["curl", "-sSk", "-m", "12", "-H", "Host: preview.shop.example.com",
-                             f"https://127.0.0.1:{warp.group(1)}/feat-x-y/cgi-bin/echo"],
+                             f"https://127.0.0.1:{warp.group(1)}/{path}/cgi-bin/echo"],
                             timeout=60)
     return rc, out + err
 
@@ -326,7 +353,7 @@ def preview_y(c):
     c.check("a restart of preview x after the deploy of y runs the image of x (#83)",
             "version=vx" in text, ev(text))
     before_own_names(c, files, sha)
-    code, body = x_over_tunnel(c)
+    code, body = over_tunnel(c, "feat-x-y")
     c.check("preview x keeps its route beside a preview that declares none",
             code == 0 and "version=vx" in body, f"rc={code} {ev(body)}")
     tree = "/var/lib/guarden/services/shop-preview"

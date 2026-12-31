@@ -146,6 +146,14 @@ class Unit:
             self.order.append(section)
         self.sections[section][key] = list(values)
 
+    def overlay(self, other: Unit) -> None:
+        """Add another file's lines as systemd adds a drop-in's: after this unit's own,
+        where an empty value clears the ones before it and a single-value key takes the last."""
+        for section in other.order:
+            for key, values in other.sections[section].items():
+                kept = [] if "" in values else self.get(section, key)
+                self.put(section, key, [*kept, *values])
+
     def drop(self, section: str, key: str) -> list[str]:
         table = self.sections.get(section) or {}
         return table.pop(key, [])

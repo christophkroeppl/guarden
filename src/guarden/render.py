@@ -1763,19 +1763,14 @@ def _dropins(context: Context | None, source: Source) -> dict[str, Unit]:
         for path in sorted(directory.glob("*.conf")):
             if path.name == paths.KEEPID_DROPIN:
                 continue
-            dropin = unitsource.parse(path)
-            for section in dropin.order:
-                for key, values in dropin.sections[section].items():
-                    merged.put(section, key, values)
+            merged.overlay(unitsource.parse(path))
         out[container] = merged
     return out
 
 
 def _merged(unit: Unit) -> Unit:
     merged = Unit(path=unit.path)
-    for section in unit.order:
-        for key, values in unit.sections[section].items():
-            merged.put(section, key, values)
+    merged.overlay(unit)
     return merged
 
 
@@ -1852,10 +1847,7 @@ def _pod_dropin(context: Context | None, pod_entry: str) -> Unit | None:
     for path in sorted(directory.glob("*.conf")):
         if path.name == paths.KEEPID_DROPIN:
             continue
-        dropin = unitsource.parse(path)
-        for section in dropin.order:
-            for key, values in dropin.sections[section].items():
-                merged.put(section, key, values)
+        merged.overlay(unitsource.parse(path))
     return merged
 
 
