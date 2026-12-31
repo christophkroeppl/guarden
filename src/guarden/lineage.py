@@ -56,9 +56,13 @@ from guarden import (
     servicetree,
     snapper,
     tool,
+    units,
+    unitsource,
     users,
     volumes,
 )
+from guarden import config as config_mod
+from guarden import manifest as manifest_mod
 from guarden import snapshotid as ids
 
 ROUTINE = "timeline"
@@ -102,16 +106,23 @@ def snapshot(record, now: str, lines: list[str]) -> None:
     It does not stop the service: a btrfs subvolume snapshot is atomic, so each volume
     is consistent as of that instant and the service's engine recovers from the clone.
     Every volume is tried before the failures are raised as one: a volume is not kept
-    from its snapshot by another one's fault.
+    from its snapshot by another one's fault. Data in a podman volume is a failure on a
+    gated track, and said on any other.
     """
     _refuse_half_swapped(record)
     state = _state(record)
     if not state:
         lines.append(f"skipped {record.service}: no state volume")
-    failed = []
+    failed: list[str] = []
+    installed = None
+    try:
+        installed = units.installed(record.service)
+        _say_podman_volumes(record, installed, lines, failed)
+    except (errors.GuardenError, OSError) as exc:
+        failed.append(errors.oneline(str(exc)))
     for volume in state:
         try:
-            lines.append(_snapshot_volume(record, volume, now))
+            lines.append(_snapshot_volume(record, volume, now, installed))
         except (errors.GuardenError, OSError) as exc:
             failed.append(errors.oneline(str(exc)))
     for volume in _bulk(record):
@@ -120,12 +131,35 @@ def snapshot(record, now: str, lines: list[str]) -> None:
         raise errors.GuardenError("; ".join(failed), errors.HOST_NOT_AS_ASSUMED)
 
 
-def _snapshot_volume(record, volume: registry.Volume, now: str) -> str:
+def _say_podman_volumes(
+    record, installed: list[unitsource.Unit], lines: list[str], failed: list[str]
+) -> None:
+    names_found = volumes.podman_volumes(installed)
+    if not names_found:
+        return
+    track = config_mod.load().track(record.environment)
+    for name in names_found:
+        if track is not None and track.gated:
+            failed.append(
+                f"the podman volume {name} is mounted and no snapshot covers it; declare a "
+                f"volume for its data in a manifest, under `bulk:` if it needs no history"
+            )
+        else:
+            lines.append(
+                f"skipped the podman volume {name} of {record.service}: no snapshot covers it")
+
+
+def _snapshot_volume(
+    record, volume: registry.Volume, now: str, installed: list[unitsource.Unit] | None
+) -> str:
     """The `snapshots` lock is held, because snapper finds the volume by its path
     and the path is held in place meanwhile. A volume a purge removed is skipped; one
     that is missing while its configuration stays is an error. A routine snapshot is
     never marked, and the number it produced is recorded so an operator can ask
     `weedr service list --json` what the newest one is.
+
+    A volume that no unit in `installed` mounts does not hold the service's data, and a
+    snapshot of it would say that it does. `None` is units that could not be read.
     """
     config = volume.config or paths.snapper_config(record.service, volume.name)
     if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
@@ -136,6 +170,18 @@ def _snapshot_volume(record, volume: registry.Volume, now: str) -> str:
                 errors.HOST_NOT_AS_ASSUMED,
             )
         return f"skipped the state volume {volume.name} of {record.service}: purged"
+    if installed is not None and not volumes.is_mounted(record.service, volume.name, installed):
+        document = manifest_mod.installed(record)
+        if document is not None and volume.name not in document.state:
+            return (
+                f"skipped the state volume {volume.name} of {record.service}: its manifest no "
+                f"longer declares it"
+            )
+        raise errors.GuardenError(
+            f"no installed unit mounts the state volume {volume.name}, so the service's data "
+            f"is somewhere else and it was not snapshotted",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     with volumes.holding_volume(record.service, volume.name):
         snapper.create(config, f"guarden routine {now}", ROUTINE)
         number = snapper.newest_number(config, _present(record.service, volume.name))

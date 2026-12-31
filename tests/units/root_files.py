@@ -37,6 +37,7 @@ from guarden import (
     reconcile,
     registry,
     render,
+    report,
     roots,
     runner,
     secretschema,
@@ -1076,6 +1077,17 @@ class BrokenFileTest(TempHost):
             gate.unit_requests(SHOP)
         linked.rmdir()
         self.assertEqual(gate.unit_requests(SHOP), [])
+
+    def test_a_unit_that_cannot_be_read_ends_neither_the_list_nor_the_snapshots(self) -> None:
+        shop = record(SHOP, volumes={"data": registry.Volume(name="data", kind="state")})
+        registry.save(shop, ME)
+        self.put(paths.unit_dir(SHOP) / "web.container", "Volume=data:/data\n")
+        self.assertIn("web.container", report.build().services[0]["warnings"][-1])
+        lines: list[str] = []
+        with mock.patch.object(lineage, "_snapshot_volume", return_value="snapshotted"), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            lineage.snapshot(shop, NOW, lines)
+        self.assertEqual(lines, ["snapshotted"])
 
     def test_the_manifest_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
         settings = self.config()

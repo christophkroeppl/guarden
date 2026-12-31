@@ -78,6 +78,27 @@ def units_of(service: str, escaped_ref: str | None = None) -> list[str]:
     return _installed_stems(service, escaped_ref, ".container")
 
 
+def installed(service: str, escaped_ref: str | None = None) -> list[unitsource.Unit]:
+    """The container units in the service's own quadlet directory: what a start runs.
+
+    One that cannot be read is an error that names it: what it asks for is unknown, and
+    unknown is not nothing. One that another preview's drop took away meanwhile is gone.
+    """
+    found = []
+    directory = unit_dir(service, escaped_ref)
+    for name in unitsource.installed(directory, ".container"):
+        path = directory / name
+        body = servicetree.read(path)
+        if body is not None:
+            found.append(unitsource.decode(body, path))
+        elif name in servicetree.names(directory):
+            raise errors.GuardenError(
+                f"the unit source {path} could not be read: it is not a regular file",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+    return found
+
+
 def pods_of(service: str, escaped_ref: str | None = None) -> list[str]:
     """The pod units this service's own directory declares."""
     return _installed_stems(service, escaped_ref, ".pod")

@@ -24,12 +24,12 @@ workload and volume names may both contain `-`.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import conf, errors, paths, servicetree, snapper, tool, users
+from guarden import conf, errors, paths, servicetree, snapper, tool, unitsource, users
 
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
@@ -487,6 +487,23 @@ def remap_tree(target, source_name: str, target_name: str) -> int:
     return servicetree.remap_tree(
         target, mapper, skip=lambda relative: relative.parts[:1] == (paths.SNAPSHOTS,)
     )
+
+
+def _mount_sources(declared: Iterable[unitsource.Unit]) -> set[str]:
+    mounts = [value for unit in declared for value in unit.get("Container", "Volume")]
+    return {value.partition(":")[0] for value in mounts if ":" in value}
+
+
+def podman_volumes(declared: Iterable[unitsource.Unit]) -> list[str]:
+    """The podman volumes these units mount by name. A render writes a path for every volume
+    a manifest declares, so no snapshot covers one of these."""
+    return sorted(source for source in _mount_sources(declared) if "/" not in source)
+
+
+def is_mounted(name: str, vol: str, declared: Iterable[unitsource.Unit]) -> bool:
+    """Whether one of these units mounts a service's state volume."""
+    volume = paths.volume(name, SUBVOLUME, vol)
+    return any(Path(source).is_relative_to(volume) for source in _mount_sources(declared))
 
 
 def retention_from(track, overrides) -> Retention:

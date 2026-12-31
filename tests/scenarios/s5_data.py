@@ -151,10 +151,30 @@ def snapshot(c):
             len(routine) >= 3 and not any(marked(e) for e in routine)
             and f"snapshots = {S['last']}" in reg(c, PROD),
             f"routine={[e['number'] for e in routine]} {ev(reg(c, PROD))}")
+    unmounted(c)
     rc, out, err = c.vm.run(["weedr", "service", "snapshot", PROD, "--all"], timeout=300)
     c.check("service plus --all refused rc=2 naming flag", rc == 2 and "--all" in out + err,
             f"rc={rc} {ev(out, err)}")
 
+
+
+def unmounted(c):
+    """`app-cache` is taken out of the installed unit, and then out of the manifest too."""
+    home, cfg = f"{HOME}{PROD}/home", f"{PROD}-app-cache"
+    unit = f"{home}/.config/containers/systemd/web.container"
+    manifest, held = f"{home}/.guarden/service.yml", len(snap_entries(c, cfg))
+    R(c, f"cp -a {unit} /root/kept.container && cp -a {manifest} /root/kept.yml && "
+         f"sed -i '/^Volume=.*app-cache/d' {unit}", "no unit mounts app-cache")
+    for declared in (True, False):
+        rc, out, err = c.vm.run(["weedr", "service", "snapshot", PROD], timeout=300)
+        said = (rc == 1 and "mounts the state volume app-cache" in err if declared
+                else rc == 0 and f"skipped the state volume app-cache of {PROD}" in out)
+        c.check("a state volume no unit mounts is "
+                + ("a failure" if declared else "skipped once the manifest drops it"),
+                said and f"snapshotted {PROD}:data@" in out
+                and len(snap_entries(c, cfg)) == held, f"rc={rc} {ev(out, err)}")
+        R(c, f"sed -i '/- app-cache/d' {manifest}", "the manifest drops app-cache")
+    R(c, f"mv /root/kept.container {unit} && mv /root/kept.yml {manifest}", "both are back")
 
 
 def as_guarden(c, *argv):
