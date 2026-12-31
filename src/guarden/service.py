@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -1221,8 +1222,9 @@ def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
             firewall_mod.sync()
             firewall_mod.load_set()
         except errors.GuardenError as exc:
-            warnings.append(
+            sys.stderr.write(
                 errors.warn(f"{name}: the firewall does not follow the moved port yet: {exc}")
+                + "\n"
             )
     with conf.lock(f"record-{name}"):
         record = registry.load(name)

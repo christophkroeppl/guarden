@@ -437,6 +437,19 @@ class StartTest(UrlHost):
         (edge,) = registry.load(SLOT).edges.values()
         self.assertEqual(edge["publications"], [20002])
 
+    def test_the_firewall_follows_although_the_role_cannot_be_made(self) -> None:
+        self.publish(20002)
+        said = io.StringIO()
+        with mock.patch.object(service.firewall_mod, "sync",
+                               side_effect=errors.GuardenError("ferm")) as sync, \
+             contextlib.redirect_stderr(said), \
+             mock.patch.object(edges, "provision_pending",
+                               side_effect=errors.GuardenError("psql")), \
+             self.assertRaises(errors.GuardenError):
+            service.converge_edges(SLOT)
+        sync.assert_called_once()
+        self.assertIn("the firewall does not follow the moved port yet: ferm", said.getvalue())
+
     def test_an_edge_that_moved_is_not_converged(self) -> None:
         for wanted in (needs(""), needs()):
             with self.subTest(wanted=wanted):
