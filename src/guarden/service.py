@@ -27,6 +27,7 @@ from __future__ import annotations
 import copy
 import os
 import shutil
+import sys
 import time
 import uuid
 from collections.abc import Callable
@@ -1207,7 +1208,7 @@ def _installed_environment(name: str, escaped_ref: str | None = None) -> str:
 
 
 def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
-    """The consumer's edges, made ready for a start: each `url:` edge follows a provider
+    """The consumer's edges, made ready for a start: each edge follows a provider
     whose publication moved, and each database edge gets the role its ingest could not
     create.
 
@@ -1218,28 +1219,31 @@ def converge_edges(name: str, escaped_ref: str | None = None) -> list[str]:
         record = registry.load(name)
         if record is None:
             return []
-        moved = edges.follow_publications(record)
+        moved, warnings = edges.follow_publications(record)
         if moved:
             with conf.lock("registry"):
                 registry.save(record, (0, users.group_id(units.GUARDEN_GROUP)))
         if not escaped_ref:
             _follow_ports(name, record)
-        warnings = edges.provision_pending(record)
     if moved:
         try:
             firewall_mod.sync()
             firewall_mod.load_set()
         except errors.GuardenError as exc:
-            warnings.append(
+            sys.stderr.write(
                 errors.warn(f"{name}: the firewall does not follow the moved port yet: {exc}")
+                + "\n"
             )
-    return warnings
+    with conf.lock(f"record-{name}"):
+        record = registry.load(name)
+        return warnings + (edges.provision_pending(record) if record else [])
 
 
 def _follow_ports(name: str, record) -> None:
     """The recorded ports in the slot's environment file, and no other line of it."""
-    ports = edges.recorded_ports(record)
     installed = _installed_environment(name)
+    ports = edges.recorded_ports(
+        record, dict(line.split("=", 1) for line in installed.split("\n") if "=" in line))
     lines = []
     for line in installed.split("\n"):
         variable = line.partition("=")[0]

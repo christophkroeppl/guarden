@@ -474,16 +474,14 @@ def boot_links(c):
     c.check("started again it is linked and serves", linked() and "version=vprod" in text, ev(text))
 
 
-def store_gets(c, value):
-    return c.wait_for(lambda: b64(value) in secretsdata(c, "shop-production"), timeout=60)
-
-
 def blobs_restored(c):
-    journal = "journalctl -u guarden-creds.path -u guarden-creds-boot.service -n 12 --no-pager"
     R(c, f"rm -rf {PROD_CREDS} && mv {KEPT_CREDS}/old {PROD_CREDS}",
       "put a kept credential directory back without the verb", timeout=60)
-    c.check("a restored credential directory reaches the podman store on its own",
-            store_gets(c, "prod-secret-1"), ev(c.vm.run(journal)[1]))
+    R(c, ["weedr", "service", "restart", "shop-production"],
+      "restart production after the directory came back", timeout=300)
+    text = wait_body(c, "shop-production", ["version=vprod3"], timeout=120)
+    c.check("a restored credential directory is what the restarted service gets",
+            fp_line(text, "dbfp") == fingerprint("prod-secret-1"), ev(text))
     R(c, f"cp -p {KEPT_CREDS}/new/DB_PASSWORD.cred {PROD_CREDS}/ && rm -r {KEPT_CREDS}",
       "put a kept blob back without the verb", timeout=60)
     unasked = f"{PROD_CREDS}/OLD_KEY.cred"

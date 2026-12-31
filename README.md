@@ -438,7 +438,9 @@ There is no secrets service and no encrypted blob in a repository.
   materialised into the service's own podman secret store — from where it reaches the container under that name, as a file by
   default at `/run/secrets/<KEY>`. The generated unit carries no `LoadCredentialEncrypted=` and
   cannot: it runs in the service user's user manager, which cannot read a `0600 root` system host
-  key and has no business holding it. It names the secret and podman resolves it.
+  key and has no business holding it. It names the secret and podman resolves it. A blob you put
+  back by hand, from a backup or with `cp`, reaches the service at its next `weedr service restart`
+  if its units ask for it.
 
   The value is protected from every other service, and from a backup of `/etc`. It is **not**
   protected from a backup of `/var/lib`: the credential materialiser writes the cleartext value

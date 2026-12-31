@@ -59,7 +59,6 @@ BOOT_UNITS = (
     "systemd-logind.service",
     "guarden-sysctl.service",
     "guarden-firewall.service",
-    "guarden-creds.path",
     "guarden-hosts.path",
     "guarden-pins.path",
 )
@@ -116,8 +115,8 @@ def _reload_system_manager() -> None:
     """`systemctl daemon-reload`, once, after a phase wrote system units.
 
     A unit file systemd has not read is not a unit: the manager answers
-    `not-found` for it, so the oneshot the path unit triggers never appears and
-    a boot-time materialisation silently does not happen. The reload is what
+    `not-found` for it, so the credential oneshot never appears and a
+    boot-time materialisation silently does not happen. The reload is what
     makes the converge mean what it says.
 
     Not fatal, and the reason is the host. A manager that cannot be reached is

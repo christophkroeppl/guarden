@@ -598,27 +598,44 @@ def _drop_passwords(record: registry.Registry, ref: str, unclaimed: dict[str, di
         record.generated.pop(key, None)
 
 
-def follow_publications(record: registry.Registry) -> bool:
-    """Point each recorded `url:` edge at what its provider publishes now; whether one moved.
+def follow_publications(record: registry.Registry) -> tuple[bool, list[str]]:
+    """Point each recorded edge at what its provider publishes now: whether one moved, and
+    a warning per provider that cannot be read, whose edge keeps the port it has.
 
     The registry says which edges there are. The consumer's own manifest is not
     asked: the service can write it, and only an ingest may grant an edge.
     """
     changed = False
-    for key in {claim["edge"] for claim in record.urls.values()}:
-        entry, provider = record.edges[key], registry.load(provider_of(key))
-        container = _serving(provider, entry["port"]) if provider else None
+    warnings: list[str] = []
+    for key, entry in record.edges.items():
+        if entry.get("via") == VIA_TUNNEL:
+            continue
+        try:
+            provider = registry.load(provider_of(key))
+            container = _serving(provider, entry["port"]) if provider else None
+        except errors.GuardenError as exc:
+            warnings.append(errors.warn(
+                f"{record.service} keeps the port it has for {provider_of(key)}: {exc}"))
+            continue
         publication = provider.publication.get(container) if container else None
-        if publication is not None and entry["publications"] != [publication]:
+        if publication is not None and entry.get("publications") != [publication]:
             entry["publications"] = [publication]
             changed = True
-    return changed
+    return changed, warnings
 
 
-def recorded_ports(record: registry.Registry) -> dict[str, str]:
-    """The `<AS>_PORT` line of each recorded `url:` edge, by its variable."""
-    recorded = [record.edges[claim["edge"]] for claim in record.urls.values()]
-    return {f"{entry['as'].upper()}_PORT": str(entry["publications"][0]) for entry in recorded}
+def recorded_ports(record: registry.Registry, hosts: dict[str, str]) -> dict[str, str]:
+    """The `<AS>_PORT` line of each edge the service itself holds to the provider that
+    `hosts`, its installed `<AS>_HOST` lines, names. A record can hold two providers under
+    one prefix: a preview's, or that of an ingest that was cut off. Where two still
+    match, neither is taken and the installed line stays."""
+    ports: dict[str, set[str]] = {}
+    for key, entry in record.edges.items():
+        prefix = entry["as"].upper()
+        if (entry.get("publications") and "" in record.holders(entry.get("refs"))
+                and hosts.get(f"{prefix}_HOST") == provider_of(key)):
+            ports.setdefault(f"{prefix}_PORT", set()).add(str(entry["publications"][0]))
+    return {variable: min(held) for variable, held in ports.items() if len(held) == 1}
 
 
 def compose_urls(record: registry.Registry) -> None:
@@ -651,7 +668,7 @@ def compose_held(record: registry.Registry) -> None:
 
 def moved(record: registry.Registry, document: manifest_mod.Manifest,
           config: config_mod.Config, installed: str, ref: str = "") -> bool:
-    """Whether a `url:` edge's installed units or its planted URL are out of date,
+    """Whether an edge's installed units or its planted URL are out of date,
     or this ref still claims an edge or a URL its manifest no longer asks for.
 
     `installed` is the unit directory's own environment file: it is per instance
@@ -668,7 +685,7 @@ def moved(record: registry.Registry, document: manifest_mod.Manifest,
         return True
     lines = set(installed.splitlines())
     for edge in document.needs:
-        if not edge.url:
+        if edge.tunnelled:
             continue
         try:
             name, _, _, publication = _installable(
@@ -834,7 +851,14 @@ def provision_pending(record: registry.Registry) -> list[str]:
         entry = record.edges[key] or {}
         if entry.get("auth") != AUTH_DATABASE:
             continue
-        provider = registry.load(provider_of(key))
+        port = entry.get("port")
+        try:
+            provider = registry.load(provider_of(key))
+            container = _serving(provider, port) if provider and isinstance(port, int) else None
+        except errors.GuardenError as exc:
+            warnings.append(errors.warn(
+                f"the role of {record.service} in {provider_of(key)} was not created: {exc}"))
+            continue
         if provider is None:
             warnings.append(
                 errors.warn(
@@ -844,8 +868,6 @@ def provision_pending(record: registry.Registry) -> list[str]:
                 )
             )
             continue
-        port = entry.get("port")
-        container = _serving(provider, port) if isinstance(port, int) else None
         if container is None:
             warnings.append(
                 errors.warn(

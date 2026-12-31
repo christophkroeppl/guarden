@@ -11,9 +11,8 @@ Requires=snapperd.service
 
 [Service]
 Type=oneshot
-# No RemainAfterExit: a path unit that triggers a oneshot which then stayed
-# active would refuse to run again, and re-materialising a rotated value is the
-# whole point of the trigger.
+# No RemainAfterExit: `weedr secret set` starts this unit again, and a oneshot
+# that stayed active would not run.
 ExecStart=/usr/lib/guarden/bin/weedr secret materialise
 
 [Install]
