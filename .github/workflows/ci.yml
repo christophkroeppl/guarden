@@ -1,9 +1,8 @@
 name: CI
 
 on:
-  push:
-    branches: [develop, 'feat/*', 'fix/*']
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read

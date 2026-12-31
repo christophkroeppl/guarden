@@ -549,9 +549,12 @@ When implementing a ticket:
 - Do not commit secrets, generated credential material, or VM evidence tarballs.
 - **Commit freely, and merge into `develop` or a feature branch freely.** `tests/lxc.sh` pushes the
   checkout into a cut, uncommitted work included. Merge a ticket branch into
-  `develop` once `just unit` and the scenarios it touches are green. **`main` is the operator's,
-  and so is history**: never merge into `main`, never rebase, amend, force-push or
-  otherwise rewrite what is already committed.
+  `develop` once `just unit` and the scenarios it touches are green, locally with
+  `wt merge --no-hooks <target>`: no pull request, no waiting for GitHub. It squashes the branch;
+  `--no-squash` keeps its commits. **`main` is the operator's, and so is history**: `main` changes
+  only through a pull request whose GitHub checks pass, and you never merge it. Apart from what
+  `wt merge` does to an unmerged branch, never rebase, amend, force-push or otherwise rewrite what
+  is already committed.
 - Never merge a harness change whose claim needs the golden rebuilt, and never merge a check
   asserting something the environment happens to satisfy — "green because the environment
   provides it" is the failure this repository keeps paying for.
