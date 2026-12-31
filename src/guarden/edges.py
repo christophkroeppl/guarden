@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable
 from urllib.parse import quote
 
 from guarden import apps as apps_mod
-from guarden import conf, credentials, edgeresolve, errors, exposure, gate, registry, tool
+from guarden import conf, credentials, edgeresolve, errors, exposure, gate, names, registry, tool
 from guarden import config as config_mod
 from guarden import manifest as manifest_mod
 
@@ -254,10 +254,9 @@ def check(consumer: str, document: manifest_mod.Manifest, environment: str,
     rejected input, and it is refused before a user, a home and a subvolume exist
     for a service whose own edge could never be created.
 
-    A self-edge is the one refusal that is exit `2`: the manifest named the service
-    that declares the edge, which is visible from the consumer's own name and is
-    nearly always a copy-paste. Every other answer here came from the host's
-    registry, so it is exit `1` (spec 1.2, spec 4).
+    A self-edge and an edge to a preview are exit `2`: the resolved name alone says
+    that they are wrong. Every other answer here came from the host's registry, so it
+    is exit `1` (spec 1.2, spec 4).
     """
     for edge in document.needs:
         if edge.tunnelled:
@@ -307,6 +306,19 @@ def provider_of(key: str) -> str:
     return key.rsplit(":", 2)[0]
 
 
+def _not_a_preview(consumer: str, edge, name: str, config: config_mod.Config) -> None:
+    track = config.track(names.environment_segment(name))
+    if track is None or track.kind != config_mod.INSTANCE:
+        return
+    raise errors.GuardenError(
+        f"{consumer} needs {edge.declared} as {edge.prefix!r}, which resolves to {name!r}, and "
+        f"no service may depend on a preview: it can be removed at any time; name a service of "
+        f"a track that has no previews, or leave the entry out"
+        + (f"; for previews alone, do so in .guarden/service.{track.name}.yml"
+           if edge.app is not None else "")
+    )
+
+
 def _offered(consumer: str, edge, provider) -> None:
     """Raise unless the provider offers the kind the consumer wants.
 
@@ -352,6 +364,7 @@ def _tunnelled(consumer: str, edge, environment: str, config: config_mod.Config)
             f"{name!r} — the service that declared it: a self-edge has no consumer "
             f"and is nearly always a copy-paste"
         )
+    _not_a_preview(consumer, edge, name, config)
     provider = registry.load(name)
     if provider is not None:
         published_at(provider, edge, config)
@@ -411,6 +424,7 @@ def _installable(consumer: str, edge, environment: str, config: config_mod.Confi
             f"resolves to {name!r} — the service that declared it: a self-edge has no consumer "
             f"and is nearly always a copy-paste"
         )
+    _not_a_preview(consumer, edge, name, config)
     provider = registry.load(name)
     if provider is None:
         raise errors.GuardenError(

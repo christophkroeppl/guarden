@@ -1110,6 +1110,22 @@ class SecurityPolicyTest(unittest.TestCase):
                         self,
                         lambda: edges.check("postgres-staging", consumer, "staging", config),
                         errors.REJECTED_INPUT, "postgres-staging", "self-edge")
+                previews = load_cfg(
+                    base + '[[environments]]\nname = "preview"\nkind = "instance"\ncap = 3\n')
+                for named in ({"service": "shop-api-preview"},
+                              {"service": "shop-api-preview", "via": manifest_mod.VIA_TUNNEL,
+                               "hostname": "preview.example.com"},
+                              {"service": None, "app": "api"}):
+                    with self.subTest(protects="no service depends on a preview", named=named):
+                        document = manifest_mod.Manifest(
+                            source=Path("service.yml"), project="shop", units="compose.yaml",
+                            needs=[manifest_mod.Edge(
+                                prefix="api", port=3000, auth="none", **named)])
+                        refused_with(
+                            self,
+                            lambda document=document: edges.check(
+                                "shop-web-preview", document, "preview", previews, "shop"),
+                            errors.REJECTED_INPUT, "shop-api-preview", "may depend on a preview")
                 with self.subTest(protects="a served edge with a publication passes"):
                     (provider_home / ".guarden" / "service.yml").write_text(
                         "project: postgres\nunits: compose.yaml\n"
