@@ -5,7 +5,8 @@
 # whose `postgres-production` was forked, and maybe one after a rollback or restore.
 # Each time, before any other service or route can reach it:
 #   1. `weedr expose set umami-production loopback`
-#   2. `weedr service restart umami-production`, which also makes a missing database
+#   2. `weedr service start umami-production`, or `restart` where it ran before: only that
+#      makes a missing database
 #   3. as root on the host, change the password on the loopback publication
 # Then let services name it in `needs:` and run
 # `weedr expose set umami-production tunnel`.
