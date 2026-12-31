@@ -38,6 +38,6 @@ def oneline(message: str) -> str:
     A YAML error carries a mark and a snippet and can be four lines long, and
     AGENTS.md is explicit that a diagnostic is one line prefixed `error:` — so
     the collapsing happens here, once, rather than at each of the places that
-    read a document a stranger wrote.
+    read a document a stranger wrote. An escape sequence in it reaches no terminal.
     """
-    return " ".join(message.split())
+    return "".join(char if char.isprintable() else "?" for char in " ".join(message.split()))

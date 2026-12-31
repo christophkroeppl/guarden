@@ -14,6 +14,7 @@ from unittest import mock
 from guarden import (
     errors,
     furrow,
+    images,
     imageusers,
     manifest,
     names,
@@ -216,6 +217,17 @@ class PinTest(Host):
             imageusers.ensure_owner_line(NAME, "one")
         self.assertIn("UserNS=keep-id:uid=1001,gid=1001\n", self.pin_file("one").read_text())
         self.assertIn("UserNS=keep-id:uid=1002,gid=1002\n", self.pin_file("two").read_text())
+
+    def test_an_image_that_does_not_run_is_one_line_with_podmans_reason(self) -> None:
+        inspected = '[{"Config": {"Entrypoint": ["/x\\n\\u001b[31merror: forged.sh"]}}]'
+        answers = {"image": tool.Result((), 0, inspected, ""),
+                   "run": tool.Result((), 127, "root:x:0:0", "no\ncontainer \x1b[31m")}
+        with mock.patch.object(images, "podman", side_effect=lambda _, verb, *__: answers[verb]), \
+             self.assertRaises(errors.GuardenError) as caught:
+            imageusers._probe_image(NAME, "localhost/one:1")
+        self.assertIn("podman exited 127: no container ?[31m", caught.exception.message)
+        self.assertNotIn("root:x", caught.exception.message)
+        self.assertTrue(caught.exception.message.isprintable())
 
     def test_no_pin_takes_the_file_away_and_a_pin_needs_a_pod(self) -> None:
         directory = units.unit_dir(NAME, "one")
