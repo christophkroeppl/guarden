@@ -37,6 +37,7 @@ from guarden import (
     reconcile,
     registry,
     render,
+    report,
     roots,
     runner,
     secretschema,
@@ -796,6 +797,42 @@ class UnitTest(TempHost):
             self.assertRegex(argv[-1], r"\Aweb")
         self.assertTrue((home / "--help.container").exists())
 
+    def test_what_a_manifest_does_not_carry_over_from_a_template_is_refused_or_said(self) -> None:
+        template = unitsource.loads(
+            "[Container]\nPublishPort=127.0.0.1:5432:5432/tcp\nPublishPort=80\nSecret=TOKEN\n"
+            "Volume=old:/data\nVolume=/srv/x:/x\nVolume=/anonymous\n"
+            "Mount=type=volume,source=mounted,destination=/m\nMount=type=tmpfs,destination=/t\n",
+            Path("db.container"))
+        asks = secretschema.loads("# @required\nTOKEN=\n", Path(".env.schema"))
+        document = self.manifest("project: shop\n")
+        port, *mounts = service._left_behind(SHOP, [template], {"db": 20000})
+        self.assertIn("port 5432 is closed; the manifest publishes the container db at 20000", port)
+        self.assertEqual([line.split("'")[1] for line in mounts], ["mounted", "old"])
+        self.assertIn("no port of the container db",
+                      service._left_behind(SHOP, [template], {})[0])
+        self.assertEqual(len(service._left_behind(SHOP, [template], {"db": 5432})), 2)
+
+        undeclared = secretschema.Schema(path=Path(".env.schema"))
+        with self.refused(errors.REJECTED_INPUT, "secret TOKEN"):
+            service._check_secrets(SHOP, [template], document, undeclared)
+        self.assertEqual(service._check_secrets(SHOP, [template], document, asks), [])
+        document.needs = [manifest.Edge(service="postgres", prefix="db", port=5432,
+                                        auth="database", url=["TOKEN"])]
+        reads = unitsource.loads("[Container]\nSecret=TOKEN,type=env\n", Path("db.container"))
+        self.assertEqual(service._check_secrets(SHOP, [reads], document, undeclared), [])
+        renamed = unitsource.loads("[Container]\nSecret=TOKEN,target=other\n", Path("db.container"))
+        for unit in (reads, renamed):
+            [said] = service._check_secrets(
+                SHOP, [unit], self.manifest("project: shop\n"), asks)
+            self.assertIn("is 'TOKEN,type=mount'", said)
+
+    def test_a_unit_with_a_pod_and_a_podman_volume_is_not_a_rendered_one(self) -> None:
+        for name, volume in (("web", "/srv/x"), ("db", "old")):
+            self.put(paths.unit_dir(SHOP) / f"{name}.container",
+                     f"[Container]\nPod=shop.pod\nVolume={volume}:/data\n")
+        found = service._unrendered(SimpleNamespace(name=SHOP, escaped_ref=None))
+        self.assertEqual([unit.stem() for unit in found], ["db"])
+
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
         held = registry.load(SHOP)
@@ -1076,6 +1113,21 @@ class BrokenFileTest(TempHost):
             gate.unit_requests(SHOP)
         linked.rmdir()
         self.assertEqual(gate.unit_requests(SHOP), [])
+
+    def test_a_unit_that_cannot_be_read_ends_neither_the_list_nor_the_snapshots(self) -> None:
+        shop = record(SHOP, volumes={"data": registry.Volume(name="data", kind="state")})
+        registry.save(shop, ME)
+        self.put(paths.unit_dir(SHOP) / "web.container", "Volume=data:/data\n")
+        self.assertIn("web.container", report.build().services[0]["warnings"][-1])
+        lines: list[str] = []
+        with mock.patch.object(lineage, "_snapshot_volume", return_value="snapshotted"), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
+            lineage.snapshot(shop, NOW, lines)
+        self.assertEqual(lines, ["snapshotted"])
+        self.put(paths.unit_dir(SHOP) / "web.container", "[Container]\nImage=x\n")
+        with mock.patch.object(units, "INSTALLED_LIMIT", units.UNIT_COST), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "too many or too large"):
+            units.installed(SHOP)
 
     def test_the_manifest_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
         settings = self.config()

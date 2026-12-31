@@ -71,6 +71,7 @@ from guarden import modules as modules_mod
 from guarden import overrides as overrides_mod
 
 ADMIN_UNITS_MODE = 0o755
+MOVING = "examples/README.md (Moving a template service to a manifest)"
 
 
 @dataclass(frozen=True)
@@ -474,7 +475,12 @@ def _create(
         )
     granted = overrides_mod.load(resolved.name)
     _check_volume_owners(manifest, resolved.name, granted)
-    converged = existing is not None and _converged(
+    written = _unrendered(resolved) if existing is not None else []
+    if written:
+        schema = (secretschema.read(directory / manifest.schema, root=tree)
+                  if manifest.schema else secretschema.Schema(path=directory))
+        outcome.warnings += _check_secrets(resolved.name, written, manifest, schema)
+    converged = existing is not None and not written and _converged(
         existing, resolved, manifest, project, source_hash, hosts, app
     ) and not edges.moved(
         existing, manifest, config, _installed_environment(resolved.name, resolved.escaped_ref),
@@ -623,6 +629,7 @@ def _create(
     _begin(record, resolved.escaped_ref, ingest)
 
     _allocate(resolved, record, manifest, config, source, destinations)
+    outcome.warnings += _left_behind(resolved.name, written, record.publication)
 
     if not resolved.track.gated:
         external = tuple(
@@ -1556,12 +1563,13 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
             cwd=paths.service_home(resolved.name),
         )
         if result.returncode == 0:
-            new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
+            new_path = paths.mount_source(resolved.name, kind, vol, resolved.escaped_ref)
             raise errors.GuardenError(
                 f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
-                f"already holds a named volume {vol} with this service's data; save it "
-                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, both as the "
-                f"user {resolved.name}, deploy, and unpack it into {new_path}",
+                f"already holds a named volume {vol} with this service's data; declare it "
+                f"under another name and copy the data as {MOVING} says; to keep the name, save "
+                f"it with `podman volume export {vol}`, run `podman volume rm {vol}`, both as "
+                f"the user {resolved.name}, deploy, and unpack it into {new_path}",
                 errors.REJECTED_INPUT,
             )
         if result.returncode != 1:
@@ -1571,6 +1579,73 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
                 f"told: {detail}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
+
+
+def _unrendered(resolved) -> list[unitsource.Unit]:
+    """The installed units that no render wrote, as a template's: a rendered one has a pod
+    and mounts no podman volume."""
+    return [unit for unit in units.installed(resolved.name, resolved.escaped_ref)
+            if not unit.get("Container", "Pod") or volumes.podman_volumes([unit])]
+
+
+def _check_secrets(name: str, written: list[unitsource.Unit], manifest: manifest_mod.Manifest,
+                   schema: secretschema.Schema) -> list[str]:
+    """Refuse a manifest whose units would not ask for a credential the hand-written ones do:
+    what fails after the deploy would not name the cause. One that arrives as another
+    variable or file than before is said."""
+    requests = render.secret_requests(manifest, schema)
+    arrives = {_arrival(line) for line in requests}
+    asked = {known: line for line in requests
+             for known in (line.partition(",")[0], _arrival(line)[1])}
+    changed = {line.partition(",")[0].strip(): line for unit in written
+               for line in unit.get("Container", "Secret") if _arrival(line) not in arrives}
+    lost = [key for key in gate.requests_of(written) if key not in asked]
+    if lost:
+        raise errors.GuardenError(
+            f"{name}: the installed unit asks for the secret {', '.join(lost)}, and the units "
+            f"of this manifest would not; declare it in the manifest's `schema:` file, and "
+            f"under `env:` if the application reads a variable, or take its Secret= line out of "
+            f"{units.unit_dir(name)}; nothing was changed",
+            errors.REJECTED_INPUT,
+        )
+    return [
+        f"{name}: the installed unit has Secret={line!r}, and from its next start on it is "
+        f"{asked[key]!r}; the application has to read the credential there"
+        for key, line in sorted(changed.items()) if key in asked
+    ]
+
+
+def _arrival(line: str) -> tuple[str, str]:
+    """How a `Secret=` line reaches the container: the type and the variable or the file."""
+    key, *options = line.split(",")
+    given = dict(option.strip().partition("=")[::2] for option in options)
+    return given.get("type", secretschema.TYPE_MOUNT), given.get("target", key.strip())
+
+
+def _left_behind(name: str, written: list[unitsource.Unit],
+                 publication: dict[str, int]) -> list[str]:
+    """The ports and the podman volumes of hand-written units that a render does not keep."""
+    said = []
+    for unit in written:
+        now = publication.get(unit.stem())
+        said += [
+            f"{name}: from its next start on, port {port} is closed; the manifest "
+            + (f"publishes the container {unit.stem()} at {now}" if now
+               else f"names no port of the container {unit.stem()}")
+            for port in _published(unit) if port != str(now)
+        ]
+    return said + [
+        f"{name}: the podman volume {volume!r} is not mounted from the next start on, and its "
+        f"data stays there; {MOVING} says how to copy it"
+        for volume in volumes.podman_volumes(written)
+    ]
+
+
+def _published(unit: unitsource.Unit) -> list[str]:
+    """The host ports of a unit's `PublishPort=[[ip:]host:]container[/protocol]` lines."""
+    values = [value.partition("/")[0].split(":") for value in unit.get("Container", "PublishPort")]
+    return [parts[-2] for parts in values
+            if len(parts) > 1 and parts[-2].replace("-", "").isdigit()]
 
 
 def remove(resolved, config, now: str) -> list[str]:

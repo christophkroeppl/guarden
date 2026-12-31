@@ -403,7 +403,10 @@ class ParsersTest(unittest.TestCase):
         for protects, text, word in rows:
             with self.subTest(protects=protects):
                 refused(self, lambda t=text: render.refuse_directives(source(t)), word)
-        for char in ("\u2028", "\u2029", "\u0085"):
+        joined = unitsource.loads(
+            "[Container]\nExec=a \\\n  b \\\n  c\nImage=x\n", Path("w.container"))
+        self.assertEqual(joined.lines("Container"), [("Exec", "a b c"), ("Image", "x")])
+        for char in ("\u2028", "\u2029", "\u0085", "\u009b"):
             text = f"[Container]\nImage=x{char}y\n"
             refused(self, lambda t=text: unitsource.loads(t, Path("w.container")))
         with self.subTest(protects="tab, CR and newline in a unit key or value refused"):
@@ -1035,7 +1038,7 @@ class ParsersTest(unittest.TestCase):
         with self.subTest(protects="env renders type=env, rest mount"):
             doc = manifest.Manifest(source=Path("s"), project="shop",
                                      units=".guarden/quadlet/", env=["APP_TOKEN"])
-            self.assertEqual(render._secret_requests(doc, schema, None),
+            self.assertEqual(render.secret_requests(doc, schema, None),
                              ["APP_TOKEN,type=env", "ROOT_SECRET,type=mount"])
         with self.subTest(protects="env outside schema refused"):
             doc = manifest.Manifest(source=Path("s"), project="shop",
@@ -1049,7 +1052,7 @@ class ParsersTest(unittest.TestCase):
             for mode, wanted in rows:
                 with self.subTest(mode=mode):
                     ctx = SimpleNamespace(config=SimpleNamespace(tunnel_auth=mode))
-                    self.assertEqual(render._secret_requests(doc, schema, ctx), wanted)
+                    self.assertEqual(render.secret_requests(doc, schema, ctx), wanted)
         with self.subTest(protects="env cannot name edge-delivered keys"):
             edge = manifest.Edge(service="postgres", prefix="db", port=5432, auth="database")
             for name in ("DB_PASSWORD", "DB_PORT", "DB_USER"):

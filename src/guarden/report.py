@@ -22,9 +22,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 
-from guarden import edges, paths, registry, snapper
+from guarden import edges, errors, paths, registry, servicetree, snapper, units, volumes
 from guarden import overrides as overrides_mod
 
+PODMAN = "podman"
 IPV6 = "net/ipv6/conf/all/disable_ipv6"
 IP_UNPRIVILEGED_PORT_START = "net/ipv4/ip_unprivileged_port_start"
 PORT_THRESHOLD = "1024"
@@ -101,6 +102,8 @@ def _service_object(record, invariants: list[str]) -> dict:
     warnings = [*invariants]
     for group in granted.groups:
         warnings.append(f"warning: supplementary group {group!r} is not on the host")
+    uncovered, unmounted = _uncovered(record)
+    warnings += unmounted
     route_hosts = dict(record.route_hosts)
     route_destinations = dict(record.route_destinations)
     return {
@@ -140,7 +143,9 @@ def _service_object(record, invariants: list[str]) -> dict:
         },
         "route_hosts": route_hosts,
         "route_destinations": route_destinations,
-        "volumes": [_volume_object(record, volume) for volume in record.volume_list()],
+        "volumes": [
+            *(_volume_object(record, volume) for volume in record.volume_list()), *uncovered
+        ],
         "instances": [
             {
                 "ref": instance.ref,
@@ -156,6 +161,30 @@ def _service_object(record, invariants: list[str]) -> dict:
         "gate": dict(record.gate) if record.gate is not None else None,
         "warnings": warnings,
     }
+
+
+def _uncovered(record) -> tuple[list[dict], list[str]]:
+    """The podman volumes the installed units mount, and a warning for each state volume
+    they do not. The service writes its units, so what is wrong with them is a warning of
+    its own and not the end of the list."""
+    try:
+        installed = units.installed(record.service)
+        unmounted = volumes.unmounted(record.service, [
+            volume.name
+            for volume in record.volume_list()
+            if volume.kind == paths.STATE
+            and servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name))
+        ], installed)
+    except (errors.GuardenError, OSError) as exc:
+        return [], [errors.warn(
+            f"what its installed units mount is unknown: {errors.oneline(str(exc))}")]
+    return [
+        {"name": name, "kind": PODMAN, "config": None, "snapshots": None, "removed": None}
+        for name in volumes.podman_volumes(installed)
+    ], [
+        errors.warn(f"no installed unit mounts the state volume {name}")
+        for name in unmounted
+    ]
 
 
 def _volume_object(record, volume, escaped_ref: str | None = None) -> dict:
@@ -229,8 +258,11 @@ def _service_text(entry: dict, generated: dict[str, str]) -> str:
     pending = ports["pending"] or "none"
     lines.append(f"  ports          granted {granted}  pending {pending}")
     for volume in entry["volumes"]:
-        config = volume["config"] or "no snapper configuration"
-        line = f"  volume         {volume['kind']} {volume['name']}  {config}"
+        config = volume["config"] or (
+            "no snapshot covers it" if volume["kind"] == PODMAN else "no snapper configuration"
+        )
+        name = repr(volume["name"]) if volume["kind"] == PODMAN else volume["name"]
+        line = f"  volume         {volume['kind']} {name}  {config}"
         if volume["snapshots"] is not None:
             counts = volume["snapshots"]
             line += (

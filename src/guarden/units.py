@@ -33,6 +33,8 @@ SYSTEM_UNIT_MODE = 0o640
 USER_UNIT_MODE = 0o644
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
+INSTALLED_LIMIT = 4 * servicetree.MAX_READ
+UNIT_COST = 4096
 LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
 LEGACY_ORDER_TARGET = "guarden-order.target"
 
@@ -76,6 +78,34 @@ def user_unit_dir(service: str, escaped_ref: str | None = None) -> Path:
 
 def units_of(service: str, escaped_ref: str | None = None) -> list[str]:
     return _installed_stems(service, escaped_ref, ".container")
+
+
+def installed(service: str, escaped_ref: str | None = None) -> list[unitsource.Unit]:
+    """The container units in the service's own quadlet directory: what a start runs.
+
+    One that cannot be read is an error that names it: what it asks for is unknown, and
+    unknown is not nothing. One that another preview's drop took away meanwhile is gone.
+    """
+    found = []
+    size = 0
+    directory = unit_dir(service, escaped_ref)
+    for name in unitsource.installed(directory, ".container"):
+        path = directory / name
+        body = servicetree.read(path)
+        size += UNIT_COST + len(body or b"")
+        if size > INSTALLED_LIMIT:
+            raise errors.GuardenError(
+                f"the units in {directory} are too many or too large for root to read",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+        if body is not None:
+            found.append(unitsource.decode(body, path))
+        elif name in servicetree.names(directory):
+            raise errors.GuardenError(
+                f"the unit source {path} could not be read: it is not a regular file",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
+    return found
 
 
 def pods_of(service: str, escaped_ref: str | None = None) -> list[str]:

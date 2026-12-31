@@ -1,3 +1,4 @@
+import json
 import re
 from pathlib import Path
 
@@ -14,6 +15,7 @@ TOML1 = TOML1.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example
 TOML1 += "[swap]\nmax_gib = 1\n"
 DROPPED = "s1-dropped-by-the-next-release.j2"
 OLDER = "S1_OLDER_RELEASE = 1"
+DB = "t1-production"
 SWAP = "/var/lib/guarden/swap"
 REPO = Path(__file__).resolve().parents[2]
 HOME_UNIT = "/var/lib/guarden/services/{svc}/home/.config/containers/systemd/web.container"
@@ -351,7 +353,7 @@ def modules_templates(c):
             ev(conf, str(pubs), iface))
     rc, out, err = c.vm.run(["ls", "-1", "/usr/lib/guarden/templates/services"], timeout=60)
     names = out.split()
-    c.check("shipped template set present on host", rc == 0 and len(names) >= 11, ev(out, err))
+    c.check("shipped template set present on host", rc == 0 and len(names) >= 10, ev(out, err))
     for name in names:
         tdir = REPO / "src/guarden/templates/services" / name
         text = "\n".join(p.read_text() for p in sorted(tdir.rglob("*.container")))
@@ -461,6 +463,138 @@ def guided(c):
             f"rc={rc} {ev(out, err)}")
 
 
+def readme_commands():
+    text = (REPO / "examples/README.md").read_text()
+    section = text[text.index("## Moving a template service to a manifest"):]
+    return [block.replace("postgres-production", DB) for block in
+            re.findall(r"```sh\n(.*?)```", section, re.S)]
+
+
+def db_volumes(c):
+    rc, out, err = c.vm.run(["weedr", "service", "list", "--json"], timeout=300)
+    c.must(rc == 0, f"service list rc={rc}: {ev(out, err)}")
+    entry = next(e for e in json.loads(out)["services"] if e["name"] == DB)
+    return {(v["kind"], v["name"]) for v in entry["volumes"]}, "\n".join(entry["warnings"])
+
+
+def sql(c, container, query):
+    def asked():
+        rc, out, err = kit.podman_as(c, DB, "exec", container, "psql", "-U", "postgres",
+                                     "-h", "127.0.0.1", "-Atc", query)
+        seen[:] = [out.strip() if rc == 0 else f"rc={rc} {ev(out, err)}"]
+        return rc == 0
+    seen = ["never asked"]
+    c.wait_for(asked, timeout=120)
+    return seen[0]
+
+
+def nightly(c):
+    return c.vm.run(["weedr", "service", "snapshot", "--all"], timeout=600)
+
+
+def template_to_manifest(c):
+    home, record = f"/var/lib/guarden/services/{DB}/home", f"/var/lib/guarden/registry/{DB}.toml"
+    unit = f"{home}/.config/containers/systemd/postgres.container"
+    R(c, ["weedr", "service", "create", "t1", "--env", "production", "--template", "postgres"],
+      "a production database from the template", timeout=600)
+    R(c, ["weedr", "secret", "set", DB, "POSTGRES_PASSWORD"], "plant its password",
+      input="s1-db-password\n", timeout=120)
+    rc, out, err = kit.podman_as(c, DB, "pull", "-q", kit.image_ref(c, DB, "postgres"))
+    c.must(rc == 0, f"pull rc={rc}: {ev(out, err)}")
+    R(c, f"systemctl --user --machine {DB}@ daemon-reload && "
+         f"systemctl --user --machine {DB}@ start postgres.service",
+      "its own user manager starts the template unit, as at boot", timeout=300)
+    wrote = sql(c, "systemd-postgres", "CREATE TABLE kept (word text)")
+    wrote += sql(c, "systemd-postgres", "INSERT INTO kept VALUES ('before')")
+    c.must(wrote == "CREATE TABLEINSERT 0 1", f"no row written: {wrote}")
+
+    held, _ = db_volumes(c)
+    text = c.vm.run(["weedr", "service", "list"], timeout=300)[1]
+    c.check("service list names the podman volume that no snapshot covers",
+            held == {("podman", "postgres-data")}
+            and "podman 'postgres-data'  no snapshot covers it" in text, f"{held} {ev(text)}")
+    rc, out, err = nightly(c)
+    c.check("the nightly run fails for the gated database alone and snapshots the rest",
+            rc == 1 and err.count("error:") == 1 and f"error: {DB}: the podman volume "
+            "'postgres-data'" in err and "snapshotted guidedprobe-staging:data@" in out
+            and "skipped the podman volume 'postgres-data' of t1-staging" in out,
+            f"rc={rc} {ev(out, err)}")
+
+    source = {
+        ".guarden/service.yml": "project: t1\nunits: .guarden/quadlet/\nstate:\n  - data\n"
+                                "ports:\n  - container: postgres\n    port: 5432\n",
+        ".guarden/.env.schema": "# @defaultSensitive=true\n# ---\n# @required\n"
+                                "POSTGRES_PASSWORD=\n",
+        ".guarden/quadlet/postgres.container": cat(c, unit).replace("postgres-data:", "data:"),
+    }
+    bare = source[".guarden/service.yml"]
+    source[".guarden/service.yml"] = bare + ("schema: .guarden/.env.schema\n"
+                                             "env: [POSTGRES_PASSWORD]\n")
+
+    def write(**changed):
+        for name, content in {**source, **changed}.items():
+            R(c, f"install -D -o {DB} -g {DB} -m 0600 /dev/stdin {home}/{name}", input=content)
+
+    add = ["weedr", "service", "add", DB, "--from", DB]
+    before = cat(c, record), cat(c, unit)
+    refusals = {
+        "drops a secret": (bare, "POSTGRES_PASSWORD"),
+        "takes the podman volume's name": (
+            source[".guarden/service.yml"].replace("- data", "- postgres-data"),
+            "under another name"),
+    }
+    for what, (manifest, said) in refusals.items():
+        write(**{".guarden/service.yml": manifest, ".guarden/quadlet/postgres.container":
+                 cat(c, unit) if "- postgres-data" in manifest
+                 else source[".guarden/quadlet/postgres.container"]})
+        rc, out, err = c.vm.run(add, timeout=300)
+        c.check(f"a manifest that {what} is refused before anything changes",
+                rc == 2 and said in err and (cat(c, record), cat(c, unit)) == before,
+                f"rc={rc} {ev(out, err)}")
+
+    write()
+    move, back = readme_commands()
+    rc, out, err = c.vm.run(move, timeout=900)
+    port = re.search(r"^postgres = (\d+)$", cat(c, record), re.M)
+    c.check("the documented move says which port is closed and where the old data stays",
+            rc == 0 and port and "5432 is closed; the manifest publishes the container postgres "
+            f"at {port[1]}" in err
+            and "the podman volume 'postgres-data'" in err, f"rc={rc} {ev(out, err)}")
+    new = f"{DB}-postgres"
+    c.check("the row survives the move", sql(c, new, "SELECT word FROM kept") == "before",
+            sql(c, new, "SELECT word FROM kept"))
+    held, warned = db_volumes(c)
+    c.check("service list shows the state volume alone", held == {("state", "data")}
+            and "mounts" not in warned, f"{held} {warned}")
+    rc, out, err = nightly(c)
+    taken = re.search(rf"snapshotted {DB}:data@(\d+)", out)
+    c.check("the nightly run succeeds, with the data in the snapshot",
+            rc == 0 and taken and c.vm.run(
+                ["test", "-s", f"/var/lib/guarden/services/{DB}/state/data/.snapshots/"
+                 f"{taken[1]}/snapshot/data/pgdata/PG_VERSION"], timeout=30)[0] == 0,
+            f"rc={rc} {ev(out, err)}")
+
+    sql(c, new, "INSERT INTO kept VALUES ('after')")
+    R(c, back, "the documented way back", timeout=600)
+    c.check("the old volume has the row from before the move and no other",
+            sql(c, "systemd-postgres", "SELECT word FROM kept") == "before",
+            sql(c, "systemd-postgres", "SELECT word FROM kept"))
+    held, warned = db_volumes(c)
+    rc, out, err = nightly(c)
+    c.check("a state volume that no unit mounts is a failure and is not snapshotted",
+            rc == 1 and "mounts the state volume data" in err and f"{DB}:data@" not in out
+            and "snapshotted guidedprobe-staging:data@" in out
+            and ("podman", "postgres-data") in held and "mounts the state volume data" in warned,
+            f"rc={rc} {held} {warned} {ev(out, err)}")
+    R(c, f"weedr service stop {DB} && {' '.join(add)} && weedr service start {DB}",
+      "move forward again without the copy", timeout=900)
+    rc, out, err = nightly(c)
+    c.check("a second move mounts the state volume again, with what was written into it",
+            sql(c, new, "SELECT word FROM kept") == "before\nafter"
+            and rc == 0 and f"snapshotted {DB}:data@" in out, f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "service", "stop", DB], "stop the database", timeout=300)
+
+
 def reboot(c):
     R(c, ["soil", "--check"], "soil --check clean before the reboot", timeout=600)
     before = hash_tree(c)
@@ -508,5 +642,6 @@ STEPS = [
     ("1.5 swap and zram", swap_zram),
     ("1.6 modules and templates", modules_templates),
     ("1.7 guided create over pty", guided),
-    ("1.8 reboot converges", reboot),
+    ("1.8 a template's data moves into a state volume", template_to_manifest),
+    ("1.9 reboot converges", reboot),
 ]

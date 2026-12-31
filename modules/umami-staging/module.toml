@@ -1,0 +1,16 @@
+# Umami web analytics for the staging track, with its data in `postgres-staging`.
+# That service has to be there first, with `provides: [db]`.
+#
+# An empty database has the login admin / umami. So does a new instance, one
+# whose `postgres-staging` was forked, and maybe one after a rollback or restore.
+# Each time, before any other service or route can reach it:
+#   1. `weedr expose set umami-staging loopback`
+#   2. `weedr service start umami-staging`, or `restart` where it ran before: only that
+#      makes a missing database
+#   3. as root on the host, change the password on the loopback publication
+# Then let services name it in `needs:` and run
+# `weedr expose set umami-staging tunnel`.
+name = "umami-staging"
+
+[[services]]
+service = "umami-staging"
