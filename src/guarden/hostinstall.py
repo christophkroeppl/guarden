@@ -88,9 +88,6 @@ def _linger_holds(user: str) -> bool:
     linger = h.run("loginctl", "show-user", user, "-p", "Linger", "--value")
     if not linger.ok or linger.line != "yes":
         return False
-    state = h.run("loginctl", "show-user", user, "-p", "State", "--value")
-    if not state.ok or state.line != "lingering":
-        return False
     uid_result = h.run("id", "-u", user)
     if not uid_result.ok:
         return False

@@ -146,6 +146,15 @@ def second_install(c):
     c.check("second soil install --apply rc=0", rc == 0, ev(out, err))
     c.check("second install changes no installed file content", before == after,
             "\n".join(changed))
+    R(c, "systemd-run --quiet --collect --unit=hose-session -p User=hose -p PAMName=login "
+         "sleep 600", "open a login session of hose", timeout=30)
+    logged_in = c.wait_for(lambda: c.vm.run(
+        ["loginctl", "show-user", "hose", "-p", "State", "--value"],
+        timeout=30)[1].strip() not in ("", "lingering"), timeout=60, interval=1)
+    c.must(logged_in, "hose has no open session after 60 s")
+    rc, out, err = c.vm.run(["soil", "install", "--check"], timeout=600)
+    c.check("the install check holds while hose is logged in", rc == 0, ev(out, err))
+    R(c, "systemctl stop hose-session.service", "close the session of hose", timeout=60)
 
 
 def drift(c):
