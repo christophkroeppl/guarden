@@ -174,7 +174,7 @@ def _uncovered(record) -> tuple[list[dict], list[str]]:
             for volume in record.volume_list()
             if volume.kind == paths.STATE
             and servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name))
-            and not volumes.is_mounted(record.service, volume.name, installed)
+            and installed and not volumes.is_mounted(record.service, volume.name, installed)
         ]
     except (errors.GuardenError, OSError) as exc:
         return [], [errors.warn(
@@ -183,7 +183,7 @@ def _uncovered(record) -> tuple[list[dict], list[str]]:
         {"name": name, "kind": PODMAN, "config": None, "snapshots": None, "removed": None}
         for name in volumes.podman_volumes(installed)
     ], [
-        errors.warn(f"no installed unit mounts the state volume {name}, so it gets no snapshots")
+        errors.warn(f"no installed unit mounts the state volume {name}")
         for name in unmounted
     ]
 
@@ -262,7 +262,8 @@ def _service_text(entry: dict, generated: dict[str, str]) -> str:
         config = volume["config"] or (
             "no snapshot covers it" if volume["kind"] == PODMAN else "no snapper configuration"
         )
-        line = f"  volume         {volume['kind']} {volume['name']}  {config}"
+        name = repr(volume["name"]) if volume["kind"] == PODMAN else volume["name"]
+        line = f"  volume         {volume['kind']} {name}  {config}"
         if volume["snapshots"] is not None:
             counts = volume["snapshots"]
             line += (

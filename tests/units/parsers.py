@@ -403,7 +403,10 @@ class ParsersTest(unittest.TestCase):
         for protects, text, word in rows:
             with self.subTest(protects=protects):
                 refused(self, lambda t=text: render.refuse_directives(source(t)), word)
-        for char in ("\u2028", "\u2029", "\u0085"):
+        joined = unitsource.loads(
+            "[Container]\nExec=a \\\n  b \\\n  c\nImage=x\n", Path("w.container"))
+        self.assertEqual(joined.lines("Container"), [("Exec", "a b c"), ("Image", "x")])
+        for char in ("\u2028", "\u2029", "\u0085", "\u009b"):
             text = f"[Container]\nImage=x{char}y\n"
             refused(self, lambda t=text: unitsource.loads(t, Path("w.container")))
         with self.subTest(protects="tab, CR and newline in a unit key or value refused"):

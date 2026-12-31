@@ -33,6 +33,7 @@ SYSTEM_UNIT_MODE = 0o640
 USER_UNIT_MODE = 0o644
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
+INSTALLED_LIMIT = 4 * servicetree.MAX_READ
 LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
 LEGACY_ORDER_TARGET = "guarden-order.target"
 
@@ -85,10 +86,17 @@ def installed(service: str, escaped_ref: str | None = None) -> list[unitsource.U
     unknown is not nothing. One that another preview's drop took away meanwhile is gone.
     """
     found = []
+    size = 0
     directory = unit_dir(service, escaped_ref)
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
         body = servicetree.read(path)
+        size += len(body or b"")
+        if size > INSTALLED_LIMIT:
+            raise errors.GuardenError(
+                f"the units in {directory} are larger than {INSTALLED_LIMIT} bytes together",
+                errors.HOST_NOT_AS_ASSUMED,
+            )
         if body is not None:
             found.append(unitsource.decode(body, path))
         elif name in servicetree.names(directory):

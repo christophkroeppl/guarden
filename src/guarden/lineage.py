@@ -141,12 +141,12 @@ def _say_podman_volumes(
     for name in names_found:
         if track is not None and track.gated:
             failed.append(
-                f"the podman volume {name} is mounted and no snapshot covers it; declare a "
+                f"the podman volume {name!r} is mounted and no snapshot covers it; declare a "
                 f"volume for its data in a manifest, under `bulk:` if it needs no history"
             )
         else:
             lines.append(
-                f"skipped the podman volume {name} of {record.service}: no snapshot covers it")
+                f"skipped the podman volume {name!r} of {record.service}: no snapshot covers it")
 
 
 def _snapshot_volume(
@@ -158,8 +158,10 @@ def _snapshot_volume(
     never marked, and the number it produced is recorded so an operator can ask
     `weedr service list --json` what the newest one is.
 
-    A volume that no unit in `installed` mounts does not hold the service's data, and a
-    snapshot of it would say that it does. `None` is units that could not be read.
+    A volume that the manifest declares and no unit in `installed` mounts does not hold the
+    service's data, and a snapshot of it would say that it does. One the manifest dropped is
+    still snapshotted, and that is said: the service writes both files, and they must not
+    end its history quietly. `None` is units that could not be read.
     """
     config = volume.config or paths.snapper_config(record.service, volume.name)
     if not servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name)):
@@ -170,18 +172,16 @@ def _snapshot_volume(
                 errors.HOST_NOT_AS_ASSUMED,
             )
         return f"skipped the state volume {volume.name} of {record.service}: purged"
-    if installed is not None and not volumes.is_mounted(record.service, volume.name, installed):
+    retired = ""
+    if installed and not volumes.is_mounted(record.service, volume.name, installed):
         document = manifest_mod.installed(record)
-        if document is not None and volume.name not in document.state:
-            return (
-                f"skipped the state volume {volume.name} of {record.service}: its manifest no "
-                f"longer declares it"
+        if document is None or volume.name in document.state:
+            raise errors.GuardenError(
+                f"no installed unit mounts the state volume {volume.name}, so the service's "
+                f"data is somewhere else and it was not snapshotted",
+                errors.HOST_NOT_AS_ASSUMED,
             )
-        raise errors.GuardenError(
-            f"no installed unit mounts the state volume {volume.name}, so the service's data "
-            f"is somewhere else and it was not snapshotted",
-            errors.HOST_NOT_AS_ASSUMED,
-        )
+        retired = ", which no installed unit mounts and the manifest no longer declares"
     with volumes.holding_volume(record.service, volume.name):
         snapper.create(config, f"guarden routine {now}", ROUTINE)
         number = snapper.newest_number(config, _present(record.service, volume.name))
@@ -192,7 +192,7 @@ def _snapshot_volume(
             errors.HOST_NOT_AS_ASSUMED,
         )
     volume.snapshots = number
-    return f"snapshotted {ids.format_id(record.service, volume.name, number)}"
+    return f"snapshotted {ids.format_id(record.service, volume.name, number)}{retired}"
 
 
 def _refuse_half_swapped(record) -> None:

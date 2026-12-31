@@ -490,8 +490,15 @@ def remap_tree(target, source_name: str, target_name: str) -> int:
 
 
 def _mount_sources(declared: Iterable[unitsource.Unit]) -> set[str]:
-    mounts = [value for unit in declared for value in unit.get("Container", "Volume")]
-    return {value.partition(":")[0] for value in mounts if ":" in value}
+    sources = set()
+    for unit in declared:
+        sources |= {value.partition(":")[0]
+                    for value in unit.get("Container", "Volume") if ":" in value}
+        for value in unit.get("Container", "Mount"):
+            fields = dict(part.partition("=")[::2] for part in value.split(","))
+            if fields.get("type") in ("volume", "bind"):
+                sources.add(fields.get("source") or fields.get("src") or "")
+    return sources - {""}
 
 
 def podman_volumes(declared: Iterable[unitsource.Unit]) -> list[str]:

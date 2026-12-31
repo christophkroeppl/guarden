@@ -800,22 +800,29 @@ class UnitTest(TempHost):
     def test_what_a_manifest_does_not_carry_over_from_a_template_is_refused_or_said(self) -> None:
         template = unitsource.loads(
             "[Container]\nPublishPort=127.0.0.1:5432:5432/tcp\nPublishPort=80\nSecret=TOKEN\n"
-            "Volume=old:/data\nVolume=/srv/x:/x\nVolume=/anonymous\n", Path("db.container"))
+            "Volume=old:/data\nVolume=/srv/x:/x\nVolume=/anonymous\n"
+            "Mount=type=volume,source=mounted,destination=/m\nMount=type=tmpfs,destination=/t\n",
+            Path("db.container"))
         asks = secretschema.loads("# @required\nTOKEN=\n", Path(".env.schema"))
         document = self.manifest("project: shop\n")
-        moved = record(SHOP, publication={"db": 20000})
+        port, *mounts = service._left_behind(SHOP, [template], {"db": 20000})
+        self.assertIn("port 5432 is closed; the manifest publishes the container db at 20000", port)
+        self.assertEqual([line.split("'")[1] for line in mounts], ["mounted", "old"])
+        self.assertIn("no port of the container db",
+                      service._left_behind(SHOP, [template], {})[0])
+        self.assertEqual(len(service._left_behind(SHOP, [template], {"db": 5432})), 2)
 
-        def take_over(before: registry.Registry, schema=asks, after=moved) -> list[str]:
-            return service._take_over(before, after, [template], document, schema)
-
-        port, volume = take_over(record(SHOP))
-        self.assertIn("port 5432 is closed, and it is published at 20000", port)
-        self.assertIn("the podman volume old ", volume)
-        self.assertIn("no port of the container db", take_over(record(SHOP), after=record(SHOP))[0])
+        undeclared = secretschema.Schema(path=Path(".env.schema"))
         with self.refused(errors.REJECTED_INPUT, "secret TOKEN"):
-            take_over(record(SHOP), secretschema.Schema(path=Path(".env.schema")))
-        held = record(SHOP, publication={"db": 5432})
-        self.assertEqual(len(take_over(held, after=held)), 1)
+            service._check_secrets(SHOP, [template], document, undeclared)
+        self.assertEqual(service._check_secrets(SHOP, [template], document, asks), [])
+        document.needs = [manifest.Edge(service="postgres", prefix="db", port=5432,
+                                        auth="database", url=["TOKEN"])]
+        self.assertEqual(service._check_secrets(SHOP, [template], document, undeclared), [])
+        reads = unitsource.loads("[Container]\nSecret=TOKEN,type=env\n", Path("db.container"))
+        self.assertIn("TOKEN is the file",
+                      service._check_secrets(SHOP, [reads], self.manifest("project: shop\n"),
+                                             asks)[0])
 
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
@@ -1108,6 +1115,10 @@ class BrokenFileTest(TempHost):
              self.refused(errors.HOST_NOT_AS_ASSUMED, "web.container"):
             lineage.snapshot(shop, NOW, lines)
         self.assertEqual(lines, ["snapshotted"])
+        self.put(paths.unit_dir(SHOP) / "web.container", "[Container]\nImage=x\n")
+        with mock.patch.object(units, "INSTALLED_LIMIT", 8), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "larger than 8 bytes"):
+            units.installed(SHOP)
 
     def test_the_manifest_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:
         settings = self.config()

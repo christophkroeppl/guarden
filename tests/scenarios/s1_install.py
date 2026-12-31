@@ -512,12 +512,12 @@ def template_to_manifest(c):
     text = c.vm.run(["weedr", "service", "list"], timeout=300)[1]
     c.check("service list names the podman volume that no snapshot covers",
             held == {("podman", "postgres-data")}
-            and "podman postgres-data  no snapshot covers it" in text, f"{held} {ev(text)}")
+            and "podman 'postgres-data'  no snapshot covers it" in text, f"{held} {ev(text)}")
     rc, out, err = nightly(c)
     c.check("the nightly run fails for the gated database alone and snapshots the rest",
             rc == 1 and err.count("error:") == 1 and f"error: {DB}: the podman volume "
-            "postgres-data" in err and "snapshotted guidedprobe-staging:data@" in out
-            and "skipped the podman volume postgres-data of t1-staging" in out,
+            "'postgres-data'" in err and "snapshotted guidedprobe-staging:data@" in out
+            and "skipped the podman volume 'postgres-data' of t1-staging" in out,
             f"rc={rc} {ev(out, err)}")
 
     source = {
@@ -557,8 +557,9 @@ def template_to_manifest(c):
     rc, out, err = c.vm.run(f"set -e\n{move}", timeout=900)
     port = re.search(r"^postgres = (\d+)$", cat(c, record), re.M)
     c.check("the documented move says which port is closed and where the old data stays",
-            rc == 0 and port and f"5432 is closed, and it is published at {port[1]}" in err
-            and "the podman volume postgres-data" in err, f"rc={rc} {ev(out, err)}")
+            rc == 0 and port and "5432 is closed; the manifest publishes the container postgres "
+            f"at {port[1]}" in err
+            and "the podman volume 'postgres-data'" in err, f"rc={rc} {ev(out, err)}")
     new = f"{DB}-postgres"
     c.check("the row survives the move", sql(c, new, "SELECT word FROM kept") == "before",
             sql(c, new, "SELECT word FROM kept"))
@@ -586,6 +587,13 @@ def template_to_manifest(c):
             and "snapshotted guidedprobe-staging:data@" in out
             and ("podman", "postgres-data") in held and "mounts the state volume data" in warned,
             f"rc={rc} {held} {warned} {ev(out, err)}")
+    again = move[move.index("weedr"):].splitlines()
+    R(c, "\n".join(["set -e", variables, *(line for line in again if "weedr" in line)]),
+      "move forward again without the copy", timeout=900)
+    rc, out, err = nightly(c)
+    c.check("a second move mounts the state volume again, with what was written into it",
+            sql(c, new, "SELECT word FROM kept") == "before\nafter"
+            and rc == 0 and f"snapshotted {DB}:data@" in out, f"rc={rc} {ev(out, err)}")
     R(c, ["weedr", "service", "stop", DB], "stop the database", timeout=300)
 
 

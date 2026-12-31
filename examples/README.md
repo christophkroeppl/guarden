@@ -119,19 +119,22 @@ POSTGRES_PASSWORD=
   when the application reads a variable. `weedr service add` refuses a manifest
   that would drop one.
 * The service gets a publication from `ingress.publication_range`, and the port
-  the template published is closed. `weedr service add` prints both. A service
-  that has an edge to this one follows at its next restart; change whatever else
-  dials the old port.
+  the template published is closed. `weedr service add` prints both. Change
+  whatever dials the old port.
 
-Then stop the service, install the manifest, copy the data and start it:
+Then stop the service, install the manifest, copy the data and start it. The
+copy runs as the service user, never as root: the service can put a link anywhere
+in these paths. Inside `podman unshare` root is the service user:
 
 ```sh
 service=postgres-production old=postgres-data new=data
 tree=/var/lib/guarden/services/$service
+as="runuser -u $service -- env HOME=$tree/home XDG_RUNTIME_DIR=/run/user/$(id -u $service)"
+cd $tree/home
 weedr service stop $service
 weedr service add $service --from $service
-cp -a $tree/home/.local/share/containers/storage/volumes/$old/_data/. $tree/state/$new/data/
-chown -R $service: $tree/state/$new/data
+$as podman unshare cp -a .local/share/containers/storage/volumes/$old/_data/. $tree/state/$new/data/
+$as podman unshare chown -R 0:0 $tree/state/$new/data
 weedr service start $service
 ```
 
@@ -143,13 +146,22 @@ written since is not in it:
 
 ```sh
 weedr service stop $service
-install -o $service -g $service -m 0700 -t $tree/home/.config/containers/systemd \
+$as install -m 0700 -t .config/containers/systemd \
   /usr/lib/guarden/templates/services/postgres/postgres.container
 weedr service start $service
 ```
+
+The record keeps the new publication, so a service that has an edge to this one
+does not reach it until you move forward again, and the nightly snapshot fails
+because no unit mounts the state volume.
+
+To move forward again, stop the service, run `weedr service add` and start it.
+Do not copy again: the state volume still has its data, and a copy over it mixes
+two databases. To start from the old volume's data, declare a new volume.
 
 When you no longer need it, remove the old volume with `podman volume rm` as the
 service user.
 
 A state volume that a later manifest no longer declares is not deleted: its
-subvolume, its record and the snapshots it has stay, and it gets no new ones.
+subvolume and its record stay, and the nightly run still snapshots it and says
+that no unit mounts it.

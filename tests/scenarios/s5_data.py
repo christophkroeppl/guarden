@@ -168,11 +168,11 @@ def unmounted(c):
     for declared in (True, False):
         rc, out, err = c.vm.run(["weedr", "service", "snapshot", PROD], timeout=300)
         said = (rc == 1 and "mounts the state volume app-cache" in err if declared
-                else rc == 0 and f"skipped the state volume app-cache of {PROD}" in out)
+                else rc == 0 and "which no installed unit mounts" in out)
         c.check("a state volume no unit mounts is "
-                + ("a failure" if declared else "skipped once the manifest drops it"),
+                + ("a failure" if declared else "kept and said once the manifest drops it"),
                 said and f"snapshotted {PROD}:data@" in out
-                and len(snap_entries(c, cfg)) == held, f"rc={rc} {ev(out, err)}")
+                and len(snap_entries(c, cfg)) == held + (not declared), f"rc={rc} {ev(out, err)}")
         R(c, f"sed -i '/- app-cache/d' {manifest}", "the manifest drops app-cache")
     R(c, f"mv /root/kept.container {unit} && mv /root/kept.yml {manifest}", "both are back")
 
