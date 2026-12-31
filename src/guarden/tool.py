@@ -25,7 +25,7 @@ import pwd
 import signal
 import subprocess
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,23 +67,43 @@ def _asked(argv: Sequence[str]) -> str:
 
 
 @contextmanager
-def _told_to_stop() -> Iterator[None]:
-    """A SIGTERM or a hangup raises here: the command has a session of its own, so
-    nothing else would end it with guarden."""
+def _told_to_stop() -> Iterator[Callable[[], None]]:
+    """A SIGTERM, a hangup or a Ctrl-C raises here: the command has a session of its own, so
+    nothing else would end it with guarden. It raises only from the call of what this
+    yields on: before, the command may run and no caller knows which process it is. It
+    raises once: a second signal must not cut off the ending of the command."""
+    told: list[int] = []
+    known = raised = False
+
+    def stop() -> None:
+        nonlocal raised
+        if not raised:
+            raised = True
+            raise KeyboardInterrupt if told[0] == signal.SIGINT else SystemExit(128 + told[0])
 
     def leave(number: int, _frame: Any) -> None:
-        raise SystemExit(128 + number)
+        told.append(number)
+        if known:
+            stop()
+
+    def process_known() -> None:
+        nonlocal known
+        known = True
+        if told:
+            stop()
 
     held = {}
     if threading.current_thread() is threading.main_thread():
-        for number in (signal.SIGTERM, signal.SIGHUP):
-            if signal.getsignal(number) is signal.SIG_DFL:
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            if signal.getsignal(number) in (signal.SIG_DFL, signal.default_int_handler):
                 held[number] = signal.signal(number, leave)
     try:
-        yield
+        yield process_known
     finally:
         for number, handler in held.items():
             signal.signal(number, handler)
+        if told and not known:
+            stop()
 
 
 def _end(process: subprocess.Popen) -> None:
@@ -121,9 +141,10 @@ def execute(argv: Sequence[str], limit: float | None, send: Any = None, asked: s
         return subprocess.run(argv, input=send, check=False, **popen)
     if send is not None:
         popen["stdin"] = subprocess.PIPE
-    with _told_to_stop():
+    with _told_to_stop() as process_known:
         process = subprocess.Popen(argv, start_new_session=True, **popen)
         try:
+            process_known()
             out, err = process.communicate(send, timeout=limit)
         except subprocess.TimeoutExpired:
             _end(process)
