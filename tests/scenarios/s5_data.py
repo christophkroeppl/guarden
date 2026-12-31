@@ -704,7 +704,7 @@ def named_volume(c):
     before = reg(c, STG)
     rc, out, err, _ = next_poke(c, "main", files)
     c.check("a declared volume does not take the place of podman's volume of that name",
-            rc == 2 and "podman volume rm legacy" in out + err and reg(c, STG) == before
+            rc == 2 and "under another name" in out + err and reg(c, STG) == before
             and host_read(c, f"{at}/marker") == "kept", f"rc={rc} {ev(out, err)}")
     podman_as(c, STG, "volume", "rm", "legacy")
 

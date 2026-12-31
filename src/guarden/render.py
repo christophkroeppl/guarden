@@ -1974,7 +1974,7 @@ def _container_unit(
     volume_keys = _volume_lines(document, source, container, context)
     if volume_keys:
         unit.put("Container", "Volume", volume_keys)
-    requests = _secret_requests(document, schema, context)
+    requests = secret_requests(document, schema, context)
     if requests:
         unit.put("Container", "Secret", requests)
     container_keys.extend(_lines(unit, "Container", domain, only=GUARDEN_OWNED_ORDER))
@@ -2350,7 +2350,7 @@ def _injection(document: manifest_mod.Manifest, key: secretschema.Key) -> str:
     return secretschema.TYPE_ENV if key.name in document.env else key.injection
 
 
-def _secret_requests(
+def secret_requests(
     document: manifest_mod.Manifest,
     schema: secretschema.Schema,
     context: Context | None = None,

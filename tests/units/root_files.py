@@ -797,6 +797,26 @@ class UnitTest(TempHost):
             self.assertRegex(argv[-1], r"\Aweb")
         self.assertTrue((home / "--help.container").exists())
 
+    def test_what_a_manifest_does_not_carry_over_from_a_template_is_refused_or_said(self) -> None:
+        template = unitsource.loads(
+            "[Container]\nPublishPort=127.0.0.1:5432:5432/tcp\nPublishPort=80\nSecret=TOKEN\n"
+            "Volume=old:/data\nVolume=/srv/x:/x\nVolume=/anonymous\n", Path("db.container"))
+        asks = secretschema.loads("# @required\nTOKEN=\n", Path(".env.schema"))
+        document = self.manifest("project: shop\n")
+        moved = record(SHOP, publication={"db": 20000})
+
+        def take_over(before: registry.Registry, schema=asks, after=moved) -> list[str]:
+            return service._take_over(before, after, [template], document, schema)
+
+        port, volume = take_over(record(SHOP))
+        self.assertIn("port 5432 is closed, and it is published at 20000", port)
+        self.assertIn("the podman volume old ", volume)
+        self.assertIn("no port of the container db", take_over(record(SHOP), after=record(SHOP))[0])
+        with self.refused(errors.REJECTED_INPUT, "secret TOKEN"):
+            take_over(record(SHOP), secretschema.Schema(path=Path(".env.schema")))
+        held = record(SHOP, publication={"db": 5432})
+        self.assertEqual(len(take_over(held, after=held)), 1)
+
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
         held = registry.load(SHOP)

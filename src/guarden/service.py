@@ -24,6 +24,7 @@ renamed is a data problem and not a cosmetic one.
 
 from __future__ import annotations
 
+import copy
 import os
 import shutil
 import time
@@ -70,6 +71,7 @@ from guarden import modules as modules_mod
 from guarden import overrides as overrides_mod
 
 ADMIN_UNITS_MODE = 0o755
+MOVING = "examples/README.md (Moving a template service to a manifest)"
 
 
 @dataclass(frozen=True)
@@ -473,6 +475,12 @@ def _create(
         )
     granted = overrides_mod.load(resolved.name)
     _check_volume_owners(manifest, resolved.name, granted)
+    if existing is not None and (written := _unrendered(resolved)):
+        planned = copy.deepcopy(existing)
+        _allocate(resolved, planned, manifest, config, source, destinations)
+        schema = (secretschema.read(directory / manifest.schema, root=tree)
+                  if manifest.schema else secretschema.Schema(path=directory))
+        outcome.warnings += _take_over(existing, planned, written, manifest, schema)
     converged = existing is not None and _converged(
         existing, resolved, manifest, project, source_hash, hosts, app
     ) and not edges.moved(
@@ -1555,9 +1563,9 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
             new_path = paths.volume(resolved.name, kind, vol, resolved.escaped_ref)
             raise errors.GuardenError(
                 f"{resolved.name}: volume {vol} is newly declared at {new_path}, but podman "
-                f"already holds a named volume {vol} with this service's data; save it "
-                f"with `podman volume export {vol}`, run `podman volume rm {vol}`, both as the "
-                f"user {resolved.name}, deploy, and unpack it into {new_path}",
+                f"already holds a named volume {vol} with this service's data; declare it "
+                f"under another name, so that the old volume stays as the way back, and copy "
+                f"the data as {MOVING} says",
                 errors.REJECTED_INPUT,
             )
         if result.returncode != 1:
@@ -1567,6 +1575,56 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
                 f"told: {detail}",
                 errors.HOST_NOT_AS_ASSUMED,
             )
+
+
+def _unrendered(resolved) -> list[unitsource.Unit]:
+    """The installed units that no render wrote, as a template's: a rendered one has a pod."""
+    return [unit for unit in units.installed(resolved.name, resolved.escaped_ref)
+            if not unit.get("Container", "Pod")]
+
+
+def _take_over(existing, planned, written: list[unitsource.Unit],
+               manifest: manifest_mod.Manifest, schema: secretschema.Schema) -> list[str]:
+    """What the units of a manifest do not carry over from the hand-written ones they replace.
+
+    A credential the new units would not ask for is refused before anything is changed: what
+    fails later would not name the cause. A closed port and a podman volume are said.
+    """
+    name = existing.service
+    asked = {line.partition(",")[0] for line in render.secret_requests(manifest, schema)}
+    lost = [key for key in gate.requests_of(written) if key not in asked]
+    if lost:
+        raise errors.GuardenError(
+            f"{name}: the installed unit asks for the secret {', '.join(lost)}, and the units "
+            f"of this manifest would not; declare it in the manifest's `schema:` file, and "
+            f"under `env:` if the application reads a variable, or take its Secret= line out of "
+            f"{units.unit_dir(name)}; nothing was changed",
+            errors.REJECTED_INPUT,
+        )
+    before = {(container, str(port)) for container, port in existing.publication.items()}
+    before |= {(unit.stem(), port) for unit in written for port in _published(unit)}
+    said = []
+    for container, port in sorted(before):
+        now = planned.publication.get(container)
+        if port != str(now):
+            said.append(
+                f"{name}: from its next start on, port {port} is closed, and "
+                + (f"it is published at {now}" if now else
+                   f"the manifest names no port of the container {container}")
+                + "; a consumer's edge follows at its next restart, change what else dials it"
+            )
+    said += [
+        f"{name}: the podman volume {volume} is not mounted from the next start on, and its "
+        f"data stays there; {MOVING} says how to copy it"
+        for volume in volumes.podman_volumes(written)
+    ]
+    return said
+
+
+def _published(unit: unitsource.Unit) -> list[str]:
+    """The host ports of a unit's `PublishPort=[[ip:]host:]container[/protocol]` lines."""
+    values = [value.partition("/")[0].split(":") for value in unit.get("Container", "PublishPort")]
+    return [parts[-2] for parts in values if len(parts) > 1 and parts[-2]]
 
 
 def remove(resolved, config, now: str) -> list[str]:

@@ -39,7 +39,8 @@ A template is not a manifest, and it declares nothing guarden reads:
 
 * no `state:` and no `bulk:` — no subvolume and no snapper configuration is
   created, so a `Volume=` in the template names a podman volume in the service's
-  own store;
+  own store, and **no snapshot covers it**. `weedr service list` shows it as a
+  `podman` volume, and on a gated track the nightly snapshot fails and names it;
 * no `ports:` — no publication is allocated and no firewall rule is written, so
   a `PublishPort=` binds loopback;
 * no `schema:` — the credential gate has nothing to check, so a `Secret=` line
@@ -58,7 +59,7 @@ in creates the volumes.
 | `umami` | `ghcr.io/umami-software/umami:postgresql-latest` | web analytics: a loopback publication on 3000, and a `DATABASE_URL` secret the operator plants from a database edge's rendered credentials |
 | `pgbouncer` | `docker.io/edoburu/pgbouncer:latest` | Postgres connection pooler: loopback publication on 6432, and a `DATABASE_URL` secret the operator plants to point it at a postgres instance |
 | `oxicloud` | `docker.io/diocrafts/oxicloud:latest` | a WebDAV cloud / obsidian sync: loopback publication, a named data volume and vendor credentials (`OXICLOUD_JWT_SECRET`, `OXICLOUD_DB_CONNECTION_STRING`) planted by hand before the first start |
-| `bitcoin-knots` | `docker.io/bitcoinknots/bitcoin:latest-alpine` | a pruned Bitcoin full node: loopback publication on the peer port 8333 (granted publicly by the admin, no edge, no routes), `-prune=20000`, `Restart=always`, a snapshotted `data` wallet volume and a bulk `chain` volume that is never snapshotted |
+| `bitcoin-knots` | `docker.io/bitcoinknots/bitcoin:latest-alpine` | a pruned Bitcoin full node: loopback publication on the peer port 8333 (granted publicly by the admin, no edge, no routes), `-prune=20000`, `Restart=always`, and two volumes that a manifest should declare: `data`, the wallet, under `state:` and `chain` under `bulk:` |
 
 Each is one `.container` file, which is all `create` needs. The file name is the
 unit name in the service's own user manager, and the manager is per service uid,
@@ -79,3 +80,76 @@ ports:
   - container: rustfs
     port: 9000
 ```
+
+## Moving a template service to a manifest
+
+Until then its data is in a podman volume, which no snapshot covers. Write the
+manifest and the unit source into the service's home, here for
+`postgres-production` from the `postgres` template:
+
+```yaml
+# /var/lib/guarden/services/postgres-production/home/.guarden/service.yml
+project: postgres
+units: .guarden/quadlet/
+schema: .guarden/.env.schema
+env: [POSTGRES_PASSWORD]
+state:
+  - data
+ports:
+  - container: postgres
+    port: 5432
+```
+
+```
+# /var/lib/guarden/services/postgres-production/home/.guarden/.env.schema
+# @defaultSensitive=true
+# ---
+# @required
+POSTGRES_PASSWORD=
+```
+
+`.guarden/quadlet/postgres.container` is a copy of the installed unit with
+`Volume=data:/var/lib/postgresql/data`.
+
+* **Give the state volume another name than the podman volume.** The old volume
+  then stays as it is, and is the way back.
+* Put data that needs no history under `bulk:` instead of `state:`. It is copied
+  to `bulk/<volume>` below, not to `state/<volume>/data`.
+* Declare every `Secret=` of the installed unit in the schema, and under `env:`
+  when the application reads a variable. `weedr service add` refuses a manifest
+  that would drop one.
+* The service gets a publication from `ingress.publication_range`, and the port
+  the template published is closed. `weedr service add` prints both. A service
+  that has an edge to this one follows at its next restart; change whatever else
+  dials the old port.
+
+Then stop the service, install the manifest, copy the data and start it:
+
+```sh
+service=postgres-production old=postgres-data new=data
+tree=/var/lib/guarden/services/$service
+weedr service stop $service
+weedr service add $service --from $service
+cp -a $tree/home/.local/share/containers/storage/volumes/$old/_data/. $tree/state/$new/data/
+chown -R $service: $tree/state/$new/data
+weedr service start $service
+```
+
+`weedr service list` no longer shows a `podman` volume, and
+`weedr service snapshot $service` takes the first snapshot of the data.
+
+The way back is the template's unit, which mounts the old volume. What was
+written since is not in it:
+
+```sh
+weedr service stop $service
+install -o $service -g $service -m 0700 -t $tree/home/.config/containers/systemd \
+  /usr/lib/guarden/templates/services/postgres/postgres.container
+weedr service start $service
+```
+
+When you no longer need it, remove the old volume with `podman volume rm` as the
+service user.
+
+A state volume that a later manifest no longer declares is not deleted: its
+subvolume, its record and the snapshots it has stay, and it gets no new ones.

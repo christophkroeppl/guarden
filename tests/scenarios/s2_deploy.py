@@ -671,7 +671,7 @@ def named_volume(c):
     files[".guarden/quadlet/web.container"] += "Volume=legacy:/legacy\n"
     rc, out, err, _ = next_sha(c, "main", files)
     c.check("a volume declared over a podman volume is refused, its data and the record kept",
-            rc == 2 and "podman volume rm legacy" in out + err and reg(c, "shop-staging") == record
+            rc == 2 and "under another name" in out + err and reg(c, "shop-staging") == record
             and cat(c, kept) == "legacy-data\n", f"rc={rc} {ev(out, err)}")
     podman_as(c, "shop-staging", "volume", "rm", "legacy")
 
