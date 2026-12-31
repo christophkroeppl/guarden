@@ -654,6 +654,9 @@ def web_analytics(c):
     services = ("umami-staging", "umami-production")
     for module in services:
         R(c, ["weedr", "module", "add", module], f"module add {module}", timeout=600)
+        rc, out, err = podman_as(c, module, "ps", "-q")
+        c.check(f"module add starts nothing of {module}, whose login is still the default",
+                rc == 0 and not out.strip(), f"rc={rc} {ev(out, err)}")
     routed = ["grep", "-rl", "umami", "/var/lib/guarden/edge/dynamic"]
     c.must(c.vm.run(routed, timeout=60)[0] == 0, "the tracks of this host route no dashboard")
     for svc in services:

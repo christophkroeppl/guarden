@@ -1,11 +1,14 @@
 # Umami web analytics for the production track, with its data in `postgres-production`.
 # That service has to be there first, with `provides: [db]`.
 #
-# An empty database starts with the login admin / umami. So before the first
-# start, and before a fork or rollback of `postgres-production`, run
-# `weedr expose set umami-production loopback`. As root on the host, change the
-# password on the loopback publication. Only then let services name the instance
-# in `needs:` and run `weedr expose set umami-production tunnel`.
+# An empty database has the login admin / umami. So does a new instance, one
+# whose `postgres-production` was forked, and maybe one after a rollback or restore.
+# Each time, before any other service or route can reach it:
+#   1. `weedr expose set umami-production loopback`
+#   2. `weedr service restart umami-production`, which also makes a missing database
+#   3. as root on the host, change the password on the loopback publication
+# Then let services name it in `needs:` and run
+# `weedr expose set umami-production tunnel`.
 #
 # Umami migrates its database when it starts and never back. Where `umami-staging`
 # is installed too, upgrade and restart that one first.
