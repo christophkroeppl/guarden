@@ -117,26 +117,32 @@ POSTGRES_PASSWORD=
   to `bulk/<volume>` below, not to `state/<volume>/data`.
 * Declare every `Secret=` of the installed unit in the schema, and under `env:`
   when the application reads a variable. `weedr service add` refuses a manifest
-  that would drop one.
+  that would drop one, and says when one arrives as another variable or file.
 * The service gets a publication from `ingress.publication_range`, and the port
   the template published is closed. `weedr service add` prints both. Change
   whatever dials the old port.
 
 Then stop the service, install the manifest, copy the data and start it. The
 copy runs as the service user, never as root: the service can put a link anywhere
-in these paths. Inside `podman unshare` root is the service user:
+in these paths. Inside `podman unshare` root is the service user. The `chown` is
+for an image that guarden pins with `UserNS=keep-id`, as it does `postgres`; leave
+it out for one whose processes run as root or as several users:
 
 ```sh
 service=postgres-production old=postgres-data new=data
 tree=/var/lib/guarden/services/$service
-as="runuser -u $service -- env HOME=$tree/home XDG_RUNTIME_DIR=/run/user/$(id -u $service)"
-cd $tree/home
-weedr service stop $service
-weedr service add $service --from $service
-$as podman unshare cp -a .local/share/containers/storage/volumes/$old/_data/. $tree/state/$new/data/
-$as podman unshare chown -R 0:0 $tree/state/$new/data
+as="env -i PATH=$PATH runuser -u $service -- env XDG_RUNTIME_DIR=/run/user/$(id -u $service)"
+cd $tree/home &&
+weedr service stop $service &&
+weedr service add $service --from $service &&
+$as podman unshare cp -a .local/share/containers/storage/volumes/$old/_data/. $tree/state/$new/data/ &&
+$as podman unshare chown -R 0:0 $tree/state/$new/data &&
 weedr service start $service
 ```
+
+If the copy fails, the service stays down. Empty `state/<volume>/data` and copy
+again before you start it: a database that starts on an empty directory makes a
+new, empty database there.
 
 `weedr service list` no longer shows a `podman` volume, and
 `weedr service snapshot $service` takes the first snapshot of the data.
@@ -145,9 +151,12 @@ The way back is the template's unit, which mounts the old volume. What was
 written since is not in it:
 
 ```sh
-weedr service stop $service
+service=postgres-production
+as="env -i PATH=$PATH runuser -u $service --"
+cd /var/lib/guarden/services/$service/home &&
+weedr service stop $service &&
 $as install -m 0700 -t .config/containers/systemd \
-  /usr/lib/guarden/templates/services/postgres/postgres.container
+  /usr/lib/guarden/templates/services/postgres/postgres.container &&
 weedr service start $service
 ```
 

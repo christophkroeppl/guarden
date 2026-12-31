@@ -1590,11 +1590,15 @@ def _unrendered(resolved) -> list[unitsource.Unit]:
 def _check_secrets(name: str, written: list[unitsource.Unit], manifest: manifest_mod.Manifest,
                    schema: secretschema.Schema) -> list[str]:
     """Refuse a manifest whose units would not ask for a credential the hand-written ones do:
-    what fails after the deploy would not name the cause. One that changes from a variable
-    to a file is said."""
-    asked = {line.partition(",")[0]: line for line in render.secret_requests(manifest, schema)}
-    composed = {variable for edge in manifest.needs for variable in edge.url}
-    lost = [key for key in gate.requests_of(written) if key not in {*asked, *composed}]
+    what fails after the deploy would not name the cause. One that arrives as another
+    variable or file than before is said."""
+    requests = render.secret_requests(manifest, schema)
+    arrives = {_arrival(line) for line in requests}
+    asked = {known: line for line in requests
+             for known in (line.partition(",")[0], _arrival(line)[1])}
+    changed = {line.partition(",")[0].strip(): line for unit in written
+               for line in unit.get("Container", "Secret") if _arrival(line) not in arrives}
+    lost = [key for key in gate.requests_of(written) if key not in asked]
     if lost:
         raise errors.GuardenError(
             f"{name}: the installed unit asks for the secret {', '.join(lost)}, and the units "
@@ -1603,13 +1607,19 @@ def _check_secrets(name: str, written: list[unitsource.Unit], manifest: manifest
             f"{units.unit_dir(name)}; nothing was changed",
             errors.REJECTED_INPUT,
         )
-    variables = {value.partition(",")[0].strip() for unit in written
-                 for value in unit.get("Container", "Secret") if "type=env" in value.split(",")}
     return [
-        f"{name}: from its next start on, {key} is the file /run/secrets/{key} and no variable; "
-        f"list it under `env:` if the application reads a variable"
-        for key in sorted(variables) if asked.get(key, "").endswith(",type=mount")
+        f"{name}: the installed unit has Secret={line!r}, and from its next start on it is "
+        f"{asked[key]!r}; the application has to read the credential there, and `env:` makes "
+        f"it a variable"
+        for key, line in sorted(changed.items()) if key in asked
     ]
+
+
+def _arrival(line: str) -> tuple[str, str]:
+    """How a `Secret=` line reaches the container: the type and the variable or the file."""
+    key, *options = line.split(",")
+    given = dict(option.strip().partition("=")[::2] for option in options)
+    return given.get("type", secretschema.TYPE_MOUNT), given.get("target", key.strip())
 
 
 def _left_behind(name: str, written: list[unitsource.Unit],
@@ -1634,7 +1644,8 @@ def _left_behind(name: str, written: list[unitsource.Unit],
 def _published(unit: unitsource.Unit) -> list[str]:
     """The host ports of a unit's `PublishPort=[[ip:]host:]container[/protocol]` lines."""
     values = [value.partition("/")[0].split(":") for value in unit.get("Container", "PublishPort")]
-    return [parts[-2] for parts in values if len(parts) > 1 and parts[-2].isdigit()]
+    return [parts[-2] for parts in values
+            if len(parts) > 1 and parts[-2].replace("-", "").isdigit()]
 
 
 def remove(resolved, config, now: str) -> list[str]:

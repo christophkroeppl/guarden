@@ -554,7 +554,7 @@ def template_to_manifest(c):
 
     write()
     move, back = readme_commands()
-    rc, out, err = c.vm.run(f"set -e\n{move}", timeout=900)
+    rc, out, err = c.vm.run(move, timeout=900)
     port = re.search(r"^postgres = (\d+)$", cat(c, record), re.M)
     c.check("the documented move says which port is closed and where the old data stays",
             rc == 0 and port and "5432 is closed; the manifest publishes the container postgres "
@@ -575,8 +575,7 @@ def template_to_manifest(c):
             f"rc={rc} {ev(out, err)}")
 
     sql(c, new, "INSERT INTO kept VALUES ('after')")
-    variables = move[:move.index("weedr")]
-    R(c, f"set -e\n{variables}{back}", "the documented way back", timeout=600)
+    R(c, back, "the documented way back", timeout=600)
     c.check("the old volume has the row from before the move and no other",
             sql(c, "systemd-postgres", "SELECT word FROM kept") == "before",
             sql(c, "systemd-postgres", "SELECT word FROM kept"))
@@ -587,8 +586,7 @@ def template_to_manifest(c):
             and "snapshotted guidedprobe-staging:data@" in out
             and ("podman", "postgres-data") in held and "mounts the state volume data" in warned,
             f"rc={rc} {held} {warned} {ev(out, err)}")
-    again = move[move.index("weedr"):].splitlines()
-    R(c, "\n".join(["set -e", variables, *(line for line in again if "weedr" in line)]),
+    R(c, f"weedr service stop {DB} && {' '.join(add)} && weedr service start {DB}",
       "move forward again without the copy", timeout=900)
     rc, out, err = nightly(c)
     c.check("a second move mounts the state volume again, with what was written into it",

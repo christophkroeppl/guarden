@@ -507,10 +507,15 @@ def podman_volumes(declared: Iterable[unitsource.Unit]) -> list[str]:
     return sorted(source for source in _mount_sources(declared) if "/" not in source)
 
 
-def is_mounted(name: str, vol: str, declared: Iterable[unitsource.Unit]) -> bool:
-    """Whether one of these units mounts a service's state volume."""
-    volume = paths.volume(name, SUBVOLUME, vol)
-    return any(Path(source).is_relative_to(volume) for source in _mount_sources(declared))
+def unmounted(name: str, vols: Iterable[str], declared: list[unitsource.Unit]) -> list[str]:
+    """The state volumes that none of these units mounts. With nothing installed no data is
+    anywhere else, so it is none of them."""
+    if not declared:
+        return []
+    sources = _mount_sources(declared)
+    roots = {vol: str(paths.volume(name, SUBVOLUME, vol)) for vol in vols}
+    return [vol for vol, root in roots.items()
+            if not any(source == root or source.startswith(f"{root}/") for source in sources)]
 
 
 def retention_from(track, overrides) -> Retention:

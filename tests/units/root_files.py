@@ -818,11 +818,13 @@ class UnitTest(TempHost):
         self.assertEqual(service._check_secrets(SHOP, [template], document, asks), [])
         document.needs = [manifest.Edge(service="postgres", prefix="db", port=5432,
                                         auth="database", url=["TOKEN"])]
-        self.assertEqual(service._check_secrets(SHOP, [template], document, undeclared), [])
         reads = unitsource.loads("[Container]\nSecret=TOKEN,type=env\n", Path("db.container"))
-        self.assertIn("TOKEN is the file",
-                      service._check_secrets(SHOP, [reads], self.manifest("project: shop\n"),
-                                             asks)[0])
+        self.assertEqual(service._check_secrets(SHOP, [reads], document, undeclared), [])
+        renamed = unitsource.loads("[Container]\nSecret=TOKEN,target=other\n", Path("db.container"))
+        for unit in (reads, renamed):
+            [said] = service._check_secrets(
+                SHOP, [unit], self.manifest("project: shop\n"), asks)
+            self.assertIn("is 'TOKEN,type=mount'", said)
 
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
@@ -1116,8 +1118,8 @@ class BrokenFileTest(TempHost):
             lineage.snapshot(shop, NOW, lines)
         self.assertEqual(lines, ["snapshotted"])
         self.put(paths.unit_dir(SHOP) / "web.container", "[Container]\nImage=x\n")
-        with mock.patch.object(units, "INSTALLED_LIMIT", 8), \
-             self.refused(errors.HOST_NOT_AS_ASSUMED, "larger than 8 bytes"):
+        with mock.patch.object(units, "INSTALLED_LIMIT", units.UNIT_COST), \
+             self.refused(errors.HOST_NOT_AS_ASSUMED, "too many or too large"):
             units.installed(SHOP)
 
     def test_the_manifest_in_a_home_is_read_only_as_a_regular_file_inside_it(self) -> None:

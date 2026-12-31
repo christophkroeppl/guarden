@@ -34,6 +34,7 @@ USER_UNIT_MODE = 0o644
 ADMIN_DROPIN_MODE = 0o644
 ADMIN_DIR_MODE = 0o755
 INSTALLED_LIMIT = 4 * servicetree.MAX_READ
+UNIT_COST = 4096
 LEGACY_ORDER_DROPIN = "10-guarden-order.conf"
 LEGACY_ORDER_TARGET = "guarden-order.target"
 
@@ -91,10 +92,10 @@ def installed(service: str, escaped_ref: str | None = None) -> list[unitsource.U
     for name in unitsource.installed(directory, ".container"):
         path = directory / name
         body = servicetree.read(path)
-        size += len(body or b"")
+        size += UNIT_COST + len(body or b"")
         if size > INSTALLED_LIMIT:
             raise errors.GuardenError(
-                f"the units in {directory} are larger than {INSTALLED_LIMIT} bytes together",
+                f"the units in {directory} are too many or too large for root to read",
                 errors.HOST_NOT_AS_ASSUMED,
             )
         if body is not None:

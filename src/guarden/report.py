@@ -169,13 +169,12 @@ def _uncovered(record) -> tuple[list[dict], list[str]]:
     its own and not the end of the list."""
     try:
         installed = units.installed(record.service)
-        unmounted = [
+        unmounted = volumes.unmounted(record.service, [
             volume.name
             for volume in record.volume_list()
             if volume.kind == paths.STATE
             and servicetree.is_directory(paths.volume(record.service, volume.kind, volume.name))
-            and installed and not volumes.is_mounted(record.service, volume.name, installed)
-        ]
+        ], installed)
     except (errors.GuardenError, OSError) as exc:
         return [], [errors.warn(
             f"what its installed units mount is unknown: {errors.oneline(str(exc))}")]
