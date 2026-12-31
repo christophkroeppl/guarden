@@ -82,6 +82,7 @@ from guarden.unitsource import Unit
 QUADLET_DIR = Path(".guarden") / "quadlet"
 ENV_FILE = "guarden.env"
 DROPDIN_SECTION = "Service"
+RESTART_PAUSE = 5
 
 OWNED_KEYS = (
     "AddHost",
@@ -1868,13 +1869,17 @@ def _pod_unit(
     merged: Unit | None,
     domain: str,
 ) -> str:
-    """The `.pod` unit: the host's backend, the whole published set, and the admin's keys."""
+    """The `.pod` unit: the host's backend, the whole published set, and the admin's keys.
+
+    The pod outlives its last container: podman stops it otherwise, and systemd then takes
+    the container's unit down with it instead of restarting it.
+    """
     service = context.service if context else ""
     unit = merged if merged is not None else Unit(path=source.origin)
     unit_keys = _lines(unit, "Unit", domain, drop=("Description",))
     description = (unit.one("Unit", "Description") or "").strip() or f"{service} pod".strip()
     unit_keys.insert(0, f"Description={description}")
-    pod_keys: list[str] = []
+    pod_keys = ["ExitPolicy=continue"]
     if pod != podman_name:
         pod_keys.append(f"PodName={podman_name}")
         # The podman name carries the instance ref in hex and can exceed the
@@ -2223,11 +2228,18 @@ def _service_keys(context: Context | None, unit: Unit) -> list[str]:
     drop-in's `CPUWeight` does not override the track's: the track is what the
     box orders services by, and a per-service drop-in is a cap rather than a
     priority.
+
+    A unit source with `Restart=` and no pause of its own gets `RESTART_PAUSE`: with
+    systemd's own 100 ms, a container whose database is late uses up its five starts in ten
+    seconds and stays down.
     """
     out: list[str] = []
     if context is not None:
         out.append(f"CPUWeight={context.track.weight}")
         out.append(f"IOWeight={context.track.weight}")
+    if (unit.one(DROPDIN_SECTION, "Restart") or "no") != "no" and not unit.one(
+            DROPDIN_SECTION, "RestartSec"):
+        out.append(f"RestartSec={RESTART_PAUSE}")
     for key, value in unit.lines(DROPDIN_SECTION):
         if key in ("CPUWeight", "IOWeight") and context is not None:
             continue
