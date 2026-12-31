@@ -177,10 +177,7 @@ def mint(record, when: str) -> None:
     lines is the whole of the reason.** `credentials.plant` writes the
     encrypted blob; the value is in the service's own podman store only once
     the materialiser has decrypted it there, and the store is what the
-    container's `Secret=` line resolves against. So a plant that does not ask
-    leaves the value's arrival to the next `weedr service start`, or to
-    `guarden-creds.path`, which sees a new service directory and not a new
-    blob in an existing one.
+    container's `Secret=` line resolves against.
 
     **So the mint asks, the way every other plant asks.** `weedr secret set`
     plants and then asks (spec 6.2: "encrypts into
