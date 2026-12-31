@@ -1582,9 +1582,10 @@ def _refuse_named_volume_switch(resolved, existing, manifest) -> None:
 
 
 def _unrendered(resolved) -> list[unitsource.Unit]:
-    """The installed units that no render wrote, as a template's: a rendered one has a pod."""
+    """The installed units that no render wrote, as a template's: a rendered one has a pod
+    and mounts no podman volume."""
     return [unit for unit in units.installed(resolved.name, resolved.escaped_ref)
-            if not unit.get("Container", "Pod")]
+            if not unit.get("Container", "Pod") or volumes.podman_volumes([unit])]
 
 
 def _check_secrets(name: str, written: list[unitsource.Unit], manifest: manifest_mod.Manifest,
@@ -1609,8 +1610,7 @@ def _check_secrets(name: str, written: list[unitsource.Unit], manifest: manifest
         )
     return [
         f"{name}: the installed unit has Secret={line!r}, and from its next start on it is "
-        f"{asked[key]!r}; the application has to read the credential there, and `env:` makes "
-        f"it a variable"
+        f"{asked[key]!r}; the application has to read the credential there"
         for key, line in sorted(changed.items()) if key in asked
     ]
 

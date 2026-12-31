@@ -826,6 +826,13 @@ class UnitTest(TempHost):
                 SHOP, [unit], self.manifest("project: shop\n"), asks)
             self.assertIn("is 'TOKEN,type=mount'", said)
 
+    def test_a_unit_with_a_pod_and_a_podman_volume_is_not_a_rendered_one(self) -> None:
+        for name, volume in (("web", "/srv/x"), ("db", "old")):
+            self.put(paths.unit_dir(SHOP) / f"{name}.container",
+                     f"[Container]\nPod=shop.pod\nVolume={volume}:/data\n")
+        found = service._unrendered(SimpleNamespace(name=SHOP, escaped_ref=None))
+        self.assertEqual([unit.stem() for unit in found], ["db"])
+
     def sweep(self, *rendered: str, ref: str | None = None) -> list[str]:
         self.commands.clear()
         held = registry.load(SHOP)
