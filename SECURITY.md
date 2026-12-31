@@ -114,9 +114,9 @@ finds one, so a box with a TPM would silently encrypt with a different key than 
 here describes. The blob lives at `/etc/guarden/creds/<name>/<KEY>.cred` mode `0600` and is
 materialised into the owning service's per-user podman secret store.
 
-Decryption happens once, root-side, in the credential materialiser — a path unit on
-`/etc/guarden/creds/` and a boot-time oneshot, two units for the whole host and not one pair per
-service. That is why the unit exists, and it is why a generated service unit does not.
+Decryption happens root-side, in the mutator: one oneshot for the whole host, which every boot
+and `weedr secret set` start, and a deploy or start of the service. Nothing watches the directory.
+A generated service unit decrypts nothing.
 
 The renderer emits `Secret=<KEY>,type=mount` in the `[Container]` table **and nothing else**.
 Podman resolves `<KEY>` from that service's own secret store and presents it inside the container
@@ -415,9 +415,8 @@ it.
 
 ### 2.9 Credential materialisation
 
-Two units, not two per service: a path unit on `/etc/guarden/creds/` and one boot-time oneshot.
-`/etc/guarden/creds/` is `0700 root`. The pair is the only place a blob is decrypted, and it is
-root because the key is.
+One oneshot for the whole host, not one per service (§2.3). `/etc/guarden/creds/` is `0700 root`,
+and what decrypts a blob is root because the key is.
 
 ### 2.10 Input handling
 

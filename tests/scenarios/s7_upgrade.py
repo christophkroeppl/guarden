@@ -30,7 +30,7 @@ HOME = "/var/lib/guarden/services/" + SVC
 UNIT = HOME + "/home/.config/containers/systemd/web.container"
 SECRET = "s7-secret-1"
 PHASES = ("install", "packages", "storage", "sysctl", "firewall", "units")
-RETIRED = ("guarden-order.target.j2", "quadlet-order-dropin.j2")
+RETIRED = ("guarden-order.target.j2", "quadlet-order-dropin.j2", "guarden-creds.path")
 S = {}
 CONFFILE = "/etc/fail2ban/fail2ban.conf"
 # dpkg's record says the file came with an older package, so an install brings a new version.
@@ -85,6 +85,11 @@ def http(c):
     port = lines[0].split("=")[1].split(":")[-2]
     rc, out, err = c.vm.run(["curl", "-fsS", "-m", "5", f"http://127.0.0.1:{port}/"], timeout=30)
     return out if rc == 0 else f"error rc={rc} curl {port}: {ev(err, out)}"
+
+def creds_watch(c):
+    """What the machine holds of the unit HEAD retires: its state, its file and its boot link."""
+    return c.vm.run("systemctl show -P LoadState -P ActiveState guarden-creds.path; "
+                    "find /etc/systemd/system -name guarden-creds.path", timeout=60)[1].split()
 
 def wait_http(c, needle, timeout=180):
     seen = {}
@@ -214,6 +219,9 @@ def old_install(c):
     missing = [p for p in RETIRED if f"/usr/lib/guarden/templates/{p}" not in S["before"]]
     c.check("files HEAD drops are installed by the old tree", rc == 0 and not missing,
             f"absent after old install: {missing} {ev(err)}")
+    held = creds_watch(c)
+    c.check("the old tree runs the credential watch, enabled for the boot",
+            held[:2] == ["loaded", "active"] and len(held) == 4, str(held))
 
 def upgrade(c):
     rc, out, err = c.vm.run("rm -rf /usr/local/src/guarden && cp -a /home/ubuntu/guarden "
@@ -256,6 +264,9 @@ def upgrade(c):
     still = [p for p in RETIRED if f"/usr/lib/guarden/templates/{p}" in S.get("before", set())
              and c.vm.run(["test", "-e", f"/usr/lib/guarden/templates/{p}"], timeout=30)[0] == 0]
     c.check("dropped files are gone after upgrade", not still, f"still present: {still}")
+    held = creds_watch(c)
+    c.check("the retired credential watch is stopped, disabled and deleted",
+            held == ["not-found", "inactive"], str(held))
 
 def after_upgrade(c):
     for phase in PHASES:

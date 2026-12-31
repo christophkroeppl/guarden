@@ -84,9 +84,9 @@ def pg_tree(engine="db", other=""):
     return files
 
 
-def preview_tree(provider=None):
+def preview_tree(provider=None, url="    url: [DATABASE_URL]\n"):
     needs = (f"needs:\n  - service: {provider}\n    as: db\n    port: 5432\n"
-             "    auth: database\n    url: [DATABASE_URL]\n") if provider else ""
+             f"    auth: database\n{url}") if provider else ""
     return {
         ".guarden/service.yml": f"project: shop\nunits: .guarden/quadlet/\n{needs}",
         ".guarden/quadlet/app.container": SLEEPER,
@@ -423,9 +423,20 @@ def provider_moves(c):
     c.check("restart alone makes the preview's role and follows the moved provider", ok, seen)
     credential_in_no_file(c)
 
+    plain = preview_tree("postgres-staging", url="")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", plain)
+    c.check("preview keeps its needs entry without a url", rc == 0, f"rc={rc} {ev(out, err)}")
     rename_engine(c, pg_tree(), "db")
     third = pubs(c, "postgres-staging")["db"]
     c.must(third != second, f"the publication did not move from {second}")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", plain)
+    seen = c.wait_for(lambda: edge_address(c, "shop-preview", container)
+                      == f"postgres-staging:{third}", timeout=60)
+    c.check("poke of an unchanged preview without a url follows the moved provider",
+            rc == 0 and seen,
+            f"rc={rc} {edge_address(c, 'shop-preview', container)} {ev(out, err)}")
+    rc, out, err, _ = poke_key(c, "poke_key", "feature/x", preview_tree("postgres-staging"))
+    c.check("preview asks for its url again", rc == 0, f"rc={rc} {ev(out, err)}")
     R(c, ["weedr", "service", "restart", "shop-staging"],
       "restart after the return", timeout=600)
     ok, seen = dials(c, "shop-staging", "shop-staging-api", edge_url(c, ROTATED))
