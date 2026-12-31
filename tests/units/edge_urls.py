@@ -102,9 +102,15 @@ class UrlHost(TempHost):
             service._finish(SimpleNamespace(name=name, escaped_ref=ref or None), document,
                               self.settings, None)
 
-    def moved(self, name: str, *wanted: str, installed: str = "", ref: str = "") -> bool:
-        return edges.moved(
-            registry.load(name), self.manifest(text(*wanted)), self.settings, installed, ref)
+    def moved(self, name: str, *wanted: str, installed: str | None = None,
+              ref: str = "") -> bool:
+        held = registry.load(name)
+        if installed is None:
+            installed = "\n".join(
+                f"{edge['as'].upper()}_HOST={edges.provider_of(key)}\n"
+                f"{edge['as'].upper()}_PORT={edge['publications'][0]}"
+                for key, edge in held.edges.items())
+        return edges.moved(held, self.manifest(text(*wanted)), self.settings, installed, ref)
 
     def access(self, name: str) -> tuple[list[str], list[str]]:
         return sorted(registry.load(name).edges), sorted(credentials.keys(name))
@@ -431,12 +437,43 @@ class StartTest(UrlHost):
         (edge,) = registry.load(SLOT).edges.values()
         self.assertEqual(edge["publications"], [20002])
 
+    def test_an_edge_that_moved_is_not_converged(self) -> None:
+        for wanted in (needs(""), needs()):
+            with self.subTest(wanted=wanted):
+                self.publish(20001)
+                self.ingest(SLOT, wanted)
+                installed = "DB_HOST=pg-staging\nDB_PORT=20001"
+                self.assertFalse(self.moved(SLOT, wanted, installed=installed))
+                self.publish(20002)
+                self.assertTrue(self.moved(SLOT, wanted, installed=installed))
+
+    def test_the_port_is_that_of_the_provider_the_installed_version_dials(self) -> None:
+        self.ingest(SLOT, needs(""))
+        for ref, fails in (("feature", False), ("", True)):
+            with self.subTest(ref=ref):
+                self.ingest(SLOT, needs("", provider=MOVED), ref=ref, fails=fails)
+                self.assertEqual(len(registry.load(SLOT).edges), 2)
+                self.converge()
+                self.assertIn("\nDB_HOST=pg-staging\nDB_PORT=20001\n",
+                              self.environment.read_text())
+
+    def test_two_ports_of_one_provider_leave_the_installed_line(self) -> None:
+        held = registry.load(SLOT)
+        (edge,) = held.edges.values()
+        held.edges[edges.edge_key("pg-staging", 5433, "db")] = {
+            **edge, "port": 5433, "publications": [20077]}
+        self.assertEqual(edges.recorded_ports(held, {"DB_HOST": "pg-staging"}), {})
+
     def test_a_provider_that_cannot_be_read_does_not_keep_its_consumer_down(self) -> None:
-        self.put(paths.service_home("pg-staging") / manifest.MANIFEST_REL, "project: [")
         before = self.environment.read_text()
-        warnings = service.converge_edges(SLOT)
-        self.assertIn("keeps the port it has for pg-staging", "\n".join(warnings))
-        self.assertEqual(self.environment.read_text(), before)
+        for broken in (paths.service_home("pg-staging") / manifest.MANIFEST_REL,
+                       paths.registry("pg-staging")):
+            with self.subTest(broken=broken.name):
+                self.put(broken, "project: [")
+                warnings = "\n".join(service.converge_edges(SLOT))
+                self.assertIn("keeps the port it has for pg-staging", warnings)
+                self.assertIn("in pg-staging was not created", warnings)
+                self.assertEqual(self.environment.read_text(), before)
 
     def test_a_start_grants_nothing_the_home_asks_for(self) -> None:
         self.put(paths.service_home(SLOT) / manifest.MANIFEST_REL, text(
