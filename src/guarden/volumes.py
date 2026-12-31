@@ -24,12 +24,12 @@ workload and volume names may both contain `-`.
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from guarden import conf, errors, paths, servicetree, snapper, tool, users
+from guarden import conf, errors, paths, servicetree, snapper, tool, unitsource, users
 
 SUBVOLUME = paths.STATE
 BULK = paths.BULK
@@ -487,6 +487,35 @@ def remap_tree(target, source_name: str, target_name: str) -> int:
     return servicetree.remap_tree(
         target, mapper, skip=lambda relative: relative.parts[:1] == (paths.SNAPSHOTS,)
     )
+
+
+def _mount_sources(declared: Iterable[unitsource.Unit]) -> set[str]:
+    sources = set()
+    for unit in declared:
+        sources |= {value.partition(":")[0]
+                    for value in unit.get("Container", "Volume") if ":" in value}
+        for value in unit.get("Container", "Mount"):
+            fields = dict(part.partition("=")[::2] for part in value.split(","))
+            if fields.get("type") in ("volume", "bind"):
+                sources.add(fields.get("source") or fields.get("src") or "")
+    return sources - {""}
+
+
+def podman_volumes(declared: Iterable[unitsource.Unit]) -> list[str]:
+    """The podman volumes these units mount by name. A render writes a path for every volume
+    a manifest declares, so no snapshot covers one of these."""
+    return sorted(source for source in _mount_sources(declared) if "/" not in source)
+
+
+def unmounted(name: str, vols: Iterable[str], declared: list[unitsource.Unit]) -> list[str]:
+    """The state volumes that none of these units mounts. With nothing installed no data is
+    anywhere else, so it is none of them."""
+    if not declared:
+        return []
+    sources = _mount_sources(declared)
+    roots = {vol: str(paths.volume(name, SUBVOLUME, vol)) for vol in vols}
+    return [vol for vol, root in roots.items()
+            if not any(source == root or source.startswith(f"{root}/") for source in sources)]
 
 
 def retention_from(track, overrides) -> Retention:

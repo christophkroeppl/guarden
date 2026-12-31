@@ -37,7 +37,6 @@ from guarden import (
     paths,
     registry,
     secretschema,
-    servicetree,
     units,
     unitsource,
     users,
@@ -84,25 +83,8 @@ def unit_requests(service: str, escaped_ref: str | None = None) -> list[str]:
     gate and the start are asking the same question of the same files. A start of one
     preview asks for the units of that preview alone, its `escaped_ref`: what another
     one lacks does not keep it down.
-
-    A unit that cannot be read is an error that names it: which credentials it
-    asks for is unknown, and unknown is not none. A unit that another preview's
-    drop took away meanwhile asks for nothing.
     """
-    found: list[unitsource.Unit] = []
-    directory = units.unit_dir(service, escaped_ref)
-    for name in unitsource.installed(directory, ".container"):
-        path = directory / name
-        body = servicetree.read(path)
-        if body is None:
-            if name not in servicetree.names(directory):
-                continue
-            raise errors.GuardenError(
-                f"the unit source {path} could not be read: it is not a regular file",
-                errors.HOST_NOT_AS_ASSUMED,
-            )
-        found.append(unitsource.decode(body, path))
-    return requests_of(found)
+    return requests_of(units.installed(service, escaped_ref))
 
 
 def is_blocked(record: registry.Registry | None) -> bool:

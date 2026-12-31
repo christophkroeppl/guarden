@@ -222,7 +222,8 @@ def loads(text: str, path: Path) -> Unit:
 
 
 def _has_control(value: str) -> bool:
-    return any(ord(char) < 32 or ord(char) in (127, 133, 8232, 8233) for char in value)
+    return any(
+        ord(char) < 32 or 127 <= ord(char) <= 159 or ord(char) in (8232, 8233) for char in value)
 
 
 def _bad(path: Path, number: int, line: str, why: str) -> errors.GuardenError:
@@ -239,21 +240,21 @@ def _logical(text: str) -> list[tuple[int, str]]:
     here; every other such character stays in the line for the check.
     """
     out: list[tuple[int, str]] = []
-    pending = ""
+    pending: list[str] = []
     start = 0
     for number, raw in enumerate(text.split("\n"), 1):
         line = raw[:-1] if raw.endswith("\r") else raw
         if pending:
-            line = pending + line.lstrip(" \t")
-            pending = ""
+            line = line.lstrip(" \t")
         trimmed = line.rstrip(" \t")
         if trimmed.endswith(CONTINUATION):
-            pending = trimmed[:-1].rstrip(" \t") + " "
+            pending.append(trimmed[:-1].rstrip(" \t") + " ")
             start = number
             continue
-        out.append((start or number, line))
+        out.append((start or number, "".join([*pending, line])))
+        pending = []
     if pending:
-        out.append((start, pending))
+        out.append((start, "".join(pending)))
     return out
 
 
