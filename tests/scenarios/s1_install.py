@@ -14,6 +14,7 @@ TOML1 = TOML1.replace('alias = ""', 'alias = ""\ntunnel_domain = "tunnel.example
 TOML1 += "[swap]\nmax_gib = 1\n"
 DROPPED = "s1-dropped-by-the-next-release.j2"
 OLDER = "S1_OLDER_RELEASE = 1"
+SWAP = "/var/lib/guarden/swap"
 REPO = Path(__file__).resolve().parents[2]
 HOME_UNIT = "/var/lib/guarden/services/{svc}/home/.config/containers/systemd/web.container"
 MODULES = ("gate-traefik", "homepage", "cloudflared", "auth-authelia",
@@ -42,6 +43,20 @@ def installed_soil(c, *args):
     rc, out, err = c.vm.run(["env", "-u", "PYTHONPATH", "-u", "GUARDEN_ROOT", "soil", *args],
                             timeout=1200)
     c.must(rc == 0, f"packaged soil {' '.join(args)} rc={rc}: {ev(out, err)}")
+
+
+def check_swap_volume(c, when):
+    rc, out, err = c.vm.run(
+        f"swapon --show=NAME --noheadings | grep -v zram; "
+        f"btrfs subvolume show {SWAP} >/dev/null && btrfs property get {SWAP} compression; "
+        f"lsattr {SWAP}/swapfile", timeout=60)
+    lines = out.splitlines()
+    c.check(f"{when}: the only swapfile is on its own uncompressed btrfs subvolume",
+            rc == 0 and lines[:2] == [f"{SWAP}/swapfile", "compression=none"]
+            and "C" in lines[-1].split()[0], ev(out, err))
+    rc, out, err = c.vm.run(["snapper", "-c", "root", "create", "-c", "number",
+                             "-d", f"s1 {when}"], timeout=120)
+    c.check(f"{when}: root is snapshotted while swap is active", rc == 0, ev(out, err))
 
 
 def install(c):
@@ -91,6 +106,7 @@ def install(c):
     c.check("swapfile active capped at 1GiB by config",
             rc == 0 and swap_match and int(swap_match.group(1)) <= 1073741824 + 1048576,
             f"rc={rc} {ev(out, err)}")
+    check_swap_volume(c, "installed")
     rc, out, err = c.vm.run(["test", "!", "-e", "/dev/zram0"], timeout=30)
     c.check("no zram device (absent [zram] knob installs nothing)", rc == 0, f"rc={rc} {ev(err)}")
     for pkg in ("systemd-zram-generator", "ufw"):
@@ -481,6 +497,7 @@ def reboot(c):
     c.check("swap, zram and /run/guarden/locks back after boot",
             "zram-present" in out and "locks-present" in out and "swap" in out.lower(),
             ev(out, err))
+    check_swap_volume(c, "rebooted")
 
 
 STEPS = [
