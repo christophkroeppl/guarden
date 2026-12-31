@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import os
 import re
+import shutil
 import sys
 from collections.abc import Callable
 from contextlib import suppress
@@ -206,13 +207,20 @@ def _drop_leftover_tags(service_name: str, deploying: str | None) -> None:
         service_name, [tag for tag in images.held(service_name) if left_over(tag)])
 
 
+CACHE_AGE = "168h"
+LOW_DISK = 0.2
+
+
 def prune(service_name: str) -> None:
-    """Remove every image that has no name and no container. A running build of the service
-    has such images of its own, so it holds the lock and the next start does this."""
+    """Remove every image older than `CACHE_AGE` that has no name and no container: a younger
+    one is what the next build reuses, and goes too when the disk is short. A running build of
+    the service has such images of its own, so it holds the lock and the next start does this."""
+    disk = shutil.disk_usage(paths.SERVICES)
+    kept = [] if disk.free < LOW_DISK * disk.total else ["--filter", f"until={CACHE_AGE}"]
     try:
         with conf.lock(f"build-{service_name}", how=fcntl.LOCK_EX | fcntl.LOCK_NB):
             tool.run(
-                tool.runuser_as(service_name, "podman", "image", "prune", "--force"),
+                tool.runuser_as(service_name, "podman", "image", "prune", "--force", *kept),
                 cwd=paths.service_home(service_name), limit=tool.LONG_LIMIT,
             )
     except BlockingIOError:

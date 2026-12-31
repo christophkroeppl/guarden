@@ -749,13 +749,34 @@ def ingest_over_deploy(c):
             and "version=vsecond" in text, f"rc={rc} {ev(out, err, text)}")
     R(c, ["rm", "-r", *(f"/var/lib/guarden/staging/shop/{sha}" for sha in shas.values())],
       "remove the staged trees", timeout=60)
+    old, young = (unnamed_image(c, *age) for age in (("--timestamp", "0"), ()))
     rc, out, err, _ = next_sha(c, "main", make_tree("shop-staging", "v1"))
     text = wait_body(c, "shop-staging", ["version=v1", "marker=v1"], timeout=120)
     c.check("staging is back at v1", rc == 0 and "version=v1" in text, ev(out, err, text))
     rc, out, err = podman_as(c, "shop-staging", "images", "--filter", "dangling=true",
-                             "--format", "{{.ID}}")
-    c.check("no deploy leaves an image that nothing names or runs (#83)",
-            rc == 0 and not out.split(), f"rc={rc} {ev(out, err)}")
+                             "--no-trunc", "--format", "{{.ID}}")
+    c.check("a deploy removes an old image that nothing names or runs (#83)",
+            rc == 0 and old not in out, f"rc={rc} old={old} {ev(out, err)}")
+    c.check("a deploy keeps what the next build can reuse", young in out,
+            f"young={young} {ev(out, err)}")
+    filler = "/var/lib/guarden/filler"
+    R(c, "set -- $(df -B1 --output=size,avail /var/lib/guarden | tail -1); "
+         f"fallocate -l $(($2 - $1 / 10)) {filler}", "nine tenths of the disk are full", timeout=60)
+    started = c.vm.run(["weedr", "service", "start", "shop-staging"], timeout=300)
+    R(c, ["rm", filler], "free the disk", timeout=60)
+    rc, out, err = podman_as(c, "shop-staging", "images", "--filter", "dangling=true", "-q")
+    c.check("a start removes the build cache too when the disk is short",
+            started[0] == 0 and rc == 0 and not out.split(), f"{ev(*started[1:])} {ev(out, err)}")
+
+
+def unnamed_image(c, *options):
+    folder = "/tmp/unnamed-image"
+    R(c, f"mkdir -p {folder} && printf 'FROM scratch\\nLABEL made={len(options)}\\n' "
+         f"> {folder}/Containerfile && chmod -R a+rX {folder}", "an image to leave unnamed",
+      timeout=30)
+    rc, out, err = podman_as(c, "shop-staging", "build", "-q", *options, folder)
+    c.must(rc == 0 and out.strip(), f"build an unnamed image rc={rc}: {ev(out, err)}")
+    return out.strip()
 
 
 HANG = """

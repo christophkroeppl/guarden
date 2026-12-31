@@ -412,8 +412,9 @@ effect at the next restart. A deploy gives each image a name of its own,
 `<name>:deploy-<deployment>-<tree>-<tag>`, and that is what its unit files name, so no other deploy
 or preview changes what a restart, a crash or a reboot starts. The unit and config files are
 written right before the units stop, after everything that can refuse the deploy: a refused deploy
-leaves the old version whole. The image of the version before stays until the next build, and a
-start removes every image that no name and no container uses.
+leaves the old version whole. The image of the version before stays until the next build. A start
+removes the images that no name and no container uses once they are a week old, so that the next
+build can reuse the younger ones, and all of them when less than a fifth of the disk is free.
 
 One container build runs at a time by default (`build.lanes = 1`). The queue is FIFO within a
 priority, and priority comes from the track's `weight` in `/etc/guarden/guarden.toml`, so the
