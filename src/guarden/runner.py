@@ -263,6 +263,8 @@ def start_units(
         entered = units.entry_stem(unit, escaped_ref)
         declared[f"{entered}.service"] = entered
     wanted = [unit for unit in declared if only is None or unit in only]
+    if only is None:
+        _stop_empty_pods(name, escaped_ref)
     failed = []
     for unit in wanted:
         try:
@@ -273,6 +275,19 @@ def start_units(
         raise errors.GuardenError("; ".join(failed), errors.HOST_NOT_AS_ASSUMED)
     if only is None:
         autostart(name, escaped_ref, wanted)
+
+
+def _stop_empty_pods(name: str, escaped_ref: str | None) -> None:
+    """A pod outlives its containers and keeps the ports, hosts and uids it was made with,
+    so one that none of them runs in is made again from the files of today."""
+    active = _active_units(name)
+    if active is None or any(f"{units.entry_stem(unit, escaped_ref)}.service" in active
+                             for unit in units.units_of(name, escaped_ref)):
+        return
+    for pod in units.pods_of(name, escaped_ref):
+        entered = f"{units.entry_stem(pod, escaped_ref)}-pod"
+        if f"{entered}.service" in active:
+            _unit(name, "stop", entered)
 
 
 def _unit(name: str, verb: str, unit: str) -> None:

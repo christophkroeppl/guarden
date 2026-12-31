@@ -77,7 +77,9 @@ def web_after_boot(c, svc, want):
 
 
 def staging_tree(worker=False):
-    return make_tree("shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, worker=worker)
+    files = make_tree("shop-staging", "v2", plain="hello-1", cfg="cfg2", token=True, worker=worker)
+    files[".guarden/quadlet/web.container"] += "\n[Service]\nRestart=always\n"
+    return files
 
 
 def first_poke(c):
@@ -612,6 +614,26 @@ def worker_remove(c):
             admin_file(c) == S["admin_before"])
     text = wait_body(c, "shop-staging", ["version=v2"])
     c.check("web still serves after worker removal", "version=v2" in text, ev(text))
+    _, before = info(c, "shop-staging")
+    rc, out, err = podman_as(c, "shop-staging", "kill", "shop-staging-web")
+    c.must(rc == 0, f"podman kill rc={rc}: {ev(out, err)}")
+    text = wait_body(c, "shop-staging", ["version=v2"], timeout=60)
+    ok, after = info(c, "shop-staging")
+    c.check("the only container of a service restarts by itself after a kill (#88)",
+            "version=v2" in text and ok and after != before, f"{before} -> {after} {ev(text)}")
+    pause = user_systemctl(c, "shop-staging", "show", "-P", "RestartUSec", "web.service")
+    c.check("it waits between two tries, so systemd does not give up on it (#88)",
+            pause == "5s", pause)
+    pod = ["pod", "ps", "-q"]
+    kept = podman_as(c, "shop-staging", *pod)[1].strip()
+    user_systemctl(c, "shop-staging", "stop", "web.service")
+    c.check("the pod outlives its only container (#88)",
+            bool(kept) and podman_as(c, "shop-staging", *pod)[1].strip() == kept, kept)
+    R(c, ["weedr", "service", "start", "shop-staging"], "start it in a new pod", timeout=300)
+    text = wait_body(c, "shop-staging", ["version=v2"], timeout=60)
+    made = podman_as(c, "shop-staging", *pod)[1].strip()
+    c.check("a start makes a pod that holds no container again (#88)",
+            "version=v2" in text and made not in ("", kept), f"{kept} -> {made} {ev(text)}")
 
 
 def broken(c):
@@ -730,6 +752,8 @@ def half_installed(c):
     copied = cat(c, HOME + "shop-staging/home/src/version.txt").strip()
     c.check("the install failed half way, after the tree was copied", copied == "vhalf", copied)
     R(c, ["weedr", "service", "stop", "shop-staging"], "stop the service", timeout=300)
+    pods = podman_as(c, "shop-staging", "pod", "ps", "-q")
+    c.check("a stop leaves no pod (#88)", pods[0] == 0 and not pods[1].strip(), ev(*pods[1:]))
     rc, out, err, _ = next_sha(c, "main", half)
     state = user_systemctl(c, "shop-staging", "is-active", "web.service")
     c.check("a refused deploy of a stopped service leaves it stopped (#78)",
