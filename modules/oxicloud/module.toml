@@ -1,16 +1,31 @@
-# The oxicloud module: a lightweight WebDAV cloud / obsidian sync from the
-# `oxicloud` service template (spec 3.6).
+# OxiCloud, a WebDAV cloud, with its accounts in `postgres-production` and its
+# files in a snapshotted volume. That service has to be there first, with
+# `provides: [db]`.
 #
-# The container is the template's file, copied verbatim:
-# src/guarden/templates/services/oxicloud/oxicloud.container.
+# Nobody can sign up: the admin makes the accounts. But an empty database lets the
+# first visitor create that admin. So does a new instance, one whose
+# `postgres-production` was forked, and maybe one after a rollback or restore.
+# Each time, before any route can reach it:
+#   1. `weedr expose set oxicloud-production loopback`
+#   2. `weedr secret set oxicloud-production OXICLOUD_JWT_SECRET`, where it has none yet
+#   3. `weedr service start oxicloud-production`, or `restart` where it ran before: only
+#      that makes a missing database
+#   4. as root on the host, create the admin on the loopback publication
+#      (`POST /api/setup`)
+# Then run `weedr expose set oxicloud-production tunnel`. A tunnel route has no
+# login of guarden's in front of it, so limit who reaches it in Cloudflare.
 #
-# `weedr module add oxicloud` is a whole operation and nothing else depends on
-# it. A consumer such as bases-mcp edges to this service over its loopback
-# publication once a route declares it and an admin grants the port — obsidian
-# clients dial the host route directly.
-#
-# Production only: one service, on the gated production track. There is no
-# staging service.
+# An older version of this module took OXICLOUD_DB_CONNECTION_STRING as a planted
+# secret. It is not read any more, and the next restart uses a new, empty database.
+# To keep the accounts, dump the old database and then:
+#   1. `weedr expose set oxicloud-production loopback`
+#   2. `weedr module add oxicloud`
+#   3. `weedr service restart oxicloud-production`, which makes the role and the database
+#   4. `weedr service stop oxicloud-production`
+#   5. OxiCloud has filled the database by now: drop `oxicloud-production` and create it
+#      again, empty and owned by the role `oxicloud-production`
+#   6. restore the dump as that role, with `--no-owner`
+#   7. `weedr service start oxicloud-production`; the old admin is back, so make none
 name = "oxicloud"
 
 [[services]]

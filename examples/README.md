@@ -57,7 +57,7 @@ in creates the volumes.
 |`vaultwarden` | `docker.io/vaultwarden/server:latest` | a self-hosted web service with one data volume and no credential line |
 | `rustfs` | `docker.io/rustfs/rustfs:latest` | an S3-compatible object store, and a **provider of the `secret` kind**: a consumer edges to it with `auth: secret` and reads the minted value as `<AS>_SECRET` |
 | `pgbouncer` | `docker.io/edoburu/pgbouncer:latest` | Postgres connection pooler: loopback publication on 6432, and a `DATABASE_URL` secret the operator plants to point it at a postgres instance |
-| `oxicloud` | `docker.io/diocrafts/oxicloud:latest` | a WebDAV cloud / obsidian sync: loopback publication, a named data volume and vendor credentials (`OXICLOUD_JWT_SECRET`, `OXICLOUD_DB_CONNECTION_STRING`) planted by hand before the first start |
+| `oxicloud` | `docker.io/diocrafts/oxicloud:latest` | a WebDAV cloud / obsidian sync: loopback publication, a named data volume and vendor credentials (`OXICLOUD_JWT_SECRET`, `OXICLOUD_DB_CONNECTION_STRING`) planted by hand before the first start; the `oxicloud` module declares both the volume and the database instead |
 | `bitcoin-knots` | `docker.io/bitcoinknots/bitcoin:latest-alpine` | a pruned Bitcoin full node: loopback publication on the peer port 8333 (granted publicly by the admin, no edge, no routes), `-prune=20000`, `Restart=always`, and two volumes whose data a manifest should take over: `data`, the wallet, under `state:` and `chain` under `bulk:` |
 
 Each is one `.container` file, which is all `create` needs. The file name is the

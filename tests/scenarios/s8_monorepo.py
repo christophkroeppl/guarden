@@ -709,6 +709,46 @@ def web_analytics(c):
             own and not other, f"staging={own} production={other}")
 
 
+def cloud_api(c, path, body=None):
+    argv = ["curl", "-sS", "-m", "20", "-o", "/dev/null", "-w", "%{http_code}",
+            f"http://127.0.0.1:{pubs(c, 'oxicloud-production')['oxicloud']}/{path}"]
+    if body is not None:
+        argv += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+    return c.vm.run(argv, timeout=60)[1]
+
+
+def cloud(c):
+    svc = "oxicloud-production"
+    R(c, ["weedr", "module", "add", "oxicloud"], "module add oxicloud", timeout=600)
+    R(c, ["weedr", "expose", "set", svc, "loopback"], f"keep {svc} private", timeout=300)
+    R(c, ["weedr", "secret", "set", svc, "OXICLOUD_JWT_SECRET"], "plant OXICLOUD_JWT_SECRET",
+      input="oxicloud-jwt-secret-of-scenario-8\n", timeout=120)
+    R(c, ["weedr", "service", "start", svc], f"start {svc}", timeout=900)
+    ready = c.wait_for(lambda: cloud_api(c, "ready") == "200", timeout=300)
+    c.check("oxicloud reaches its database with nothing but its own secret planted", ready,
+            "" if ready else ev(*podman_as(c, svc, "logs", "--tail", "30", f"{svc}-oxicloud")[1:]))
+    login = {"username": "admin", "password": "oxicloud-admin-8"}
+    made = cloud_api(c, "api/setup", {**login, "email": "admin@shop.example.com"})
+    c.check("the first oxicloud account is made on the loopback and logs in",
+            made == "201" and cloud_api(c, "api/auth/login", login) == "200", f"setup={made}")
+    stranger = {"username": "stranger", "password": "oxicloud-stranger-8",
+                "email": "stranger@shop.example.com"}
+    refused = [cloud_api(c, path, stranger) for path in ("api/auth/register", "api/setup")]
+    c.check("nobody else can sign up to oxicloud", refused == ["403", "403"], f"{refused}")
+    url = podman_as(c, svc, "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}",
+                    f"{svc}-oxicloud")[1]
+    c.check("oxicloud links to its name on the host's own domain",
+            "OXICLOUD_BASE_URL=https://oxicloud.example.com" in url.split(), ev(url))
+    rc, out, err = podman_as(c, svc, "stop", f"{svc}-oxicloud")
+    c.must(rc == 0, f"stop the oxicloud container rc={rc}: {ev(out, err)}")
+    back = c.wait_for(lambda: cloud_api(c, "api/auth/login", login) == "200", timeout=180)
+    c.check("oxicloud comes back by itself with its accounts", back)
+    volume = f"/var/lib/guarden/services/{svc}/state/oxicloud-data"
+    c.check("oxicloud keeps its files in a snapshotted volume",
+            c.vm.run(["btrfs", "subvolume", "show", volume], timeout=30)[0] == 0
+            and f"{svc}-oxicloud-data" in c.vm.run(["snapper", "list-configs"], timeout=60)[1])
+
+
 def missing_key(c):
     rc, out, err, _ = poke_key(c, "poke_key", "main", shop_tree("v1s8", missing=True))
     c.check("pick of key absent from root schema refused rc=2 naming it",
@@ -797,5 +837,6 @@ STEPS = [
     ("3.2 rotate db password and redeploy", rotation),
     ("3.3 production empty + own secrets", production),
     ("3.4 umami counts the consumer's events", web_analytics),
+    ("3.5 oxicloud with a database of its own", cloud),
     ("3.7 missing schema key refused", missing_key),
 ]

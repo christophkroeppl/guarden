@@ -20,10 +20,10 @@ SWAP = "/var/lib/guarden/swap"
 REPO = Path(__file__).resolve().parents[2]
 HOME_UNIT = "/var/lib/guarden/services/{svc}/home/.config/containers/systemd/web.container"
 MODULES = ("gate-traefik", "homepage", "cloudflared", "auth-authelia",
-           "hermes", "jellyfin", "oxicloud", "vaultwarden")
+           "hermes", "jellyfin", "vaultwarden")
 SERVICES = ("traefik-production", "homepage-production", "cloudflared-production",
             "authelia-production", "hermes-production", "jellyfin-production",
-            "oxicloud-production", "vaultwarden-production")
+            "vaultwarden-production")
 
 
 def install_package(c, version, change="true"):
