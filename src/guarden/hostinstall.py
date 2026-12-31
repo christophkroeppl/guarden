@@ -59,6 +59,8 @@ TMPFILES_DIR = ("etc", "tmpfiles.d")
 
 CREDS_DIR = ("etc", "guarden", "creds")
 
+RETIRED_UNIT = hostpath(*SYSTEMD_DIR, "guarden-creds.path")
+
 
 def _user_exists(name: str) -> bool:
     return h.run("getent", "passwd", name).ok
@@ -181,6 +183,11 @@ def _repair_autostart() -> None:
             runner.autostart_repair(name)
         except errors.GuardenError as exc:
             h.error(f"the boot links of {name} were not repaired: {exc.message}")
+
+
+def _remove_retired_unit() -> None:
+    if h.run_or_die("systemctl", "disable", "--now", RETIRED_UNIT.name).ok:
+        RETIRED_UNIT.unlink()
 
 
 def _enabled_modules() -> list[str]:
@@ -323,13 +330,6 @@ def install_items(
             h.template("guarden-credential-materialiser@.service"),
         ),
         h.text_item(
-            "the credential materialiser's path unit is installed, and it watches "
-            "/etc/guarden/creds/",
-            hostpath(*SYSTEMD_DIR, "guarden-creds.path"),
-            h.template("guarden-creds.path"),
-            0o644,
-        ),
-        h.text_item(
             "the credential materialiser's boot oneshot is installed, and it "
             "re-materialises everything",
             hostpath(*SYSTEMD_DIR, "guarden-creds-boot.service"),
@@ -342,16 +342,9 @@ def install_items(
             hostpath(*CREDS_DIR), 0o700, "root", "root",
         ),
         Item(
-            "the credential materialiser's path unit is enabled, or a restored "
-            "credential directory would sit there until the service starts",
-            lambda: h.run("systemctl", "is-enabled", "guarden-creds.path").line == "enabled",
-            lambda: h.run("systemctl", "enable", "guarden-creds.path"),
-        ),
-        Item(
-            "the credential materialiser's path unit is running, or a restored "
-            "credential directory is materialised when the service starts and not before",
-            lambda: h.run("systemctl", "is-active", "guarden-creds.path").line == "active",
-            lambda: h.run("systemctl", "start", "guarden-creds.path"),
+            f"the retired {RETIRED_UNIT.name} is gone",
+            lambda: not RETIRED_UNIT.exists(),
+            _remove_retired_unit,
         ),
         Item(
             "the credential materialiser's boot oneshot is enabled, or a reboot "

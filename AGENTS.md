@@ -258,12 +258,10 @@ version:
   instead of podman's `125 no such secret`.
   **A plant materialises on its own.** `weedr secret set` writes the blob and starts the
   materialiser, so the value is in the service's own podman store when the verb returns.
-  `guarden-creds.path` is the other half — it watches `/etc/guarden/creds/` and triggers the
-  same materialiser when a blob changes underneath it, which is what a blob written by
-  something other than the verb (a restored backup, an operator's own `cp`) needs. **`soil
-  install` starts that unit, and starting it is not the same as enabling it**: an enabled
-  `.path` unit watches nothing until it runs, so an install that only enabled it left the watch
-  dormant until the next boot and the first plant of a fresh box materialised nothing.
+  Nothing watches `/etc/guarden/creds/`: a blob written by something other than a verb (a
+  restored backup, an operator's own `cp`) reaches the store at the next `weedr service start`
+  or `weedr service restart` when the service's units ask for it, and at the next boot or
+  `weedr secret materialise` in any case.
 - Every mutation that renders a shared file holds one lock across render, diff and install, or
   a stale render can install last and drop what the previous mutation granted. `guarden.toml` has
   three writers, not one — `weedr module add` appends to `[modules] enabled`, and `soil install`

@@ -472,8 +472,8 @@ def reboot(c):
     changed = [ln for ln in set(after.splitlines()) - set(before.splitlines())][:5]
     c.check("installed tree content unchanged across reboot", before == after,
             "\n".join(changed))
-    for unit in ("guarden-firewall.service", "guarden-creds.path", "guarden-hosts.path",
-                 "guarden-pins.path", "guarden-snapshot.timer", "guarden-pin-sync.timer"):
+    for unit in ("guarden-firewall.service", "guarden-hosts.path", "guarden-pins.path",
+                 "guarden-snapshot.timer", "guarden-pin-sync.timer"):
         rc, out, err = c.vm.run(["systemctl", "is-active", unit], timeout=60)
         c.check(f"{unit} active after boot", rc == 0 and out.strip() == "active", ev(out, err))
     rc, out, err = c.vm.run("swapon --show; test -e /dev/zram0 && echo zram-present; "
