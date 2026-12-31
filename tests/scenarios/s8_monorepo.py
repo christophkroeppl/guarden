@@ -488,6 +488,12 @@ def previews_share_url(c):
             and decrypt_cred(c, "shop-preview", "DB_URL") == url,
             ev(made, reg(c, "shop-preview")))
 
+    for provider in ("postgres-preview", "shop-preview/feature/x"):
+        rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree(provider))
+        c.check(f"needs entry on the preview {provider} refused rc=2 with the reason",
+                rc == 2 and "may depend on" in out + err and provider in out + err,
+                f"rc={rc} {ev(out, err)}")
+
     rc, out, err, _ = poke_key(c, "poke_key", "feature/y", preview_tree("postgres-staging"))
     c.check("second preview with the same provider rc=0", rc == 0,
             f"rc={rc} {ev(out, err)}")

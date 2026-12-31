@@ -1040,9 +1040,11 @@ def _needs(value: Any, path: Path) -> list[Edge]:
             subject = f"the app {app!r}"
         else:
             if not isinstance(service, str) or not names.NAME_RE.match(service):
+                preview = isinstance(service, str) and "/" in service
                 raise errors.GuardenError(
                     f"the manifest {path}: a needs entry names {service!r} as its service, and "
                     f"a service is a name matching {names.NAME_RE.pattern}"
+                    + ("; no service may depend on a preview" if preview else "")
                 )
             subject = repr(service)
         prefix = entry.get("as")

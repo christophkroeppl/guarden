@@ -73,7 +73,9 @@ _Avoid_: stage, env, tier, track (when you mean the string)
 **instance**:
 One running copy of a preview: `myapp-preview/feature-x`, where `<ref>` is the branch, taken
 raw and escaped internally. An instance is not a service — it is a directory inside one, and
-instances of one preview service share their service's single user.
+instances of one preview service share their service's single user. A preview may depend on a
+service of a slot track. Nothing may depend on a preview, because it can be removed at any time:
+such a `needs:` entry is refused, one through the tunnel or between two apps of one preview included.
 _Avoid_: ref, slot, sandbox
 
 **unit**:
