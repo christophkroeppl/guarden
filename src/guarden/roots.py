@@ -888,21 +888,37 @@ def _warnings(routes: dict[str, list[dict]], provider: str | None) -> list[str]:
     """One warning per public route that asked for middleware without a provider."""
     if provider is not None:
         return []
-    out: list[str] = []
-    for service, entries in routes.items():
-        for route in entries:
-            if not route.get("auth") or route.get("protocol") == "tcp":
-                continue
-            if "edge" not in _route_destinations(route):
-                continue
-            out.append(
-                errors.warn(
-                    f"{service}: the route {_router(service, route)} declares `auth: true` "
-                    f"and the auth-authelia module is not installed, so it is emitted without a "
-                    f"middleware"
-                )
-            )
-    return out
+    return [
+        errors.warn(
+            f"{service}: the route {_router(service, route)} declares `auth: true` "
+            f"and the auth-authelia module is not installed, so it is emitted without a "
+            f"middleware"
+        )
+        for service, route in _public_auth_routes(routes)
+    ]
+
+
+def _public_auth_routes(routes: dict[str, list[dict]]) -> list[tuple[str, dict]]:
+    return [
+        (service, route)
+        for service, entries in routes.items()
+        for route in entries
+        if route.get("auth")
+        and route.get("protocol") != "tcp"
+        and "edge" in _route_destinations(route)
+    ]
+
+
+def hosts_open_without(provider: str) -> list[str]:
+    """The public hosts that would ask for no login at all once `provider` is gone."""
+    logins, _ = basicauth_flags()
+    routes = {service: _recorded(service, entries) for service, entries in slices().items()}
+    return sorted({
+        route["host"]
+        for service, route in _public_auth_routes(routes)
+        if service != provider and not logins.get(service)
+    })
+
 
 def provider_publication(provider: str) -> int:
     """The loopback publication the provider's own sign-in page is reached on.

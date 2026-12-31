@@ -206,7 +206,7 @@ def routing_entrypoints(found: dict[str, Entrypoint]) -> list[str]:
 def write_marker(service: str) -> None:
     """Write `/etc/guarden/edge/auth-provider`, `0640 root:guarden`.
 
-    Written once, by `weedr module add auth-authelia`, and by nothing else: not by a
+    Written by `weedr module add auth-authelia` and by nothing else: not by a
     service, not by a manifest, not by a poke and not by a later sync. The
     renderer reads it and never creates it, so a marker that is missing is a
     host that has no auth provider rather than a file it is about to get.
@@ -217,6 +217,11 @@ def write_marker(service: str) -> None:
         shutil.chown(MARKER.parent, group="guarden")
     except (OSError, LookupError):
         pass
+
+
+def drop_marker() -> None:
+    """Remove a marker that names a provider that is gone."""
+    MARKER.unlink(missing_ok=True)
 
 
 def read_marker() -> str | None:

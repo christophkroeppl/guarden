@@ -441,6 +441,45 @@ def guided(c):
             rc == 2 and "a fork is root's" in err
             and c.vm.run(["id", "guidedfork-staging"], timeout=30)[0] != 0,
             f"rc={rc} {ev(out, err)}")
+    routed = "/tmp/routed-tree"
+    R(c, f"cp -r {tree} {routed} && printf 'routes:\\n  - container: web\\n    port: 8080\\n"
+         f"    host: routed.example.com\\n    auth: true\\n' >> {routed}/.guarden/service.yml",
+      "tree with a route", timeout=30)
+    rc, out, err = c.vm.run(
+        ["weedr", "service", "create", "routed", "--env", "production", "--guided",
+         "--tree", routed, "--plant", "ROUTED_KEY"], input="", timeout=600)
+    c.check("a secret that cannot be read fails the create after the service is made",
+            rc != 0 and "created routed-production" in out, f"rc={rc} {ev(out, err)}")
+    c.check("the edge can resolve a service created from a tree",
+            c.vm.run("grep -q AddHost=routed-production: /var/lib/guarden/services/"
+                     "traefik-production/home/.config/containers/systemd/traefik.pod "
+                     "/var/lib/guarden/services/traefik-production/home/.config/containers/"
+                     "systemd/traefik.container", timeout=30)[0] == 0)
+    dynamic = "/var/lib/guarden/edge/dynamic"
+    c.check("the edge has the route of a service whose create failed later",
+            c.vm.run(["test", "-f", f"{dynamic}/routed-production.yml"], timeout=30)[0] == 0)
+    R(c, ["weedr", "expose", "set", "routed-production", "public"], "routed is public", timeout=300)
+    R(c, ["weedr", "basicauth", "off", "routed-production"], "only authelia protects routed",
+      timeout=300)
+    marker = "/etc/guarden/edge/auth-provider"
+    remove = ("touch /etc/guarden/allow-gated-drop && weedr module remove auth-authelia; "
+              "rc=$?; rm -f /etc/guarden/allow-gated-drop; exit $rc")
+    rc, out, err = c.vm.run(remove, timeout=600)
+    c.check("a login service is not removed while it is a public route's only login",
+            rc == 2 and "routed.example.com" in err
+            and c.vm.run(["id", "authelia-production"], timeout=30)[0] == 0
+            and c.vm.run(["test", "-f", marker], timeout=30)[0] == 0
+            and c.vm.run(["grep", "-q", "guarden-forward-auth",
+                          f"{dynamic}/routed-production.yml"], timeout=30)[0] == 0,
+            f"rc={rc} {ev(out, err)}")
+    R(c, ["weedr", "basicauth", "on", "routed-production"], "routed has a login of its own",
+      timeout=300)
+    R(c, remove, "module remove auth-authelia", timeout=600)
+    c.check("no route is sent to a login service that was removed",
+            c.vm.run(["test", "!", "-e", marker], timeout=30)[0] == 0
+            and c.vm.run(["grep", "-rq", "guarden-forward-auth", dynamic], timeout=30)[0] == 1
+            and c.vm.run(["grep", "-q", "routed-production-basicauth",
+                          f"{dynamic}/routed-production.yml"], timeout=30)[0] == 0)
     rc, out, err = c.vm.run(
         ["weedr", "service", "create", "t2", "--env", "staging", "--template", "../x"],
         timeout=120)

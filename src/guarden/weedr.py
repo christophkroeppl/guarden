@@ -47,6 +47,7 @@ from guarden import (
     reconcile,
     registry,
     report,
+    roots,
     routesync,
     runner,
     service,
@@ -586,6 +587,7 @@ def _create_guided_root(args) -> int:
         )
     service.refuse_existing([entry.name for entry in resolved])
     now = _now()
+    synced = True
     stage = creator.stage_tree(tree)
     try:
         source = service.Source(kind="tree", tree=stage)
@@ -595,6 +597,11 @@ def _create_guided_root(args) -> int:
                 sys.stdout.write(f"{note}\n")
             sys.stdout.write(f"created {entry.name} uid {outcome.uid} from {tree}\n")
             _filter_set(entry.name)
+            _edge_units(entry.name)
+            synced = routesync.converge(
+                f"{entry.name}: created, but the route and /etc/hosts sync did not converge",
+                tolerated=routesync.ROOTS_FAILED,
+            ) and synced
 
             for key in args.plant or []:
                 creator.plant_secret(entry.name, key)
@@ -604,7 +611,7 @@ def _create_guided_root(args) -> int:
             _start_guided(entry.name)
     finally:
         creator.drop_tree(stage)
-    return 0
+    return 0 if synced else 1
 
 
 def _start_guided(name: str) -> None:
@@ -1625,6 +1632,21 @@ def _refuse_unreadable_modules(config) -> None:
     modules.enabled_modules(config.modules)
 
 
+def _refuse_opening_routes(module: modules.Module) -> None:
+    provider = modules.auth_provider(module)
+    if provider is None:
+        return
+    hosts = roots.hosts_open_without(provider)
+    if hosts:
+        raise errors.GuardenError(
+            f"{', '.join(hosts)} would be public without a login once {module.name} is removed; "
+            f"turn on the service's basic auth (`weedr basicauth on`), take it off the public "
+            f"edge (`weedr expose set`) or drop `auth: true` from its manifest and deploy, "
+            f"then remove the module",
+            errors.REJECTED_INPUT,
+        )
+
+
 def _module_remove(args) -> int:
     config = config_mod.load()
     module = modules.read(args.name)
@@ -1632,6 +1654,7 @@ def _module_remove(args) -> int:
         sys.stdout.write(f"{module.name} is not enabled; nothing to remove\n")
         return 0
     _refuse_unreadable_modules(config)
+    _refuse_opening_routes(module)
     removed = _owned_by(module)
     now = _now()
     for entry in removed:
@@ -1650,6 +1673,8 @@ def _module_remove(args) -> int:
             return failure.code
 
     _remove_module(config, module)
+    if modules.auth_provider(module):
+        edgeconf.drop_marker()
     _render_edge_units()
     if module.name == GATE_MODULE:
         basicauth.drop_policy()
