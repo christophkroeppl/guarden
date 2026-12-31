@@ -361,24 +361,18 @@ def _probe_image(name: str, reference: str) -> tuple[int, int]:
             if _is_number(gid_text):
                 return (uid, int(gid_text))
             group = _image_file(name, reference, "/etc/group")
-            if group is None:
-                raise _cannot_run(name, reference, gid_text)
             found = _named(group, gid_text)
             if found is None:
                 raise _no_such_group(name, reference, gid_text)
             where = f"the gid of the group {gid_text!r} in /etc/group"
             return (uid, _number(name, reference, found[2], where))
         passwd = _image_file(name, reference, "/etc/passwd")
-        if passwd is None:
-            raise _cannot_run(name, reference, declared)
         entry = _uid_entry(passwd, uid)
         if entry is not None:
             where = f"the gid of uid {uid} in /etc/passwd"
             return (uid, _number(name, reference, entry[3], where))
         return (uid, 0)
     passwd = _image_file(name, reference, "/etc/passwd")
-    if passwd is None:
-        raise _cannot_run(name, reference, declared)
     entry = _named(passwd, uid_text)
     if entry is None:
         raise errors.GuardenError(
@@ -397,8 +391,6 @@ def _probe_image(name: str, reference: str) -> tuple[int, int]:
     if _is_number(gid_text):
         return (uid, int(gid_text))
     group = _image_file(name, reference, "/etc/group")
-    if group is None:
-        raise _cannot_run(name, reference, gid_text)
     found = _named(group, gid_text)
     if found is None:
         raise _no_such_group(name, reference, gid_text)
@@ -510,16 +502,6 @@ def _row_field(name: str, reference: str, row: list[str], index: int, field: str
         f"{name}: the image {reference} carries {subject!r} in its {database} without "
         f"a {field}, and a uid or a gid is a field of that row",
         errors.REJECTED_INPUT,
-    )
-
-
-def _cannot_run(name: str, reference: str, declared: str) -> errors.GuardenError:
-    """The image could not be run to resolve the name it declares: the host
-    cannot execute what it is being asked about (spec 1.2, exit 1)."""
-    return errors.GuardenError(
-        f"{name}: the image {reference} declares {declared!r} and could not be run to "
-        f"resolve it",
-        errors.HOST_NOT_AS_ASSUMED,
     )
 
 
@@ -701,8 +683,6 @@ def _entrypoint_user(name: str, reference: str, argv: list[str]) -> str | None:
         if not word.endswith(".sh"):
             continue
         script = _image_file(name, reference, word)
-        if script is None:
-            raise _cannot_run(name, reference, word)
         found = _HANDOFF.search(script)
         if found:
             return found.group(1)
@@ -719,41 +699,31 @@ cat -- "$target"
 """
 
 
-def _image_file(name: str, reference: str, path: str) -> str | None:
+def _image_file(name: str, reference: str, path: str) -> str:
     """The image's own file, read by running the image as container root —
-    `--user 0` and not the declared user, for the reason _probe_image gives.
+    `--user 0` and not the declared user, for the reason _probe_image gives, and
+    with no network, which a read of a file does not need.
 
-    `None` is a read that FAILED and never an answer: podman could not run,
-    the file is not there, the name resolves to nothing. Every caller turns it
-    into `_cannot_run`'s one line (spec 1.2), because reading it as "no such
-    row / no handoff" is what settled the record on root while the host had
-    simply not been able to look.
+    A read that failed raises with podman's reason and is never an answer: podman could
+    not run, the file is not there, the name resolves to nothing. Reading it as "no such
+    row / no handoff" is what settled the record on root while the host had simply not
+    been able to look.
 
     A name with no slash goes through the shell above; a path — `/etc/passwd`,
     `/etc/group`, an entrypoint the image names absolutely — goes to `cat`
     verbatim, exactly as it always did.
     """
     if "/" in path:
-        result = images.podman(
-            name, "run", "--rm", "--user", "0", "--entrypoint", "cat", reference, path
-        )
+        program = ("--entrypoint", "cat", reference, path)
     else:
-        result = images.podman(
-            name,
-            "run",
-            "--rm",
-            "--user",
-            "0",
-            "--entrypoint",
-            "sh",
-            reference,
-            "-c",
-            _RESOLVE_THEN_CAT,
-            "sh",
-            path,
-        )
+        program = ("--entrypoint", "sh", reference, "-c", _RESOLVE_THEN_CAT, "sh", path)
+    result = images.podman(name, "run", "--rm", "--network", "none", "--user", "0", *program)
     if not result.ok:
-        return None
+        raise errors.GuardenError(
+            f"{name}: the image {reference} could not be run to read its {path!r}: podman "
+            f"exited {result.returncode}: {errors.oneline(result.stderr.strip())}",
+            errors.HOST_NOT_AS_ASSUMED,
+        )
     return result.stdout
 
 
