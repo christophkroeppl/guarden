@@ -30,7 +30,7 @@ check:
 # lint the programs with ruff (fails when ruff is not installed)
 lint:
     @command -v ruff >/dev/null || { echo "error: ruff is not installed" >&2; exit 1; }
-    ruff check src tools/check-deps tests
+    ruff check . tools/check-deps
 
 # resolve the root .env.schema and print it (reports, rather than fails, when varlock is absent)
 env:

@@ -13,7 +13,7 @@ os.environ["GUARDEN_REPO_DIR"] = str(root)
 
 sys.path.insert(0, str(root / "src"))
 
-from guarden import hosttool, installedtree
+from guarden import hosttool, installedtree  # noqa: E402
 
 real_run_or_die = hosttool.run_or_die
 
